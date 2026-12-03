@@ -6,7 +6,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ repository = "https://github.com/aprian1337/deras"
 authors = ["The Deras Authors"]
 
 [workspace.dependencies]
-deras-proto = { path = "crates/deras-proto", version = "0.0.1" }
+deras-proto = { path = "crates/deras-proto", version = "0.0.2" }
 deras-io = { path = "crates/deras-io" }
 deras-core = { path = "crates/deras-core" }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

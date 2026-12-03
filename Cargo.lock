@@ -262,14 +262,14 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "deras"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "deras-proto",
 ]
 
 [[package]]
 name = "deras-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "deras-io",
  "deras-proto",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "deras-io"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "compio",
  "getrandom",
@@ -286,11 +286,11 @@ dependencies = [
 
 [[package]]
 name = "deras-proto"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "deras-sim"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "deras-core",
  "deras-io",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde_json",
 ]
