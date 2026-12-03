@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Starts the real binary and checks its lifecycle: ready, serve, SIGTERM
-//! drain with exit 0, and a crash record on panic.
+//! drain with exit 0, a crash record on panic, and the toy counter
+//! converging across shards.
 
 #![cfg(unix)]
 #![expect(
@@ -156,6 +157,33 @@ fn sigterm_drains_and_exits_zero() {
     // The drained connection was closed by the server.
     let mut rest = Vec::new();
     assert_eq!(idle.read_to_end(&mut rest).unwrap(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn counter_converges_across_shards() {
+    let (mut server, dir) = Server::start("counter", 2, &[]);
+    let mut a = connect(server.addrs[0]);
+    let mut b = connect(server.addrs[1]);
+    assert_eq!(request(&mut a, "inc 3"), "ok 3");
+    assert_eq!(request(&mut b, "inc 4"), "ok 4");
+    assert_eq!(request(&mut a, "inc nope"), "error `nope` is not a count");
+
+    // Each shard learns the other's increments through gossip.
+    let end = Instant::now() + DEADLINE;
+    for stream in [&mut a, &mut b] {
+        while request(stream, "get") != "value 7" {
+            assert!(
+                Instant::now() < end,
+                "shards did not converge: {:#?}",
+                server.log
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    server.sigterm();
+    assert!(server.wait().success());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
