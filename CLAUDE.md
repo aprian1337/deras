@@ -180,5 +180,5 @@ Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. N
 - Commit messages follow Conventional Commits (`feat(storage): ...`, `fix(raft): ...`), in English, imperative mood.
 - Changes go through pull requests to `main`; CI and labels run on every pull request. Pull requests are rebase-merged, so every commit lands on `main` as is and feeds the changelog: each commit must be a Conventional Commit, build, and pass tests on its own. Clean up history (`git rebase -i`) before asking for review. Run `cargo xtask ci` before opening one.
 - Do not add a `Co-Authored-By` trailer.
-- Never mention Claude, AI assistance, or any agent in commits, pull requests, issues, comments, release notes, or changelogs, including generated footers and links. If a tool appends such a footer automatically when posting to GitHub, do not post with that tool: push the branch and hand the pull request or issue text to the maintainer instead.
+- Never mention Claude, AI assistance, or any agent in commit messages, release notes, or changelogs, and do not write such mentions into pull request or issue text yourself. A footer that the posting tool appends automatically to a pull request or issue is accepted.
 - Architecture changes start as an ADR in `docs/adr/NNNN-title.md`.
