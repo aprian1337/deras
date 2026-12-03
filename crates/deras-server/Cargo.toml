@@ -21,7 +21,9 @@ compio = { version = "0.19.2", default-features = false, features = [
   "io-uring",
   "polling",
 ] }
+deras-core.workspace = true
 deras-io = { workspace = true, features = ["compio"] }
+deras-proto.workspace = true
 
 [lints]
 workspace = true

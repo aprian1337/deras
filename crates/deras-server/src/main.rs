@@ -5,13 +5,15 @@
 //!
 //! Starts one shard per core, each a single-threaded compio runtime pinned to
 //! its core (ADR 0003). Until partitions arrive in M1, every shard hosts the
-//! toy counter from `deras-core` behind a line protocol, so the runtime, the
-//! driver, and the process lifecycle can be exercised end to end.
+//! toy counter from `deras-core` behind a line protocol, gossiping between
+//! shards, so the runtime, the driver, and the process lifecycle can be
+//! exercised end to end.
 //!
 //! Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0; a panic
 //! writes a crash record and aborts.
 
 mod args;
+mod counter;
 mod crash;
 mod log;
 mod shard;
@@ -49,12 +51,12 @@ fn main() -> ExitCode {
 
     let (bound_tx, bound_rx) = mpsc::channel();
     let mut handles = Vec::with_capacity(args.shards);
-    for index in 0..args.shards {
+    for (index, mailbox) in counter::mailboxes(args.shards).into_iter().enumerate() {
         let config = shard::Config::new(&args, index);
         let bound = bound_tx.clone();
         let spawned = thread::Builder::new()
             .name(format!("shard-{index}"))
-            .spawn(move || shard::run(&config, &bound));
+            .spawn(move || shard::run(&config, mailbox, &bound));
         match spawned {
             Ok(handle) => handles.push(handle),
             Err(e) => {
