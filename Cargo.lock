@@ -71,6 +71,15 @@ name = "deras-proto"
 version = "0.0.1"
 
 [[package]]
+name = "deras-sim"
+version = "0.0.1"
+dependencies = [
+ "deras-core",
+ "deras-io",
+ "deras-proto",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

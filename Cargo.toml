@@ -16,6 +16,7 @@ authors = ["The Deras Authors"]
 [workspace.dependencies]
 deras-proto = { path = "crates/deras-proto", version = "0.0.1" }
 deras-io = { path = "crates/deras-io" }
+deras-core = { path = "crates/deras-core" }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]

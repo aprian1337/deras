@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-sim"
+description = "Deterministic simulation testing for Deras state machines."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+deras-core.workspace = true
+deras-io.workspace = true
+deras-proto.workspace = true
+
+[lints]
+workspace = true
