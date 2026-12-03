@@ -16,12 +16,14 @@ mod clock;
 mod contract;
 mod fs;
 pub mod mem;
+mod net;
 mod rng;
 mod sm;
 mod time;
 
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use fs::{BufResult, File, Fs, OpenMode, write_all_at};
+pub use net::{Listener, Network, Stream, write_all};
 pub use rng::{Rng, SeededRng};
 pub use sm::StateMachine;
 pub use time::Instant;

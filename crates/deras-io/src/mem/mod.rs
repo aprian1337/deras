@@ -13,6 +13,7 @@
 )]
 
 mod fs;
+mod net;
 
 use std::future::Future;
 use std::pin::pin;
@@ -21,6 +22,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 pub use fs::{FsFaults, MemFile, MemFs};
+pub use net::{MemListener, MemNetwork, MemStream};
 
 /// Runs a future to completion on the current thread.
 ///

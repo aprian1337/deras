@@ -7,9 +7,10 @@
 //! so code tested against the former behaves the same on the latter.
 
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 
-use crate::{File, Fs, OpenMode, write_all_at};
+use crate::{File, Fs, Listener, Network, OpenMode, Stream, write_all, write_all_at};
 
 async fn read_all_at<F: File>(file: &F, pos: u64, len: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(len);
@@ -125,4 +126,64 @@ pub(crate) async fn fs<F: Fs>(fs: &F) {
     );
     let err = fs.remove(path).await.unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+async fn read_exact<S: Stream>(stream: &mut S, len: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(len);
+    while buf.len() < len {
+        let (n, b) = stream.read(buf).await;
+        buf = b;
+        assert!(n.unwrap() > 0, "unexpected end of stream");
+    }
+    buf
+}
+
+/// Network contract, on the loopback interface.
+pub(crate) async fn network<N: Network>(net: &N) {
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let listener = net.bind(any).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert_ne!(addr.port(), 0, "binding port 0 picks a port");
+
+    let err = net.bind(addr).await.err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+
+    let mut client = net.connect(addr).await.unwrap();
+    let (mut server, peer) = listener.accept().await.unwrap();
+    assert!(peer.ip().is_loopback());
+
+    write_all(&mut client, b"ping".to_vec()).await.0.unwrap();
+    assert_eq!(read_exact(&mut server, 4).await, b"ping");
+    write_all(&mut server, b"pong!".to_vec()).await.0.unwrap();
+    assert_eq!(read_exact(&mut client, 5).await, b"pong!");
+
+    let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let mut received = Vec::with_capacity(payload.len());
+    let mut sent = 0;
+    while received.len() < expected.len() {
+        if sent < payload.len() {
+            let end = (sent + 16 * 1024).min(payload.len());
+            let (n, _) = client.write(payload[sent..end].to_vec()).await;
+            let n = n.unwrap();
+            assert!(n > 0, "a write to a live stream makes progress");
+            sent += n;
+        }
+        let (n, b) = server.read(Vec::with_capacity(32 * 1024)).await;
+        received.extend_from_slice(&b);
+        assert!(n.unwrap() > 0);
+    }
+    assert_eq!(received, expected, "bytes arrive complete and in order");
+
+    client.shutdown().await.unwrap();
+    let (n, _) = server.read(Vec::with_capacity(8)).await;
+    assert_eq!(n.unwrap(), 0, "shutdown is seen as end of stream");
+
+    drop(listener);
+    let err = net.connect(addr).await.err().unwrap();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::ConnectionRefused,
+        "nothing listens after drop"
+    );
 }
