@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Shutdown signalling inside one shard, and the small future combinator the
+//! shard uses to race work against it.
+
+use std::cell::{Cell, RefCell};
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+
+/// A shard-local flag that, once set, wakes every task waiting on it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shutdown(Rc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    triggered: Cell<bool>,
+    waiters: RefCell<Vec<Waker>>,
+}
+
+impl Shutdown {
+    pub(crate) fn trigger(&self) {
+        self.0.triggered.set(true);
+        for waker in self.0.waiters.borrow_mut().drain(..) {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn is_triggered(&self) -> bool {
+        self.0.triggered.get()
+    }
+
+    /// Resolves once [`Shutdown::trigger`] has been called.
+    pub(crate) async fn wait(&self) {
+        poll_fn(|cx| {
+            if self.is_triggered() {
+                return Poll::Ready(());
+            }
+            let mut waiters = self.0.waiters.borrow_mut();
+            if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                waiters.push(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await;
+    }
+}
+
+/// Which of two raced futures finished first.
+pub(crate) enum Either<A, B> {
+    Left(A),
+    Right(B),
+}
+
+/// Polls both futures and returns the first output; the other is dropped.
+/// `a` is polled first, so it wins when both are ready.
+pub(crate) async fn first<A: Future, B: Future>(a: A, b: B) -> Either<A::Output, B::Output> {
+    let mut a = pin!(a);
+    let mut b = pin!(b);
+    poll_fn(|cx| {
+        if let Poll::Ready(out) = a.as_mut().poll(cx) {
+            return Poll::Ready(Either::Left(out));
+        }
+        if let Poll::Ready(out) = b.as_mut().poll(cx) {
+            return Poll::Ready(Either::Right(out));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Polls `future` once, so it can register itself (a signal handler, for
+/// example) before the caller moves on.
+pub(crate) async fn poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+    poll_fn(|cx| {
+        Poll::Ready(match std::pin::Pin::new(&mut *future).poll(cx) {
+            Poll::Ready(out) => Some(out),
+            Poll::Pending => None,
+        })
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deras_io::mem::block_on;
+
+    #[test]
+    fn wait_resolves_after_trigger() {
+        let shutdown = Shutdown::default();
+        let waiter = shutdown.clone();
+        let out = block_on(first(waiter.wait(), async { shutdown.trigger() }));
+        // The waiter is polled first and is still pending, so the trigger wins.
+        assert!(matches!(out, Either::Right(())));
+        assert!(shutdown.is_triggered());
+        block_on(shutdown.wait());
+    }
+
+    #[test]
+    fn first_prefers_the_left_future() {
+        let out = block_on(first(async { 1 }, async { 2 }));
+        assert!(matches!(out, Either::Left(1)));
+    }
+
+    #[test]
+    fn poll_once_does_not_block() {
+        let shutdown = Shutdown::default();
+        let mut pending = Box::pin(shutdown.wait());
+        assert_eq!(block_on(poll_once(&mut pending)), None);
+        shutdown.trigger();
+        assert_eq!(block_on(poll_once(&mut pending)), Some(()));
+    }
+}

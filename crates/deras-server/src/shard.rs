@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! One shard: a single-threaded compio runtime pinned to a core, serving a
+//! line protocol until SIGTERM, then draining its connections.
+
+use std::cell::Cell;
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use deras_io::compio::{ActiveDriver, CompioNetwork, Driver, active_driver, pinned_runtime};
+use deras_io::{Listener, Network, Stream, write_all};
+
+use crate::args::Args;
+use crate::log;
+use crate::shutdown::{Either, Shutdown, first, poll_once};
+
+/// Longest request line a connection may send.
+const MAX_LINE: usize = 4096;
+
+/// What one shard needs from the command line.
+#[derive(Clone, Debug)]
+pub(crate) struct Config {
+    pub(crate) index: usize,
+    pub(crate) core: usize,
+    pub(crate) listen: SocketAddr,
+    pub(crate) driver: Driver,
+    pub(crate) drain_timeout: Duration,
+}
+
+impl Config {
+    pub(crate) fn new(args: &Args, index: usize) -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut listen = args.listen;
+        if listen.port() != 0 {
+            // Args::parse has checked that the last shard's port fits.
+            let offset = u16::try_from(index).unwrap_or(u16::MAX);
+            listen.set_port(listen.port().saturating_add(offset));
+        }
+        Self {
+            index,
+            core: index % cores,
+            listen,
+            driver: args.driver,
+            drain_timeout: args.drain_timeout,
+        }
+    }
+}
+
+/// Runs the shard until SIGTERM and a drain. Sends `Ok(())` on `ready` once it
+/// listens and handles SIGTERM, or `Err` with a message if it cannot start.
+pub(crate) fn run(config: &Config, ready: &mpsc::Sender<Result<(), String>>) -> Result<(), ()> {
+    let runtime = match pinned_runtime(config.driver, config.core) {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            let _ = ready.send(Err(format!(
+                "shard {}: cannot start the {:?} driver: {e}",
+                config.index, config.driver
+            )));
+            return Err(());
+        }
+    };
+    let driver = active_driver(&runtime);
+    runtime.block_on(serve(config, driver, ready))
+}
+
+async fn serve(
+    config: &Config,
+    driver: ActiveDriver,
+    ready: &mpsc::Sender<Result<(), String>>,
+) -> Result<(), ()> {
+    let fail = |message: String| {
+        let _ = ready.send(Err(format!("shard {}: {message}", config.index)));
+        Err(())
+    };
+    let listener = match CompioNetwork.bind(config.listen).await {
+        Ok(listener) => listener,
+        Err(e) => return fail(format!("cannot listen on {}: {e}", config.listen)),
+    };
+    let addr = match listener.local_addr() {
+        Ok(addr) => addr,
+        Err(e) => return fail(format!("cannot read the listening address: {e}")),
+    };
+
+    let shutdown = Shutdown::default();
+    if let Err(e) = watch_sigterm(&shutdown).await {
+        return fail(format!("cannot handle SIGTERM: {e}"));
+    }
+    log::line(&format!(
+        "listening on {addr}, driver {}, core {}",
+        driver.as_str(),
+        config.core
+    ));
+    let _ = ready.send(Ok(()));
+
+    let active = Rc::new(Cell::new(0_usize));
+    loop {
+        match first(listener.accept(), shutdown.wait()).await {
+            Either::Left(Ok((stream, _peer))) => {
+                active.set(active.get() + 1);
+                let active = Rc::clone(&active);
+                let shutdown = shutdown.clone();
+                compio::runtime::spawn(async move {
+                    connection(stream, &shutdown).await;
+                    active.set(active.get() - 1);
+                })
+                .detach();
+            }
+            Either::Left(Err(e)) => {
+                // Usually a full file table; back off instead of spinning.
+                log::line(&format!("accept failed: {e}"));
+                compio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Either::Right(()) => break,
+        }
+    }
+    drop(listener);
+
+    log::line(&format!("draining {} connections", active.get()));
+    let deadline = Instant::now() + config.drain_timeout;
+    while active.get() > 0 && Instant::now() < deadline {
+        compio::time::sleep(Duration::from_millis(5)).await;
+    }
+    if active.get() > 0 {
+        log::line(&format!(
+            "drain deadline passed, closing {} connections",
+            active.get()
+        ));
+    }
+    Ok(())
+}
+
+/// Registers for SIGTERM now, so a signal sent right after "ready" is not
+/// lost, and triggers `shutdown` when it arrives.
+#[cfg(unix)]
+async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
+    const SIGTERM: i32 = 15;
+    let mut signal = Box::pin(compio::signal::unix::signal(SIGTERM));
+    if let Some(result) = poll_once(&mut signal).await {
+        result?;
+        shutdown.trigger();
+        return Ok(());
+    }
+    let shutdown = shutdown.clone();
+    compio::runtime::spawn(async move {
+        if signal.await.is_ok() {
+            log::line("SIGTERM received");
+            shutdown.trigger();
+        }
+    })
+    .detach();
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
+    let mut signal = Box::pin(compio::signal::ctrl_c());
+    if let Some(result) = poll_once(&mut signal).await {
+        result?;
+        shutdown.trigger();
+        return Ok(());
+    }
+    let shutdown = shutdown.clone();
+    compio::runtime::spawn(async move {
+        if signal.await.is_ok() {
+            shutdown.trigger();
+        }
+    })
+    .detach();
+    Ok(())
+}
+
+/// Serves one connection: one reply line per request line. Stops at EOF, on
+/// an error, or once shutdown starts, after the request in hand is answered.
+async fn connection<S: Stream>(mut stream: S, shutdown: &Shutdown) {
+    let mut buf = Vec::with_capacity(MAX_LINE);
+    'serve: loop {
+        while let Some(end) = buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=end).collect();
+            let reply = respond(&line);
+            let (result, _) = write_all(&mut stream, reply.into_bytes()).await;
+            if result.is_err() {
+                break 'serve;
+            }
+        }
+        if shutdown.is_triggered() {
+            break;
+        }
+        if buf.len() == MAX_LINE {
+            let _ = write_all(&mut stream, b"error line too long\n".to_vec()).await;
+            break;
+        }
+        match first(stream.read(buf), shutdown.wait()).await {
+            Either::Left((Ok(n), filled)) if n > 0 => buf = filled,
+            Either::Left(_) | Either::Right(()) => break,
+        }
+    }
+    let _ = stream.shutdown().await;
+}
+
+fn respond(line: &[u8]) -> String {
+    let line = String::from_utf8_lossy(line);
+    match line.trim() {
+        "ping" => String::from("pong\n"),
+        other => format!("error unknown request `{other}`\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deras_io::mem::{MemNetwork, block_on};
+
+    #[test]
+    fn answers_each_line_and_stops_at_eof() {
+        block_on(async {
+            let net = MemNetwork::default();
+            let listener = net.bind("10.0.0.1:1".parse().unwrap()).await.unwrap();
+            let mut client = net.connect(listener.local_addr().unwrap()).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let (result, _) = write_all(&mut client, b"ping\nnope\n".to_vec()).await;
+            result.unwrap();
+            client.shutdown().await.unwrap();
+            connection(server, &Shutdown::default()).await;
+            let mut reply = Vec::with_capacity(256);
+            loop {
+                let (n, buf) = client.read(reply).await;
+                reply = buf;
+                if n.unwrap() == 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                String::from_utf8(reply).unwrap(),
+                "pong\nerror unknown request `nope`\n"
+            );
+        });
+    }
+}
