@@ -4,7 +4,7 @@
 use core::cmp::Reverse;
 use core::fmt::Debug;
 use core::time::Duration;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use deras_io::{Instant, Rng, SeededRng, StateMachine};
 use deras_proto::NodeId;
@@ -52,6 +52,39 @@ impl<I> Ord for Scheduled<I> {
     }
 }
 
+/// How the simulated network treats messages.
+///
+/// Probabilities are in parts per million.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetFaults {
+    /// Shortest delivery delay.
+    pub min_delay: Duration,
+    /// Longest delivery delay. Messages can overtake each other within this range.
+    pub max_delay: Duration,
+    /// Chance that a message is lost.
+    pub drop_ppm: u32,
+    /// Chance that a message is delivered twice, with independent delays.
+    pub duplicate_ppm: u32,
+}
+
+impl NetFaults {
+    /// A reliable network with 1 to 10 ms delays.
+    pub const CALM: Self = Self {
+        min_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(10),
+        drop_ppm: 0,
+        duplicate_ppm: 0,
+    };
+}
+
+impl Default for NetFaults {
+    fn default() -> Self {
+        Self::CALM
+    }
+}
+
+const MILLION: u64 = 1_000_000;
+
 /// A deterministic simulation of a cluster of `S` nodes.
 ///
 /// Events run in time order; events at the same instant run in the order they
@@ -86,8 +119,8 @@ pub struct Sim<S: SimNode> {
     queue: BinaryHeap<Reverse<Scheduled<S::Input>>>,
     nodes: BTreeMap<NodeId, S>,
     tick_interval: Duration,
-    min_delay: Duration,
-    max_delay: Duration,
+    faults: NetFaults,
+    blocked: BTreeSet<(NodeId, NodeId)>,
     trace: TraceHash,
     steps: u64,
     out: Vec<S::Output>,
@@ -106,8 +139,8 @@ impl<S: SimNode> Sim<S> {
             queue: BinaryHeap::new(),
             nodes: BTreeMap::new(),
             tick_interval,
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(10),
+            faults: NetFaults::CALM,
+            blocked: BTreeSet::new(),
             trace: TraceHash::new(),
             steps: 0,
             out: Vec::new(),
@@ -129,6 +162,32 @@ impl<S: SimNode> Sim<S> {
     /// Delivers `input` to node `to` at time `at`, as an external client would.
     pub fn input_at(&mut self, at: Instant, to: NodeId, input: S::Input) {
         self.schedule(at.max(self.now), Event::Deliver { to, input });
+    }
+
+    /// Changes how the network treats messages sent from now on.
+    pub fn set_faults(&mut self, faults: NetFaults) {
+        self.trace.write_debug(&faults);
+        self.faults = faults;
+    }
+
+    /// Cuts every link between a node in `side` and a node outside it, in
+    /// both directions. Messages already in flight are still delivered.
+    pub fn partition(&mut self, side: &[NodeId]) {
+        self.trace.write_debug(&("partition", side));
+        let inside: BTreeSet<NodeId> = side.iter().copied().collect();
+        for &a in self.nodes.keys() {
+            for &b in self.nodes.keys() {
+                if inside.contains(&a) != inside.contains(&b) {
+                    self.blocked.insert((a, b));
+                }
+            }
+        }
+    }
+
+    /// Restores every link.
+    pub fn heal(&mut self) {
+        self.trace.write_debug(&"heal");
+        self.blocked.clear();
     }
 
     /// Returns the node with this id.
@@ -226,14 +285,29 @@ impl<S: SimNode> Sim<S> {
         for output in out.drain(..) {
             self.trace.write_debug(&output);
             if let Some((to, input)) = S::route(id, output) {
-                self.send(to, input);
+                self.send(id, to, input);
             }
         }
         self.out = out;
     }
 
-    fn send(&mut self, to: NodeId, input: S::Input) {
-        let delay = self.random_duration(self.min_delay, self.max_delay);
+    fn send(&mut self, from: NodeId, to: NodeId, input: S::Input) {
+        if self.blocked.contains(&(from, to)) {
+            return;
+        }
+        let faults = self.faults;
+        if self.rng.chance(u64::from(faults.drop_ppm), MILLION) {
+            return;
+        }
+        if self.rng.chance(u64::from(faults.duplicate_ppm), MILLION) {
+            let delay = self.random_duration(faults.min_delay, faults.max_delay);
+            let copy = Event::Deliver {
+                to,
+                input: input.clone(),
+            };
+            self.schedule(self.now.saturating_add(delay), copy);
+        }
+        let delay = self.random_duration(faults.min_delay, faults.max_delay);
         self.schedule(self.now.saturating_add(delay), Event::Deliver { to, input });
     }
 

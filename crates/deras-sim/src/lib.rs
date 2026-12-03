@@ -10,8 +10,9 @@
 //! [`Sim::trace_hash`]. A failure found with one seed replays exactly.
 
 mod nodes;
+pub mod scenario;
 mod sim;
 mod trace;
 
-pub use sim::{Sim, SimNode};
+pub use sim::{NetFaults, Sim, SimNode};
 pub use trace::TraceHash;
