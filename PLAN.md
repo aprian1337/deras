@@ -2,7 +2,7 @@
 
 > **Deras** (Indonesian: *torrential, swift-flowing*) is a message broker that unifies **event streaming** and **message queuing** on one replicated log. It is written entirely in Rust, ships as a single binary with a built-in web console, and is designed to be benchmarked in public against the systems people already run.
 
-Status: **planning**. This document is the source of truth for scope, architecture, and sequencing. Changes to anything marked as a decision go through an Architecture Decision Record in `docs/adr/`.
+Status: **planning**. This document is the source of truth for scope, architecture, and sequencing. Changes to anything marked as a decision go through an Architecture Decision Record in `docs/adr/` ([index](docs/adr/README.md)).
 
 ---
 

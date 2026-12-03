@@ -15,3 +15,5 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-sans-io-state-machines.md) | Sans-I/O state machines | Accepted |
 | [0003](0003-compio-fusion-driver.md) | compio with the fusion driver for the data plane | Accepted |
+| [0004](0004-pure-rust-rule.md) | The pure-Rust rule | Accepted |
+| [0005](0005-own-multi-raft.md) | Our own sans-I/O Multi-Raft | Accepted |
