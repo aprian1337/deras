@@ -60,6 +60,21 @@ impl ActiveDriver {
 /// Returns the operating system's error, for example when `io_uring` is forced
 /// on a kernel or container that blocks it.
 pub fn runtime(driver: Driver) -> io::Result<Runtime> {
+    builder(driver).build()
+}
+
+/// Like [`runtime`], with the runtime's thread pinned to CPU `core`.
+///
+/// # Errors
+///
+/// As for [`runtime`].
+pub fn pinned_runtime(driver: Driver, core: usize) -> io::Result<Runtime> {
+    builder(driver)
+        .thread_affinity(std::collections::HashSet::from([core]))
+        .build()
+}
+
+fn builder(driver: Driver) -> RuntimeBuilder {
     let mut proactor = ProactorBuilder::new();
     match driver {
         Driver::Auto => {}
@@ -70,7 +85,9 @@ pub fn runtime(driver: Driver) -> io::Result<Runtime> {
             proactor.driver_type(DriverType::Poll);
         }
     }
-    RuntimeBuilder::new().with_proactor(proactor).build()
+    let mut builder = RuntimeBuilder::new();
+    builder.with_proactor(proactor);
+    builder
 }
 
 /// Returns the backend a runtime selected.
