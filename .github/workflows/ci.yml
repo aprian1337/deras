@@ -216,6 +216,54 @@ jobs:
           fi
           echo "all commits follow Conventional Commits"
 
+  mutants:
+    name: Mutation testing
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: "false"
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants,cargo-nextest
+      # Mutates only the lines this pull request changes, so the cost follows the size of the
+      # change. A mutant the tests do not catch fails the job; accepted ones are listed, with a
+      # reason, in .cargo/mutants.toml.
+      - name: Every mutant of the changed code is caught
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
+          if [ ! -s "${RUNNER_TEMP}/pr.diff" ]; then
+            echo "no Rust changes"
+            exit 0
+          fi
+          status=0
+          cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool nextest --no-shuffle || status=$?
+          for kind in missed timeout; do
+            if [ -s "mutants.out/${kind}.txt" ]; then
+              echo "::group::${kind} mutants"
+              cat "mutants.out/${kind}.txt"
+              echo "::endgroup::"
+            fi
+          done
+          # 2: a mutant survived. 3: only timeouts, where a mutant made a test hang; the tests did
+          # notice it, so that passes.
+          case "${status}" in
+            0) ;;
+            3) echo "::warning::some mutants made tests hang; they count as caught" ;;
+            *) exit "${status}" ;;
+          esac
+
   hygiene:
     name: Spelling, licenses, and workflows
     runs-on: ubuntu-latest
@@ -240,7 +288,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, hygiene]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
