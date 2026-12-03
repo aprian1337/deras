@@ -190,7 +190,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | **HTTP/JSON** + Server-Sent Events + WebSocket | Any language, browsers, serverless | M3 |
 | **Kafka wire protocol** | Existing Kafka clients, Kafka Connect, tooling | M6 |
 | **MQTT 5** | IoT and device fleets | M8 |
-| **AMQP 1.0** | Enterprise migration from RabbitMQ/Service Bus/ActiveMQ | post-1.0, evaluated |
+| **AMQP 1.0** | Enterprise migration from RabbitMQ/Service Bus/ActiveMQ | after the stability track, evaluated |
 
 ### 4.4 Storage
 
@@ -228,7 +228,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | MCP endpoint for AI assistants | M9 |
 | Declarative config: `deras apply -f deras.yaml` for streams, subscriptions, users, and access rules (GitOps) | M3 |
 | Observability pack: Grafana dashboards, Prometheus alert rules, OpenTelemetry Collector configs | M3 |
-| Mirroring between clusters (geo-replication) | post-1.0 |
+| Mirroring between clusters (geo-replication) | after the stability track |
 
 ### 4.6 Web console
 
@@ -258,7 +258,7 @@ Visual design is deliberately not specified here. It will be defined in a `DESIG
 | Any language through the HTTP API and clients generated from its OpenAPI document | M3 |
 | Any Kafka client through the Kafka gateway | M6 |
 | Protocol specification and `deras-conformance` suite | M5 |
-| SDKs for other languages in the `deras-sdk` repository | post-1.0 |
+| SDKs for other languages in the `deras-sdk` repository | after the stability track |
 
 ---
 
@@ -457,7 +457,7 @@ Both use the pure-Rust [`object_store`](https://crates.io/crates/object_store) c
 - Supply chain: `cargo deny` and `cargo audit` on every PR, `cargo vet` for new dependencies, SLSA Build Level 3 provenance through GitHub artifact attestations from a reusable release workflow, signed artifacts and images, SBOMs.
 - OpenSSF Scorecard checks in CI and the OpenSSF Best Practices badge before going public.
 - A written threat model (STRIDE per component) in `docs/security/`, reviewed every milestone.
-- An external security audit before 1.0; coordinated disclosure through GitHub Security Advisories with a published `SECURITY.md` and response times.
+- An external security audit during the stability track (section 11); coordinated disclosure through GitHub Security Advisories with a published `SECURITY.md` and response times.
 
 ### 5.11 Multi-tenancy and quotas
 
@@ -519,7 +519,7 @@ The goal: a developer has a working broker in under a minute, and an operator ha
 - `deras dev`: single node, data in a temp directory, console and admin API on localhost, no auth, sample stream. For local development only, and it says so on every page of the console.
 - `deras start`: production defaults, every default documented, nothing required except a data directory.
 - **Embedded mode** (`deras-embedded` crate): run a full broker inside a Rust process for integration tests, with an in-memory or temp-dir store and a random port.
-- **Testcontainers module** for the Rust SDK; each SDK in `deras-sdk` ships its own after 1.0.
+- **Testcontainers module** for the Rust SDK; each SDK in `deras-sdk` ships its own.
 
 **Install**
 - One self-contained binary per platform from GitHub Releases, plus shell and PowerShell installers, a Homebrew formula, and `cargo binstall deras`, all produced by `dist`.
@@ -547,7 +547,7 @@ The goal: a developer has a working broker in under a minute, and an operator ha
 
 **Principle: thin SDKs, smart server.** Partition assignment, share-group state, redelivery, and dead-lettering all live in the broker. An SDK handles connections, routing, batching, retries, and flow control, nothing more. This keeps every SDK small and makes new languages cheap to add.
 
-**Rust SDK first.** Until 1.0 there is one official SDK: the `deras` crate in this repository. It shares `deras-proto` with the server, so protocol, server, and SDK change together in one pull request, and CI tests every SDK change against the server from the same commit. Until other SDKs exist, any language can use the HTTP API (clients generated from the OpenAPI document) or, from M6, the Kafka gateway.
+**Rust SDK first.** Until the stability track ends there is one official SDK: the `deras` crate in this repository. It shares `deras-proto` with the server, so protocol, server, and SDK change together in one pull request, and CI tests every SDK change against the server from the same commit. Until other SDKs exist, any language can use the HTTP API (clients generated from the OpenAPI document) or, from M6, the Kafka gateway.
 
 **What the SDK does**
 - Shard-aware routing with metadata refresh when partitions move
@@ -573,9 +573,9 @@ client
     .await?;
 ```
 
-**Other languages after 1.0: the `deras-sdk` repository**
+**Other languages later: the `deras-sdk` repository**
 
-Once native protocol v1 is frozen at 1.0, SDKs for other languages live together in a second monorepo:
+Once native protocol v1 is frozen at the end of the stability track, SDKs for other languages live together in a second monorepo:
 
 ```
 deras-sdk/
@@ -623,7 +623,7 @@ The promise: **a message acknowledged with `acks=quorum` is never lost while a m
 - LazyFS (a FUSE file system that drops unsynced writes on simulated power loss) in the crash test suite.
 - Disk fault injection in the simulator: bit flips, torn writes, misdirected writes, lost writes, failed fsync, full disk.
 - Jepsen-style tests under partitions, process pauses, clock skew, and coordinated power loss, with checks for lost, duplicated, reordered, and aborted-read messages.
-- An independent Jepsen-style review before 1.0, with results published unedited.
+- An independent Jepsen-style review during the stability track, with results published unedited.
 
 ### 5.19 Messaging patterns adopted
 
@@ -640,11 +640,11 @@ Deras takes the patterns that proved useful across the messaging ecosystem and i
 | Retry and dead-letter topics | Multi-tenant pub/sub systems | Built in through the timer stream; no extra topics to manage |
 | Sessions (ordered groups), deferral, auto-forward, duplicate detection | Enterprise service buses | FIFO message groups, deferral, DLQ auto-forward, dedup window |
 | Ordering keys, seek to time, snapshots, push subscriptions, ack confirmation | Cloud pub/sub services | Key-shared, seek and snapshots, push (webhooks), `ack_confirm` |
-| KV and object stores on top of streams | Stream-backed messaging systems | KV store on compacted streams (M4); object store post-1.0 |
+| KV and object stores on top of streams | Stream-backed messaging systems | KV store on compacted streams (M4); object store after the stability track |
 | Expected-last-sequence publish | Stream-backed messaging systems | Conditional publish for event sourcing |
 | Share groups (queues on a log), compaction, transactions | Log-based streaming platforms | Share groups, compaction, transactions (5.18 item 9) |
 | Client-side envelope encryption | Multi-tenant pub/sub systems | End-to-end encryption in the SDK |
-| Transactional outbox | Application practice | SDK helper that publishes from an outbox table with `sqlx` (post-1.0) |
+| Transactional outbox | Application practice | SDK helper that publishes from an outbox table with `sqlx` (after the stability track) |
 
 ## 6. Technology decisions
 
@@ -741,7 +741,7 @@ deras/
 
 ### 8.1 Targets
 
-These are the bar for 1.0, measured with the methodology in section 9. They are targets until published results replace them.
+These are the bar for the stability track, measured with the methodology in section 9. They are targets until published results replace them.
 
 | Metric | Target |
 |---|---|
@@ -882,7 +882,7 @@ Throughput (MB/s and msg/s), latency p50/p90/p99/p99.9/p99.99/max for publish-to
 
 Each milestone has exit criteria. A milestone is not done until its criteria pass in CI and its docs are written.
 
-Milestones and releases are separate. Nothing is released while M0 to M9 are being built: `main` moves forward, green but untagged. When M9 is complete, the whole plan ships at once as `0.0.2`, the first release after the `0.0.1` name reservation (12.1). Finishing M9 does not make Deras 1.0. Version 1.0.0 is released only when the criteria in 12.2 are met, however many releases that takes.
+Milestones and releases are separate. Nothing is released while M0 to M9 are being built: `main` moves forward, green but untagged. When M9 is complete, the whole plan ships at once as `0.0.2`, the first release after the `0.0.1` name reservation (12.1). There is no 1.0 target: the plan ends on the `0.0` line, and whether Deras ever moves to 1.x is the maintainer's decision (12.2).
 
 | Milestone | Release | Scope | Exit criteria |
 |---|---|---|---|
@@ -896,48 +896,49 @@ Milestones and releases are separate. Nothing is released while M0 to M9 are bei
 | **M7 Enterprise-grade** | - | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18) | Transaction model checked; N-1 upgrade test passes |
 | **M8 Cloud-native storage** | - | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
 | **M9 Platform** | 0.0.2, with M0 to M8 | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
-| **1.0 readiness** | further 0.0.x, then 1.0.0-rc.N, then 1.0.0 when 12.2 is met | Stability guarantees (section 12), frozen native protocol v1, Rust SDK 1.0, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
+| **Stability track** | further 0.0.x | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
 
-After 1.0: the `deras-sdk` repository with SDKs for other languages (see 5.17), then geo-replication, AMQP 1.0, serverless/scale-to-zero mode, SQL over streams.
+After the stability track: the `deras-sdk` repository with SDKs for other languages (see 5.17), then geo-replication, AMQP 1.0, serverless/scale-to-zero mode, SQL over streams.
 
 ---
 
 ## 12. Compatibility, releases, and supply chain
 
-### 12.1 Versioning before 1.0
+### 12.1 Versioning
 
 Deras follows Semantic Versioning 2.0.0 and Cargo's reading of it, and keeps the version number small and honest while the project matures:
 
 - **One release for the whole plan.** `0.0.1` only reserved the crate names. No release is tagged while M0 to M9 are built, so there is no trail of half-finished versions. When M9 is complete, everything ships together as `0.0.2`.
-- **Then the 0.0 line.** Every later release that is backward compatible, whether it fixes bugs or adds features, bumps only the last number: `0.0.3`, `0.0.4`, and beyond. There is no limit on the patch number.
+- **Then the 0.0 line.** Every later release that is backward compatible, whether it fixes bugs or adds features, bumps only the last number: `0.0.3`, `0.0.4`, ... `0.0.150`, and beyond. There is no limit on the patch number.
+- **No 1.0 target.** The plan never schedules a 1.0. The highest line it expects is `0.1.x`, reached only through a breaking change. Moving to 1.x is the maintainer's decision, made when Deras is truly stable; 12.2 lists what that decision weighs.
 - **Compatible means compatible.** Cargo treats each `0.0.x` version as incompatible with the others, so SDK users move to a new release deliberately rather than through `cargo update`. Deras keeps them compatible anyway: a `0.0.x` release never breaks the native protocol, HTTP API, on-disk format, config, or the public Rust API of published crates. New features are added in compatible ways: new fields and APIs, protocol negotiation (section 12.3), and cluster feature levels for new formats (16.5). `cargo-semver-checks` and the spec diffs enforce this in CI.
 - **A breaking change moves to `0.1.0`, and that is a last resort.** If a break cannot be avoided, it waits until several are collected, gets an ADR, and ships as the next minor (`0.1.0`) with upgrade notes.
 - **Pre-releases for risky changes.** A release that changes storage, replication, or the protocol is first published as a pre-release of its own version (for example `0.0.8-beta.1`, then `0.0.8-rc.1`) on the `preview` channel (18.1).
 - **Milestones are not version numbers.** Milestones land on `main` as they finish; the `0.0.2` release notes list all of them.
-- **Feature maturity labels.** Each feature is marked `experimental`, `beta`, or `stable` in the docs, `deras --help`, and the console. Experimental features are off unless enabled in config, can change between releases (behind their flag, so default behavior stays compatible), and are never used by default settings. Until 1.0, the README, docs, and every release note say that Deras is pre-1.0 software and is not yet recommended for production data.
+- **Feature maturity labels.** Each feature is marked `experimental`, `beta`, or `stable` in the docs, `deras --help`, and the console. Experimental features are off unless enabled in config, can change between releases (behind their flag, so default behavior stays compatible), and are never used by default settings. Until the maintainer moves Deras to 1.x (12.2), the README, docs, and every release note say that Deras is pre-1.0 software and is not yet recommended for production data.
 
-### 12.2 Criteria for 1.0.0
+### 12.2 What a 1.x decision weighs
 
-Version 1.0.0 means "safe to trust with production data, and stable to build on". It ships only when all of these hold, checked and published in a 1.0 readiness report:
+A 1.x version would mean "safe to trust with production data, and stable to build on". It is not planned; the maintainer decides if and when. These are the conditions that decision rests on, published in a stability report when it is made:
 
-1. Every item in the 1.0 row of section 11 is done, including the external Jepsen-style review and the external security audit, published with their findings and fixes.
+1. Every item in the stability track row of section 11 is done, including the external Jepsen-style review and the external security audit, published with their findings and fixes.
 2. The native protocol, HTTP API, on-disk format, and config format have had no breaking change for at least six months of releases.
 3. No data-loss, corruption, or critical security bug has been found in the latest release line for at least six months, while the full nightly simulation, fuzzing, and fault suites kept running.
-4. Release candidates (`1.0.0-rc.N`) have been public for at least two months, and every issue reported against them is fixed or explicitly deferred.
+4. Release candidates have been public for at least two months, and every issue reported against them is fixed or explicitly deferred.
 5. At least three independent teams outside the project have run Deras with real workloads and their reported issues are resolved.
 6. Upgrades from every supported 0.x release and rollback before finalization pass under load (section 18).
 7. Every feature marked `stable` has complete docs, and nothing `experimental` is enabled by default.
 
-If any of these slip, the project ships more 0.x releases instead of lowering the bar.
+Until then, releases simply continue on the `0.0` line.
 
 ### 12.3 Compatibility, releases, and supply chain
 
-- **Compatibility from 1.0.** No breaking changes to the native protocol, HTTP API, on-disk format, or config within a major version.
+- **Compatibility within a line.** No breaking changes to the native protocol, HTTP API, on-disk format, or config within a release line (`0.0.x`, and any later line).
 - **On-disk format** carries a version per segment and per state file; upgrades read N-1 formats, and downgrades within a minor version are supported until a new format is explicitly enabled.
 - **Protocol versioning** per API with negotiation; servers support at least the two previous minor versions of every API.
 - **MSRV**: latest stable minus two releases, bumped only in minor versions.
 - **Supply chain**: `cargo deny` (licenses, advisories, bans, sources), `cargo audit` in CI, SBOM (CycloneDX) per release, signed artifacts and container images (Sigstore), reproducible release builds via `xtask`.
-- **Release artifacts**: Linux x86_64/aarch64 and macOS aarch64 binaries, installers and Homebrew formula (built by `dist`), multi-arch container images (distroless), Helm chart, crates on crates.io (server tools and the `deras` SDK). Packages for other languages are released from `deras-sdk` after 1.0.
+- **Release artifacts**: Linux x86_64/aarch64 and macOS aarch64 binaries, installers and Homebrew formula (built by `dist`), multi-arch container images (distroless), Helm chart, crates on crates.io (server tools and the `deras` SDK). Packages for other languages are released from `deras-sdk`.
 - **Merging and releasing are separate** (`.github/workflows/`):
   - `ci.yml` runs on every pull request, in the merge queue, and on `main`: format, clippy, tests on Linux x86_64, Linux aarch64, and macOS, docs, MSRV, feature combinations, cargo-deny, unused dependencies, SemVer checks, spelling, REUSE, and a zizmor audit of the workflows. One aggregate check, `CI result`, is what branch rules require.
   - `pull-request.yml` checks that the title is a Conventional Commit and labels the pull request by area (changed paths), kind (title type), size (lines changed), and `breaking-change` (a `!` in the title).
@@ -967,7 +968,7 @@ If any of these slip, the project ships more 0.x releases instead of lowering th
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Building our own Raft introduces subtle bugs | Data loss | Sans-I/O design, stateright models, DST with millions of seeds, Jepsen-style tests, external review before 1.0 |
+| Building our own Raft introduces subtle bugs | Data loss | Sans-I/O design, stateright models, DST with millions of seeds, Jepsen-style tests, external review during the stability track |
 | `compio` is younger than tokio | Runtime bugs, missing features | `deras-io` abstraction, upstream contributions, monoio fallback path tested in CI |
 | io_uring blocked by default container seccomp profiles and some kernels | Slower path, or confusion about performance | Fusion driver falls back automatically; driver choice is logged, exported, and shown in the console; shipped seccomp profile enables io_uring |
 | A thread-per-core runtime losing its maintainers (it has happened to one of the three candidates) | Stuck on an unmaintained dependency | `deras-io` abstraction, CI job against a second runtime, budget for upstream contributions |
@@ -982,7 +983,7 @@ If any of these slip, the project ships more 0.x releases instead of lowering th
 ## 15. Non-goals
 
 - A stream processing engine (joins, windows, SQL) inside the broker. WASM transforms cover per-record logic; heavier processing belongs in external engines.
-- Complex AMQP 0-9-1 routing semantics (exchanges, bindings with routing keys) before 1.0.
+- Complex AMQP 0-9-1 routing semantics (exchanges, bindings with routing keys) within the plan.
 - Running without durability as a default.
 - Supporting kernels older than 5.15 for production.
 
@@ -1051,7 +1052,7 @@ Deras is crash-only software: the process has no special shutdown state it relie
 
 **Rust crates**
 - Follow the Rust API Guidelines. Public types implement the common traits (`Debug`, `Clone` where cheap, `Send`, `Sync`), constructors with many options use builders, and errors are typed enums.
-- `cargo-semver-checks` runs on every PR that touches a published crate. A breaking change needs a major version bump, or before 1.0 a minor bump, and an entry in the changelog.
+- `cargo-semver-checks` runs on every PR that touches a published crate. A breaking change needs a new release line (12.1), an ADR, and an entry in the changelog.
 
 ### 16.5 Upgrades and feature gates
 
@@ -1091,7 +1092,7 @@ Upgrading the binary and enabling new behavior are separate steps, as in KRaft's
 - **GitHub Actions hardening.** Every action is pinned to a full commit SHA, because tags are mutable and have been rewritten in real supply-chain attacks. Workflows default to `permissions: {}` and grant the minimum per job. `pull_request_target` only for metadata jobs that never check out or run pull request code (title check and labels), no secrets in jobs that run fork code, and `persist-credentials: false` on checkout. `zizmor` audits every workflow in CI, and release jobs run with an egress-restricting runner hardener.
 - **Code scanning.** CodeQL for Rust and for GitHub Actions workflows, dependency review on every PR, and secret scanning with push protection.
 - **Release identity.** Releases are built only from protected tags in a protected environment. crates.io publishing uses trusted publishing; binaries and images are signed and carry SLSA Build Level 3 provenance (5.10).
-- **Standards.** The secure development process is mapped to NIST SSDF 1.1 (SP 800-218) in `docs/security/ssdf.md`. The admin API and console are verified against OWASP ASVS 5.0 Level 2 before 1.0. The project earns the OpenSSF Best Practices passing badge before going public and the silver badge by 1.0, and every failing OpenSSF Scorecard check has a fix or a written justification.
+- **Standards.** The secure development process is mapped to NIST SSDF 1.1 (SP 800-218) in `docs/security/ssdf.md`. The admin API and console are verified against OWASP ASVS 5.0 Level 2 during the stability track. The project earns the OpenSSF Best Practices passing badge before going public and the silver badge by the end of the stability track, and every failing OpenSSF Scorecard check has a fix or a written justification.
 - **EU Cyber Resilience Act readiness.** Deras is free and open source software; companies that ship it in commercial products carry manufacturer obligations, including reporting actively exploited vulnerabilities (in force since 11 September 2026). Deras supports them with an SBOM per release, a published vulnerability handling policy, advisories and CVEs through GitHub Security Advisories, a `security.txt`, and stated support periods per release line.
 
 ### 16.8 Documentation
@@ -1214,7 +1215,7 @@ These pages are what makes people understand and trust the design. Each one:
 - **Accessible.** WCAG 2.2 AA, the same as the console (16.10): keyboard navigation, visible focus, contrast in both themes, alt text and descriptions for every diagram.
 - **Privacy.** No cookies and no third-party trackers. If traffic numbers are needed, only aggregate, cookie-free analytics are used.
 - **Social previews.** Open Graph images generated per page at build time.
-- **Translations.** English only until 1.0. The site is structured for Zola's multilingual mode so translations (Indonesian first) can be added after 1.0 without changing URLs.
+- **Translations.** English only during the plan and the stability track. The site is structured for Zola's multilingual mode so translations (Indonesian first) can be added later without changing URLs.
 
 Visual design for the site and the console is one design system, specified in `docs/design/` before M3 starts.
 
@@ -1237,7 +1238,7 @@ Visual design for the site and the console is one design system, specified in `d
 | M4 | How it works: replication, durability; deploy and operate guides for clusters; interactive simulator, first version |
 | M5 | Security model and secure guides; first benchmark report; protocol specification published |
 | M6 to M9 | Integrate guides per feature as it lands |
-| 1.0 | Versioned docs live, every page reviewed, site goes public with the repository, `llms.txt` published |
+| Stability track | Versioned docs live, every page reviewed, site goes public with the repository, `llms.txt` published |
 
 ## 18. Upgrades and update notifications
 
@@ -1247,7 +1248,7 @@ Upgrading Deras should be boring. Users learn that a release is ready from the t
 
 - **Channels.** `stable` (every minor and patch release) and `security` (only releases that fix a security or data-loss issue). Pre-releases go to a separate `preview` channel that nobody receives unless they opt in.
 - **Support.** Each release line has a published support end date (section 12). The release manifest carries it, so tools can warn about unsupported versions.
-- **Allowed paths.** Any patch to any later patch of the same minor. Before 1.0, any `0.0.x` to any later `0.0.x` the release declares as reachable; if a breaking `0.1.0` ever exists, crossing it is one step of its own. From 1.0, any minor of the same major to any later one, provided every feature level in between was finalized. Each release declares the oldest version it can be upgraded from, and `deras upgrade plan` computes the steps when a direct upgrade is not allowed.
+- **Allowed paths.** Any patch to any later patch of the same minor. Any `0.0.x` to any later `0.0.x` the release declares as reachable; if a breaking `0.1.0` ever exists, crossing it is one step of its own. From 1.0, any minor of the same major to any later one, provided every feature level in between was finalized. Each release declares the oldest version it can be upgraded from, and `deras upgrade plan` computes the steps when a direct upgrade is not allowed.
 - **Version skew.** Mixed versions inside a cluster are allowed only during an upgrade, and at most one minor apart. Clients and servers negotiate per API (section 12), so SDKs do not have to be upgraded in lockstep with the cluster.
 
 ### 18.2 The release manifest
@@ -1405,4 +1406,4 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Self-update | dist's installers can include a standalone updater backed by the `axoupdater` library, which reads install receipts written by dist; still marked experimental | `deras upgrade` only for installer-based installs; package-manager installs get the right command instead (18.3) | [dist updater](https://axodotdev.github.io/cargo-dist/book/installers/updater.html), [axoupdater](https://docs.rs/crate/axoupdater/latest) |
 | Update metadata security | The Update Framework defines rollback and indefinite-freeze attacks; real clients have shipped bugs in exactly these checks (go-tuf CVE-2022-29173, Rust `tough` GHSA-76g3-38jv-wxh4) | Signed manifest with serial and expiry, tested against these cases (18.2, 18.5) | [TUF security](https://theupdateframework.io/security/), [TUF spec](https://theupdateframework.io/specification), [CVE-2022-29173](https://nvd.nist.gov/vuln/detail/CVE-2022-29173), [GHSA-76g3-38jv-wxh4](https://cve.circl.lu/vuln/ghsa-76g3-38jv-wxh4) |
 | Update checks in servers | Grafana's `check_for_updates` only sends a GET for the latest version, separate from usage reporting; users asked for such checks to be easy to disable because they fill firewall logs | Plain GET of a static file, no identifiers, one setting to disable, one request per cluster, routed through the egress policy (18.3) | [Grafana option](https://mynixos.com/nixpkgs/option/services.grafana.settings.analytics.check_for_updates), [GitLab issue](https://gitlab.com/gitlab-org/gitlab/-/issues/33618) |
-| Pre-1.0 versioning | SemVer 2.0.0: major version zero is for initial development; Cargo treats `0.x` minor bumps as incompatible and `0.x.y` patches as compatible, and updates to the newest patch automatically | Stay on `0.1.x` with compatible releases only; a break means `0.2.0`; objective 1.0 criteria (12.1, 12.2) | [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html), [Cargo SemVer compatibility](https://doc.rust-lang.org/cargo/reference/semver.html) |
+| Pre-1.0 versioning | SemVer 2.0.0: major version zero is for initial development; Cargo treats `0.x` minor bumps as incompatible and `0.x.y` patches as compatible, and updates to the newest patch automatically | Stay on `0.0.x` with compatible releases only; a break means `0.1.0`; no 1.0 target, 1.x is the maintainer's decision (12.1, 12.2) | [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html), [Cargo SemVer compatibility](https://doc.rust-lang.org/cargo/reference/semver.html) |

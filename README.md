@@ -104,7 +104,7 @@ The full design lives in [PLAN.md](PLAN.md).
 - WebAssembly transforms and server-side subscription filters
 - Built-in schema registry
 - Web console, `deras` CLI, and `deras top` terminal dashboard
-- Rust SDK; any language through the HTTP API until SDKs for other languages arrive after 1.0
+- Rust SDK; any language through the HTTP API until SDKs for other languages arrive
 
 **Run and integrate**
 - `deras dev` starts a local broker with the console in one command; an embedded mode runs a broker inside Rust tests
@@ -121,14 +121,14 @@ The full design lives in [PLAN.md](PLAN.md).
 - A replica that may have lost data cannot vote until it has caught up, and leaders are only elected from replicas with every committed message.
 - Producers retry idempotently, consumers acknowledge only after processing succeeds, and dead-lettering never loses the original message.
 - Crash-only by design: stopping is crashing and starting is recovering, so a node killed at any instant restarts safely. Invariants are asserted in production builds, and a broken one stops the node instead of corrupting data.
-- Tested with deterministic simulation of disk and network faults, power-loss file systems, and Jepsen-style histories, with an independent review before 1.0.
+- Tested with deterministic simulation of disk and network faults, power-loss file systems, and Jepsen-style histories, with an independent review.
 
 ## Security
 
 - Secure by default: authentication required outside dev mode, TLS 1.3, mutual TLS between nodes, default-deny access rules checked on every API call.
 - Secrets are write-only; outbound requests follow one egress policy that blocks internal addresses; no dynamic code loading, only sandboxed WebAssembly.
 - Optional end-to-end payload encryption in the SDK, encryption at rest, and a tamper-evident audit stream.
-- Signed releases with build provenance, SBOMs, continuous fuzzing, and an external audit before 1.0.
+- Signed releases with build provenance, SBOMs, continuous fuzzing, and an external audit.
 
 ## Observability
 
@@ -145,7 +145,7 @@ Deras treats benchmarks as part of the product. The benchmark suite, workloads, 
 
 Deras is in the planning stage. No code has been released yet.
 
-There are no releases while the plan is being built. When every milestone up to M9 is complete, Deras ships once as 0.0.2. Later releases stay on the 0.0 line and bump only the last number (0.0.3, 0.0.4, ...), staying compatible with each other. Until 1.0, Deras is not yet recommended for production data. Version 1.0 comes only after external reviews, months without data-loss bugs, stable formats, and real use outside the project ([PLAN.md](PLAN.md), section 12.2).
+There are no releases while the plan is being built. When every milestone up to M9 is complete, Deras ships once as 0.0.2. Later releases stay on the 0.0 line and bump only the last number (0.0.3, 0.0.4, ...), staying compatible with each other. Deras is not yet recommended for production data. There is no 1.0 target: the highest planned line is 0.1.x, reached only through a breaking change, and any move to 1.x is the maintainer's call ([PLAN.md](PLAN.md), section 12.2).
 
 | Milestone | Scope |
 |---|---|
@@ -156,7 +156,7 @@ There are no releases while the plan is being built. When every milestone up to 
 | M4 | Replication and clustering |
 | M5 | Security, multi-tenancy, first public benchmark report |
 | M6 to M9 | Protocol gateways, transactions, object storage, WebAssembly, operator; then the first release, 0.0.2 |
-| 1.0 readiness | Release candidates, external reviews, stability criteria met |
+| Stability track | External reviews, frozen formats, more 0.0.x releases |
 
 ## License
 
