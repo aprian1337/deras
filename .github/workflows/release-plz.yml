@@ -3,8 +3,9 @@
 
 # Releases are separate from merges:
 #
-# 1. Every push to main updates one release pull request ("chore: release vX.Y.Z") with the
-#    next version and the changelog, generated from Conventional Commits. Nothing is published.
+# 1. A maintainer runs this workflow by hand when a release is due. It opens one release pull
+#    request ("chore: release vX.Y.Z") with the next version and the changelog, generated from
+#    Conventional Commits. Nothing is published. Pushes to main never open one (PLAN.md 12.1).
 # 2. Merging that pull request is the decision to release. The `release` job then creates the
 #    `vX.Y.Z` tag and the GitHub Release, and publishes the crates to crates.io with trusted
 #    publishing (OIDC, no stored token). Pushes that are not a release pull request do nothing.
@@ -71,7 +72,7 @@ jobs:
 
   release-pr:
     name: Update release pull request
-    if: github.repository == 'aprian1337/deras'
+    if: github.repository == 'aprian1337/deras' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
