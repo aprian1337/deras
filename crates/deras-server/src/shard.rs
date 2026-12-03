@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! One shard: a single-threaded compio runtime pinned to a core, serving a
-//! line protocol until SIGTERM, then draining its connections.
+//! line protocol over the toy counter until SIGTERM, then draining its connections.
 
 use std::cell::Cell;
 use std::net::SocketAddr;
@@ -14,6 +14,7 @@ use deras_io::compio::{ActiveDriver, CompioNetwork, Driver, active_driver, pinne
 use deras_io::{Listener, Network, Stream, write_all};
 
 use crate::args::Args;
+use crate::counter::{self, Host, Mailbox};
 use crate::log;
 use crate::shutdown::{Either, Shutdown, first, poll_once};
 
@@ -51,7 +52,11 @@ impl Config {
 
 /// Runs the shard until SIGTERM and a drain. Sends `Ok(())` on `ready` once it
 /// listens and handles SIGTERM, or `Err` with a message if it cannot start.
-pub(crate) fn run(config: &Config, ready: &mpsc::Sender<Result<(), String>>) -> Result<(), ()> {
+pub(crate) fn run(
+    config: &Config,
+    mailbox: Mailbox,
+    ready: &mpsc::Sender<Result<(), String>>,
+) -> Result<(), ()> {
     let runtime = match pinned_runtime(config.driver, config.core) {
         Ok(runtime) => runtime,
         Err(e) => {
@@ -63,12 +68,14 @@ pub(crate) fn run(config: &Config, ready: &mpsc::Sender<Result<(), String>>) -> 
         }
     };
     let driver = active_driver(&runtime);
-    runtime.block_on(serve(config, driver, ready))
+    let host = Rc::new(Host::new(config.index, mailbox));
+    runtime.block_on(serve(config, driver, &host, ready))
 }
 
 async fn serve(
     config: &Config,
     driver: ActiveDriver,
+    host: &Rc<Host>,
     ready: &mpsc::Sender<Result<(), String>>,
 ) -> Result<(), ()> {
     let fail = |message: String| {
@@ -94,6 +101,7 @@ async fn serve(
         config.core
     ));
     let _ = ready.send(Ok(()));
+    spawn_ticker(Rc::clone(host), shutdown.clone());
 
     let active = Rc::new(Cell::new(0_usize));
     loop {
@@ -102,8 +110,9 @@ async fn serve(
                 active.set(active.get() + 1);
                 let active = Rc::clone(&active);
                 let shutdown = shutdown.clone();
+                let host = Rc::clone(host);
                 compio::runtime::spawn(async move {
-                    connection(stream, &shutdown).await;
+                    connection(stream, &host, &shutdown).await;
                     active.set(active.get() - 1);
                 })
                 .detach();
@@ -174,12 +183,12 @@ async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
 
 /// Serves one connection: one reply line per request line. Stops at EOF, on
 /// an error, or once shutdown starts, after the request in hand is answered.
-async fn connection<S: Stream>(mut stream: S, shutdown: &Shutdown) {
+async fn connection<S: Stream>(mut stream: S, host: &Host, shutdown: &Shutdown) {
     let mut buf = Vec::with_capacity(MAX_LINE);
     'serve: loop {
         while let Some(end) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=end).collect();
-            let reply = respond(&line);
+            let reply = respond(&line, host);
             let (result, _) = write_all(&mut stream, reply.into_bytes()).await;
             if result.is_err() {
                 break 'serve;
@@ -200,12 +209,33 @@ async fn connection<S: Stream>(mut stream: S, shutdown: &Shutdown) {
     let _ = stream.shutdown().await;
 }
 
-fn respond(line: &[u8]) -> String {
+/// Requests: `ping`, `inc N` (replies `ok TOTAL`), and `get` (replies
+/// `value TOTAL`). The total is this shard's view, which catches up with the
+/// other shards' increments through gossip.
+fn respond(line: &[u8], host: &Host) -> String {
     let line = String::from_utf8_lossy(line);
-    match line.trim() {
-        "ping" => String::from("pong\n"),
-        other => format!("error unknown request `{other}`\n"),
+    let mut words = line.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("ping"), None, _) => String::from("pong\n"),
+        (Some("get"), None, _) => format!("value {}\n", host.value()),
+        (Some("inc"), Some(by), None) => match by.parse() {
+            Ok(by) => format!("ok {}\n", host.increment(by)),
+            Err(_) => format!("error `{by}` is not a count\n"),
+        },
+        _ => format!("error unknown request `{}`\n", line.trim()),
     }
+}
+
+/// Feeds the counter its ticks and incoming gossip until shutdown.
+fn spawn_ticker(host: Rc<Host>, shutdown: Shutdown) {
+    compio::runtime::spawn(async move {
+        while let Either::Left(()) =
+            first(compio::time::sleep(counter::TICK), shutdown.wait()).await
+        {
+            host.tick();
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]
@@ -220,10 +250,12 @@ mod tests {
             let listener = net.bind("10.0.0.1:1".parse().unwrap()).await.unwrap();
             let mut client = net.connect(listener.local_addr().unwrap()).await.unwrap();
             let (server, _) = listener.accept().await.unwrap();
-            let (result, _) = write_all(&mut client, b"ping\nnope\n".to_vec()).await;
+            let (result, _) =
+                write_all(&mut client, b"ping\ninc 3\ninc x\nget\nnope\n".to_vec()).await;
             result.unwrap();
             client.shutdown().await.unwrap();
-            connection(server, &Shutdown::default()).await;
+            let host = Host::new(0, counter::mailboxes(1).pop().unwrap());
+            connection(server, &host, &Shutdown::default()).await;
             let mut reply = Vec::with_capacity(256);
             loop {
                 let (n, buf) = client.read(reply).await;
@@ -234,7 +266,7 @@ mod tests {
             }
             assert_eq!(
                 String::from_utf8(reply).unwrap(),
-                "pong\nerror unknown request `nope`\n"
+                "pong\nok 3\nerror `x` is not a count\nvalue 3\nerror unknown request `nope`\n"
             );
         });
     }

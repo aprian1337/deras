@@ -140,6 +140,7 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 cargo xtask ci            # fmt, clippy, tests, doc tests, lint inheritance, pure-Rust check
 cargo xtask lints         # every crate inherits the workspace lints
 cargo xtask pure-rust     # no C or C++ in the default build except the crypto provider
+cargo xtask sans-io       # state machine crates reach no runtime or simulator
 cargo nextest run         # tests
 cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
 cargo xtask sim --seed 42       # replay one seed

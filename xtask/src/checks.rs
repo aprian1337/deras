@@ -147,9 +147,91 @@ pub(crate) fn pure_rust() -> Result<(), String> {
     ))
 }
 
+/// Crates that hold state machines, which must stay free of I/O (ADR 0002).
+const SANS_IO_CRATES: &[&str] = &["deras-core", "deras-proto"];
+
+/// Crates a state machine must never reach: runtimes, drivers, the simulator.
+const IO_CRATES: &[&str] = &[
+    "compio",
+    "deras-sim",
+    "deras-server",
+    "tokio",
+    "mio",
+    "polling",
+    "io-uring",
+];
+
+/// State machine crates do not depend on a runtime or the simulator (ADR 0002),
+/// so production and simulation run the same code.
+///
+/// Uses `cargo tree -p`, which resolves features for that crate alone; the
+/// workspace-wide graph from `cargo metadata` would include `deras-io/compio`,
+/// which only `deras-server` enables.
+pub(crate) fn sans_io() -> Result<(), String> {
+    let mut offenders = Vec::new();
+    for krate in SANS_IO_CRATES {
+        let output = Command::new(env!("CARGO"))
+            .args([
+                "tree",
+                "--locked",
+                "-p",
+                krate,
+                "-e",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ])
+            .output()
+            .map_err(|e| format!("could not run cargo tree: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "cargo tree -p {krate}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let tree = String::from_utf8_lossy(&output.stdout);
+        let names: BTreeSet<&str> = tree
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        for name in names {
+            if is_io_crate(name) {
+                offenders.push(format!("{krate} -> {name}"));
+            }
+        }
+    }
+    if offenders.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "state machine crates reach I/O crates (ADR 0002):\n  {}",
+        offenders.join("\n  ")
+    ))
+}
+
+fn is_io_crate(name: &str) -> bool {
+    IO_CRATES.iter().any(|io| {
+        name == *io
+            || name
+                .strip_prefix(io)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::inherits_lints;
+    use super::{inherits_lints, is_io_crate};
+
+    #[test]
+    fn recognises_io_crates() {
+        assert!(is_io_crate("compio"));
+        assert!(is_io_crate("compio-driver"));
+        assert!(is_io_crate("deras-sim"));
+        assert!(!is_io_crate("deras-io"));
+        assert!(!is_io_crate("compiola"));
+    }
 
     #[test]
     fn detects_lint_inheritance() {
