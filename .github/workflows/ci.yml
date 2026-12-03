@@ -180,8 +180,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Pull requests are rebase-merged, so every commit lands on main as is and feeds the
-      # changelog. Each one must be a Conventional Commit.
+      # Pull requests land with a merge commit; every commit underneath lands on main as is and
+      # feeds the changelog. Each one must be a Conventional Commit.
       - name: Every commit is a Conventional Commit
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

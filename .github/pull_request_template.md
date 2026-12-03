@@ -1,6 +1,6 @@
 <!--
 Every commit and the title are Conventional Commits, for example "feat(storage): add sparse time index".
-Add "!" after the type for a breaking change. Pull requests are rebase-merged: each commit lands on main as is.
+Add "!" after the type for a breaking change. Pull requests are merged with a merge commit: each commit lands on main as is.
 -->
 
 ## What and why
