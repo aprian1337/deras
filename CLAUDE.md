@@ -178,6 +178,6 @@ Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. N
 ## Git
 
 - Commit messages follow Conventional Commits (`feat(storage): ...`, `fix(raft): ...`), in English, imperative mood.
-- Changes go through pull requests to `main` with a Conventional Commit title; CI, labels, and automated review run on every pull request, and pull requests are squash-merged so the title becomes the commit message on `main`. Run `cargo xtask ci` before opening one.
+- Changes go through pull requests to `main`; CI, labels, and automated review run on every pull request. Pull requests are rebase-merged, so every commit lands on `main` as is and feeds the changelog: each commit must be a Conventional Commit, build, and pass tests on its own. Clean up history (`git rebase -i`) before asking for review. Run `cargo xtask ci` before opening one.
 - Do not add a `Co-Authored-By` trailer.
 - Architecture changes start as an ADR in `docs/adr/NNNN-title.md`.

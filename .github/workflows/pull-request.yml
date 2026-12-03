@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Pull request metadata: checks the title and applies area, kind, and size labels.
+# The title check is advisory: pull requests are rebase-merged, and ci.yml checks every commit.
 #
 # This is the only workflow that uses `pull_request_target`, because labeling pull requests
 # from forks needs a token that can write labels. It is safe only because no job checks out,
