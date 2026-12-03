@@ -12,11 +12,16 @@
 //! depends on `deras-io` cannot reach a runtime by accident.
 
 mod clock;
+#[cfg(test)]
+mod contract;
+mod fs;
+pub mod mem;
 mod rng;
 mod sm;
 mod time;
 
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use fs::{BufResult, File, Fs, OpenMode, write_all_at};
 pub use rng::{Rng, SeededRng};
 pub use sm::StateMachine;
 pub use time::Instant;
