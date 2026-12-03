@@ -55,3 +55,23 @@ fn the_toy_counter_converges_without_faults() {
         );
     }
 }
+
+/// Pins the trace of a few seeds. A change here means a run with the same
+/// seed now does something different, which breaks replaying a seed from an
+/// older failure report. If the change is intended, review it with
+/// `cargo insta review` and say why in the commit.
+#[test]
+fn traces_are_pinned() {
+    let lines: Vec<String> = (0..4)
+        .map(|seed| {
+            let (trace, steps, values) = run(seed);
+            format!("seed {seed}: trace {trace}, {steps} steps, values {values:?}")
+        })
+        .collect();
+    insta::assert_snapshot!(lines.join("\n"), @"
+    seed 0: trace db6894d4e5de20fe, 1100 steps, values [255, 255, 255]
+    seed 1: trace f1dc5760d3392b2d, 1100 steps, values [240, 240, 240]
+    seed 2: trace 315ab421c6fa5109, 1100 steps, values [251, 251, 251]
+    seed 3: trace a14d40e4ca464543, 1100 steps, values [227, 227, 227]
+    ");
+}
