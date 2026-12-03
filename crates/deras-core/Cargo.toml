@@ -17,7 +17,12 @@ deras-io.workspace = true
 deras-proto.workspace = true
 
 [dev-dependencies]
+gungraun.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "counter"
+harness = false
 
 [lints]
 workspace = true
