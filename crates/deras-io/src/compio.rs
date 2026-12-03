@@ -1,0 +1,285 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The production driver, on compio (ADR 0003).
+//!
+//! With both `io_uring` and polling built in, compio's fusion driver picks
+//! `io_uring` when the kernel allows it and polling otherwise. [`runtime`] can
+//! force either, which CI uses to run the contract tests on both.
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use compio::BufResult as CompioBufResult;
+use compio::buf::{IntoInner, IoBuf};
+use compio::driver::{DriverType, ProactorBuilder};
+use compio::io::{AsyncRead, AsyncReadAt, AsyncWrite, AsyncWriteAt};
+use compio::runtime::{Runtime, RuntimeBuilder};
+
+use crate::{BufResult, File, Fs, Listener, Network, OpenMode, SeededRng, Stream};
+
+/// Which I/O backend a shard runtime uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Driver {
+    /// `io_uring` where the kernel allows it, polling otherwise.
+    Auto,
+    /// `io_uring` only; building the runtime fails where it is unavailable.
+    IoUring,
+    /// The readiness-based polling driver (epoll, kqueue).
+    Polling,
+}
+
+/// The backend a runtime actually selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveDriver {
+    /// `io_uring`.
+    IoUring,
+    /// Readiness-based polling.
+    Polling,
+    /// Windows I/O completion ports.
+    Iocp,
+}
+
+impl ActiveDriver {
+    /// A short name for logs and metrics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IoUring => "io_uring",
+            Self::Polling => "polling",
+            Self::Iocp => "iocp",
+        }
+    }
+}
+
+/// Builds a single-threaded runtime with the requested backend.
+///
+/// # Errors
+///
+/// Returns the operating system's error, for example when `io_uring` is forced
+/// on a kernel or container that blocks it.
+pub fn runtime(driver: Driver) -> io::Result<Runtime> {
+    let mut proactor = ProactorBuilder::new();
+    match driver {
+        Driver::Auto => {}
+        Driver::IoUring => {
+            proactor.driver_type(DriverType::IoUring);
+        }
+        Driver::Polling => {
+            proactor.driver_type(DriverType::Poll);
+        }
+    }
+    RuntimeBuilder::new().with_proactor(proactor).build()
+}
+
+/// Returns the backend a runtime selected.
+#[must_use]
+pub fn active_driver(runtime: &Runtime) -> ActiveDriver {
+    match runtime.driver_type() {
+        DriverType::IoUring => ActiveDriver::IoUring,
+        DriverType::Poll => ActiveDriver::Polling,
+        DriverType::IOCP => ActiveDriver::Iocp,
+    }
+}
+
+/// Creates a generator seeded from the operating system's entropy.
+///
+/// # Errors
+///
+/// Returns an error if the operating system cannot provide entropy.
+pub fn os_seeded_rng() -> io::Result<SeededRng> {
+    let seed = getrandom::u64().map_err(io::Error::other)?;
+    Ok(SeededRng::new(seed))
+}
+
+/// Files under one root directory.
+#[derive(Clone, Debug)]
+pub struct CompioFs {
+    root: PathBuf,
+}
+
+impl CompioFs {
+    /// Resolves every path relative to `root`.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+}
+
+impl Fs for CompioFs {
+    type File = CompioFile;
+
+    async fn open(&self, path: &Path, mode: OpenMode) -> io::Result<CompioFile> {
+        let mut options = compio::fs::OpenOptions::new();
+        options.read(true).write(true);
+        match mode {
+            OpenMode::Existing => {}
+            OpenMode::Create => {
+                options.create(true);
+            }
+            OpenMode::CreateNew => {
+                options.create_new(true);
+            }
+        }
+        options.open(self.root.join(path)).await.map(CompioFile)
+    }
+
+    async fn remove(&self, path: &Path) -> io::Result<()> {
+        compio::fs::remove_file(self.root.join(path)).await
+    }
+}
+
+/// An open file on a compio runtime.
+#[derive(Debug)]
+pub struct CompioFile(compio::fs::File);
+
+impl File for CompioFile {
+    async fn read_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        if buf.len() == buf.capacity() {
+            return (Ok(0), buf);
+        }
+        let start = buf.len();
+        let CompioBufResult(result, slice) = self.0.read_at(buf.slice(start..), pos).await;
+        (result, slice.into_inner())
+    }
+
+    async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        let mut file = &self.0;
+        let CompioBufResult(result, buf) = file.write_at(buf, pos).await;
+        (result, buf)
+    }
+
+    async fn sync_data(&self) -> io::Result<()> {
+        self.0.sync_data().await
+    }
+
+    async fn size(&self) -> io::Result<u64> {
+        Ok(self.0.metadata().await?.len())
+    }
+
+    async fn set_len(&self, len: u64) -> io::Result<()> {
+        self.0.set_len(len).await
+    }
+}
+
+/// TCP on a compio runtime.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompioNetwork;
+
+impl Network for CompioNetwork {
+    type Listener = CompioListener;
+    type Stream = CompioStream;
+
+    async fn bind(&self, addr: SocketAddr) -> io::Result<CompioListener> {
+        compio::net::TcpListener::bind(addr)
+            .await
+            .map(CompioListener)
+    }
+
+    async fn connect(&self, addr: SocketAddr) -> io::Result<CompioStream> {
+        compio::net::TcpStream::connect(addr)
+            .await
+            .map(CompioStream)
+    }
+}
+
+/// A TCP listener on a compio runtime.
+#[derive(Debug)]
+pub struct CompioListener(compio::net::TcpListener);
+
+impl Listener for CompioListener {
+    type Stream = CompioStream;
+
+    async fn accept(&self) -> io::Result<(CompioStream, SocketAddr)> {
+        let (stream, peer) = self.0.accept().await?;
+        Ok((CompioStream(stream), peer))
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
+/// A TCP stream on a compio runtime.
+#[derive(Debug)]
+pub struct CompioStream(compio::net::TcpStream);
+
+impl Stream for CompioStream {
+    async fn read(&mut self, buf: Vec<u8>) -> BufResult<usize> {
+        if buf.len() == buf.capacity() {
+            return (Ok(0), buf);
+        }
+        let start = buf.len();
+        let CompioBufResult(result, slice) = self.0.read(buf.slice(start..)).await;
+        (result, slice.into_inner())
+    }
+
+    async fn write(&mut self, buf: Vec<u8>) -> BufResult<usize> {
+        let CompioBufResult(result, buf) = self.0.write(buf).await;
+        (result, buf)
+    }
+
+    async fn shutdown(&mut self) -> io::Result<()> {
+        self.0.shutdown().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("deras-io-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn contracts(driver: Driver, name: &str) {
+        let rt = runtime(driver).unwrap();
+        let root = temp_root(name);
+        rt.block_on(contract::fs(&CompioFs::new(&root)));
+        rt.block_on(contract::network(&CompioNetwork));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn polling_driver_passes_the_contracts() {
+        contracts(Driver::Polling, "polling");
+        assert_eq!(
+            active_driver(&runtime(Driver::Polling).unwrap()),
+            ActiveDriver::Polling
+        );
+    }
+
+    /// Runs where `io_uring` is available. CI sets ``DERAS_REQUIRE_IO_URING=1`` on Linux
+    /// so that a runner without `io_uring` fails instead of skipping.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the skip must be visible in the test output"
+    )]
+    fn io_uring_driver_passes_the_contracts() {
+        let required = std::env::var("DERAS_REQUIRE_IO_URING").is_ok_and(|v| v == "1");
+        match runtime(Driver::IoUring) {
+            Ok(rt) => assert_eq!(active_driver(&rt), ActiveDriver::IoUring),
+            Err(e) if !required => {
+                eprintln!("skipping: io_uring unavailable here ({e})");
+                return;
+            }
+            Err(e) => panic!("io_uring is required but unavailable: {e}"),
+        }
+        contracts(Driver::IoUring, "io-uring");
+    }
+
+    #[test]
+    fn os_seeded_generators_differ() {
+        use crate::Rng;
+        let mut a = os_seeded_rng().unwrap();
+        let mut b = os_seeded_rng().unwrap();
+        assert_ne!(a.next_u64(), b.next_u64());
+    }
+}

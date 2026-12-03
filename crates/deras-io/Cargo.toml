@@ -14,3 +14,17 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+compio = { version = "0.19.2", default-features = false, features = [
+  "runtime",
+  "fs",
+  "net",
+  "time",
+  "io-uring",
+  "polling",
+], optional = true }
+getrandom = { version = "0.4.3", optional = true }
+
+[features]
+compio = ["dep:compio", "dep:getrandom"]
