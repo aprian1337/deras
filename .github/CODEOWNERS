@@ -1,0 +1,14 @@
+# Owners review changes to the paths below. Later rules override earlier ones.
+# PLAN.md 16.6: consensus, storage, core, auth, formats, protocol, and release changes need two approvals
+# once the project has more than one maintainer.
+
+*                               @aprian1337
+
+/crates/deras-raft/             @aprian1337
+/crates/deras-storage/          @aprian1337
+/crates/deras-core/             @aprian1337
+/crates/deras-auth/             @aprian1337
+/crates/deras-proto/            @aprian1337
+/.github/workflows/             @aprian1337
+/release-plz.toml               @aprian1337
+/deny.toml                      @aprian1337

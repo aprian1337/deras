@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Release automation, used by .github/workflows/release-plz.yml. See PLAN.md section 12.
+[workspace]
+# Publish only when a release pull request is merged, never on ordinary pushes to main.
+release_always = false
+semver_check = true
+dependencies_update = false
+changelog_update = true
+git_tag_enable = true
+git_release_enable = true
+pr_name = "chore: release v{{ version }}"
+pr_labels = ["release"]
+pr_draft = false
+
+# All published crates share one version and one tag (vX.Y.Z).
+[[package]]
+name = "deras"
+version_group = "deras"
+changelog_path = "CHANGELOG.md"
+changelog_include = ["deras-proto"]
+git_tag_name = "v{{ version }}"
+git_release_name = "v{{ version }}"
+
+[[package]]
+name = "deras-proto"
+version_group = "deras"
+changelog_update = false
+git_tag_enable = false
+git_release_enable = false
+
+[[package]]
+name = "xtask"
+release = false

@@ -1,0 +1,49 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If the bug can lose or corrupt acknowledged data, say so in the summary; it is treated as an incident.
+        Security problems go through private reporting, not this form.
+  - type: input
+    id: version
+    attributes:
+      label: Deras version
+      description: Output of `deras version`, or the crate version.
+      placeholder: 0.1.3
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest set of steps, config, or code that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, kernel, CPU architecture, deployment (binary, container, Kubernetes), I/O driver from the startup log.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: Relevant logs or `deras doctor` output. Remove secrets before pasting.
+      render: text
+  - type: dropdown
+    id: data-loss
+    attributes:
+      label: Did this lose or corrupt acknowledged data?
+      options: ["No", "Yes", "Not sure"]
+    validations:
+      required: true

@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Licensing for files that cannot carry a comment header. Every other file has SPDX headers.
+version = 1
+
+[[annotations]]
+path = [
+  "Cargo.lock",
+  "LICENSE",
+  "PLAN.md",
+  "README.md",
+  "CLAUDE.md",
+  "CHANGELOG.md",
+  "skills-lock.json",
+  ".mcp.json",
+  "assets/**",
+  "docs/**",
+  ".github/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 The Deras Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Third-party agent skills, copied unchanged from their upstream repositories.
+[[annotations]]
+path = [
+  ".claude/skills/codebase-design/**",
+  ".claude/skills/diagnosing-bugs/**",
+  ".claude/skills/domain-modeling/**",
+  ".claude/skills/grill-with-docs/**",
+  ".claude/skills/implement/**",
+  ".claude/skills/implement-spec/**",
+  ".claude/skills/improve-codebase-architecture/**",
+  ".claude/skills/perfect-docs/**",
+  ".claude/skills/prototype/**",
+  ".claude/skills/research/**",
+  ".claude/skills/setup-matt-pocock-skills/**",
+  ".claude/skills/tdd/**",
+  ".claude/skills/to-spec/**",
+  ".claude/skills/to-tickets/**",
+  ".claude/skills/triage/**",
+  ".claude/skills/wayfinder/**",
+  ".claude/skills/writing-for-agents/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Matt Pocock"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ".claude/skills/ui-taste/**"
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 UIZZE"]
+SPDX-License-Identifier = "Apache-2.0"

@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Area labels for pull requests, applied by .github/workflows/pull-request.yml.
+# Areas follow the crate layout in PLAN.md section 7.
+
+area/proto:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-proto/**
+area/sdk:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras/**, crates/deras-conformance/**]
+area/io:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-io/**
+area/storage:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras-storage/**, crates/deras-tiered/**]
+area/raft:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras-raft/**, crates/deras-meta/**]
+area/core:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-core/**
+area/security:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras-auth/**, docs/security/**, SECURITY.md]
+area/server:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras-server/**, crates/deras-embedded/**]
+area/gateways:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-gateway-*/**
+area/admin:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-admin/**
+area/console:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-console/**
+area/cli:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-cli/**
+area/wasm:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-wasm/**
+area/schema:
+  - changed-files:
+      - any-glob-to-any-file: crates/deras-schema/**
+area/simulation:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras-sim/**, models/**]
+area/bench:
+  - changed-files:
+      - any-glob-to-any-file: [crates/deras-bench/**, bench/**]
+area/fuzz:
+  - changed-files:
+      - any-glob-to-any-file: fuzz/**
+area/operator:
+  - changed-files:
+      - any-glob-to-any-file: [operator/**, deploy/**]
+area/site:
+  - changed-files:
+      - any-glob-to-any-file: site/**
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file: [docs/**, "*.md", "crates/*/README.md"]
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file: [.github/**, xtask/**, deny.toml, _typos.toml, .taplo.toml, REUSE.toml, release-plz.toml]
+area/dependencies:
+  - changed-files:
+      - any-glob-to-any-file: [Cargo.lock, "**/Cargo.toml", rust-toolchain.toml]

@@ -104,7 +104,9 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repository root. See `docs/
 - Public items in library crates have doc comments. Comments explain why, not what.
 - On-disk formats and wire formats are versioned. Any change to them needs a version bump, a migration or negotiation path, and an ADR, and it is gated behind a cluster feature level so that the previous binary can still run until the level is finalized (`PLAN.md` 16.5).
 - Every crate sets `[lints] workspace = true`. Do not add crate-level `allow` attributes to silence a workspace lint without a comment saying why.
+<!-- REUSE-IgnoreStart -->
 - Every source file starts with SPDX headers (`SPDX-License-Identifier: Apache-2.0` and `SPDX-FileCopyrightText`).
+<!-- REUSE-IgnoreEnd -->
 
 ## Errors and APIs
 
@@ -159,9 +161,11 @@ zizmor .github/workflows  # workflow security audit
 
 ## CI and repository security
 
-- Pin every GitHub Action to a full commit SHA. Workflows start from `permissions: {}` and grant the minimum per job. Never use `pull_request_target`, never expose secrets to jobs that run fork code, and set `persist-credentials: false` on checkout. `zizmor` must pass.
+- Pin every GitHub Action to a full commit SHA. Workflows start from `permissions: {}` and grant the minimum per job. Use `pull_request_target` only in `pull-request.yml`, whose jobs never check out or run pull request code; never expose secrets to jobs that run fork code, and set `persist-credentials: false` on checkout. `zizmor` must pass.
 - Publishing to crates.io uses trusted publishing only. Never create or store a long-lived registry token.
-- Releases come from `release-plz` release PRs; do not bump versions or edit the changelog by hand.
+- Releases come from `release-plz` release PRs; do not bump versions, edit the changelog, or create tags by hand. Merging to `main` never publishes; merging the release PR does.
+- A new CI job is added to the `needs` list of the `CI result` job in `ci.yml`, which is the only check branch rules require.
+- Validate workflow changes locally with `actionlint` and `zizmor --persona pedantic .github` before pushing.
 
 ## Keeping decisions current
 
@@ -174,6 +178,6 @@ Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. N
 ## Git
 
 - Commit messages follow Conventional Commits (`feat(storage): ...`, `fix(raft): ...`), in English, imperative mood.
-- Until the repository goes public, commit to `main` after `cargo xtask ci` passes. After that, changes go through pull requests.
+- Changes go through pull requests to `main` with a Conventional Commit title; CI, labels, and automated review run on every pull request, and pull requests are squash-merged so the title becomes the commit message on `main`. Run `cargo xtask ci` before opening one.
 - Do not add a `Co-Authored-By` trailer.
 - Architecture changes start as an ADR in `docs/adr/NNNN-title.md`.

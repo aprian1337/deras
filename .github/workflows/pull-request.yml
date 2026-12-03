@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Pull request metadata: checks the title and applies area, kind, and size labels.
+#
+# This is the only workflow that uses `pull_request_target`, because labeling pull requests
+# from forks needs a token that can write labels. It is safe only because no job checks out,
+# builds, or runs code from the pull request: jobs read the event payload and the labeler
+# reads the base branch's configuration. Never add a checkout of the pull request here.
+name: Pull request
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] metadata only, see the comment above
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Conventional Commit title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read # read the pull request title
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            docs
+            test
+            build
+            ci
+            chore
+            revert
+          requireScope: false
+          subjectPattern: ^(?![A-Z]).+$
+          subjectPatternError: |
+            Start the subject in lowercase, for example "feat(storage): add sparse time index".
+
+  labels:
+    name: Labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # read .github/labeler.yml from the base branch
+      pull-requests: write # apply labels
+    steps:
+      - name: Area labels from changed paths
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          sync-labels: true
+      - name: Kind and size labels from the title and the diff
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          ADDITIONS: ${{ github.event.pull_request.additions }}
+          DELETIONS: ${{ github.event.pull_request.deletions }}
+        run: |
+          set -euo pipefail
+
+          type="$(printf '%s' "${TITLE}" | sed -nE 's/^([a-z]+)(\([^)]*\))?(!)?: .*/\1/p')"
+          breaking="$(printf '%s' "${TITLE}" | sed -nE 's/^[a-z]+(\([^)]*\))?(!): .*/\2/p')"
+          case "${type}" in
+            feat) kind="kind/feature" ;;
+            fix) kind="kind/fix" ;;
+            perf) kind="kind/perf" ;;
+            refactor) kind="kind/refactor" ;;
+            docs) kind="kind/docs" ;;
+            test) kind="kind/test" ;;
+            build|ci|chore|revert) kind="kind/maintenance" ;;
+            *) kind="" ;;
+          esac
+
+          changed=$(( ADDITIONS + DELETIONS ))
+          if   [ "${changed}" -lt 10 ];   then size="size/XS"
+          elif [ "${changed}" -lt 100 ];  then size="size/S"
+          elif [ "${changed}" -lt 400 ];  then size="size/M"
+          elif [ "${changed}" -lt 1000 ]; then size="size/L"
+          else                                size="size/XL"
+          fi
+
+          current="$(gh api "repos/${REPO}/issues/${NUMBER}/labels" --jq '.[].name')"
+          while IFS= read -r label; do
+            case "${label}" in
+              kind/*|size/*|breaking-change)
+                if [ "${label}" != "${kind}" ] && [ "${label}" != "${size}" ] && { [ "${label}" != "breaking-change" ] || [ -z "${breaking}" ]; }; then
+                  gh api -X DELETE "repos/${REPO}/issues/${NUMBER}/labels/${label}" --silent
+                fi
+                ;;
+            esac
+          done <<< "${current}"
+
+          add=("${size}")
+          [ -n "${kind}" ] && add+=("${kind}")
+          [ -n "${breaking}" ] && add+=("breaking-change")
+          args=()
+          for label in "${add[@]}"; do args+=(-f "labels[]=${label}"); done
+          gh api -X POST "repos/${REPO}/issues/${NUMBER}/labels" "${args[@]}" --silent
+          echo "applied: ${add[*]}"

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+exclude = ["target/**", ".claude/**"]
+
+[formatting]
+align_entries = false
+array_auto_collapse = false
+column_width = 100

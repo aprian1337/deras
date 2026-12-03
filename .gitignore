@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
 /target
 **/*.rs.bk
 /bench/results/
