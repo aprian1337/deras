@@ -71,6 +71,7 @@ dependencies = [
  "compio-log",
  "compio-net",
  "compio-runtime",
+ "compio-signal",
 ]
 
 [[package]]
@@ -222,6 +223,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "compio-signal"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd55e0727d2782a9b74c26e7aabd79bdcfe9ff68e69d401e7e9ba45996e1d5a2"
+dependencies = [
+ "nix",
+ "once_cell",
+ "slab",
+ "synchrony",
+ "windows-sys",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,6 +301,14 @@ dependencies = [
 [[package]]
 name = "deras-proto"
 version = "0.0.1"
+
+[[package]]
+name = "deras-server"
+version = "0.0.1"
+dependencies = [
+ "compio",
+ "deras-io",
+]
 
 [[package]]
 name = "deras-sim"
@@ -503,6 +525,18 @@ name = "mod_use"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21909324aa58f5c284d91cac514c6d081210901dc372d7c8ea6a9d7e0406097a"
+
+[[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
 
 [[package]]
 name = "nu-ansi-term"

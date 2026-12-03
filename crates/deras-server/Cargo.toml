@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-server"
+description = "The Deras node: shards, wiring, and process lifecycle."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+compio = { version = "0.19.2", default-features = false, features = [
+  "runtime",
+  "net",
+  "time",
+  "signal",
+  "io-uring",
+  "polling",
+] }
+deras-io = { workspace = true, features = ["compio"] }
+
+[lints]
+workspace = true
