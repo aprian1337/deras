@@ -264,6 +264,64 @@ jobs:
             *) exit "${status}" ;;
           esac
 
+  bench:
+    name: Instruction counts
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Both runs share one Gungraun home, so the second compares against the first.
+      GUNGRAUN_HOME: ${{ github.workspace }}/../gungraun
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: "false"
+      - name: Install Valgrind
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      # The runner version must match the gungraun crate in Cargo.lock.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: gungraun-runner@0.20.1
+      # Instruction counts are stable on shared runners, unlike wall-clock time, so a 2% limit
+      # holds. Both sides run on the same runner. Options go through GUNGRAUN_* variables so
+      # bench targets that are not Gungraun's ignore them.
+      - name: Baseline from the base branch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GUNGRAUN_SAVE_BASELINE: main
+        run: |
+          git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
+          cd "${RUNNER_TEMP}/base"
+          cargo bench --workspace --exclude xtask
+      - name: Compare with the baseline
+        env:
+          GUNGRAUN_BASELINE: main
+          GUNGRAUN_CALLGRIND_LIMITS: ir=2%
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          status=0
+          cargo bench --workspace --exclude xtask 2>&1 | tee "${RUNNER_TEMP}/bench.txt" || status=$?
+          {
+            echo "### Instruction counts (pull request | base)"
+            echo
+            echo '```'
+            grep -E '^[a-z_]+::|Instructions:|regressed|Regressions:|exceeds|Gungraun result' "${RUNNER_TEMP}/bench.txt" || true
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          # 3 means a benchmark went over the limit. A pull request can accept that on purpose
+          # with a line starting "Accepted regression:" and the reason; the reviewer judges it.
+          if [ "${status}" -eq 3 ] && printf '%s\n' "${PR_BODY}" | grep -qi '^accepted regression:'; then
+            echo "::warning::instruction count regression accepted in the pull request description"
+            exit 0
+          fi
+          exit "${status}"
+
   hygiene:
     name: Spelling, licenses, and workflows
     runs-on: ubuntu-latest
@@ -288,7 +346,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, hygiene]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
