@@ -177,8 +177,22 @@ Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. N
 
 ## Git
 
-- Commit messages follow Conventional Commits (`feat(storage): ...`, `fix(raft): ...`), in English, imperative mood.
+- Commit each meaningful, self-contained change on its own; a ticket usually takes several commits, not one. Every commit builds and passes tests on its own.
+- Commit messages follow Conventional Commits, in English:
+  - Subject: `type(scope): summary`, lowercase, imperative mood, no trailing period, at most 72 characters. Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`. Scope is the area (`storage`, `raft`, `io`, `ci`, ...). Add `!` after the type for a breaking change and explain it in a `BREAKING CHANGE:` trailer.
+  - Body, after a blank line and wrapped at 72 characters: why the change is needed and what it changes in behaviour, not a restatement of the diff. Omit it only when the subject says everything.
+  - Trailers, after a blank line: every commit references the issue it belongs to with `Refs: #N`; the commit that completes the issue uses `Closes: #N` (or `Fixes: #N` for a bug). Work without an issue gets one first.
+- Example:
+
+  ```
+  feat(io): add in-memory file double with fault hooks
+
+  Tests inject failed writes and short reads, so recovery code can
+  be exercised without a real disk.
+
+  Refs: #10
+  ```
 - Changes go through pull requests to `main`; CI and labels run on every pull request. Pull requests are merged with a merge commit (`Merge pull request #N from …`, with the pull request title as its body), so `main` shows which pull request brought each change and every commit underneath lands as is and feeds the changelog: each commit must be a Conventional Commit, build, and pass tests on its own. Clean up history (`git rebase -i`) before asking for review; rebase on `main` instead of merging `main` into the branch. Run `cargo xtask ci` before opening one.
-- Do not add a `Co-Authored-By` trailer.
+- Do not add a `Co-Authored-By` or any agent or session trailer to a commit.
 - Never mention Claude, AI assistance, or any agent in commit messages, release notes, or changelogs, and do not write such mentions into pull request or issue text yourself. A footer that the posting tool appends automatically to a pull request or issue is accepted.
 - Architecture changes start as an ADR in `docs/adr/NNNN-title.md`.
