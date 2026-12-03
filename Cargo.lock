@@ -10,6 +10,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "deras-io"
+version = "0.0.1"
+
+[[package]]
 name = "deras-proto"
 version = "0.0.1"
 
