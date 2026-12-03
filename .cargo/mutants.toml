@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# cargo-mutants settings. CI mutates the lines each pull request changes and fails on any
+# mutant the tests miss (CONTRIBUTING.md, "Mutation testing").
+
+# The compio driver's tests sit behind the `compio` feature; without it every mutant there
+# would survive untested.
+all_features = true
+
+# Repository tooling is exercised by running it in CI, not by unit tests.
+exclude_globs = ["xtask/**"]
+
+# Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
+# regex over the mutant's name as cargo-mutants prints it, with a comment saying why it is
+# accepted. Prefer a better test; add an entry only when the reviewer agrees.
+exclude_re = [
+]

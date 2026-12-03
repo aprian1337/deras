@@ -5,3 +5,4 @@
 **/*.rs.bk
 /bench/results/
 .DS_Store
+/mutants.out*/
