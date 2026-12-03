@@ -149,6 +149,10 @@ jobs:
         run: cargo deny --locked check
       - name: Unused dependencies
         run: cargo machete
+      - name: Every crate inherits the workspace lints
+        run: cargo xtask lints
+      - name: No C or C++ in the default build, except the crypto provider
+        run: cargo xtask pure-rust
 
   semver:
     name: SemVer

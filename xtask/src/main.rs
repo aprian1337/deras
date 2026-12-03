@@ -9,6 +9,8 @@
     reason = "xtask is a CLI that reports to the terminal"
 )]
 
+mod checks;
+
 use std::env;
 use std::process::{Command, ExitCode};
 
@@ -50,6 +52,8 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("ci") => run_steps(CI_STEPS),
         Some("sim") => sim(&args[1..]),
+        Some("lints") => report(checks::lints()),
+        Some("pure-rust") => report(checks::pure_rust()),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -64,7 +68,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  help  show this message"
     );
 }
 
@@ -95,6 +99,16 @@ fn sim(args: &[String]) -> ExitCode {
     }
 }
 
+fn report(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_steps(steps: &[Step]) -> ExitCode {
     let cargo = env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
     for step in steps {
@@ -110,6 +124,16 @@ fn run_steps(steps: &[Step]) -> ExitCode {
                 eprintln!("==> {} could not start: {error}", step.name);
                 return ExitCode::FAILURE;
             }
+        }
+    }
+    for (name, check) in [
+        ("lints", checks::lints as fn() -> Result<(), String>),
+        ("pure Rust", checks::pure_rust),
+    ] {
+        eprintln!("==> {name}");
+        if let Err(message) = check() {
+            eprintln!("{message}\n==> {name} failed");
+            return ExitCode::FAILURE;
         }
     }
     eprintln!("==> all checks passed");

@@ -134,10 +134,12 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 
 ## Commands
 
-`cargo xtask ci` (format, clippy, tests, doc tests) and `cargo xtask sim` work today. The other entry points land during M0; keep this list current:
+`cargo xtask ci`, `sim`, `lints`, and `pure-rust` work today. The other entry points land during M0; keep this list current:
 
 ```sh
-cargo xtask ci            # fmt, clippy, docs, tests, deny, machete, feature powerset, MSRV, pure-Rust, semver
+cargo xtask ci            # fmt, clippy, tests, doc tests, lint inheritance, pure-Rust check
+cargo xtask lints         # every crate inherits the workspace lints
+cargo xtask pure-rust     # no C or C++ in the default build except the crypto provider
 cargo nextest run         # tests
 cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
 cargo xtask sim --seed 42       # replay one seed
