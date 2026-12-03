@@ -7,7 +7,7 @@ Guidance for AI coding agents working in this repository.
 Deras is a message broker that unifies event streaming and message queuing on one replicated log, written entirely in Rust, with a built-in web console. It aims to be a serious open source project, not a prototype.
 
 - **`PLAN.md` is the source of truth** for scope, architecture, milestones, and benchmarks. Read the relevant section before starting any task.
-- Current status: planning. No code exists yet. Work follows the milestones in `PLAN.md` section 11, in order. Do not start features from a later milestone.
+- Current status: M0 in progress. The workspace exists with `deras-proto`, `deras`, and `xtask`. Work follows the milestones in `PLAN.md` section 11, in order. Do not start features from a later milestone.
 - Everything in this repository is written in **English**: code, comments, docs, commit messages, issues.
 
 ## Architecture rules
@@ -132,7 +132,7 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 
 ## Commands
 
-The workspace does not exist yet. Once M0 lands, these are the entry points (keep this list current):
+`cargo xtask ci` works today (format, clippy, tests, doc tests). The other entry points land during M0; keep this list current:
 
 ```sh
 cargo xtask ci            # fmt, clippy, docs, tests, deny, machete, feature powerset, MSRV, pure-Rust, semver

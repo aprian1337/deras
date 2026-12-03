@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Workspace automation. Run `cargo xtask help` for the list of tasks.
+
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "xtask is a CLI that reports to the terminal"
+)]
+
+use std::env;
+use std::process::{Command, ExitCode};
+
+/// One step of a task: a description and the cargo arguments it runs.
+struct Step {
+    name: &'static str,
+    args: &'static [&'static str],
+}
+
+const CI_STEPS: &[Step] = &[
+    Step {
+        name: "format",
+        args: &["fmt", "--all", "--check"],
+    },
+    Step {
+        name: "lint",
+        args: &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    },
+    Step {
+        name: "test",
+        args: &["test", "--workspace", "--all-targets", "--locked"],
+    },
+    Step {
+        name: "doc tests",
+        args: &["test", "--workspace", "--doc", "--locked"],
+    },
+];
+
+fn main() -> ExitCode {
+    let task = env::args().nth(1);
+    match task.as_deref() {
+        Some("ci") => run_steps(CI_STEPS),
+        Some("help") | None => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("unknown task `{other}`");
+            print_help();
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  help  show this message"
+    );
+}
+
+fn run_steps(steps: &[Step]) -> ExitCode {
+    let cargo = env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
+    for step in steps {
+        eprintln!("==> {}: cargo {}", step.name, step.args.join(" "));
+        let status = Command::new(&cargo).args(step.args).status();
+        match status {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!("==> {} failed ({status})", step.name);
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("==> {} could not start: {error}", step.name);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    eprintln!("==> all checks passed");
+    ExitCode::SUCCESS
+}

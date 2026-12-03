@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras"
+description = "Rust SDK for Deras, a native Rust message broker where streams and queues share one log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["deras", "message-broker", "streaming", "queue", "pubsub"]
+categories = ["network-programming", "asynchronous"]
+
+[dependencies]
+deras-proto.workspace = true
+
+[lints]
+workspace = true
