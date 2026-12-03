@@ -36,6 +36,21 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 
 CI and labels run on every pull request. A maintainer reviews and merges.
 
+### Snapshot tests
+
+Stable outputs, such as simulator traces for fixed seeds, are pinned with [insta](https://insta.rs) snapshots. When a snapshot changes on purpose, run `cargo insta review` (install with `cargo install cargo-insta`), accept the new output, and say in the commit why it changed.
+
+### Mutation testing
+
+CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Run the same check locally with:
+
+```sh
+git diff origin/main... -- '*.rs' > pr.diff
+cargo mutants --in-diff pr.diff
+```
+
+Fix a survivor by adding or sharpening a test. If a mutant truly cannot be caught, or catching it is not worth a test, add it to `exclude_re` in `.cargo/mutants.toml` with a comment saying why; the reviewer decides whether that is acceptable.
+
 ## Releases
 
 Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request tags `vX.Y.Z`, creates the GitHub Release, and publishes the crates. The next release, 0.0.2, ships once M0 to M9 are complete. See `PLAN.md` section 12.
