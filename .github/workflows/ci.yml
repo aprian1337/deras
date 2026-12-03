@@ -77,6 +77,10 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest run --workspace --all-features --locked --no-tests=warn
+        env:
+          # The compio driver tests run on io_uring and polling; on Linux a missing
+          # io_uring fails the run instead of being skipped.
+          DERAS_REQUIRE_IO_URING: ${{ runner.os == 'Linux' && '1' || '0' }}
       - run: cargo test --workspace --doc --locked
 
   docs:

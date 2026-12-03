@@ -12,6 +12,8 @@
 //! depends on `deras-io` cannot reach a runtime by accident.
 
 mod clock;
+#[cfg(feature = "compio")]
+pub mod compio;
 #[cfg(test)]
 mod contract;
 mod fs;
