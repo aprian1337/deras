@@ -11,8 +11,12 @@
 //! The default build has no runtime dependency, so a sans-I/O crate that
 //! depends on `deras-io` cannot reach a runtime by accident.
 
+mod clock;
+mod rng;
 mod sm;
 mod time;
 
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use rng::{Rng, SeededRng};
 pub use sm::StateMachine;
 pub use time::Instant;
