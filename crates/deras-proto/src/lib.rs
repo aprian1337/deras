@@ -69,6 +69,41 @@ impl From<Offset> for u64 {
     }
 }
 
+/// Identity of a node in a cluster.
+///
+/// Node ids are assigned once, when a node joins, and never reused, so a
+/// restarted node keeps its id and a replaced node gets a new one.
+///
+/// ```
+/// use deras_proto::NodeId;
+///
+/// let node = NodeId::new(3);
+/// assert_eq!(node.get(), 3);
+/// assert_eq!(node.to_string(), "n3");
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(u64);
+
+impl NodeId {
+    /// Creates a node id from its numeric value.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the numeric value of this node id.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "n{}", self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Offset;

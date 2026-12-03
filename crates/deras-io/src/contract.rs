@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Behaviour every implementation of the I/O traits must show.
+//!
+//! The in-memory implementations and the runtime drivers run the same checks,
+//! so code tested against the former behaves the same on the latter.
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::Path;
+
+use crate::{File, Fs, Listener, Network, OpenMode, Stream, write_all, write_all_at};
+
+async fn read_all_at<F: File>(file: &F, pos: u64, len: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(len);
+    loop {
+        let start = buf.len();
+        let (n, b) = file.read_at(buf, pos + start as u64).await;
+        buf = b;
+        if n.unwrap() == 0 {
+            return buf;
+        }
+    }
+}
+
+/// File system contract. Paths are relative to the root `fs` was created with.
+pub(crate) async fn fs<F: Fs>(fs: &F) {
+    let path = Path::new("contract-file");
+
+    let err = fs.open(path, OpenMode::Existing).await.err().unwrap();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::NotFound,
+        "opening a missing file"
+    );
+
+    let file = fs.open(path, OpenMode::CreateNew).await.unwrap();
+    assert_eq!(file.size().await.unwrap(), 0, "a new file is empty");
+    let err = fs.open(path, OpenMode::CreateNew).await.err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+    write_all_at(&file, b"hello world".to_vec(), 0)
+        .await
+        .0
+        .unwrap();
+    assert_eq!(read_all_at(&file, 0, 64).await, b"hello world");
+    assert_eq!(
+        read_all_at(&file, 6, 64).await,
+        b"world",
+        "reads start at the position"
+    );
+    assert_eq!(
+        read_all_at(&file, 11, 64).await,
+        b"",
+        "reading at the end returns nothing"
+    );
+    assert_eq!(
+        read_all_at(&file, 100, 64).await,
+        b"",
+        "reading past the end returns nothing"
+    );
+
+    let (n, buf) = file.read_at(b"ab".to_vec(), 0).await;
+    assert_eq!(n.unwrap(), 0, "a full buffer has no room to read into");
+    assert_eq!(buf, b"ab", "existing buffer contents are kept");
+
+    let mut prefixed = Vec::with_capacity(16);
+    prefixed.extend_from_slice(b">>");
+    let (n, prefixed) = file.read_at(prefixed, 0).await;
+    let n = n.unwrap();
+    assert!(n > 0);
+    assert_eq!(
+        &prefixed[..2],
+        b">>",
+        "reads append after the current length"
+    );
+    assert_eq!(&prefixed[2..], &b"hello world"[..n]);
+
+    write_all_at(&file, b"!".to_vec(), 13).await.0.unwrap();
+    assert_eq!(
+        file.size().await.unwrap(),
+        14,
+        "writing past the end extends the file"
+    );
+    assert_eq!(
+        read_all_at(&file, 11, 8).await,
+        b"\0\0!",
+        "the gap reads as zeros"
+    );
+
+    file.set_len(5).await.unwrap();
+    assert_eq!(
+        read_all_at(&file, 0, 64).await,
+        b"hello",
+        "set_len truncates"
+    );
+    file.set_len(7).await.unwrap();
+    assert_eq!(
+        read_all_at(&file, 0, 64).await,
+        b"hello\0\0",
+        "set_len extends with zeros"
+    );
+    file.sync_data().await.unwrap();
+
+    let reopened = fs.open(path, OpenMode::Existing).await.unwrap();
+    assert_eq!(
+        read_all_at(&reopened, 0, 64).await,
+        b"hello\0\0",
+        "data is shared across handles"
+    );
+    let created = fs.open(path, OpenMode::Create).await.unwrap();
+    assert_eq!(
+        created.size().await.unwrap(),
+        7,
+        "Create keeps an existing file"
+    );
+
+    drop((file, reopened, created));
+    fs.remove(path).await.unwrap();
+    let err = fs.open(path, OpenMode::Existing).await.err().unwrap();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::NotFound,
+        "a removed file is gone"
+    );
+    let err = fs.remove(path).await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+async fn read_exact<S: Stream>(stream: &mut S, len: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(len);
+    while buf.len() < len {
+        let (n, b) = stream.read(buf).await;
+        buf = b;
+        assert!(n.unwrap() > 0, "unexpected end of stream");
+    }
+    buf
+}
+
+/// Network contract, on the loopback interface.
+pub(crate) async fn network<N: Network>(net: &N) {
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let listener = net.bind(any).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert_ne!(addr.port(), 0, "binding port 0 picks a port");
+
+    let err = net.bind(addr).await.err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+
+    let mut client = net.connect(addr).await.unwrap();
+    let (mut server, peer) = listener.accept().await.unwrap();
+    assert!(peer.ip().is_loopback());
+
+    write_all(&mut client, b"ping".to_vec()).await.0.unwrap();
+    assert_eq!(read_exact(&mut server, 4).await, b"ping");
+    write_all(&mut server, b"pong!".to_vec()).await.0.unwrap();
+    assert_eq!(read_exact(&mut client, 5).await, b"pong!");
+
+    let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let mut received = Vec::with_capacity(payload.len());
+    let mut sent = 0;
+    while received.len() < expected.len() {
+        if sent < payload.len() {
+            let end = (sent + 16 * 1024).min(payload.len());
+            let (n, _) = client.write(payload[sent..end].to_vec()).await;
+            let n = n.unwrap();
+            assert!(n > 0, "a write to a live stream makes progress");
+            sent += n;
+        }
+        let (n, b) = server.read(Vec::with_capacity(32 * 1024)).await;
+        received.extend_from_slice(&b);
+        assert!(n.unwrap() > 0);
+    }
+    assert_eq!(received, expected, "bytes arrive complete and in order");
+
+    client.shutdown().await.unwrap();
+    let (n, _) = server.read(Vec::with_capacity(8)).await;
+    assert_eq!(n.unwrap(), 0, "shutdown is seen as end of stream");
+
+    drop(listener);
+    let err = net.connect(addr).await.err().unwrap();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::ConnectionRefused,
+        "nothing listens after drop"
+    );
+}
