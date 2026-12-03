@@ -145,17 +145,17 @@ Deras treats benchmarks as part of the product. The benchmark suite, workloads, 
 
 Deras is in the planning stage. No code has been released yet.
 
-Releases start at 0.1.0 and stay on the 0.1 line: each release, whether it fixes bugs or adds a milestone of features, bumps only the last number (0.1.1, 0.1.2, ...). Releases on this line stay compatible with each other. Until 1.0, Deras is not yet recommended for production data. Version 1.0 comes only after external reviews, months without data-loss bugs, stable formats, and real use outside the project ([PLAN.md](PLAN.md), section 12.2).
+There are no releases while the plan is being built. When every milestone up to M9 is complete, Deras ships once as 0.0.2. Later releases stay on the 0.0 line and bump only the last number (0.0.3, 0.0.4, ...), staying compatible with each other. Until 1.0, Deras is not yet recommended for production data. Version 1.0 comes only after external reviews, months without data-loss bugs, stable formats, and real use outside the project ([PLAN.md](PLAN.md), section 12.2).
 
 | Milestone | Scope |
 |---|---|
 | M0 | Workspace, CI, I/O abstraction, simulator skeleton |
-| M1 | First release, 0.1.0: single-node storage engine, native protocol, Rust SDK, CLI |
+| M1 | Single-node storage engine, native protocol, Rust SDK, CLI |
 | M2 | Share groups and consumer groups |
 | M3 | Admin API, HTTP gateway, web console, observability |
 | M4 | Replication and clustering |
 | M5 | Security, multi-tenancy, first public benchmark report |
-| M6 to M9 | Protocol gateways, transactions, object storage, WebAssembly, operator |
+| M6 to M9 | Protocol gateways, transactions, object storage, WebAssembly, operator; then the first release, 0.0.2 |
 | 1.0 readiness | Release candidates, external reviews, stability criteria met |
 
 ## License

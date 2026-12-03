@@ -7,6 +7,6 @@ SPDX-License-Identifier: Apache-2.0
 
 Rust SDK for Deras, a native Rust message broker where streams and queues share one log.
 
-Deras is in early development. This release contains the shared message types only; the client (producers, consumers, and queues) arrives with Deras 0.1.0. Until then, the API changes with every release.
+Deras is in early development. This release contains the shared message types only; the client (producers, consumers, and queues) arrives with Deras 0.0.2, the first full release. Until then, the API changes with every release.
 
 License: Apache-2.0
