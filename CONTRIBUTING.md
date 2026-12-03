@@ -17,9 +17,9 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 1. Install the toolchain from `rust-toolchain.toml` (rustup does this on first build).
 2. Make the change with tests at the layer `CLAUDE.md` requires.
 3. Run `cargo xtask ci` until it passes.
-4. Make every commit a Conventional Commit, for example `fix(storage): repair torn tail on recovery`, and give the pull request a title in the same style. Add `!` after the type for breaking changes. Pull requests are rebase-merged, so each commit lands on `main` as is: keep them focused, and clean up with `git rebase -i` before review.
+4. Make every commit a Conventional Commit, for example `fix(storage): repair torn tail on recovery`, and give the pull request a title in the same style. Add `!` after the type for breaking changes. Pull requests are merged with a merge commit that names the pull request (`Merge pull request #N from …`), and each commit underneath lands on `main` as is: keep them focused, clean up with `git rebase -i` before review, and rebase on `main` rather than merging it into your branch.
 
-CI and labels run on every pull request. A maintainer reviews and rebase-merges.
+CI and labels run on every pull request. A maintainer reviews and merges.
 
 ## Releases
 
