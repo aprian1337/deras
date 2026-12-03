@@ -17,6 +17,7 @@ authors = ["The Deras Authors"]
 deras-proto = { path = "crates/deras-proto", version = "0.0.1" }
 deras-io = { path = "crates/deras-io" }
 deras-core = { path = "crates/deras-core" }
+gungraun = "0.20.1"
 insta = { version = "1.49.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 

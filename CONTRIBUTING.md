@@ -40,6 +40,18 @@ CI and labels run on every pull request. A maintainer reviews and merges.
 
 Stable outputs, such as simulator traces for fixed seeds, are pinned with [insta](https://insta.rs) snapshots. When a snapshot changes on purpose, run `cargo insta review` (install with `cargo install cargo-insta`), accept the new output, and say in the commit why it changed.
 
+### Benchmarks
+
+Hot paths have [Gungraun](https://github.com/gungraun/gungraun) benchmarks, which count instructions under Valgrind instead of timing. Counts barely move between runs, so CI compares every pull request with its base branch on the same runner and fails if any benchmark needs more than 2% more instructions. The comparison is in the job summary. To run them locally you need Valgrind and the runner at the same version as the `gungraun` crate:
+
+```sh
+cargo install gungraun-runner --version 0.20.1
+GUNGRAUN_SAVE_BASELINE=main cargo bench   # on main
+GUNGRAUN_BASELINE=main cargo bench        # on your branch
+```
+
+If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then push again; the job then warns instead of failing, and the reviewer decides.
+
 ### Mutation testing
 
 CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Run the same check locally with:

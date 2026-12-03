@@ -134,7 +134,7 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 
 ## Commands
 
-`cargo xtask ci`, `sim`, `lints`, `pure-rust`, and `sans-io` work today, as do `cargo insta review` and `cargo mutants`. The other entry points land during M0; keep this list current:
+`cargo xtask ci`, `sim`, `lints`, `pure-rust`, and `sans-io` work today, as do `cargo insta review`, `cargo mutants`, and the Gungraun benchmarks. The other entry points land during M0; keep this list current:
 
 ```sh
 cargo xtask ci            # fmt, clippy, tests, doc tests, lint inheritance, pure-Rust check
@@ -146,7 +146,7 @@ cargo insta review        # accept or reject changed snapshots
 cargo mutants --in-diff pr.diff  # mutation testing on a diff, as CI runs it (CONTRIBUTING.md)
 cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
 cargo xtask sim --seed 42       # replay one seed
-cargo xtask bench micro   # criterion benchmarks
+cargo bench -p deras-core --bench counter  # Gungraun instruction counts (needs valgrind and gungraun-runner)
 cargo xtask bench run W1  # macro benchmark workload, see PLAN.md section 9
 cargo xtask site          # build the documentation website (Zola + Pagefind)
 cargo xtask site serve    # serve it locally with live reload
