@@ -1,0 +1,179 @@
+# CLAUDE.md
+
+Guidance for AI coding agents working in this repository.
+
+## Project
+
+Deras is a message broker that unifies event streaming and message queuing on one replicated log, written entirely in Rust, with a built-in web console. It aims to be a serious open source project, not a prototype.
+
+- **`PLAN.md` is the source of truth** for scope, architecture, milestones, and benchmarks. Read the relevant section before starting any task.
+- Current status: planning. No code exists yet. Work follows the milestones in `PLAN.md` section 11, in order. Do not start features from a later milestone.
+- Everything in this repository is written in **English**: code, comments, docs, commit messages, issues.
+
+## Architecture rules
+
+These are invariants. Do not break them without an accepted ADR in `docs/adr/`.
+
+1. **Sans-I/O core.** `deras-raft`, `deras-core`, `deras-storage`, and `deras-meta` must not perform I/O, read clocks, spawn tasks, or use randomness directly. They receive time, randomness, and I/O completions as inputs and emit requests as outputs. If you need one of these, add it to the `deras-io` traits.
+2. **Thread-per-core data plane.** Data-plane code runs on `compio` shards. No `tokio`, no `Arc<Mutex<_>>`, and no blocking calls in data-plane crates. Cross-shard communication goes through the message-passing layer only.
+3. **Control plane is separate.** `tokio`, `axum`, and Leptos SSR live only in control-plane crates (`deras-admin`, `deras-console`, `deras-gateway-http`, the control-plane part of `deras-server`).
+4. **No allocation on the produce/fetch hot path.** Use the shard buffer pools.
+5. **Bounded everything.** Every channel, queue, buffer, and cache needs an explicit limit and a backpressure path.
+6. **The partition log is the Raft log.** Never introduce a second write of record data.
+7. **fsync failures are fatal** for the affected replica. Never retry them silently.
+8. **Shared types live in `deras-proto`.** The server, SDK, CLI, and console use the same request/response types.
+9. **io_uring is optional at runtime.** Every data-plane path must work on the polling driver too. CI runs the test suite on both drivers.
+10. **The SDK stays thin.** The Rust SDK (`crates/deras`, published as `deras`) handles connections, routing, batching, retries, and flow control only. Logic that every SDK would need to reimplement belongs in the broker. Any change to the native protocol updates the specification and `deras-conformance` in the same pull request.
+11. **API contracts are generated, not written.** OpenAPI comes from the HTTP handlers and AsyncAPI from streams and schemas. Never hand-edit generated specs; change the code.
+
+## Reliability and security rules
+
+These come from `PLAN.md` sections 5.10 and 5.18. Breaking one is a bug, even if tests pass.
+
+- Never weaken a durability default (`acks=quorum`, fsync before ack, delivery limit with dead-lettering, `reject-publish` for queues). Faster modes must be opt-in, named as trade-offs, and visible in metrics and the console.
+- Never treat a checksum failure as end of log, never truncate committed entries, and never delete data because local metadata is unreadable.
+- Every message that is not delivered must have an explicit reason that is logged and counted.
+- Every new API endpoint needs an entry in the authorization matrix and an RBAC check, including read-only endpoints. Only `/livez` and `/readyz` may be unauthenticated.
+- Secrets are write-only: never return, log, or export a stored secret, and redact them in debug bundles.
+- All outbound network requests go through the egress policy. No new code path may open arbitrary URLs from config or user input.
+- No dynamic code loading. Extensions are WASM components only.
+- Every limit (sizes, counts, rates, decompression ratio) has a default and is enforced before the work is done.
+- New metrics and spans follow the OpenTelemetry messaging semantic conventions at the version pinned for the release.
+
+## Agent skills
+
+Project skills live in `.claude/skills/` and are pinned in `skills-lock.json` (restore with `npx skills install`).
+
+| Skill | Use it when |
+|---|---|
+| `codebase-design` | Designing or restructuring a crate or module interface, deciding where a seam goes, making code easier to test |
+| `improve-codebase-architecture` | Looking for modules to deepen once code exists |
+| `domain-modeling` | Naming concepts, editing `GLOSSARY.md`, or writing an ADR in `docs/adr/` |
+| `grill-with-docs` | Stress-testing a design before building it; records the outcome as ADRs and glossary entries |
+| `prototype` | Checking a state model (Raft, share groups, transactions) with a throwaway prototype before the real implementation and `stateright` model |
+| `tdd` | Building a feature or fixing a bug test-first |
+| `diagnosing-bugs` | A hard bug, a failing simulation seed, or a performance regression |
+| `research` | Checking a technology decision against primary sources; results go into `PLAN.md` Appendix A |
+| `perfect-docs` | Writing or restructuring the documentation website (`PLAN.md` section 17) |
+| `writing-for-agents` | Editing this file or any skill |
+| `ui-taste` | Any web console or documentation website UI work, including the final visual review |
+
+Where a skill's general advice conflicts with this file or `PLAN.md`, this file and `PLAN.md` win.
+
+Tracker skills: `to-spec`, `to-tickets`, `implement`, `implement-spec`, `triage`, and `wayfinder` (configured by `setup-matt-pocock-skills`).
+
+### Issue tracker
+
+GitHub Issues on `aprian1337/deras`, grouped by milestones that match `PLAN.md` section 11. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repository root. See `docs/agents/domain.md`.
+
+## Dependency policy
+
+- Pure Rust only. The single approved exception is the `rustls` crypto provider (`aws-lc-rs`), with a `pure-rust` feature using `rustls-graviola`.
+- Before adding a dependency: check that it has no C/C++ build step, is maintained, and is license-compatible with Apache-2.0 (`cargo deny check` must pass). Prefer what is already in the workspace.
+- Put versions in `[workspace.dependencies]` only; crates reference them with `workspace = true`.
+
+### Always use current versions and current docs
+
+- **Docs:** before writing code against any library, look up its current documentation through the Context7 MCP server (configured in `.mcp.json`): resolve the library ID, then fetch the docs for the topic you need. Do not rely on memory for APIs; crates in this stack (compio, leptos, wasmtime, rustls, axum) change between releases.
+- **Versions:** add dependencies with `cargo add <crate>` (run from the workspace root, then move the entry into `[workspace.dependencies]`), which resolves the latest release from crates.io. Never type a version number from memory. To check what is newest, use `cargo search <crate> --limit 1` or `cargo info <crate>`.
+- **Upgrades:** run `cargo update` for compatible updates and `cargo upgrade --incompatible` (cargo-edit) for new major versions; read the changelog through Context7 or the crate's repository before accepting a breaking upgrade.
+- **Pre-releases:** do not depend on alpha, beta, or release-candidate versions unless an ADR accepts the risk.
+- **Lockfile:** `Cargo.lock` is committed. Dependabot opens weekly grouped PRs for Cargo and GitHub Actions; CI must pass before merging.
+- **Tools and actions:** pin GitHub Actions to the latest release by full commit SHA, and install CLI tools (`cargo-nextest`, `cargo-deny`, `dist`) at their latest release in CI with `cargo binstall`.
+
+## Code standards
+
+- Rust edition 2024, stable toolchain. MSRV policy is in `PLAN.md` section 12.
+- `cargo fmt` and `cargo clippy --workspace --all-targets -- -D warnings` must be clean. Workspace lints are configured in the root `Cargo.toml`.
+- Libraries use `thiserror` with typed errors. `anyhow` is allowed only in binaries, `xtask`, and tests.
+- No `unwrap()`, `expect()`, or `panic!` in non-test code unless the invariant is proven locally; when used, the message states the invariant.
+- Assert invariants in production code (`assert!`, not only `debug_assert!`) in storage, Raft, share-group, and metadata code: preconditions, postconditions, and what must never happen. Check data when it is written and again when it is read. See `PLAN.md` 16.1.
+- Use newtypes for identifiers and units (`Offset`, `Term`, `PartitionId`, `Bytes`, `Millis`). When a plain number is unavoidable, put the unit in the name (`timeout_ms`).
+- No wildcard `_` arms when matching enums the crate owns. Public enums and structs are `#[non_exhaustive]`.
+- Every loop over external input, every retry loop, and every network wait has an explicit bound or timeout.
+- Correctness never depends on a clean shutdown. The server aborts on panic and recovers on start; never use `catch_unwind` for control flow. Library crates (`deras`, `deras-embedded`) must not panic on any network input.
+- `unsafe` requires a `// SAFETY:` comment explaining why it is sound, a test that runs under Miri, and a reviewer sign-off. Keep it inside small, dedicated modules.
+- Public items in library crates have doc comments. Comments explain why, not what.
+- On-disk formats and wire formats are versioned. Any change to them needs a version bump, a migration or negotiation path, and an ADR, and it is gated behind a cluster feature level so that the previous binary can still run until the level is finalized (`PLAN.md` 16.5).
+- Every crate sets `[lints] workspace = true`. Do not add crate-level `allow` attributes to silence a workspace lint without a comment saying why.
+- Every source file starts with SPDX headers (`SPDX-License-Identifier: Apache-2.0` and `SPDX-FileCopyrightText`).
+
+## Errors and APIs
+
+See `PLAN.md` 16.3 and 16.4.
+
+- A new error gets a stable numeric code in `deras-proto` and a class (`retryable`, `refresh_and_retry`, `throttled`, `fatal`). Never reuse or renumber a code.
+- HTTP errors are RFC 9457 problem details carrying the same code. Error messages state what happened, the expected value or limit, and what to do; never secrets or payload data.
+- Retries live in the SDK only: capped exponential backoff with full jitter, inside the client's retry budget, for retryable classes only, and for writes only when they are idempotent.
+- Every request has a deadline, and it is passed down to every call the request makes.
+- New list endpoints paginate with opaque page tokens from the start. Long-running admin work returns an operation resource. Mutating endpoints accept a request ID.
+- Breaking a published API (Rust crate, HTTP API, native protocol) needs an ADR; `cargo-semver-checks` and the spec diffs must pass or the version must change.
+
+## Testing requirements
+
+A change is not done until it is tested at the right layer (see `PLAN.md` section 10):
+
+- New logic: unit tests plus property tests for anything with invariants.
+- Changes to Raft, share groups, consumer groups, transactions, or diskless commit: update the `stateright` model in `models/` and add simulation scenarios in `deras-sim`.
+- Changes to codecs or parsers: add or extend a `cargo-fuzz` target.
+- Bugs found by simulation must be fixed together with the seed that reproduces them as a regression test.
+- Bugs in core crates: check that a test would have caught them by running `cargo mutants` on the changed code. A surviving mutant means a test is missing.
+- CLI output, error messages, and generated specs use `insta` snapshot tests; review snapshot changes like code.
+- A flaky test is a bug: open an issue with an owner. Quarantine lasts at most 14 days, then the test is fixed or deleted. Never add sleeps or retries to make a test pass.
+- Hot-path changes need instruction-count benchmark results (and a flame graph for optimizations) in the commit or PR description.
+
+## Commands
+
+The workspace does not exist yet. Once M0 lands, these are the entry points (keep this list current):
+
+```sh
+cargo xtask ci            # fmt, clippy, docs, tests, deny, machete, feature powerset, MSRV, pure-Rust, semver
+cargo nextest run         # tests
+cargo xtask sim --seeds 10000   # deterministic simulation
+cargo xtask bench micro   # criterion benchmarks
+cargo xtask bench run W1  # macro benchmark workload, see PLAN.md section 9
+cargo xtask site          # build the documentation website (Zola + Pagefind)
+cargo xtask site serve    # serve it locally with live reload
+cargo mutants --in-diff <(git diff main)   # mutation testing on changed code
+reuse lint                # license headers
+zizmor .github/workflows  # workflow security audit
+```
+
+## Deployment and integration
+
+- A change that adds a config option must document it, give it a safe default, and make `deras config validate` check it.
+- A change to startup, shutdown, or clustering must keep `deras dev`, the container image, the compose file, and the Helm chart working; CI starts each one.
+- Prefer open standards for integration (CloudEvents, W3C Trace Context, OpenTelemetry, Standard Webhooks) over custom formats.
+- A user-facing change updates the website docs in `site/` in the same change (`PLAN.md` section 17). Tutorial commands must stay runnable; CI executes them.
+- Software never upgrades itself and never sends identifying data when checking for updates. Update checks read only the signed release manifest, go through the egress policy, and stay silent in non-interactive use (`PLAN.md` section 18).
+- A change that removes or deprecates a config option, API, or protocol version must also be detected by `deras upgrade preflight`.
+- Every new alert links to a runbook. Every new config option, metric, CLI command, and error code appears in the generated reference; do not document them by hand.
+
+## CI and repository security
+
+- Pin every GitHub Action to a full commit SHA. Workflows start from `permissions: {}` and grant the minimum per job. Never use `pull_request_target`, never expose secrets to jobs that run fork code, and set `persist-credentials: false` on checkout. `zizmor` must pass.
+- Publishing to crates.io uses trusted publishing only. Never create or store a long-lived registry token.
+- Releases come from `release-plz` release PRs; do not bump versions or edit the changelog by hand.
+
+## Keeping decisions current
+
+`PLAN.md` Appendix A records what each technology decision was checked against and when. Before starting a milestone, re-check the rows that milestone depends on and update the appendix with sources. If a finding changes a decision, write an ADR first.
+
+## Benchmarks
+
+Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. Never publish or commit comparison numbers that do not include configs, versions, hardware, and raw histograms. Never tune a competitor below its vendor-recommended production settings.
+
+## Git
+
+- Commit messages follow Conventional Commits (`feat(storage): ...`, `fix(raft): ...`), in English, imperative mood.
+- Until the repository goes public, commit to `main` after `cargo xtask ci` passes. After that, changes go through pull requests.
+- Do not add a `Co-Authored-By` trailer.
+- Architecture changes start as an ADR in `docs/adr/NNNN-title.md`.
