@@ -46,9 +46,10 @@ const CI_STEPS: &[Step] = &[
 ];
 
 fn main() -> ExitCode {
-    let task = env::args().nth(1);
-    match task.as_deref() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
         Some("ci") => run_steps(CI_STEPS),
+        Some("sim") => sim(&args[1..]),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -63,8 +64,35 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  help  show this message"
     );
+}
+
+/// Runs the simulator in release mode, passing the arguments through.
+fn sim(args: &[String]) -> ExitCode {
+    let cargo = env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
+    let status = Command::new(cargo)
+        .args([
+            "run",
+            "--quiet",
+            "--release",
+            "--locked",
+            "--package",
+            "deras-sim",
+            "--bin",
+            "deras-sim",
+            "--",
+        ])
+        .args(args)
+        .status();
+    match status {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("could not start the simulator: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_steps(steps: &[Step]) -> ExitCode {

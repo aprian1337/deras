@@ -134,12 +134,13 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 
 ## Commands
 
-`cargo xtask ci` works today (format, clippy, tests, doc tests). The other entry points land during M0; keep this list current:
+`cargo xtask ci` (format, clippy, tests, doc tests) and `cargo xtask sim` work today. The other entry points land during M0; keep this list current:
 
 ```sh
 cargo xtask ci            # fmt, clippy, docs, tests, deny, machete, feature powerset, MSRV, pure-Rust, semver
 cargo nextest run         # tests
-cargo xtask sim --seeds 10000   # deterministic simulation
+cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
+cargo xtask sim --seed 42       # replay one seed
 cargo xtask bench micro   # criterion benchmarks
 cargo xtask bench run W1  # macro benchmark workload, see PLAN.md section 9
 cargo xtask site          # build the documentation website (Zola + Pagefind)
