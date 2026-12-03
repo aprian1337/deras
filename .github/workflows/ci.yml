@@ -157,6 +157,8 @@ jobs:
         run: cargo xtask lints
       - name: No C or C++ in the default build, except the crypto provider
         run: cargo xtask pure-rust
+      - name: State machine crates reach no runtime or simulator
+        run: cargo xtask sans-io
 
   semver:
     name: SemVer

@@ -54,6 +54,7 @@ fn main() -> ExitCode {
         Some("sim") => sim(&args[1..]),
         Some("lints") => report(checks::lints()),
         Some("pure-rust") => report(checks::pure_rust()),
+        Some("sans-io") => report(checks::sans_io()),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -68,7 +69,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  help  show this message"
     );
 }
 
@@ -129,6 +130,7 @@ fn run_steps(steps: &[Step]) -> ExitCode {
     for (name, check) in [
         ("lints", checks::lints as fn() -> Result<(), String>),
         ("pure Rust", checks::pure_rust),
+        ("sans-I/O", checks::sans_io),
     ] {
         eprintln!("==> {name}");
         if let Err(message) = check() {
