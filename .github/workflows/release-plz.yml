@@ -35,6 +35,7 @@ jobs:
       url: https://crates.io/crates/deras
     permissions:
       contents: write # create the tag and the GitHub Release
+      pull-requests: read # check whether the pushed commit came from the release pull request
       id-token: write # exchange the OIDC token for a short-lived crates.io token
     steps:
       - name: Harden the runner (audit outbound traffic)
@@ -50,6 +51,7 @@ jobs:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-pull-requests: read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
