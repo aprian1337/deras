@@ -1,0 +1,15 @@
+# Architecture Decision Records
+
+Significant decisions are recorded here, one file per decision, numbered in order. A decision marked as such in `PLAN.md` changes only through a new ADR that supersedes the old one.
+
+## Process
+
+1. Copy `template.md` to `NNNN-short-title.md` with the next free number.
+2. Open a pull request with status `Proposed`, linked to its issue.
+3. On merge, the status becomes `Accepted`. An ADR is never rewritten after that; a later ADR supersedes it, and both link to each other.
+
+## Index
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
