@@ -1352,7 +1352,7 @@ These pages are what makes people understand and trust the design. Each one:
 - **Search** across the current version, with filters by section; `/` focuses the search box.
 - **Reading aids**: on-page table of contents, previous and next links, copy buttons on code blocks, tabs for OS and language variants, anchored headings, "Edit this page" and "Last updated" from git.
 - **Machine-readable docs.** `llms.txt` (index) and `llms-full.txt` (content) per version, and a Markdown copy of each page linked with `rel="alternate"`, so coding assistants and tools such as Context7 can read current Deras docs.
-- **Stable links.** Moved pages get redirects; a link checker fails CI on broken internal links, and external links are checked nightly.
+- **Stable links.** Moved pages get redirects; a link checker fails CI on broken internal links, and `links.yml` checks external links weekly, keeping one issue open while any is broken instead of failing pull requests.
 - **Fast and light.** No JavaScript is needed to read a page; JavaScript is used only for search, tabs, and copy buttons, within a budget of 50 KB compressed per page excluding the search index. Pages target a Lighthouse performance score of 95 or more.
 - **Accessible.** WCAG 2.2 AA, the same as the console (16.10): keyboard navigation, visible focus, contrast in both themes, alt text and descriptions for every diagram.
 - **Privacy.** No cookies and no third-party trackers. If traffic numbers are needed, only aggregate, cookie-free analytics are used.

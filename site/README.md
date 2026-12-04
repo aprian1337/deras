@@ -43,4 +43,11 @@ Cloudflare Workers Builds builds and deploys the site; no Cloudflare token is st
 
 Production is served at <https://deras.dwikyapriyan.workers.dev>. A push to any other branch that changes `site/` builds a preview at `https://<branch>-deras.dwikyapriyan.workers.dev`, with every character other than a letter or digit in the branch name replaced by `-`. Cloudflare posts the URL as a comment on the pull request. `build.sh` reads `WORKERS_CI_BRANCH` so a preview's pages link to the preview and not to production. Previews need the `previews` block in `wrangler.jsonc`, even though it is empty.
 
-CI builds the site and checks its internal links on every pull request (the "Documentation site" job). External links are not checked yet.
+CI builds the site and checks its internal links on every pull request (the "Documentation site" job).
+
+External links are checked once a week by `.github/workflows/links.yml`, with [lychee](https://github.com/lycheeverse/lychee) on the built HTML. External sites fail now and then for reasons outside this repository, so the check never blocks a pull request. Instead it keeps one issue, "Broken external links on the documentation site", up to date: opened or updated while a link is broken, closed by the first run where every link works. Links to this repository's files (`github.com/<owner>/<repo>/blob/main/...`) are checked against the checkout, so they work while the repository is private and catch a renamed or deleted file. To run it now, start the workflow from the Actions tab, or locally:
+
+```sh
+zola build
+lychee --exclude '^https://deras\.dwikyapriyan\.workers\.dev' 'public/**/*.html'
+```
