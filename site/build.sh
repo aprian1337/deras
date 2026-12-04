@@ -15,7 +15,16 @@ zola_version=0.23.6
 # SHA-256 of the x86_64 musl release archive, as recorded by taiki-e/install-action.
 zola_sha256=7d77a4220a4f699cba2fc0e0c7859f780e887e269159ad4fab90e11ea16c906f
 pagefind_version=1.6.0
-base_url="${1:-https://deras.dwikyapriyan.workers.dev}"
+# Workers Builds sets WORKERS_CI_BRANCH. A branch other than main deploys as a
+# preview at <branch>-deras.dwikyapriyan.workers.dev, so its pages must link
+# there and not to production.
+default_url=https://deras.dwikyapriyan.workers.dev
+branch="${WORKERS_CI_BRANCH:-main}"
+if [ "$branch" != main ]; then
+  slug=$(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-57)
+  default_url="https://$slug-deras.dwikyapriyan.workers.dev"
+fi
+base_url="${1:-$default_url}"
 
 zola=zola
 if ! command -v zola >/dev/null || [ "$(zola --version)" != "zola $zola_version" ]; then
