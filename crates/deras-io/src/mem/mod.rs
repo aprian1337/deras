@@ -49,3 +49,41 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         thread::park();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    use super::block_on;
+
+    #[test]
+    fn block_on_wakes_by_reference() {
+        let mut polled = false;
+        let value = block_on(poll_fn(|cx| {
+            if polled {
+                return Poll::Ready(1);
+            }
+            polled = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }));
+        assert_eq!(value, 1);
+    }
+
+    #[test]
+    fn block_on_wakes_by_value() {
+        let mut polled = false;
+        let value = block_on(poll_fn(|cx| {
+            if polled {
+                return Poll::Ready(2);
+            }
+            polled = true;
+            // Waking a clone exercises `Wake::wake`, which takes the waker by value.
+            let waker = cx.waker().clone();
+            waker.wake();
+            Poll::Pending
+        }));
+        assert_eq!(value, 2);
+    }
+}

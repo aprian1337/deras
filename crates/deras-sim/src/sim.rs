@@ -324,3 +324,165 @@ impl<S: SimNode> Sim<S> {
         Duration::from_nanos(min_ns + self.rng.below(span.saturating_add(1)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A node that sends when told to and records what it receives.
+    #[derive(Debug, Default)]
+    struct Probe {
+        received: Vec<(Instant, u64)>,
+    }
+
+    #[derive(Clone, Debug)]
+    enum ProbeInput {
+        Tick,
+        Send { to: NodeId, tag: u64 },
+        Receive { tag: u64 },
+    }
+
+    #[derive(Debug)]
+    struct Message {
+        to: NodeId,
+        tag: u64,
+    }
+
+    impl StateMachine for Probe {
+        type Input = ProbeInput;
+        type Output = Message;
+
+        fn step(&mut self, now: Instant, input: ProbeInput, out: &mut Vec<Message>) {
+            match input {
+                ProbeInput::Tick => {}
+                ProbeInput::Send { to, tag } => out.push(Message { to, tag }),
+                ProbeInput::Receive { tag } => self.received.push((now, tag)),
+            }
+        }
+    }
+
+    impl SimNode for Probe {
+        fn tick() -> ProbeInput {
+            ProbeInput::Tick
+        }
+
+        fn route(_from: NodeId, output: Message) -> Option<(NodeId, ProbeInput)> {
+            Some((output.to, ProbeInput::Receive { tag: output.tag }))
+        }
+    }
+
+    const A: NodeId = NodeId::new(1);
+    const B: NodeId = NodeId::new(2);
+    const C: NodeId = NodeId::new(3);
+    const END: Instant = Instant::from_nanos(1_000_000_000);
+
+    fn cluster() -> Sim<Probe> {
+        let mut sim = Sim::new(9, Duration::from_secs(60));
+        for id in [A, B, C] {
+            sim.add_node(id, Probe::default());
+        }
+        sim
+    }
+
+    fn send(sim: &mut Sim<Probe>, from: NodeId, to: NodeId, tag: u64) {
+        let at = sim.now();
+        sim.input_at(at, from, ProbeInput::Send { to, tag });
+    }
+
+    fn tags(sim: &Sim<Probe>, id: NodeId) -> Vec<u64> {
+        sim.node(id).map_or_else(Vec::new, |n| {
+            n.received.iter().map(|&(_, tag)| tag).collect()
+        })
+    }
+
+    #[test]
+    fn a_calm_network_delivers_each_message_once() {
+        let mut sim = cluster();
+        send(&mut sim, A, B, 1);
+        sim.run_until(END);
+        assert_eq!(tags(&sim, B), [1]);
+    }
+
+    #[test]
+    fn faults_drop_messages() {
+        let mut sim = cluster();
+        sim.set_faults(NetFaults {
+            drop_ppm: 1_000_000,
+            ..NetFaults::CALM
+        });
+        send(&mut sim, A, B, 1);
+        sim.run_until(END);
+        assert_eq!(tags(&sim, B), [] as [u64; 0]);
+    }
+
+    #[test]
+    fn faults_duplicate_messages() {
+        let mut sim = cluster();
+        sim.set_faults(NetFaults {
+            duplicate_ppm: 1_000_000,
+            ..NetFaults::CALM
+        });
+        send(&mut sim, A, B, 1);
+        sim.run_until(END);
+        assert_eq!(tags(&sim, B), [1, 1]);
+    }
+
+    #[test]
+    fn a_partition_cuts_links_across_it_until_healed() {
+        let mut sim = cluster();
+        sim.partition(&[A]);
+        send(&mut sim, A, B, 1);
+        send(&mut sim, B, A, 2);
+        send(&mut sim, B, C, 3);
+        sim.run_until(END);
+        assert_eq!(tags(&sim, A), [] as [u64; 0]);
+        assert_eq!(tags(&sim, B), [] as [u64; 0]);
+        assert_eq!(tags(&sim, C), [3]);
+
+        sim.heal();
+        send(&mut sim, A, B, 4);
+        sim.run_until(Instant::from_nanos(2_000_000_000));
+        assert_eq!(tags(&sim, B), [4]);
+    }
+
+    #[test]
+    fn events_at_the_same_instant_run_in_scheduling_order() {
+        let mut sim = cluster();
+        let at = Instant::from_nanos(5_000_000);
+        for tag in 0..32 {
+            sim.input_at(at, A, ProbeInput::Receive { tag });
+        }
+        sim.run_until(END);
+        assert_eq!(tags(&sim, A), (0..32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_clock_follows_events_and_ends_at_the_deadline() {
+        let mut sim = cluster();
+        let at = Instant::from_nanos(5_000_000);
+        sim.input_at(at, A, ProbeInput::Receive { tag: 1 });
+        let mut seen = Vec::new();
+        let checked: Result<(), ()> = sim.run_until_checked(END, |s| {
+            seen.push(s.now());
+            Ok(())
+        });
+        assert_eq!(checked, Ok(()));
+        assert!(seen.contains(&at), "{seen:?}");
+        assert_eq!(sim.node(A).map(|n| n.received.clone()), Some(vec![(at, 1)]));
+        assert_eq!(sim.now(), END);
+    }
+
+    #[test]
+    fn scheduled_events_compare_by_time_then_sequence() {
+        let event = |at, seq| Scheduled {
+            at: Instant::from_nanos(at),
+            seq,
+            event: Event::<()>::Tick { node: A },
+        };
+        assert_eq!(event(1, 2), event(1, 2));
+        assert_ne!(event(1, 2), event(1, 3));
+        assert_ne!(event(1, 2), event(2, 2));
+        assert!(event(1, 9) < event(2, 0));
+        assert!(event(1, 1) < event(1, 2));
+    }
+}

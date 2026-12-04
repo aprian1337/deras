@@ -75,6 +75,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nanoseconds_round_trip() {
+        assert_eq!(Instant::from_nanos(1_234_567).as_nanos(), 1_234_567);
+    }
+
+    #[test]
     fn adding_past_the_end_is_detected() {
         let near_end = Instant::from_nanos(u64::MAX - 1);
         assert_eq!(near_end.checked_add(Duration::from_nanos(2)), None);
