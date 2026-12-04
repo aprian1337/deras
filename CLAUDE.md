@@ -117,7 +117,7 @@ See `PLAN.md` 16.3 and 16.4.
 - Retries live in the SDK only: capped exponential backoff with full jitter, inside the client's retry budget, for retryable classes only, and for writes only when they are idempotent.
 - Every request has a deadline, and it is passed down to every call the request makes.
 - New list endpoints paginate with opaque page tokens from the start. Long-running admin work returns an operation resource. Mutating endpoints accept a request ID.
-- Breaking a published API (Rust crate, HTTP API, native protocol) needs an ADR; `cargo-semver-checks` and the spec diffs must pass or the version must change.
+- Breaking a published API (Rust crate, HTTP API, native protocol, on-disk format) needs a `BREAKING CHANGE` commit with upgrade notes while on 0.0.x, and from 0.1.0 also an ADR and a new release line; `cargo-semver-checks` and the spec diffs must pass or the version must change (PLAN.md 12.1).
 
 ## Testing requirements
 

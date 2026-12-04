@@ -83,7 +83,7 @@ Fix a survivor by adding or sharpening a test. If a mutant truly cannot be caugh
 
 ## Releases
 
-Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request tags `vX.Y.Z`, creates the GitHub Release, and publishes the crates. The next release, 0.0.2, ships once M0 to M9 are complete. See `PLAN.md` section 12.
+Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request tags `vX.Y.Z`, creates the GitHub Release, and publishes the crates. Releases follow milestones: M1 ships as 0.0.2, each later milestone as the next 0.0.x, and fixes for security or data-loss bugs ship in between. See `PLAN.md` section 12.
 
 ## License
 
