@@ -245,7 +245,7 @@ Served by the broker itself on the admin port, no separate deployment.
 | Access management: users, roles, API keys, quotas | M5 |
 | Benchmark results viewer (import `deras-bench` reports) | M5 |
 
-Visual design is deliberately not specified here. It will be defined in a `DESIGN.md` before console UI work starts.
+Visual design is not specified here. It lives in [DESIGN.md](DESIGN.md), shared by the console and the documentation site.
 
 ### 4.7 Tooling
 
@@ -1115,7 +1115,7 @@ Upgrading the binary and enabling new behavior are separate steps, as in KRaft's
 - Meets WCAG 2.2 Level AA: full keyboard navigation, visible focus, sufficient contrast, and no information carried by color alone. Automated accessibility checks run in the browser tests.
 - Every action available in the console is also available in the API and CLI; the console never has private endpoints.
 - User-facing strings are kept in one place per component so translations can be added later without code changes.
-- Visual design is specified separately in `docs/design/` before M3 starts.
+- Visual design follows the design system in [DESIGN.md](DESIGN.md), shared with the documentation site.
 
 ## 17. Documentation website
 
@@ -1217,7 +1217,7 @@ These pages are what makes people understand and trust the design. Each one:
 - **Social previews.** Open Graph images generated per page at build time.
 - **Translations.** English only during the plan and the stability track. The site is structured for Zola's multilingual mode so translations (Indonesian first) can be added later without changing URLs.
 
-Visual design for the site and the console is one design system, specified in `docs/design/` before M3 starts.
+Visual design for the site and the console is one design system, specified in [DESIGN.md](DESIGN.md).
 
 ### 17.5 Keeping the docs correct
 
