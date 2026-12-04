@@ -34,12 +34,13 @@ Cloudflare Workers Builds builds and deploys the site; no Cloudflare token is st
 |---|---|
 | Git repository | `aprian1337/deras` |
 | Production branch | `main` |
-| Root directory | `site` |
-| Build command | `./build.sh` |
+| Root directory | `site`, for production and previews |
+| Build command | `./build.sh`, for production and previews |
 | Deploy command | `npx wrangler deploy` |
-| Non-production branch deploy command | `npx wrangler versions upload` |
+| Preview builds | enabled |
+| Preview command | `npx wrangler preview` |
 | Build watch paths | include `site/*` |
 
-Production is served at <https://deras.dwikyapriyan.workers.dev>. Builds for other branches upload a preview version and post its URL as a check on the pull request.
+Production is served at <https://deras.dwikyapriyan.workers.dev>. A push to any other branch that changes `site/` builds a preview at `https://<branch>-deras.dwikyapriyan.workers.dev`, with every character other than a letter or digit in the branch name replaced by `-`. Cloudflare posts the URL as a comment on the pull request. `build.sh` reads `WORKERS_CI_BRANCH` so a preview's pages link to the preview and not to production. Previews need the `previews` block in `wrangler.jsonc`, even though it is empty.
 
 CI builds the site and checks its internal links on every pull request (the "Documentation site" job). External links are not checked yet.
