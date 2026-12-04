@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Supported versions
 
-Deras is in early development (0.x). Security fixes go to the latest release. From 1.0, each release states its support end date (see `PLAN.md` section 12).
+Deras is in early development. Security fixes go to the latest release on the current line (0.0.x). Each release line states its support period (see `PLAN.md` section 12).
 
 ## Reporting a vulnerability
 
