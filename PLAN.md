@@ -179,6 +179,8 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | Overflow policy per stream: `reject-publish` (queue default) or `drop-oldest` (streams with retention); never a silent drop in queues | M2 |
 | Default delivery limit of 10 with dead-lettering on, so poison messages cannot loop forever | M2 |
 | DLQ auto-forward to another stream, DLQ retention and alerts | M3 |
+| Per-consumer `concurrency` and `max_in_flight` (credits), with server caps per subscription and per consumer (5.17) | M2 |
+| Automatic lock extension while a handler runs, and graceful consumer shutdown that releases unprocessed messages | M2 |
 | Consumer rate limits and pause/resume per subscription | M3 |
 | Queue purge, pause/resume consumption | M2 |
 
@@ -557,6 +559,7 @@ The goal: a developer has a working broker in under a minute, and an operator ha
 - OpenTelemetry tracing and W3C trace context, CloudEvents helpers
 - Graceful shutdown that flushes producers and returns in-flight messages
 - Test helpers that start an embedded broker
+- Configuration through builders, presets, TOML files, and `DERAS_*` environment variables, validated when the client is built (below)
 
 **API shape**
 
@@ -572,6 +575,127 @@ client
     })
     .await?;
 ```
+
+The same consumer, tuned for a large worker, with the producer set for throughput:
+
+```rust
+let client = deras::Client::builder("deras://broker-1:7070,broker-2:7070")
+    .app_name("billing-worker")
+    .max_in_flight_total(ByteSize::mib(256))
+    .connect()
+    .await?;
+
+let orders = client
+    .stream("orders")
+    .producer(Preset::HighThroughput)
+    .linger(Duration::from_millis(20))
+    .compression(Compression::Zstd(3))
+    .build()?;
+
+client
+    .queue("jobs")
+    .consumer()
+    .concurrency(32)
+    .max_in_flight(200)
+    .lock(Duration::from_secs(60))
+    .retry(Retry::schedule([1, 10, 60, 600].map(Duration::from_secs)))
+    .shutdown_grace(Duration::from_secs(60))
+    .consume(|job: Job| async move { process(job).await })
+    .await?;
+```
+
+**Configuration: zero to start, every knob when needed**
+
+The SDK has to work with one line and still let an operator tune every behavior a production system needs. Five rules shape every option:
+
+1. **Safe defaults, no required options.** `Client::connect(url)` with nothing else gives durable, ordered-per-key, at-least-once behavior: `acks=quorum`, idempotence on, ack after the handler returns. A default is never chosen because it looks fast in a benchmark.
+2. **Builders, presets, and files.** Options are set with a typed builder, start from a preset (`default`, `low_latency`, `high_throughput`), and can also be loaded from a TOML file or `DERAS_*` environment variables through serde, so operators tune without a rebuild. The same option names are used in every SDK, the HTTP API, and the console.
+3. **Validated at build time.** An invalid or contradictory combination (for example `acks=none` with idempotence) fails when the client is built, with a message that names the option and the fix. `effective_config()` returns every value with its source (default, preset, file, environment, code), like `deras config show --effective` on the server.
+4. **The server has the last word.** Limits a subscription or namespace sets on the server cap what a client asks for: the effective value is the smaller of the two, and the client logs and exposes the value it actually got. A misconfigured client cannot overload the broker or starve other consumers.
+5. **Every option is observable.** Each limit has a metric (in flight, buffered bytes, blocked time, throttled count), so tuning starts from numbers, not guesses.
+
+The defaults below are starting points; M1 and M2 benchmarks (section 9) confirm or change them before the stability track.
+
+*Client and connection*
+
+| Option | Default | What it controls |
+|---|---|---|
+| `servers` | required in the URL | One or more seed addresses; the rest of the cluster is discovered from metadata |
+| `client_id`, `app_name` | host name, binary name | Shown in the console, logs, and metrics on the server |
+| `auth`, `tls` | none on `deras dev`, required by a secured server | Token, mTLS, or OIDC credentials; TLS roots and server name |
+| `connect_timeout` | 10 s | Time to open one connection |
+| `request_timeout` | 30 s | Time to wait for one response |
+| `reconnect` | exponential, 100 ms to 10 s with jitter, no attempt limit | How lost connections are retried |
+| `metadata_refresh` | 5 min, and on any routing error | How often partition leaders are refreshed |
+| `max_in_flight_total` | 64 MiB | Memory budget shared by every consumer in the process; consumers stop granting credits when it is reached |
+| `tracing` | on when an OpenTelemetry provider is installed | W3C trace context on every message |
+
+*Producer*
+
+| Option | Default | What it controls |
+|---|---|---|
+| `acks` | `quorum` | `none`, `leader`, or `quorum` (section 5.18) |
+| `idempotence` | on | Exactly-once writes per producer session through sequence numbers |
+| `linger` | 5 ms | How long a batch waits to fill before it is sent; `0` sends at once |
+| `batch_max_bytes`, `batch_max_records` | 1 MiB, 10,000 | When a batch is sent without waiting for `linger` |
+| `compression` | `lz4` | `none`, `lz4`, or `zstd` with a level |
+| `buffer_max_bytes` | 32 MiB | Memory for records not yet acknowledged |
+| `on_buffer_full` | `block` up to `max_block`, 30 s, then error | Backpressure: block the caller or fail at once (`error`) |
+| `max_in_flight_batches` | 5 per partition | Pipelined batches; order is kept because idempotence is on |
+| `delivery_timeout` | 2 min | Total time for a record, retries included, before its future fails |
+| `retry_backoff` | exponential, 100 ms to 5 s with jitter | Delay between retries of retriable errors |
+| `partitioner` | hash of the key; sticky batches for records without a key | Or round-robin, or an explicit partition |
+| `serializer` | serde JSON | Or any `serde` format, or schema-registry Avro, Protobuf, and JSON Schema |
+
+Per message, a publish can also set a key, headers, `dedup_id`, `group_id` (FIFO), priority, TTL, delay or delivery time, and an expected last offset (conditional publish). `publish` returns a future that resolves when the record is acknowledged; `send` queues it and returns at once for fire-and-forget throughput, with errors reported to a callback and in metrics.
+
+*Queue consumer (share group)*
+
+| Option | Default | What it controls |
+|---|---|---|
+| `subscription` | required | Share group name; created on first use when the server allows it |
+| `mode` | `shared` | `shared`, `key-shared`, `failover`, or `exclusive` |
+| `filter` | none | Subject filter, evaluated on the server |
+| `concurrency` | 8 | Handlers running at the same time in this consumer |
+| `max_in_flight` | 2 × `concurrency` | Messages acquired by this consumer and not yet acked: the credits it grants. Messages beyond `concurrency` wait in a local buffer, so a free handler never waits on the network |
+| `max_in_flight_bytes` | 16 MiB | The same limit in bytes, for large messages |
+| `lock` | 30 s | Acquisition lock (visibility timeout) requested for each message |
+| `auto_touch` | on, up to 15 min | Extends the lock while the handler is still running, so slow work is not redelivered |
+| `retry` | exponential, 1 s to 5 min with jitter | Backoff after a nack; or a fixed schedule such as 1 s, 10 s, 1 min, 10 min |
+| `max_deliveries` | 10 | Attempts before the message moves to the dead-letter stream |
+| `dead_letter` | on, stream `<name>.dlq` | Where rejected and exhausted messages go |
+| `ack` | `auto` | `auto`: Ok acks, Err nacks with backoff. `manual`: the handler acks, nacks, releases, rejects, or touches itself |
+| `ack_confirm` | off | Waits for the server to confirm each ack, for effectively-once processing (section 3, delivery guarantees) |
+| `on_decode_error` | `reject` | A message that does not deserialize goes straight to the dead-letter stream with the reason |
+| `rate_limit` | none | Maximum messages per second for this consumer |
+| `shutdown_grace` | 30 s | On shutdown: stop taking new messages, finish running handlers, then release the rest so another consumer gets them at once |
+
+Each consumer process sets its own `concurrency` and `max_in_flight`, so two machines with different capacity can read the same queue at different rates. For example, a large worker runs with `max_in_flight = 200` and a small one with `20`; the server hands out messages to each according to the credits it grants.
+
+*Stream consumer (consumer group)*
+
+| Option | Default | What it controls |
+|---|---|---|
+| `group` | required | Consumer group name |
+| `start` | `latest` for a new group | `earliest`, `latest`, an offset, or a timestamp; used only when the group has no committed offset |
+| `commit` | after the handler returns, flushed every 1 s or 1,000 records | Offsets are never committed for records that were not processed (5.18 rule 7) |
+| `fetch_max_bytes`, `fetch_max_wait` | 8 MiB, 100 ms | Size and latency trade-off of each fetch |
+| `instance_id` | none | Static membership: a restart with the same ID keeps its partitions instead of triggering a rebalance |
+| `on_assign`, `on_revoke` | none | Hooks to set up or flush per-partition state; revoke waits for the hook before handing partitions over |
+| `isolation` | `read_committed` | Skip records of aborted transactions (M7) |
+
+**Server-side limits per subscription**
+
+Set by an operator with the API, CLI, console, or `deras apply`, and enforced whatever a client asks for:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `max_in_flight` | 2,000 per share partition (the window, 5.5) | Total unacked messages across all consumers of the subscription |
+| `max_in_flight_per_consumer` | 1,000 | Upper bound on one consumer's credits |
+| `max_consumers` | unlimited | Consumers that may attach at once |
+| `lock_min`, `lock_max` | 1 s, 12 h | Bounds on the lock a client may request |
+| `max_deliveries`, `retry`, `dead_letter` | as in the consumer table | Server values win when the subscription sets them |
+| `rate_limit` | none | Messages per second across all consumers |
 
 **Other languages later: the `deras-sdk` repository**
 
