@@ -35,7 +35,7 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 
    Give the pull request a title in the same style. Pull requests are merged with a merge commit that names the pull request (`Merge pull request #N from …`), and each commit underneath lands on `main` as is: keep them focused, clean up with `git rebase -i` before review, and rebase on `main` rather than merging it into your branch.
 
-CI and labels run on every pull request. A maintainer reviews and merges.
+CI and labels run on every pull request. When CI finishes, a comment on the pull request lists any failed checks with the failing step, the error lines from the log, and how to fix them, and it is updated on every later run. A maintainer reviews and merges.
 
 ### Snapshot tests
 
