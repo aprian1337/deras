@@ -41,7 +41,7 @@ Cloudflare Workers Builds builds and deploys the site; no Cloudflare token is st
 | Preview command | `npx wrangler preview` |
 | Build watch paths | include `site/*` |
 
-Production is served at <https://deras.dwikyapriyan.workers.dev>. A push to any other branch that changes `site/` builds a preview at `https://<branch>-deras.dwikyapriyan.workers.dev`, with every character other than a letter or digit in the branch name replaced by `-`. Cloudflare posts the URL as a comment on the pull request. `build.sh` reads `WORKERS_CI_BRANCH` so a preview's pages link to the preview and not to production. Previews need the `previews` block in `wrangler.jsonc`, even though it is empty.
+Production is served at <https://deras.aprian1337.dev>, a Workers custom domain on the `aprian1337.dev` zone in the same Cloudflare account. Cloudflare manages its DNS record and TLS certificate. `wrangler.jsonc` declares the domain under `routes` with `previews_enabled: true` and sets `workers_dev: false` and `preview_urls: false`, so nothing is served on `workers.dev`. Every production page names its canonical URL on the custom domain. A push to any other branch that changes `site/` builds a preview at `https://<branch>.deras.aprian1337.dev`, with every character other than a letter or digit in the branch name replaced by `-`; Cloudflare creates the wildcard DNS record and certificate for `*.deras.aprian1337.dev`, and posts the URL as a comment on the pull request. Each preview deployment is also reachable at `https://<deployment>-<branch>.deras.aprian1337.dev`. Cloudflare adds `X-Robots-Tag: noindex` only to `workers.dev` previews, so `build.sh` appends it to `_headers` in preview builds. `build.sh` reads `WORKERS_CI_BRANCH` and builds previews with root-relative links (`base_url = "/"`), so a preview works on both URLs; absolute links to one host would be blocked by the other's Content-Security-Policy. Previews carry no canonical link. Previews need the `previews` block in `wrangler.jsonc`, even though it is empty.
 
 CI builds the site and checks its internal links on every pull request (the "Documentation site" job).
 
@@ -49,5 +49,5 @@ External links are checked once a week by `.github/workflows/links.yml`, with [l
 
 ```sh
 zola build
-lychee --exclude '^https://deras\.dwikyapriyan\.workers\.dev' 'public/**/*.html'
+lychee --exclude '^https://deras\.aprian1337\.dev' 'public/**/*.html'
 ```

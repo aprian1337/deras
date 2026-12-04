@@ -46,7 +46,7 @@ seed 7: 2064 steps, trace ec0b91b18817083a
 all invariants held
 ```
 
-Every release binary will be signed with Sigstore and carry a GitHub build provenance attestation, so you can check where a download came from before you run it. The pipeline already runs end to end without publishing; the [release docs](https://deras.dwikyapriyan.workers.dev/docs/internals/releases/) show the commands.
+Every release binary will be signed with Sigstore and carry a GitHub build provenance attestation, so you can check where a download came from before you run it. The pipeline already runs end to end without publishing; the [release docs](https://deras.aprian1337.dev/docs/internals/releases/) show the commands.
 
 ## Core concepts
 
@@ -176,7 +176,7 @@ Deras is built to be fast and light, and no number here is a result yet. These a
 
 ## Status
 
-The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.dwikyapriyan.workers.dev). M1, the single node, is next. Nothing has been released yet.
+The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). M1, the single node, is next. Nothing has been released yet.
 
 Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
 
