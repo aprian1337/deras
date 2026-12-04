@@ -222,12 +222,20 @@ a:hover { text-decoration-thickness: 2px; }
 .site-nav__search-link { display: none !important; }
 
 .theme-toggle {
-  min-height: 44px; padding: 0 var(--s4);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; padding: 0; flex: none;
   background: transparent; color: var(--text-2);
   border: 1px solid var(--control); border-radius: 999px;
-  font: inherit; font-size: 0.9375rem; cursor: pointer;
+  cursor: pointer;
 }
 .theme-toggle:hover { color: var(--text); background: var(--raised); }
+.theme-toggle__icon {
+  fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.theme-toggle__icon--dark { display: none; }
+.theme-toggle[data-next="dark"] .theme-toggle__icon--light { display: none; }
+.theme-toggle[data-next="dark"] .theme-toggle__icon--dark { display: block; }
 
 @media (max-width: 759px) {
   .site-search { display: none; }
@@ -236,7 +244,6 @@ a:hover { text-decoration-thickness: 2px; }
 @media (max-width: 419px) {
   .site-nav { gap: 0; }
   .site-nav > a { padding-inline: var(--s2); }
-  .theme-toggle { padding: 0 var(--s3); }
   .brand__logo { width: 88px; }
 }
 
