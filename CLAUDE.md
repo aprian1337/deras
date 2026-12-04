@@ -56,7 +56,7 @@ Project skills live in `.claude/skills/` and are pinned in `skills-lock.json` (r
 | `research` | Checking a technology decision against primary sources; results go into `PLAN.md` Appendix A |
 | `perfect-docs` | Writing or restructuring the documentation website (`PLAN.md` section 17) |
 | `writing-for-agents` | Editing this file or any skill |
-| `ui-taste` | Any web console or documentation website UI work, including the final visual review |
+| `ui-taste` | Any web console or documentation website UI work, including the final visual review. Read [DESIGN.md](DESIGN.md) first; it is the direction |
 
 Where a skill's general advice conflicts with this file or `PLAN.md`, this file and `PLAN.md` win.
 

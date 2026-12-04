@@ -12,6 +12,7 @@ path = [
   "PLAN.md",
   "README.md",
   "CLAUDE.md",
+  "DESIGN.md",
   "CHANGELOG.md",
   "skills-lock.json",
   ".mcp.json",
