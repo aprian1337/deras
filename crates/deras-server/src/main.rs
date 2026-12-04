@@ -93,23 +93,15 @@ fn main() -> ExitCode {
     // Shards stop together on SIGTERM. One that stops on its own has failed,
     // and the node stops with it rather than run with a shard missing
     // (crash-only, PLAN 16.2). Returning from main ends the other shards.
-    let mut stopped = 0;
-    while stopped < args.shards {
-        match exited_rx.recv() {
-            Ok((_, true)) => stopped += 1,
-            Ok((index, false)) => {
-                log::line(&format!("shard {index} failed, stopping the node"));
-                return ExitCode::FAILURE;
-            }
-            Err(_) => break,
+    // A shard that never became ready has also reported itself as failed.
+    for (index, clean) in exited_rx {
+        if !clean {
+            log::line(&format!("shard {index} failed, stopping the node"));
+            return ExitCode::FAILURE;
         }
     }
-    if ready == args.shards && stopped == args.shards {
-        log::line("stopped");
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    log::line("stopped");
+    ExitCode::SUCCESS
 }
 
 /// Tells the main thread that a shard thread ended, and whether cleanly. It
