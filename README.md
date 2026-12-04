@@ -10,9 +10,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/aprian1337/deras/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/aprian1337/deras/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/aprian1337/deras"><img src="https://api.securityscorecards.dev/projects/github.com/aprian1337/deras/badge" alt="OpenSSF Scorecard"></a>
   <img src="https://img.shields.io/badge/native-Rust-E8590C?logo=rust&logoColor=white" alt="Native Rust">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0">
-  <img src="https://img.shields.io/badge/status-planning-lightgrey" alt="Status: planning">
+  <img src="https://img.shields.io/badge/release-none%20yet-lightgrey" alt="Release: none yet">
 </p>
 
 ---
@@ -26,6 +28,25 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 - **Native Rust, top to bottom.** The engine, consensus, storage, protocols, CLI, SDK, and web console are written in Rust. No virtual machine, no garbage collector, no external coordination service.
 - **Built for tail latency.** One thread per core, each owning its partitions, memory, and I/O. Nothing on the data path takes a lock.
 - **Correctness you can check.** Every core state machine is pure and deterministic, so whole clusters can be simulated under faults and replayed from a seed.
+- **Light to run.** One native binary with no runtime underneath, built to idle under 100 MiB. That is a target until a benchmark measures it; see [Performance](#performance).
+
+## Try it today
+
+There is no release to install until 0.0.2, but the simulator and the full test suite run now. With Git and [rustup](https://rustup.rs):
+
+```sh
+git clone https://github.com/aprian1337/deras.git && cd deras
+cargo xtask sim --seeds 1000   # 1000 simulated runs under network faults
+cargo xtask sim --seed 7       # replay one run; the trace is the same on every machine
+cargo xtask ci                 # format, clippy, tests, and doc tests, as CI runs them
+```
+
+```text
+seed 7: 2064 steps, trace ec0b91b18817083a
+all invariants held
+```
+
+Every release binary will be signed with Sigstore and carry a GitHub build provenance attestation, so you can check where a download came from before you run it. The pipeline already runs end to end without publishing; the [release docs](https://deras.dwikyapriyan.workers.dev/docs/internals/releases/) show the commands.
 
 ## Core concepts
 
@@ -139,17 +160,28 @@ The full design lives in [PLAN.md](PLAN.md).
 
 ## Performance
 
-Deras treats benchmarks as part of the product. The benchmark suite, workloads, fairness rules, and hardware profiles are defined in [PLAN.md](PLAN.md), section 9. Numbers will be published with the configs and raw histograms needed to reproduce them.
+Deras is built to be fast and light, and no number here is a result yet. These are the targets the design aims for. Each one is replaced by a measured value, with a link to its configuration and raw histograms, once a published benchmark backs it.
+
+| What | Target |
+|---|---|
+| Write latency, 3 nodes, every write on disk on a majority | p99 ≤ 5 ms, p99.9 ≤ 10 ms, same zone, at half of peak throughput |
+| Produce to consume, same conditions | p99 ≤ 8 ms |
+| Small messages (100 B), one node | ≥ 5 million messages/s ingested |
+| Queue with an ack per message, 64 consumers, 3 nodes | ≥ 500,000 acknowledged messages/s |
+| Idle memory, one node with defaults | ≤ 100 MiB |
+| Restart with 1 TiB on disk | Serving within 10 s |
+
+`deras-bench` ships with 0.0.2 and records the first single-node numbers. The first public report, across eleven workloads on fixed hardware, comes with M5. Workloads, fairness rules, and hardware profiles are in [PLAN.md](PLAN.md), sections 8 and 9. Until then, CI counts the instructions of hot paths on every pull request and fails a change that makes one more than 2% more expensive.
 
 ## Status
 
-Deras is in the planning stage. No code has been released yet.
+The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.dwikyapriyan.workers.dev). M1, the single node, is next. Nothing has been released yet.
 
 Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
 
 | Milestone | Scope |
 |---|---|
-| M0 | Workspace, CI, I/O abstraction, simulator skeleton (not released) |
+| M0 | Workspace, CI, I/O abstraction, simulator, release pipeline (done, not released) |
 | M1 | Single-node storage engine, native protocol, Rust SDK, CLI; first release, 0.0.2 |
 | M2 | Share groups and consumer groups |
 | M3 | Admin API, HTTP gateway, web console, observability |
@@ -160,7 +192,7 @@ Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+A first contribution takes a few minutes to set up: clone the repository, run `cargo xtask ci`, and pick an issue labeled [good first issue](https://github.com/aprian1337/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start. [CONTRIBUTING.md](CONTRIBUTING.md) covers commits and pull requests, and everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

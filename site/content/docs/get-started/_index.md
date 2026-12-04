@@ -14,4 +14,4 @@ There is nothing to install yet. The first release, 0.0.2, ships at the end of m
 - Your first stream: partitions, keys, and replay.
 - A producer and consumer with the Rust SDK, and the same flow over HTTP.
 
-Until then, [How it works](@/docs/how-it-works/_index.md) explains the design, and [Internals](@/docs/internals/_index.md) shows how to build and test the code.
+Until then, [Try it before the first release](@/docs/get-started/try-it.md) runs the simulator and the test suite in a few minutes, [How it works](@/docs/how-it-works/_index.md) explains the design, and [Internals](@/docs/internals/_index.md) covers the code and its tests.

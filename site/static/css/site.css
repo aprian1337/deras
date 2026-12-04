@@ -452,6 +452,44 @@ a:hover { text-decoration-thickness: 2px; }
 .node__copy p { color: var(--text-2); margin: 0 0 var(--s4); max-width: 36rem; }
 .node-diagram .d-box { fill: var(--ground); }
 
+.try {
+  padding-block: var(--section);
+  border-bottom: 1px solid var(--divider);
+}
+.try__intro { max-width: 44rem; margin-bottom: var(--s7); }
+.try__intro p { color: var(--text-2); margin: 0 0 var(--s4); }
+.try__intro p:last-child { margin-bottom: 0; }
+.try__steps {
+  list-style: none; margin: 0; padding: 0;
+  counter-reset: step;
+  display: grid; gap: var(--s6);
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 960px) {
+  .try__steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s5); }
+}
+.try__step { counter-increment: step; min-width: 0; }
+.try__step::before {
+  content: counter(step);
+  display: grid; place-items: center;
+  width: 32px; height: 32px; border-radius: 50%;
+  margin-bottom: var(--s3);
+  border: 1px solid var(--control);
+  font-weight: 600; font-size: 0.9375rem; color: var(--text);
+}
+.try__step h3 { margin: 0 0 var(--s2); font-size: 1.125rem; line-height: 1.4; }
+.try__step p { margin: 0 0 var(--s3); color: var(--text-2); }
+.try__step pre {
+  margin: 0;
+  background: var(--raised);
+  border-radius: var(--radius-small);
+  padding: var(--s4);
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+.try__step pre code { font-family: var(--font-code); color: var(--text); }
+
 .roadmap { padding-block: var(--section); }
 .roadmap__inner {
   display: grid;
