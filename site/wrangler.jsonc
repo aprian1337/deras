@@ -11,6 +11,12 @@
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },
-  // Preview builds upload a version per branch without deploying it.
+  // Production is served only at the custom domain; Cloudflare manages its DNS
+  // record and certificate. The workers.dev address is off for production.
+  "routes": [{ "pattern": "deras.aprian1337.dev", "custom_domain": true }],
+  "workers_dev": false,
+  // Preview builds upload a version per branch without deploying it. Cloudflare
+  // serves previews only on workers.dev, so preview URLs stay on.
+  "preview_urls": true,
   "previews": {}
 }
