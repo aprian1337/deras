@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Fuzz targets, run with cargo-fuzz on nightly. Kept out of the main workspace: libFuzzer is
+# C++ and nightly-only, and neither belongs in the shipped build (ADR 0004).
+[package]
+name = "deras-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+deras-proto = { path = "../crates/deras-proto" }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
