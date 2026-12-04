@@ -158,6 +158,10 @@ Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0
 | M6 to M9 | Protocol gateways, transactions, object storage, WebAssembly, operator |
 | Stability track | External reviews, frozen formats, release candidates, then 0.1.0 |
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
