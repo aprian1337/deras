@@ -70,6 +70,35 @@
     </div>
   </section>
 
+  <section class="try" id="try" aria-labelledby="try-title">
+    <div class="wrap">
+      <div class="try__intro">
+        <h2 id="try-title" class="display section-title">Check it yourself</h2>
+        <p>There is no release to install yet, but you do not have to take the design on trust. Clone the repository and run what CI runs.</p>
+        <p>Speed and memory claims wait for published benchmarks. Until then, the <a href="{{ get_url(path='@/docs/how-it-works/performance.md') }}">performance targets</a> say what Deras is built to reach and how it will be measured.</p>
+      </div>
+      <ol class="try__steps">
+        <li class="try__step">
+          <h3>Replay a cluster under faults</h3>
+          <p>The simulator drops, delays, and reorders messages and cuts the network, then checks every invariant. The same seed gives the same trace on any machine.</p>
+          <pre><code>cargo xtask sim --seed 7
+seed 7: 2064 steps, trace ec0b91b18817083a
+all invariants held</code></pre>
+        </li>
+        <li class="try__step">
+          <h3>Run the checks CI runs</h3>
+          <p>Formatting, clippy, the tests, and the doc tests, in one command.</p>
+          <pre><code>cargo xtask ci</code></pre>
+        </li>
+        <li class="try__step">
+          <h3>Pick a first issue</h3>
+          <p>Issues labeled for newcomers are small, have a clear finish line, and say where to start.</p>
+          <p><a href="{{ config.extra.repository }}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">Good first issues</a> · <a href="{{ get_url(path='@/docs/get-started/try-it.md') }}">Set up in five minutes</a></p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
   <section class="roadmap" id="roadmap" aria-labelledby="roadmap-title">
     <div class="wrap roadmap__inner">
       <div class="roadmap__intro">

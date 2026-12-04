@@ -144,7 +144,7 @@ What a visitor understands, believes, and does, using only true claims:
 
 1. **Understands:** Deras is a message broker in Rust where streams and queues read the same log.
 2. **Believes:** the design is serious about not losing data, because the pages explain how, and say plainly what is not built yet.
-3. **Does:** reads how it works, or follows the roadmap. There is nothing to install until 0.0.2, so no page shows an install command before then.
+3. **Does:** reads how it works, follows the roadmap, or clones the repository to run the simulator and the CI checks. There is nothing to install until 0.0.2, so no page shows an install command before then; clone and build commands for contributors are not install commands.
 
 Numbers appear only with a source: benchmark figures come from a published report, and nothing else is counted.
 
@@ -164,8 +164,9 @@ Sections size to their content; none is a full viewport tall. Order:
 1. Hero (above).
 2. **Why Deras:** a weighted grid. "No acknowledged message is lost" takes the large cell; the other four promises share the rest.
 3. **Inside a node:** a shard diagram beside a short explanation of thread per core.
-4. **Where it stands:** the milestones as a vertical timeline, with the finished ones marked done in text.
-5. **Close:** the rain returns behind a glass panel with one sentence and the link to the docs, then the footer with the project links that exist.
+4. **Check it yourself:** a short intro, then three numbered steps a visitor can run today (replay a simulated cluster, run the CI checks, pick a first issue), in three columns from 960px. Commands show their real output. Performance is a link to the targets page, never a number on the landing page until a published report backs it.
+5. **Where it stands:** the milestones as a vertical timeline, with the finished ones marked done in text.
+6. **Close:** the rain returns behind a glass panel with one sentence and the link to the docs, then the footer with the project links that exist.
 
 ### Docs
 
