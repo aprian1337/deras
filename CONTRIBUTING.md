@@ -52,6 +52,24 @@ GUNGRAUN_BASELINE=main cargo bench        # on your branch
 
 If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then push again; the job then warns instead of failing, and the reviewer decides.
 
+### Fuzzing and Miri
+
+Anything that parses bytes from the network or disk has a [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) target in `fuzz/`, and CI runs each target for 60 seconds on every pull request. Both need nightly Rust:
+
+```sh
+cargo install cargo-fuzz
+cargo +nightly fuzz run decode -- -max_total_time=60
+```
+
+A crash saves its input under `fuzz/artifacts/`. Fix the bug, add a unit test with that input, and add the input to `fuzz/corpus/<target>/` if it reaches code the seeds did not.
+
+CI also runs the tests of `deras-proto` and `deras-io` under [Miri](https://github.com/rust-lang/miri), which catches undefined behavior and out-of-bounds access:
+
+```sh
+rustup toolchain install nightly --component miri,rust-src
+MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8 cargo +nightly miri test -p deras-proto -p deras-io
+```
+
 ### Mutation testing
 
 CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Run the same check locally with:
