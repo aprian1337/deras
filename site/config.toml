@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Production address; `build.sh` and CI can override it with `--base-url`.
-base_url = "https://deras.dwikyapriyan.workers.dev"
+base_url = "https://deras.aprian1337.dev"
 title = "Deras"
 description = "A native Rust message broker where streams and queues share one log."
 default_language = "en"

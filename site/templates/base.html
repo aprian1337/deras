@@ -8,6 +8,7 @@
   <title>{% block title %}{{ config.title }}{% endblock title %}</title>
   <meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}">
   <meta name="color-scheme" content="dark light">
+  {% if current_url %}<link rel="canonical" href="{{ current_url }}">{% endif %}
   <link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
   <link rel="preload" href="{{ get_url(path='fonts/unbounded-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
   <script src="{{ get_url(path='js/theme.js', cachebust=true) }}"></script>
