@@ -11,6 +11,14 @@
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },
+  // Production and previews are served only on the custom domain. Previews get
+  // <preview-name>.deras.aprian1337.dev; Cloudflare manages the DNS records and
+  // the wildcard certificate. Nothing is served on workers.dev.
+  "routes": [
+    { "pattern": "deras.aprian1337.dev", "custom_domain": true, "previews_enabled": true }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
   // Preview builds upload a version per branch without deploying it.
   "previews": {}
 }

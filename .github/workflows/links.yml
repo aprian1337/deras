@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Checks every external link on the documentation site once a week. CI already fails pull
+# requests on broken internal links ("Documentation site" in ci.yml); external sites fail now
+# and then for reasons outside this repository, so this job never blocks a pull request.
+# Instead it keeps one issue up to date: opened or updated while links are broken, closed
+# once they work again.
+#
+# Links to this repository's own files are checked against the checkout, not github.com, so
+# they work while the repository is private and catch a renamed or deleted file.
+name: External links
+
+on:
+  schedule:
+    - cron: "41 4 * * 3" # weekly, Wednesday 04:41 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check external links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write # open, update, or close the broken-links issue
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: zola@0.23.6
+      # The search index is not needed to check links, so plain `zola build` is enough.
+      - name: Build the site
+        working-directory: site
+        run: zola build
+      # Links to the site itself are left to the internal check. Links into this repository
+      # are remapped to files in the checkout. The issue search link is skipped: it only
+      # needs the repository to exist, which the remapped links already prove.
+      - name: Check external links
+        id: lychee
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          lycheeVersion: v0.24.2
+          fail: false
+          output: lychee/report.md
+          args: >-
+            --no-progress
+            --max-retries 3
+            --retry-wait-time 5
+            --timeout 30
+            --accept 200..=299,429
+            --exclude '^https://deras\.aprian1337\.dev'
+            --exclude '^https://github\.com/${{ github.repository }}/issues'
+            --remap '^https://github\.com/${{ github.repository }}/(blob|tree)/main/(.*)$ file://${{ github.workspace }}/$2'
+            --remap '^https://github\.com/${{ github.repository }}/?$ file://${{ github.workspace }}/'
+            'site/public/**/*.html'
+      - name: Open, update, or close the broken-links issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXIT_CODE: ${{ steps.lychee.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Broken external links on the documentation site"
+          number=$(gh api "repos/$REPOSITORY/issues?state=open&labels=area/site&per_page=100" \
+            --jq ".[] | select(.title == \"$title\" and (.pull_request | not)) | .number" | head -n 1)
+          if [ "$EXIT_CODE" = 0 ]; then
+            if [ -n "$number" ]; then
+              gh api "repos/$REPOSITORY/issues/$number/comments" -f body="All external links work again ([run]($RUN_URL)). Closing."
+              gh api -X PATCH "repos/$REPOSITORY/issues/$number" -f state=closed -f state_reason=completed
+            fi
+            echo "all external links work"
+            exit 0
+          fi
+          {
+            echo "The weekly external link check found links that do not work ([run]($RUN_URL))."
+            echo "Fix or remove each one; this issue closes itself on the first run where every link works."
+            echo
+            cat lychee/report.md
+          } > body.md
+          if [ -n "$number" ]; then
+            gh api -X PATCH "repos/$REPOSITORY/issues/$number" -F body=@body.md > /dev/null
+            echo "updated #$number"
+          else
+            gh api "repos/$REPOSITORY/issues" -f title="$title" -F body=@body.md \
+              -f 'labels[]=area/site' -f 'labels[]=kind/maintenance' --jq '"opened #\(.number)"'
+          fi
