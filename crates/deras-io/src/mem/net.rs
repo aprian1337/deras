@@ -331,6 +331,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "fills a whole pipe or port range, too slow to interpret; checks logic, not memory safety"
+    )]
     fn each_direction_buffers_64_kib() {
         let net = MemNetwork::new();
         block_on(async {
@@ -356,6 +360,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "fills a whole pipe or port range, too slow to interpret; checks logic, not memory safety"
+    )]
     fn a_read_wakes_a_waiting_writer() {
         let net = MemNetwork::new();
         block_on(async {
@@ -398,6 +406,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "fills a whole pipe or port range, too slow to interpret; checks logic, not memory safety"
+    )]
     fn ephemeral_ports_run_out_below_the_last_port() {
         let net = MemNetwork::new();
         block_on(async {
