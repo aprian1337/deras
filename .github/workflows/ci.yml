@@ -1,13 +1,12 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Checks every pull request, every change in the merge queue, and every push to main.
+# Checks every pull request and every push to main.
 # Nothing here publishes or deploys; releases live in release-plz.yml.
 name: CI
 
 on:
   pull_request:
-  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -408,7 +407,7 @@ jobs:
         working-directory: site
         run: ./build.sh
 
-  # The one check that branch rules and the merge queue require. Adding a job above
+  # The one check that branch rules require. Adding a job above
   # means adding it to `needs` here, not changing repository settings.
   result:
     name: CI result

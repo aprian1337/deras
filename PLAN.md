@@ -1064,7 +1064,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 - **Supply chain**: `cargo deny` (licenses, advisories, bans, sources), `cargo audit` in CI, SBOM (CycloneDX) per release, signed artifacts and container images (Sigstore), reproducible release builds via `xtask`.
 - **Release artifacts**: Linux x86_64/aarch64 and macOS aarch64 binaries, installers and Homebrew formula (built by `dist`), multi-arch container images (distroless), Helm chart, crates on crates.io (server tools and the `deras` SDK). Packages for other languages are released from `deras-sdk`.
 - **Merging and releasing are separate** (`.github/workflows/`):
-  - `ci.yml` runs on every pull request, in the merge queue, and on `main`: format, clippy, tests on Linux x86_64, Linux aarch64, and macOS, docs, MSRV, feature combinations, cargo-deny, unused dependencies, SemVer checks, spelling, REUSE, and a zizmor audit of the workflows. One aggregate check, `CI result`, is what branch rules require.
+  - `ci.yml` runs on every pull request and on `main`: format, clippy, tests on Linux x86_64, Linux aarch64, and macOS, docs, MSRV, feature combinations, cargo-deny, unused dependencies, SemVer checks, spelling, REUSE, and a zizmor audit of the workflows. One aggregate check, `CI result`, is what branch rules require.
   - `pull-request.yml` checks that the title is a Conventional Commit and labels the pull request by area (changed paths), kind (title type), size (lines changed), and `breaking-change` (a `!` in the title).
   - Pull requests land with a merge commit (`Merge pull request #N from …`), so `main` records which pull request brought each change; the Conventional Commits underneath land unchanged and feed the changelog, which skips the merge commits themselves.
   - A merge to `main` deploys nothing to users. A maintainer starts `release-plz.yml` by hand when a milestone is complete or a fix release is due (12.1); it opens one release pull request (`chore: release vX.Y.Z`) with the next version and a changelog generated from Conventional Commits. On the `0.0` line the next version is always the next patch, even after a breaking change; the maintainer checks the number before merging.
@@ -1209,7 +1209,7 @@ Upgrading the binary and enabling new behavior are separate steps, as in KRaft's
 
 **Flaky tests are bugs.** A flaky test gets an issue and an owner the day it is seen. It may be quarantined for at most 14 days, then it is fixed or deleted. Because the core is deterministic, most flakes reproduce from a seed.
 
-**Merging.** A merge queue keeps `main` green. Changes to `deras-raft`, `deras-storage`, `deras-core`, `deras-auth`, on-disk formats, the native protocol, and release workflows need two approvals from their `CODEOWNERS`.
+**Merging.** A pull request merges only when `CI result` passes on a branch that is up to date with `main`, which keeps `main` green. Changes to `deras-raft`, `deras-storage`, `deras-core`, `deras-auth`, on-disk formats, the native protocol, and release workflows need two approvals from their `CODEOWNERS`.
 
 ### 16.7 CI and supply-chain security
 
