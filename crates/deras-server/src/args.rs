@@ -111,6 +111,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_every_driver() {
+        let driver = |name| parse(&["--driver", name]).map(|a| a.driver);
+        assert_eq!(driver("auto"), Ok(Driver::Auto));
+        assert_eq!(driver("io_uring"), Ok(Driver::IoUring));
+        assert_eq!(driver("polling"), Ok(Driver::Polling));
+    }
+
+    #[test]
+    fn the_last_shard_may_use_the_last_port() {
+        assert!(parse(&["--listen", "127.0.0.1:65534", "--shards", "2"]).is_ok());
+        assert!(parse(&["--listen", "127.0.0.1:65533", "--shards", "3"]).is_ok());
+        assert!(parse(&["--listen", "127.0.0.1:65534", "--shards", "3"]).is_err());
+    }
+
+    #[test]
     fn port_zero_allows_any_shard_count() {
         assert!(parse(&["--listen", "127.0.0.1:0", "--shards", "70000"]).is_ok());
     }

@@ -94,3 +94,26 @@ pub async fn write_all_at<F: File>(file: &F, mut buf: Vec<u8>, mut pos: u64) -> 
     }
     (Ok(()), buf)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::mem::{MemFs, block_on};
+    use crate::{Fs, OpenMode};
+
+    #[test]
+    fn write_all_at_finishes_a_short_write() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.faults().short_next_write(2);
+            let (result, _) = write_all_at(&file, b"hello".to_vec(), 3).await;
+            result.unwrap();
+            let (n, read) = file.read_at(Vec::with_capacity(16), 0).await;
+            assert_eq!(n.unwrap(), 8);
+            assert_eq!(read, b"\0\0\0hello");
+        });
+    }
+}

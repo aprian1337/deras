@@ -161,6 +161,95 @@ fn sigterm_drains_and_exits_zero() {
 }
 
 #[test]
+fn a_failed_shard_stops_the_node_with_a_failure() {
+    let (mut server, dir) = Server::start(
+        "shard-error",
+        2,
+        &[("DERAS_FAULT", "shard-error-after-ready")],
+    );
+    // The node stops by itself, without waiting for a signal.
+    let status = server.wait();
+    assert!(!status.success(), "{status}: {:#?}", server.log);
+    assert!(
+        server
+            .log
+            .iter()
+            .any(|l| l.ends_with("shard 0 failed, stopping the node")),
+        "{:#?}",
+        server.log
+    );
+    assert!(!server.log.iter().any(|l| l.ends_with("stopped")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_stuck_connection_is_closed_at_the_drain_deadline() {
+    let (mut server, dir) = Server::start("stuck", 1, &[]);
+    // Send requests without reading replies until the server blocks writing
+    // to us, so the connection cannot notice the shutdown by itself.
+    let stream = connect(server.addrs[0]);
+    let mut writer = stream.try_clone().unwrap();
+    thread::spawn(move || {
+        // Unknown requests are echoed back, so long lines fill the buffers fast.
+        let line = format!("{}\n", "x".repeat(2_000));
+        let lines = line.repeat(256);
+        while writer.write_all(lines.as_bytes()).is_ok() {}
+    });
+    thread::sleep(Duration::from_secs(2));
+
+    let started = Instant::now();
+    server.sigterm();
+    let status = server.wait();
+    let took = started.elapsed();
+    assert!(status.success(), "{status}: {:#?}", server.log);
+    assert!(
+        server
+            .log
+            .iter()
+            .any(|l| l.contains("draining 1 connections")),
+        "{:#?}",
+        server.log
+    );
+    assert!(
+        server
+            .log
+            .iter()
+            .any(|l| l.contains("drain deadline passed, closing 1 connections")),
+        "{:#?}",
+        server.log
+    );
+    // The drain timeout is 2 s: the server waits for it, and not much longer.
+    assert!(
+        took >= Duration::from_millis(1_900),
+        "exited after {took:?}"
+    );
+    assert!(took < Duration::from_secs(10), "exited after {took:?}");
+    drop(stream);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn idle_connections_drain_without_waiting_for_the_deadline() {
+    let (mut server, dir) = Server::start("idle", 1, &[]);
+    let mut idle = connect(server.addrs[0]);
+    assert_eq!(request(&mut idle, "ping"), "pong");
+    let started = Instant::now();
+    server.sigterm();
+    assert!(server.wait().success(), "{:#?}", server.log);
+    assert!(
+        started.elapsed() < Duration::from_millis(1_500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        !server.log.iter().any(|l| l.contains("deadline passed")),
+        "{:#?}",
+        server.log
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn counter_converges_across_shards() {
     let (mut server, dir) = Server::start("counter", 2, &[]);
     let mut a = connect(server.addrs[0]);

@@ -111,6 +111,12 @@ mod tests {
     use super::Offset;
 
     #[test]
+    fn an_offset_returns_its_value() {
+        assert_eq!(Offset::new(42).get(), 42);
+        assert_eq!(Offset::MAX.get(), u64::MAX);
+    }
+
+    #[test]
     fn next_is_monotonic_until_max() {
         assert_eq!(Offset::new(41).next(), Some(Offset::new(42)));
         assert!(Offset::new(41) < Offset::new(42));

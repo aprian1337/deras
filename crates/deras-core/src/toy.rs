@@ -235,6 +235,14 @@ mod tests {
         assert_eq!(restored.counts(), a.counts());
     }
 
+    #[test]
+    fn counts_hold_each_nodes_total() {
+        let mut a = node(1, &[2]);
+        a.step(at_ms(0), CounterInput::Increment { by: 4 }, &mut Vec::new());
+        a.step(at_ms(1), CounterInput::Increment { by: 2 }, &mut Vec::new());
+        assert_eq!(a.counts().get(&NodeId::new(1)), Some(&6));
+    }
+
     fn input() -> impl Strategy<Value = (u64, CounterInput)> {
         let counts =
             prop::collection::btree_map((1..5u64).prop_map(NodeId::new), 0..1_000u64, 0..4);

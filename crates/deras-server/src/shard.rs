@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use deras_io::compio::{ActiveDriver, CompioNetwork, Driver, active_driver, pinned_runtime};
 use deras_io::{Listener, Network, Stream, write_all};
@@ -101,6 +101,10 @@ async fn serve(
         config.core
     ));
     let _ = ready.send(Ok(()));
+    if config.index == 0 && crate::fault_requested("shard-error-after-ready") {
+        log::line("shard 0 stopping with an error, as DERAS_FAULT asks");
+        return Err(());
+    }
     spawn_ticker(Rc::clone(host), shutdown.clone());
 
     let active = Rc::new(Cell::new(0_usize));
@@ -128,11 +132,13 @@ async fn serve(
     drop(listener);
 
     log::line(&format!("draining {} connections", active.get()));
-    let deadline = Instant::now() + config.drain_timeout;
-    while active.get() > 0 && Instant::now() < deadline {
-        compio::time::sleep(Duration::from_millis(5)).await;
-    }
-    if active.get() > 0 {
+    let drained = compio::time::timeout(config.drain_timeout, async {
+        while active.get() > 0 {
+            compio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    if drained.is_err() {
         log::line(&format!(
             "drain deadline passed, closing {} connections",
             active.get()
@@ -143,10 +149,8 @@ async fn serve(
 
 /// Registers for SIGTERM now, so a signal sent right after "ready" is not
 /// lost, and triggers `shutdown` when it arrives.
-#[cfg(unix)]
 async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
-    const SIGTERM: i32 = 15;
-    let mut signal = Box::pin(compio::signal::unix::signal(SIGTERM));
+    let mut signal = Box::pin(termination_signal());
     if let Some(result) = poll_once(&mut signal).await {
         result?;
         shutdown.trigger();
@@ -163,22 +167,16 @@ async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The signal that starts a drain: SIGTERM on Unix, Ctrl+C elsewhere.
+#[cfg(unix)]
+fn termination_signal() -> impl Future<Output = std::io::Result<()>> {
+    const SIGTERM: i32 = 15;
+    compio::signal::unix::signal(SIGTERM)
+}
+
 #[cfg(not(unix))]
-async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
-    let mut signal = Box::pin(compio::signal::ctrl_c());
-    if let Some(result) = poll_once(&mut signal).await {
-        result?;
-        shutdown.trigger();
-        return Ok(());
-    }
-    let shutdown = shutdown.clone();
-    compio::runtime::spawn(async move {
-        if signal.await.is_ok() {
-            shutdown.trigger();
-        }
-    })
-    .detach();
-    Ok(())
+fn termination_signal() -> impl Future<Output = std::io::Result<()>> {
+    compio::signal::ctrl_c()
 }
 
 /// Serves one connection: one reply line per request line. Stops at EOF, on

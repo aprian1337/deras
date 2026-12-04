@@ -15,4 +15,6 @@ exclude_globs = ["xtask/**"]
 # regex over the mutant's name as cargo-mutants prints it, with a comment saying why it is
 # accepted. Prefer a better test; add an entry only when the reviewer agrees.
 exclude_re = [
+  # Durability is invisible until power is lost; the crash tests in M1 (PLAN 10.1) cover it.
+  'replace <impl File for CompioFile>::sync_data -> io::Result<\(\)> with Ok\(\(\)\)',
 ]

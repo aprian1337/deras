@@ -73,9 +73,7 @@ impl ManualClock {
 
     /// Moves the clock to `to`. Earlier instants are ignored, so time never goes backwards.
     pub fn advance_to(&self, to: Instant) {
-        if to > self.now.get() {
-            self.now.set(to);
-        }
+        self.now.set(self.now.get().max(to));
     }
 }
 
@@ -88,6 +86,16 @@ impl Clock for ManualClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_clock_moves_forward() {
+        let clock = SystemClock::new();
+        let before = clock.now();
+        std::thread::sleep(core::time::Duration::from_millis(2));
+        let after = clock.now();
+        assert!(after > before, "{before} then {after}");
+        assert!(after.as_nanos() >= 2_000_000, "{after}");
+    }
 
     #[test]
     fn manual_clock_never_goes_backwards() {

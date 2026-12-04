@@ -189,9 +189,8 @@ impl File for MemFile {
                 n = n.min(max);
             }
             let end = start.checked_add(n).ok_or(io::ErrorKind::InvalidInput)?;
-            if contents.current.len() < end {
-                contents.current.resize(end, 0);
-            }
+            let len = contents.current.len().max(end);
+            contents.current.resize(len, 0);
             contents.current[start..end].copy_from_slice(&buf[..n]);
             Ok(n)
         });
