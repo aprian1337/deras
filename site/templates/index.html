@@ -9,7 +9,7 @@
     <div class="wrap hero__inner">
       <div class="hero__copy">
         <h1 id="hero-title" class="display">Streams and queues on one log</h1>
-        <p class="hero__lede">Deras is a message broker written in Rust. Every message lands in one durable, replicated log. You read it as an ordered stream, take it as a work queue with an ack per message, or follow it live.</p>
+        <p class="hero__lede">Deras is a message broker written in Rust. Every message lands in one durable, replicated log. You read it as an ordered stream, take it as a work queue with an ack per message, or follow it live. It runs on your own servers, under Apache-2.0, with nothing held back.</p>
         <div class="actions">
           <a class="button button--primary" href="{{ get_url(path='@/docs/how-it-works/overview.md') }}">Read how it works</a>
           <a class="button button--secondary" href="#roadmap">See the roadmap</a>
@@ -112,7 +112,7 @@ all invariants held</code></pre>
         </li>
         <li class="timeline__item timeline__item--next">
           <h3>M1 Single node <span class="timeline__state">Next, ships as 0.0.2</span></h3>
-          <p>Storage engine, native protocol, streams and partitions, produce and fetch, the Rust SDK and CLI, and installers.</p>
+          <p>Storage engine, native protocol, streams and partitions, produce and fetch, the Rust SDK and CLI, install script, packages with a hardened systemd unit, and a container image.</p>
         </li>
         <li class="timeline__item">
           <h3>M2 Queues and groups</h3>
@@ -124,7 +124,7 @@ all invariants held</code></pre>
         </li>
         <li class="timeline__item">
           <h3>M4 Cluster</h3>
-          <p>Raft replication per partition, placement, rebalancing, and failover.</p>
+          <p>Raft replication per partition, failover, placement across nodes and cores, a balancer that runs by itself, partitions that split as they grow, and the Helm chart.</p>
         </li>
         <li class="timeline__item">
           <h3>M5 Hardening and security</h3>

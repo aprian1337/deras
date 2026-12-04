@@ -37,6 +37,7 @@ Status: **planning**. This document is the source of truth for scope, architectu
 - A **durable, replicated log** partitioned for horizontal scale, the same foundation as Kafka.
 - **First-class queue semantics on top of that log**: per-message ack, redelivery, visibility timeouts, dead-letter queues, delayed delivery, priorities, and ordered message groups. You do not need RabbitMQ next to Kafka.
 - **One binary** with the broker, admin API, HTTP gateway, metrics, and a web console.
+- **Self-hosted.** Deras runs on your own servers, VMs, or Kubernetes. Nothing in it depends on a service run by the project, there is no license key, and no feature is held back for a paid edition: the whole product is Apache-2.0. The only outbound call it makes by default is the update check (18.3), which can be turned off or pointed at a mirror.
 - **Kafka wire-compatible** so existing Kafka clients, connectors, and tools work on day one of adoption.
 - **Object-storage native** when you want it: tiered storage for cheap retention, and diskless topics for cost-optimized high-throughput workloads.
 
@@ -141,6 +142,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | Feature | Milestone |
 |---|---|
 | Partitioned streams, create/alter/delete, partition increase | M1 |
+| Partition split and merge by key range, keeping order per key across the change (5.20) | M4 |
 | Produce with batching, compression (LZ4, Zstd via pure-Rust implementations), idempotence | M1 |
 | Fetch by offset, timestamp, earliest/latest; long-poll | M1 |
 | Consumer groups with **server-side assignment and incremental rebalancing** (the model of Kafka's KIP-848, no stop-the-world rebalances) | M2 |
@@ -217,12 +219,16 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | Multi-tenancy: namespaces with quotas (bytes/s, requests/s, storage, partitions) | M5 |
 | Audit log as an internal stream | M7 |
 | Prometheus metrics, OpenTelemetry traces and logs (OTLP) | M3 |
-| Continuous partition balancer (disk, network, leader count; rack-aware) | M4 |
+| Continuous balancer across nodes and across the cores of each node: load per capacity, disk, leaders; zone- and rack-aware (5.20) | M4 |
+| Placement rules per stream: zones, racks, node labels, preferred leader zone | M4 |
+| `deras node decommission` and `deras node replace`; controller membership changes at runtime | M4 |
 | Rolling upgrades with N-1 compatibility | M7 |
-| Kubernetes operator and Helm chart | M9 |
+| Helm chart | M4 |
+| Kubernetes operator | M9 |
 | Built-in **schema registry** (Avro, Protobuf, JSON Schema; compatibility rules) | M9 |
 | **WebAssembly transforms and filters** (stream-to-stream transforms, server-side subscription filters) in a sandbox | M9 |
 | One-command dev mode, embedded mode, Testcontainers modules | M1 |
+| Install script, `.deb` and `.rpm` packages with signed apt and dnf repositories, hardened systemd unit, `deras tune` | M1 |
 | Join tokens, DNS SRV and Kubernetes peer discovery, graceful drain | M4 |
 | OpenAPI 3.1, AsyncAPI 3, CloudEvents bindings | M3 |
 | HTTP push subscriptions (signed webhooks) | M3 |
@@ -295,7 +301,7 @@ Visual design is not specified here. It lives in [DESIGN.md](DESIGN.md), shared 
 
 - **Decision:** the data plane runs on [`compio`](https://github.com/compio-rs/compio), a completion-based runtime with io_uring on Linux, IOCP on Windows, and a polling fallback elsewhere. One executor thread is pinned per core ("shard"). Production target is Linux 6.1+ with io_uring. Another Rust streaming project made the same choice after evaluating monoio, glommio, and compio, and reported large tail-latency gains over its earlier work-stealing design (Appendix A).
 - **io_uring is not always available.** Default container seccomp profiles block the io_uring syscalls, and some hardened kernels disable them. Deras builds compio's fusion driver, which picks io_uring or the polling driver at startup. The chosen driver is logged, exported as a metric, and shown in the console, so nobody runs the slow path without knowing. The shipped container image, Helm chart, and systemd unit come with a seccomp profile that allows io_uring, so the fast path works out of the box wherever the platform permits it.
-- Each shard owns: a set of partitions, their Raft groups, their segment files, a slab of pre-registered I/O buffers, and its own network listener (`SO_REUSEPORT`).
+- Each shard owns: a set of partitions, their Raft groups, their segment files, a slab of pre-registered I/O buffers, and its own network listener (`SO_REUSEPORT`). Which shard owns which partition is decided by the node itself (5.20).
 - **Shard-aware clients**: metadata responses include the owning shard of each partition and a per-shard port, so smart clients connect straight to the right core and requests never hop between threads. Requests that land on the wrong shard are forwarded over lock-free SPSC rings.
 - The **control plane** runs on a separate small tokio runtime (default 2 threads) for HTTP, the console, the controller, and background jobs. It never blocks the data plane; it talks to shards through the same message-passing layer.
 - All runtime-specific code lives behind the `deras-io` traits, so the data plane can move to another completion runtime (monoio, glommio) or to the simulator without touching core logic.
@@ -541,15 +547,39 @@ The goal: a developer has a working broker in under a minute, and an operator ha
 - **Testcontainers module** for the Rust SDK; each SDK in `deras-sdk` ships its own.
 
 **Install**
-- One self-contained binary per platform from GitHub Releases, plus shell and PowerShell installers, a Homebrew formula, and `cargo binstall deras`, all produced by `dist`.
-- Multi-arch container image (amd64, arm64) on a distroless base, signed, with an SBOM attached.
-- Compose file for a three-node local cluster, Helm chart, Kubernetes operator (M9), systemd unit, and a bare-metal install guide.
+
+Deras is self-hosted (section 1). Every way to run it is a way to run it on your own machines:
+
+| Path | For | Milestone |
+|---|---|---|
+| Install script (`curl ... \| sh`, PowerShell on Windows), Homebrew, `cargo binstall deras` | A laptop, a VM, a first look | M1 |
+| `.deb` and `.rpm` packages from signed apt and dnf repositories, with the systemd unit | Servers you manage with a package manager | M1 |
+| Container image (`docker run`) and a compose file for one node | Containers on one host | M1 |
+| Compose file for three nodes | A local cluster | M4 |
+| Helm chart | Kubernetes | M4 |
+| Kubernetes operator | Kubernetes, with upgrades and scaling handled for you | M9 |
+
+- Binaries for every platform in 6.2 come from GitHub Releases. `dist` builds the archives, the shell and PowerShell installers, and the Homebrew formula; `cargo-deb` and `cargo-generate-rpm` build the packages, so the release tooling stays in Rust. The install script checks the archive against the release's SHA-256 checksums before installing; every archive also has a build provenance attestation and a Sigstore signature, verified in the release workflow and checkable by users with `gh attestation verify` or `cosign verify-blob`.
+- The apt and dnf repositories are signed and their setup instructions never use `trusted=yes` or `gpgcheck=0`.
+- Multi-arch container image (amd64, arm64) on a distroless base, running as a non-root user with a read-only root filesystem, signed, with an SBOM attached.
+- A bare-metal install guide covers the same steps by hand.
+
+**Production setup**
+- `deras tune` checks a machine and prints each finding with its fix: kernel version and io_uring availability, filesystem (XFS recommended for data directories, ext4 supported), disk scheduler, CPU frequency governor, transparent huge pages, swappiness, open-file and locked-memory limits, NUMA layout, and clock synchronization. `deras tune --apply` writes the fixes as files under `/etc/sysctl.d`, `/etc/udev/rules.d`, and `/etc/security/limits.d`, so they survive a reboot, and `deras tune --revert` removes them.
+- `deras tune --disk` measures the data disk once (read and write bandwidth and IOPS at several queue depths) and writes `io-profile.toml`, which the node uses for its I/O scheduler. Nodes on identical hardware can reuse the file instead of measuring again.
+- The systemd unit runs Deras as a static `deras` user with `Type=notify` (readiness sent with `sd_notify` once the node is ready), `WatchdogSec`, `ProtectSystem=strict` with the data directory as the only writable path, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`, an empty capability set, and `SystemCallFilter=@system-service` plus the io_uring calls. CI runs `systemd-analyze security` on the unit and fails above an exposure score of 2.0.
+- A production checklist page in the docs lists everything above plus TLS, authentication, backups, monitoring, and the sizing rules in 5.20, and `deras doctor` checks the same list on a running node.
+
+**Kubernetes**
+- The Helm chart (M4) runs one pod per node with its own persistent volume, Guaranteed QoS with whole CPUs (5.20), local NVMe through local persistent volumes with `WaitForFirstConsumer` binding, a PodDisruptionBudget with `maxUnavailable: 1`, zone topology spread with `maxSkew: 1`, the io_uring seccomp profile, and readiness that waits for replicas to catch up. Durability comes from Raft replication, not from the volume, so losing a node's local disk is a replica rebuild, not data loss.
+- Scaling the chart down runs `deras node decommission` for the pods being removed before they stop.
+- The operator (M9) manages pods directly instead of through a StatefulSet, so it can decommission and remove any node, not only the one with the highest ordinal, and can run node pools with different hardware in one cluster.
 
 **Cluster bootstrap**
 - `deras cluster init` on the first node prints a join token; other nodes start with `--join <address> --token <token>`.
 - Peer discovery through a static seed list, DNS SRV records, or a Kubernetes headless service; nodes find each other without hand-written peer lists.
 - Health endpoints `/livez` and `/readyz`; on SIGTERM a node transfers leadership, drains connections, then exits, so rolling restarts cause no errors on clients that retry.
-- The Helm chart ships a PodDisruptionBudget, topology spread constraints by zone, and the io_uring seccomp profile.
+- Scaling out, scaling in, and replacing nodes are covered in 5.20.
 
 **Integrate**
 - **OpenAPI 3.1** document for the HTTP API, generated from code and served at `/api/openapi.json`.
@@ -786,6 +816,51 @@ Deras takes the patterns that proved useful across the messaging ecosystem and i
 | Share groups (queues on a log), compaction, transactions | Log-based streaming platforms | Share groups, compaction, transactions (5.18 item 9) |
 | Client-side envelope encryption | Multi-tenant pub/sub systems | End-to-end encryption in the SDK |
 | Transactional outbox | Application practice | SDK helper that publishes from an outbox table with `sqlx` (after the stability track) |
+
+### 5.20 Scaling and placement
+
+Scaling out is adding nodes; scaling up is giving a node more cores or disk. Both work without a manual reassignment step, and nothing in this section needs a separate service or a license.
+
+**Two levels of placement**
+- **Across nodes:** the controller (5.7) decides which nodes hold the replicas of each partition. That decision is in the metadata log.
+- **Inside a node:** each node decides which of its shards serves each replica it holds, and reports the result with its heartbeat; metadata responses carry it so shard-aware clients still connect straight to the right core (5.2). Core assignment stays out of the metadata log because the core count belongs to the machine, not to the cluster.
+- A partition's segment files live in a per-partition directory, not a per-shard one, so moving a partition to another shard of the same node closes it on one core and opens it on the other. No data is copied.
+
+**Shards per node**
+- Default: `std::thread::available_parallelism()`, read once before any thread is pinned, minus the cores given to the control plane (2 by default). It respects cgroup CPU quotas and cpusets, so a container limited to 4 CPUs sizes itself to 4 CPUs, not to every core on the host. On machines with 4 cores or fewer, the control plane shares cores with the shards instead. `--shards` overrides the count.
+- In Kubernetes, the chart requests whole CPUs with requests equal to limits (Guaranteed QoS), so the kubelet's static CPU manager gives the pod exclusive cores and the cpuset matches the shard count. Fractional CPUs work but are documented as the slow path.
+- When the core count changes between restarts, replicas on shards that no longer exist move to the least-loaded remaining shards before the node reports ready, and new shards fill up through the intra-node balancer. The cluster never sees a difference.
+
+**Capacity and placement rules**
+- Each node advertises its capacity (shards, disk bytes, network bandwidth, measured by `deras tune` or set in config) and labels: `zone`, `rack`, and any custom ones such as `disk=nvme`.
+- Placement compares load per unit of capacity, so a 32-core node carries about four times the partitions of an 8-core node without manual weights.
+- Hard rules: the replicas of a partition go to different failure domains (zone first, then rack, then node). A stream can add rules: allowed zones, required labels, and a preferred zone for leaders. If no placement satisfies the rules, creating the stream fails with a message that names the missing label or zone; it never creates fewer replicas than asked.
+- Soft goals, in priority order: keep every disk under its high watermark, even out load per capacity, even out leaders, then make as few moves as possible.
+
+**The balancer**
+- Runs continuously inside the controller, across nodes and across the cores of each node, with no external optimizer to deploy.
+- Inputs are per-partition statistics over sliding windows: bytes in and out, requests per second, and disk use. A partition counts as hot only after staying hot for a set time, and the cluster counts as balanced within a tolerance band, so the balancer does not chase short spikes or move data back and forth.
+- Leadership transfers come first because they are cheap; replica moves come second. A move adds the new replica as a Raft learner, lets it catch up from segment snapshots, promotes it, then removes the old replica (5.6).
+- Moves are limited per node in bytes per second and in concurrent moves, and pause by themselves while client p99 latency or disk use is above its limit.
+- `deras cluster balance plan` shows what the balancer would do before it does it, every move is a long-running operation that can be listed and cancelled (16.4), and the console shows moves in progress. The balancer can be paused cluster-wide or per stream.
+- Disk safety: above the high watermark the balancer moves data away; above the hard watermark the node rejects new writes with a retryable error that names the full disk, instead of crashing or corrupting a segment.
+
+**Adding, removing, and replacing nodes**
+- **Add:** start the node with a join token. The balancer fills it gradually; `deras cluster status` shows progress.
+- **Remove:** `deras node decommission <id>` moves every replica and leader off the node, hands over any controller seat, and reports when the node is safe to stop. A node is never removed while it still holds the only copy of anything.
+- **Replace a dead node:** `deras node replace <dead-id> --with <new-node>` re-creates its replicas from the survivors, one partition at a time within the move limits.
+- **Controller membership** changes at runtime. The controller keeps 3 voters, or 5 once the cluster has at least 5 nodes across at least 3 zones, spread across zones, and replaces a voter on a decommissioned or failed node without a restart. Operators can pin voters to dedicated nodes.
+
+**Partitions that grow and shrink**
+- Each partition owns a contiguous range of a 64-bit key-hash space (xxh3; the hash version is stored in the stream's metadata). A message with a key goes to the partition whose range holds the key's hash.
+- **Split:** the partition is sealed at an offset and two children take half of its range each. **Merge:** two adjacent sealed partitions hand their combined range to one child. Each child records its parents.
+- Order per key holds across a split or merge because the server enforces it: a consumer group or share group gets a child only after every parent is read to its end. Consumers do not have to implement this themselves.
+- A stream can let Deras split and merge on its own, between a minimum and a maximum partition count, by throughput and size thresholds. It is off by default for streams with a fixed partition count.
+- Streams served through the Kafka gateway (M6) keep Kafka's model, because Kafka clients pick the partition themselves: those streams can only add partitions, and adding them changes which partition a key maps to from that point on. The docs say this on the gateway page.
+- Sizing: start with at least two partitions per shard expected in the cluster in a year, or enable automatic splits and start small.
+
+**Diagnostics**
+- `deras cluster status` shows per node: shards, capacity, load, leaders, disk, and the moves in progress. `deras doctor` flags skew, nodes near a watermark, partitions that cannot meet their placement rules, and controller voters sharing a zone.
 
 ## 6. Technology decisions
 
@@ -1028,10 +1103,10 @@ Releases follow milestones. M0 builds tooling only and is not released. From M1,
 | Milestone | Release | Scope | Exit criteria |
 |---|---|---|---|
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
-| **M1 Single node** | `0.0.2` | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
+| **M1 Single node** | `0.0.2` | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, `.deb` and `.rpm` packages, hardened systemd unit, `deras tune`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
 | **M2 Queues and groups** | next `0.0.x` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
 | **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
-| **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group, placement, balancer, partition moves, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
+| **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group with runtime membership changes, two-level placement and placement rules, balancer across nodes and cores, partition moves, partition split and merge, node decommission and replace, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
 | **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, console single sign-on (OpenID Connect, Google Workspace and Microsoft Entra ID presets), namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
 | **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
 | **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18), passkeys, SAML, SCIM | Transaction model checked; N-1 upgrade test passes |
@@ -1118,6 +1193,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 | Scope is large | Slow progress, half-finished features | Milestones with hard exit criteria; features outside the current milestone are not started |
 | Benchmark credibility | Reputation | Fairness rules in 9.2, published configs, vendor review, OMB as neutral harness |
 | Kafka protocol surface is huge | Compatibility gaps | Prioritize by client matrix; document supported APIs and versions explicitly |
+| The balancer moves data too eagerly or in circles | Latency spikes and wasted network during rebalances | Hot only after a sustained window, a tolerance band, leadership moves before data moves, per-node move limits, automatic pause on latency or disk pressure, and plans shown before they run (5.20) |
 | Pure-Rust compression and crypto maturity | Performance or security gaps | LZ4 default; aws-lc-rs default for TLS with pure-Rust feature; revisit per release |
 
 ---
@@ -1128,6 +1204,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 - Complex AMQP 0-9-1 routing semantics (exchanges, bindings with routing keys) within the plan.
 - Running without durability as a default.
 - Supporting kernels older than 5.15 for production.
+- A hosted service run by the project. The project ships software that people run themselves; nothing in Deras needs a service the project operates.
 
 ---
 
@@ -1291,7 +1368,8 @@ The docs follow Diátaxis (16.8). Each page has one job.
 /                       Landing page: what Deras is, the one-log idea, install command, three-step demo, links to start
 /docs/
 ├── get-started/        Tutorials
-│   ├── install                 binary, install script, container, Homebrew; tabs per OS
+│   ├── self-hosting            what running Deras yourself takes, and which way to deploy
+│   ├── install                 binary, install script, packages, container, Homebrew; tabs per OS
 │   ├── quickstart              `deras dev`, publish, subscribe, open the console (five minutes)
 │   ├── first-queue             share group, ack, retry, dead letter, redrive
 │   ├── first-stream            partitions, keys, replay from an offset or a time
@@ -1307,13 +1385,14 @@ The docs follow Diátaxis (16.8). Each page has one job.
 │   ├── durability              what is guaranteed, under which failures, and what is not
 │   ├── storage                 segments, indexes, caches, recovery, tiered and diskless
 │   ├── node-runtime            thread per core, shards, data and control planes
+│   ├── scaling                 placement across nodes and cores, the balancer, splitting partitions
 │   ├── delivery-semantics      at least once, idempotence, transactions, exactly-once processing
 │   ├── security-model          identities, access rules, encryption, egress policy
 │   └── observability-model     metrics, traces through messages, logs
 ├── guides/             How-to
-│   ├── deploy/                 single node, container, compose, Kubernetes with the chart or operator, systemd
+│   ├── deploy/                 single node with systemd, packages, container, compose, Kubernetes with the chart or operator, production checklist, sizing
 │   ├── secure/                 TLS, authentication, access rules, secrets, encryption at rest
-│   ├── operate/                scaling, rebalancing, upgrades and finalization, backup and restore, disaster recovery
+│   ├── operate/                adding, removing, and replacing nodes, rebalancing, upgrades and finalization, backup and restore, disaster recovery
 │   ├── observe/                OpenTelemetry setup, dashboards, alerts, `deras doctor`
 │   ├── patterns/               retries and dead letters, work queues, fan-out, request-reply, event sourcing, outbox, sagas
 │   ├── integrate/              webhooks, CloudEvents, Kafka and MQTT gateways, WASM transforms
@@ -1373,11 +1452,11 @@ Visual design for the site and the console is one design system, specified in [D
 
 | Milestone | Site deliverables |
 |---|---|
-| M0 | `site/` skeleton, build and link check in CI, landing page draft, docs layout, search |
-| M1 | Install, quickstart, first stream, Rust SDK and HTTP tutorials; generated config and CLI reference; how it works: overview, subjects and streams, partitions, storage, node runtime |
+| M0 | `site/` skeleton, build and link check in CI, landing page draft, docs layout, search; self-hosting overview and scaling design pages |
+| M1 | Install, single-node deploy with packages and systemd, production checklist, `deras tune`, quickstart, first stream, Rust SDK and HTTP tutorials; generated config and CLI reference; how it works: overview, subjects and streams, partitions, storage, node runtime |
 | M2 | First queue tutorial; how it works: subscriptions, queues, delivery semantics; error code reference; retry and dead-letter pattern guides |
 | M3 | Generated HTTP API reference; observe guides; metrics reference; troubleshooting pages linked from alerts |
-| M4 | How it works: replication, durability; deploy and operate guides for clusters; interactive simulator, first version |
+| M4 | How it works: replication, durability; deploy and operate guides for clusters (Helm chart, adding, removing, and replacing nodes, sizing); interactive simulator, first version |
 | M5 | Security model and secure guides; first benchmark report; protocol specification published |
 | M6 to M9 | Integrate guides per feature as it lands |
 | Stability track | Versioned docs live, every page reviewed, site goes public with the repository, `llms.txt` published |
@@ -1498,6 +1577,15 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Deterministic simulation | turmoil (now with simulated fs and io_uring) and madsim both target tokio | Own simulator for the compio data plane; turmoil for control plane | [S2 on DST](https://s2.dev/blog/dst), [turmoil](https://docs.rs/crate/turmoil/0.7.2/source/README.md), [FOSDEM 2026](https://fosdem.org/2026/schedule/event/rust-deterministic-simulation-testing) |
 | Model checking | stateright 0.31 for protocol models; Kani for bounded proofs of Rust code | Use both | [stateright](https://docs.rs/crate/stateright/latest), [Kani](https://model-checking.github.io/kani/tool-comparison.html) |
 | Web console framework | Leptos (0.8) leads for SSR with hydration and streaming; Dioxus is stronger for desktop/mobile | Leptos | [comparison](https://reintech.io/blog/leptos-vs-yew-vs-dioxus-rust-frontend-framework-comparison-2026), [Leptos releases](https://github.com/leptos-rs/leptos/releases) |
+| Placement inside a node | Redpanda keeps partition-to-core assignment in cluster metadata, balances cores with a separate balancer (continuous mode needs an enterprise license), and has been moving toward node-local placement; ScyllaDB tablets stay on their old shards after a restart and rebalance to new shards in the background | Node-local shard placement from the start, per-partition directories so a core move copies nothing, intra-node balancer included | [Redpanda balancing](https://docs.redpanda.com/docs/cluster-administration/cluster-balancing), [redpanda#18283](https://www.github.com/redpanda-data/redpanda/pull/18283), [ScyllaDB tablets](https://docs.scylladb.com/manual/master/architecture/tablets.md) |
+| Elastic partitions | ScyllaDB tablets split at a size threshold and merge (2025.1), aiming at about 100 tablets per shard; Kinesis splits and merges shards with parent and child shards, but per-key order depends on the consumer library reading parents first, and the Flink consumer did not guarantee it | Hash-range partitions with split and merge, parent-first reading enforced by the server | [ScyllaDB tablets Q&A](https://www.scylladb.com/2025/06/24/scylladb-tablets-answering-your-top-questions/), [Kinesis resharding](https://docs.aws.amazon.com/streams/latest/dev/kinesis-using-sdk-java-resharding.html), [FLINK-6349](https://issues.apache.org/jira/browse/FLINK-6349) |
+| Balancing goals | Cruise Control ranks hard goals (rack awareness, capacity) above soft goals (distribution) and shows proposals before running them, but runs as a separate service; TiKV's scheduler waits for a region to stay hot before moving it and uses a tolerance band | Built-in balancer with ranked goals, visible plans, hot-for-a-while rule, tolerance band | [Cruise Control goals](https://docs.redhat.com/en/documentation/red_hat_streams_for_apache_kafka/2.6/html/deploying_and_managing_amq_streams_on_openshift/cruise-control-concepts-str), [PD scheduling](https://docs.pingcap.com/best-practices/pd-scheduling-best-practices/) |
+| Placement rules | NATS JetStream places replicas by server tags, requires distinct values for a tag such as the zone, and fails stream creation when no placement fits; CockroachDB spreads replicas by locality and decommissions a node before removing it | Labels, distinct failure domains, fail loudly, decommission command | [NATS placement](https://docs.nats.io/learn/clustering/placement), [NATS peers](https://docs.nats.io/learn/clustering/scaling-and-peers), [CockroachDB replication](https://www.cockroachlabs.com/docs/stable/architecture/replication-layer) |
+| Controller membership | Kafka 4.1 supports changing the KRaft controller quorum at runtime (KIP-853) | Controller voters change at runtime | [KIP-853](https://cwiki.apache.org/confluence/display/KAFKA/KIP-853:+KRaft+Controller+Membership+Changes) |
+| Machine tuning | Redpanda's autotuner changes kernel settings but they do not survive a reboot; its disk benchmark output can be reused on identical hardware, as can ScyllaDB's | `deras tune` writes persistent, revertible files; disk profile reusable across identical nodes | [rpk redpanda tune](https://docs.redpanda.com/current/reference/rpk/rpk-redpanda/rpk-redpanda-tune/), [Redpanda on Kubernetes](https://docs.redpanda.com/streaming/25.3/deploy/redpanda/kubernetes/k-tune-workers/), [ScyllaDB setup](https://docs.scylladb.com/manual/master/getting-started/system-configuration.md) |
+| CPU count in containers | Rust's `available_parallelism` takes the smaller of the cgroup quota and the affinity mask, but can undercount from a thread that is already pinned; Kubernetes gives exclusive cores only to Guaranteed pods with whole-CPU requests | Read the count before pinning; chart requests whole CPUs | [available_parallelism](https://doc.rust-lang.org/std/thread/fn.available_parallelism.html), [Kubernetes resource managers](https://kubernetes.io/docs/concepts/workloads/resource-managers/), [Redpanda pod resources](https://docs.redpanda.com/docs/manage/kubernetes/manage-resources) |
+| Kubernetes workloads | Strimzi replaced StatefulSets with its own pod sets so that any broker can be removed and node pools can differ | Operator manages pods directly; chart uses a StatefulSet with a decommission step on scale-down | [Strimzi node pools](https://github.com/strimzi/proposals/blob/main/050-Kafka-Node-Pools.md) |
+| systemd hardening | `systemd-analyze security` scores a unit; `ProtectSystem=strict` needs explicit writable paths; `DynamicUser` suits services without persistent data | Static user, strict sandbox, score checked in CI | [Arch wiki](https://wiki.archlinux.org/title/Systemd/Sandboxing), [Red Hat](https://www.redhat.com/en/blog/systemd-secure-services) |
 | Pure-Rust Zstd | ruzstd encoder offers fastest and default levels only, slower than C | LZ4 default, Zstd opt-in | [ruzstd](https://docs.rs/crate/ruzstd/0.9.0/source/Readme.md) |
 | Pure-Rust TLS crypto | rustls-rustcrypto is experimental; rustls-graviola matches the ring provider's algorithms | `pure-rust` feature uses graviola | [rustls-rustcrypto](https://github.com/rustcrypto/rustls-rustcrypto), [rustls-graviola](https://docs.rs/rustls-graviola) |
 | WebAssembly | WASI 0.3 released June 2026 with native async; wasmtime 46+ runs it by default | Transforms, filters, and connectors target WASI 0.3 | [WASI 0.3](https://bytecodealliance.org/articles/WASI-0.3), [wasi.dev](https://wasi.dev/releases/wasi-p3) |

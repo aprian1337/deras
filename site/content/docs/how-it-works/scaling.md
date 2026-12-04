@@ -1,0 +1,71 @@
++++
+title = "Scaling and placement"
+description = "How Deras places partitions on nodes and cores, keeps them balanced, and splits them as they grow. Design for M4."
+weight = 3
++++
+
+Adding a node, giving a node more cores, or removing a node needs no manual reassignment. Deras places partitions, moves them, and keeps the load even by itself, and it shows what it plans to do before it does it. This is the design for milestone M4; until then a node runs alone.
+
+## Two levels of placement
+
+Placement happens at two levels, decided in two places:
+
+- **Which nodes** hold the replicas of a partition is decided by the controller, a small Raft group that keeps the cluster's metadata.
+- **Which core** of a node serves a replica is decided by that node. It reports its choice, so clients can still connect straight to the right core.
+
+The core count belongs to the machine, not to the cluster, so it stays out of cluster metadata. A partition's files live in their own directory rather than under a core, so moving a partition to another core of the same node copies no data: one core closes it and another opens it.
+
+## Cores per node
+
+A node runs one shard per core it may use, minus two cores for the admin API and console on larger machines. It reads the count from the operating system before pinning any thread, which respects container CPU limits. `--shards` overrides it.
+
+If a node restarts with fewer cores, partitions on the cores that are gone move to the remaining ones before the node reports ready. With more cores, the new ones fill up gradually. The rest of the cluster sees no difference.
+
+On Kubernetes, the Helm chart asks for whole CPUs with equal requests and limits, so the node gets cores of its own.
+
+## Bigger and smaller nodes in one cluster
+
+Each node reports its capacity: cores, disk, and network bandwidth. Placement compares load per unit of capacity, so a node with 32 cores carries about four times the partitions of a node with 8, with no weights to set by hand.
+
+Nodes also carry labels: `zone`, `rack`, and any of your own, such as `disk=nvme`. The replicas of one partition always go to different zones, then racks, then nodes. A stream can add its own rules, such as allowed zones, required labels, or a preferred zone for leaders. If no placement satisfies the rules, creating the stream fails with a message naming the missing label or zone. Deras never quietly creates fewer replicas than you asked for.
+
+## The balancer
+
+The balancer runs inside the controller and works across nodes and across the cores of each node. It goes after these goals in order:
+
+1. Keep every disk below its high watermark.
+2. Even out load per unit of capacity: bytes in and out, requests, and disk use.
+3. Even out leaders.
+4. Make as few moves as possible.
+
+It waits for a partition to stay hot for a while before acting, and treats the cluster as balanced within a tolerance band, so short spikes do not cause moves. Moving leadership is cheap, so it tries that first. Moving a replica adds a new copy that catches up, then removes the old one. Moves are limited per node and pause by themselves while client latency or disk use is high.
+
+`deras cluster balance plan` prints what the balancer would do. Every move can be listed and cancelled, the console shows moves in progress, and the balancer can be paused for the whole cluster or for one stream.
+
+If a disk keeps filling anyway, the node rejects new writes with a retryable error that names the full disk. It does not crash or damage data.
+
+## Adding, removing, and replacing nodes
+
+| Task | What you do | What Deras does |
+|---|---|---|
+| Add a node | Start it with a join token | Fills it gradually; `deras cluster status` shows progress |
+| Remove a node | `deras node decommission <id>` | Moves every replica and leader away, hands over its controller seat, then says the node is safe to stop |
+| Replace a dead node | `deras node replace <dead-id> --with <new-node>` | Rebuilds its replicas from the surviving copies, a few partitions at a time |
+
+The controller keeps three voters, or five once the cluster has at least five nodes in at least three zones, spread across zones. When a voter's node is removed or fails, another node takes its seat without a restart.
+
+## Partitions that grow and shrink
+
+Each partition owns a range of key hashes. A message with a key goes to the partition whose range holds the key's hash.
+
+When a partition grows too busy, it can **split**: it stops taking writes at an offset, and two new partitions take half of its range each. Two quiet neighbors can **merge** into one the same way. Each new partition remembers where it came from.
+
+Order per key survives a split or merge because Deras hands a consumer the new partitions only after the old ones are read to the end. Your consumer code does not have to track this.
+
+A stream can split and merge by itself between a minimum and maximum partition count, or keep a fixed count. Streams used through the Kafka gateway keep a fixed count that can only grow, because Kafka clients choose partitions themselves.
+
+## How many partitions
+
+With a fixed count, start with at least two partitions per core you expect the cluster to have within a year. For example, 3 nodes with 16 shards each have 48 shards, so 96 partitions or more. With automatic splits, start small and let the stream grow.
+
+The full design, with the research behind each choice, is in section 5.20 of the [project plan](https://github.com/aprian1337/deras/blob/main/PLAN.md).

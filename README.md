@@ -28,6 +28,7 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 - **Native Rust, top to bottom.** The engine, consensus, storage, protocols, CLI, SDK, and web console are written in Rust. No virtual machine, no garbage collector, no external coordination service.
 - **Built for tail latency.** One thread per core, each owning its partitions, memory, and I/O. Nothing on the data path takes a lock.
 - **Correctness you can check.** Every core state machine is pure and deterministic, so whole clusters can be simulated under faults and replayed from a seed.
+- **Yours to run.** Self-hosted on your servers, VMs, or Kubernetes, with no license key and no paid edition: everything is Apache-2.0. Nothing depends on a service the project runs.
 - **Light to run.** One native binary with no runtime underneath, built to idle under 100 MiB. That is a target until a benchmark measures it; see [Performance](#performance).
 
 ## Try it today
@@ -132,6 +133,8 @@ The full design lives in [PLAN.md](PLAN.md).
 - `deras dev` starts a local broker with the console in one command; an embedded mode runs a broker inside Rust tests
 - One self-contained binary, install scripts, a multi-arch container image, and charts for orchestrated clusters
 - Nodes join a cluster with a token and discover peers through DNS; rolling restarts drain cleanly
+- `.deb` and `.rpm` packages with a sandboxed systemd unit, and `deras tune` to check and prepare a machine
+- Add, remove, or replace nodes with one command; a built-in balancer spreads partitions across nodes and across the cores of each node, and partitions split as they grow without breaking per-key order
 - The CLI and console tell you when a new release is ready and whether it fixes a security issue; `deras upgrade preflight` checks the cluster first, upgrades roll one node at a time, and new on-disk features stay off until you finalize, so rolling back is always possible before that
 - Generated OpenAPI and AsyncAPI documents, CloudEvents in and out, W3C trace context end to end
 - Push delivery to any HTTPS endpoint with signed webhooks, retries, and dead letters
@@ -186,7 +189,7 @@ Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0
 | M1 | Single-node storage engine, native protocol, Rust SDK, CLI; first release, 0.0.2 |
 | M2 | Share groups and consumer groups |
 | M3 | Admin API, HTTP gateway, web console, observability |
-| M4 | Replication and clustering |
+| M4 | Replication and clustering: placement, balancing, partition splits, Helm chart |
 | M5 | Security, multi-tenancy, first public benchmark report |
 | M6 to M9 | Protocol gateways, transactions, object storage, WebAssembly, operator |
 | Stability track | External reviews, frozen formats, release candidates, then 0.1.0 |
