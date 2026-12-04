@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Release binaries, built by `dist`. See PLAN.md section 16.6.
+# The workflow is .github/workflows/release-dry-run.yml, written by hand rather
+# than generated, so every action stays pinned to a commit and passes zizmor.
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+# No generated CI: the hand-written workflow calls `dist build` directly.
+ci = []
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
+unix-archive = ".tar.xz"
+checksum = "sha256"
+precise-builds = true
