@@ -1,0 +1,33 @@
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+<svg class="diagram node-diagram" viewBox="0 0 368 262" role="img" aria-labelledby="node-svg-title node-svg-desc">
+  <title id="node-svg-title">A node with one shard per core</title>
+  <desc id="node-svg-desc">Shards side by side, one per CPU core from core 0 to core N. Each shard has its own network handling, partitions, and memory. The shards are joined only by a message channel; they share no memory.</desc>
+  <text class="d-label" x="16" y="24">deras node</text>
+  <rect class="d-box" x="16" y="40" width="104" height="150" rx="10"/>
+  <text class="d-label" x="68" y="66" text-anchor="middle">core 0</text>
+  <rect class="d-cell" x="26" y="80" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="68" y="99" text-anchor="middle">network</text>
+  <rect class="d-cell" x="26" y="114" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="68" y="133" text-anchor="middle">partitions</text>
+  <rect class="d-cell" x="26" y="148" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="68" y="167" text-anchor="middle">memory</text>
+  <rect class="d-box" x="134" y="40" width="104" height="150" rx="10"/>
+  <text class="d-label" x="186" y="66" text-anchor="middle">core 1</text>
+  <rect class="d-cell" x="144" y="80" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="186" y="99" text-anchor="middle">network</text>
+  <rect class="d-cell" x="144" y="114" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="186" y="133" text-anchor="middle">partitions</text>
+  <rect class="d-cell" x="144" y="148" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="186" y="167" text-anchor="middle">memory</text>
+  <rect class="d-box" x="252" y="40" width="104" height="150" rx="10"/>
+  <text class="d-label" x="304" y="66" text-anchor="middle">core N</text>
+  <rect class="d-cell" x="262" y="80" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="304" y="99" text-anchor="middle">network</text>
+  <rect class="d-cell" x="262" y="114" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="304" y="133" text-anchor="middle">partitions</text>
+  <rect class="d-cell" x="262" y="148" width="84" height="28" rx="5"/>
+  <text class="d-sub" x="304" y="167" text-anchor="middle">memory</text>
+  <path class="d-line" d="M68 190 V214 M186 190 V214 M304 190 V214 M68 214 H304"/>
+  <text class="d-sub" x="186" y="242" text-anchor="middle">messages between shards, no shared memory</text>
+</svg>

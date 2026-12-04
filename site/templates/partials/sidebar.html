@@ -1,0 +1,23 @@
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+{# Expects `current`: the path of the page being rendered. #}
+{% set docs = get_section(path="docs/_index.md") %}
+<details class="docs-menu" open>
+  <summary>Menu</summary>
+  <nav class="docs-nav" aria-label="Documentation">
+    <a class="docs-nav__home" href="{{ docs.permalink }}"{% if current == docs.path %} aria-current="page"{% endif %}>Overview</a>
+    {% for s in docs.subsections %}
+    {% set sub = get_section(path=s) %}
+    <div class="docs-nav__group">
+      <a class="docs-nav__section" href="{{ sub.permalink }}"{% if current == sub.path %} aria-current="page"{% endif %}>{{ sub.title }}</a>
+      {% if sub.pages %}
+      <ul>
+        {% for p in sub.pages %}
+        <li><a href="{{ p.permalink }}"{% if current == p.path %} aria-current="page"{% endif %}>{{ p.title }}</a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </nav>
+</details>

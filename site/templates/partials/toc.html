@@ -1,0 +1,13 @@
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+{# Expects `toc_items`: the page's table of contents. #}
+{% if toc_items | length > 0 %}
+<nav class="toc" aria-label="On this page">
+  <p class="toc__title">On this page</p>
+  <ul>
+    {% for h in toc_items %}
+    <li><a href="#{{ h.id }}">{{ h.title }}</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+{% endif %}

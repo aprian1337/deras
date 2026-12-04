@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+{% block title %}Deras: streams and queues on one log{% endblock title %}
+{% block body_class %}landing{% endblock body_class %}
+{% block body %}
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero__inner">
+      <div class="hero__copy">
+        <h1 id="hero-title" class="display">Streams and queues on one log</h1>
+        <p class="hero__lede">Deras is a message broker written in Rust. Every message lands in one durable, replicated log. You read it as an ordered stream, take it as a work queue with an ack per message, or follow it live.</p>
+        <div class="actions">
+          <a class="button button--primary" href="{{ get_url(path='@/docs/how-it-works/overview.md') }}">Read how it works</a>
+          <a class="button button--secondary" href="#roadmap">See the roadmap</a>
+        </div>
+        <p class="hero__status">No release yet. The foundations are in place; the first release, 0.0.2, brings a single node you can run.</p>
+      </div>
+      <div class="hero__scene">
+        <div class="rain" aria-hidden="true"></div>
+        <figure class="log-figure">
+          {% include "partials/log-diagram.html" %}
+          <figcaption>One log, read three ways at once.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="why" aria-labelledby="why-title">
+    <div class="wrap">
+      <h2 id="why-title" class="display section-title">What Deras promises</h2>
+      <div class="why__grid">
+        <article class="why__item why__item--lead">
+          <h3>No acknowledged message is lost</h3>
+          <p>An acknowledged write is on disk on a majority of replicas. A corrupted disk is repaired from its peers instead of truncated, and nothing is dropped without an explicit, counted reason.</p>
+          <p class="why__more"><a href="{{ get_url(path='@/docs/how-it-works/overview.md') }}#the-log">How the log keeps messages</a></p>
+        </article>
+        <article class="why__item">
+          <h3>One model for streams and queues</h3>
+          <p>You do not choose between replayable history and work handed out one message at a time. A stream can serve both at once.</p>
+        </article>
+        <article class="why__item">
+          <h3>Rust from top to bottom</h3>
+          <p>Engine, consensus, storage, protocols, CLI, SDK, and console. No virtual machine, no garbage collector, no external coordination service.</p>
+        </article>
+        <article class="why__item">
+          <h3>Built for tail latency</h3>
+          <p>One thread per core, each owning its partitions, memory, and I/O. Nothing on the data path takes a lock.</p>
+        </article>
+        <article class="why__item">
+          <h3>Correctness you can check</h3>
+          <p>Every core state machine is pure and deterministic, so a whole cluster can run in a simulator under faults and replay from a seed.</p>
+          <p class="why__more"><a href="{{ get_url(path='@/docs/internals/simulation.md') }}">Run the simulator</a></p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="node" aria-labelledby="node-title">
+    <div class="wrap node__inner">
+      <figure class="node__figure">
+        {% include "partials/node-diagram.html" %}
+      </figure>
+      <div class="node__copy">
+        <h2 id="node-title" class="display section-title">One shard per core</h2>
+        <p>A Deras node runs one shard on each CPU core. A shard owns its connections, its partitions, and its slice of memory, and talks to other shards only by passing messages.</p>
+        <p>Because no two cores share data on the hot path, adding cores adds throughput, and a slow request on one shard does not stall the others.</p>
+        <p>Each shard's logic is a state machine with no I/O inside it. The same code runs on the real runtime in production and on a simulated clock and network in tests.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="roadmap" id="roadmap" aria-labelledby="roadmap-title">
+    <div class="wrap roadmap__inner">
+      <div class="roadmap__intro">
+        <h2 id="roadmap-title" class="display section-title">Where it stands</h2>
+        <p>Deras is built in milestones. Each finished milestone from M1 on ships as the next 0.0.x release. The 0.0 line may change between releases; 0.1.0 is the first release that promises compatibility.</p>
+      </div>
+      <ol class="timeline">
+        <li class="timeline__item timeline__item--done">
+          <h3>M0 Foundations <span class="timeline__state">Done</span></h3>
+          <p>Workspace, CI, the I/O seam, the deterministic simulator, and the documentation site you are reading.</p>
+        </li>
+        <li class="timeline__item timeline__item--next">
+          <h3>M1 Single node <span class="timeline__state">Next, ships as 0.0.2</span></h3>
+          <p>Storage engine, native protocol, streams and partitions, produce and fetch, the Rust SDK and CLI, and installers.</p>
+        </li>
+        <li class="timeline__item">
+          <h3>M2 Queues and groups</h3>
+          <p>Share groups with ack, retry, and dead letters; consumer groups; subscription modes.</p>
+        </li>
+        <li class="timeline__item">
+          <h3>M3 Console and operability</h3>
+          <p>Admin and HTTP APIs, the web console, metrics, tracing, and alerts.</p>
+        </li>
+        <li class="timeline__item">
+          <h3>M4 Cluster</h3>
+          <p>Raft replication per partition, placement, rebalancing, and failover.</p>
+        </li>
+        <li class="timeline__item">
+          <h3>M5 Hardening and security</h3>
+          <p>TLS, authentication, access rules, quotas, and the first public benchmark report.</p>
+        </li>
+        <li class="timeline__item">
+          <h3>M6 to M9</h3>
+          <p>Gateways for existing clients, transactions and rolling upgrades, tiered storage, and WebAssembly transforms.</p>
+        </li>
+        <li class="timeline__item">
+          <h3>Stability track</h3>
+          <p>Release candidates, then 0.1.0, after an external correctness review and security audit.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="close" aria-labelledby="close-title">
+    <div class="rain" aria-hidden="true"></div>
+    <div class="wrap close__inner">
+      <div class="close__panel glass">
+        <h2 id="close-title" class="display">Start with the design</h2>
+        <p>The docs explain how Deras works today and grow with every milestone.</p>
+        <a class="button button--primary" href="{{ get_url(path='@/docs/_index.md') }}">Open the docs</a>
+      </div>
+    </div>
+  </section>
+</main>
+{% endblock body %}

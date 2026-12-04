@@ -1,0 +1,44 @@
++++
+title = "Overview"
+description = "One log, many ways to read it."
+weight = 1
++++
+
+> This page describes the design. None of it ships yet: milestone M1 builds the log, streams, and partitions on a single node, and later milestones add the rest.
+
+Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
+
+## The log
+
+A **stream** is a partitioned log. Each **partition** is ordered and append-only, and each one is replicated with Raft. A write is acknowledged once it is on disk on a majority of the partition's replicas, so an acknowledged message survives the loss of any minority of them.
+
+Messages are never dropped silently. A message is removed only for an explicit, counted reason, such as retention or every subscriber being done with it.
+
+## Subjects
+
+Producers publish to a **subject**, a channel name such as `orders.eu.created`. Streams capture subject patterns, with `*` matching one segment and `>` matching the rest, and subscriptions can filter by subject. You get as many fine-grained channels as you need without creating thousands of streams.
+
+Publishing to a subject that no stream captures is rejected, never silently dropped.
+
+## Ways to read
+
+A **subscription** reads a stream. Its kind decides how messages are handed out:
+
+| Subscription | How it reads |
+|---|---|
+| Consumer group | In order per partition; partitions are assigned to members and offsets are committed |
+| Share group | As a queue: each message goes to one member, which acknowledges it; failures are redelivered and can move to a dead-letter stream |
+| Key-shared | As a queue with strict order per key, in parallel across keys |
+| Failover | One active consumer, with a standby that takes over |
+| Live tail | New messages as they land, with no stored state |
+| Push | Delivery to an HTTPS endpoint as signed webhooks |
+
+Several subscriptions can read the same stream at once, so the same history can feed an ordered consumer and a work queue side by side.
+
+## Queues
+
+A **queue** in Deras is a stream with a share group attached and queue-friendly defaults: messages are removed once every subscriber is done with them, and failed messages move to a dead-letter stream.
+
+## Namespaces
+
+A **namespace** is the isolation boundary inside a cluster. Quotas, access rules, and encryption keys apply per namespace, and subjects and streams live inside one.

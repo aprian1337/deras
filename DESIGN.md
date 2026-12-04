@@ -75,6 +75,9 @@ Target: WCAG 2.2 Level AA everywhere, in both themes. Ratios are computed with t
 | Accent on ground (button edge) | 6.41 | | 3.0 |
 | Control border on ground | 3.43 | 3.38 | 3.0 |
 | Control border on surface | 3.23 | 3.61 | 3.0 |
+| Text on hero glass, brightest rendered point | 15.53 | | 4.5 |
+| Secondary text on hero glass, brightest rendered point | 10.09 | | 4.5 |
+| Secondary text on closing glass, brightest rendered point | 9.88 | | 4.5 |
 
 Text never sits on the streaks. The streak layer fades out before it reaches the headline and copy.
 
@@ -95,15 +98,35 @@ Text never sits on the streaks. The streak layer fades out before it reaches the
 
 - Radius: actions are pills, cards 16px, code blocks and inputs 8px. Nothing else is rounded.
 - Borders separate surfaces. A shadow appears only on the open mobile menu, the one element that floats over content.
-- Glass (backdrop blur) on one element: the landing header while it sits over the hero.
 - No glow. The streaks are the light.
+
+### Glass
+
+Frosted glass makes the light feel like it passes through the page. It is used only where something sits behind it to blur, because glass over a flat ground is just a grey box:
+
+| Element | What shows through |
+|---|---|
+| Header, every page | Content scrolling under it |
+| Hero log panel | The rain |
+| Closing panel on the landing page | The rain, which returns there |
+| Open mobile docs menu | The page under it |
+
+Cards, the sidebar, and code blocks stay solid.
+
+| Token | Dark | Light |
+|---|---|---|
+| `--glass` | `rgb(23 20 18 / 0.58)` | `rgb(250 247 244 / 0.78)` |
+| `--glass-edge` (1px border) | `rgb(255 236 220 / 0.12)` | `rgb(28 25 23 / 0.10)` |
+| `--glass-shine` (inset top line) | `rgb(255 255 255 / 0.06)` | `rgb(255 255 255 / 0.7)` |
+
+Blur is 10px with 160% saturation. Browsers without `backdrop-filter` get the solid `--surface` instead. Text on glass uses `--text` or `--text-2`, never `--text-3`; contrast is measured on the rendered page behind each text block, not on the token.
 
 ### Motif
 
-Vertical streaks of amber light, thin and uneven, brighter at the top and fading downward. They appear in two places only:
+Vertical streaks of amber light, thin and uneven, brighter at the top and fading downward. They appear in these places only:
 
-1. The landing hero, as a curtain behind the diagram.
-2. A 3px band at the top of every docs page.
+1. The landing hero, as a curtain behind the diagram, and again behind the closing panel, so the page opens and ends in the rain.
+2. A narrow band of fine streaks hanging from the header on every docs page.
 
 ### Icons and imagery
 
@@ -127,7 +150,7 @@ Numbers appear only with a source: benchmark figures come from a published repor
 
 ## First viewport (landing)
 
-- **Header:** the logo on the left; Docs, Roadmap, the theme toggle, and search on the right. Glass over the hero.
+- **Header:** the logo on the left; Docs, Roadmap, search, and the theme toggle on the right. Glass, fixed over the hero.
 - **Left column, on the ground:** the headline in Unbounded, one paragraph saying what Deras is, then two actions: "Read how it works" (pill, accent fill) and "See the roadmap" (pill, outlined). Under them, one line of status: no release yet, and what the first release will contain.
 - **Right column, over the rain:** the log diagram. One row of numbered log entries, and three readers below it: a stream reader at an offset, a share group taking single messages and acknowledging them, and a live tail at the head.
 - **Below 960px:** the diagram moves under the text and the curtain shortens to fit it.
@@ -142,7 +165,7 @@ Sections size to their content; none is a full viewport tall. Order:
 2. **Why Deras:** a weighted grid. "No acknowledged message is lost" takes the large cell; the other four promises share the rest.
 3. **Inside a node:** a shard diagram beside a short explanation of thread per core.
 4. **Where it stands:** the milestones as a vertical timeline, with the finished ones marked done in text.
-5. **Close:** one sentence and the link to the docs, then the footer with the project links that exist.
+5. **Close:** the rain returns behind a glass panel with one sentence and the link to the docs, then the footer with the project links that exist.
 
 ### Docs
 
@@ -221,6 +244,7 @@ The console is a working surface, so it uses the same tokens, type, and shape at
 | System faces for body and code | Comfortable reading, no extra download |
 | Both themes | Docs are read in daylight as well as at night |
 | Hero stays dark in light theme | The streaks only read on dark |
+| Glass on four elements | The maintainer asked for more glass. It goes only where light or content shows through; this is above the antislop cap of one or two elements, kept as an owner decision |
 | Weighted grid for "why" | Durability is the promise the others rest on |
 | Diagrams instead of illustrations | They explain the product; decoration would not |
 | Motion 1 | Docs are for reading; nothing should compete with the text |
