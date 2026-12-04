@@ -12,6 +12,7 @@
 mod checks;
 
 use std::env;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
 /// One step of a task: a description and the cargo arguments it runs.
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         Some("lints") => report(checks::lints()),
         Some("pure-rust") => report(checks::pure_rust()),
         Some("sans-io") => report(checks::sans_io()),
+        Some("site") => site(&args[1..]),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -69,7 +71,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  site       build the documentation site into site/public (needs zola and npx)\n  site serve run the site locally with live reload (search needs a full build)\n  site check check the site's internal links\n  help  show this message"
     );
 }
 
@@ -99,6 +101,35 @@ fn sim(args: &[String]) -> ExitCode {
         }
     }
 }
+
+/// Builds, serves, or checks the documentation site in `site/`.
+fn site(args: &[String]) -> ExitCode {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../site");
+    let (program, program_args): (&str, &[&str]) = match args.first().map(String::as_str) {
+        None => ("./build.sh", &[]),
+        Some("serve") => ("zola", &["serve"]),
+        Some("check") => ("zola", &["check", "--skip-external-links"]),
+        Some(other) => {
+            eprintln!("unknown site task `{other}`; use `site`, `site serve`, or `site check`");
+            return ExitCode::FAILURE;
+        }
+    };
+    match Command::new(program)
+        .args(program_args)
+        .current_dir(&dir)
+        .status()
+    {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("could not run `{program}` in site/: {error}; install zola {ZOLA_VERSION}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The Zola version `site/build.sh` and CI use.
+const ZOLA_VERSION: &str = "0.23.6";
 
 fn report(result: Result<(), String>) -> ExitCode {
     match result {

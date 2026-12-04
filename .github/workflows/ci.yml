@@ -388,12 +388,32 @@ jobs:
           advanced-security: false
           persona: pedantic
 
+  site:
+    name: Documentation site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: zola@0.23.6
+      - name: Check internal links and anchors
+        working-directory: site
+        run: zola check --skip-external-links
+      - name: Build the site and the search index
+        working-directory: site
+        run: ./build.sh
+
   # The one check that branch rules and the merge queue require. Adding a job above
   # means adding it to `needs` here, not changing repository settings.
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, fuzz, miri, hygiene]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, fuzz, miri, hygiene, site]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
