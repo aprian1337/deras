@@ -6,3 +6,6 @@
 /bench/results/
 .DS_Store
 /mutants.out*/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/

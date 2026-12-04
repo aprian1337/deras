@@ -7,6 +7,8 @@
 
 use core::fmt;
 
+pub mod frame;
+
 /// Position of a message within one partition.
 ///
 /// Offsets are dense and monotonic: the first message in a partition has offset 0,

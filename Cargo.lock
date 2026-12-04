@@ -314,6 +314,9 @@ dependencies = [
 [[package]]
 name = "deras-proto"
 version = "0.0.1"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "deras-server"

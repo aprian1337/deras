@@ -322,6 +322,53 @@ jobs:
           fi
           exit "${status}"
 
+  fuzz:
+    name: Fuzz smoke
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # libFuzzer needs nightly sanitizer flags; the fuzz crate sits outside the workspace.
+      - name: Install nightly
+        run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz
+      # A minute per target catches decoder panics a change introduces; longer campaigns run
+      # outside pull requests. A crash leaves its input in fuzz/artifacts, printed in the log.
+      - name: Run each fuzz target for 60 seconds
+        run: |
+          # The prebuilt cargo-fuzz is a musl binary and would default to the musl target, which
+          # the address sanitizer cannot use; build for the runner's glibc target instead.
+          for target in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${target}" -- -max_total_time=60
+          done
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with Miri
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      # The crates that handle raw bytes and buffers: the wire codecs and the I/O doubles.
+      # Isolation is off for proptest's failure files; few cases keep the interpreter fast.
+      - name: Tests under Miri
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+          PROPTEST_CASES: "8"
+        run: cargo +nightly miri test -p deras-proto -p deras-io
+
   hygiene:
     name: Spelling, licenses, and workflows
     runs-on: ubuntu-latest
@@ -346,7 +393,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, hygiene]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, fuzz, miri, hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

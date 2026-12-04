@@ -134,7 +134,7 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 
 ## Commands
 
-`cargo xtask ci`, `sim`, `lints`, `pure-rust`, and `sans-io` work today, as do `cargo insta review`, `cargo mutants`, and the Gungraun benchmarks. The other entry points land during M0; keep this list current:
+`cargo xtask ci`, `sim`, `lints`, `pure-rust`, and `sans-io` work today, as do `cargo insta review`, `cargo mutants`, the Gungraun benchmarks, fuzzing, and Miri. The other entry points land during M0; keep this list current:
 
 ```sh
 cargo xtask ci            # fmt, clippy, tests, doc tests, lint inheritance, pure-Rust check
@@ -144,6 +144,8 @@ cargo xtask sans-io       # state machine crates reach no runtime or simulator
 cargo nextest run         # tests
 cargo insta review        # accept or reject changed snapshots
 cargo mutants --in-diff pr.diff  # mutation testing on a diff, as CI runs it (CONTRIBUTING.md)
+cargo +nightly fuzz run decode -- -max_total_time=60  # fuzz the frame decoder
+cargo +nightly miri test -p deras-proto -p deras-io   # Miri (MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8)
 cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
 cargo xtask sim --seed 42       # replay one seed
 cargo bench -p deras-core --bench counter  # Gungraun instruction counts (needs valgrind and gungraun-runner)
