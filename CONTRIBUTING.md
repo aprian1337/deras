@@ -11,6 +11,7 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 
 - For anything larger than a small fix, open an issue or a discussion first. Changes to architecture, on-disk formats, the wire protocol, or public APIs need an ADR in `docs/adr/`.
 - Work follows the milestones in `PLAN.md` section 11. Features from later milestones are not started early.
+- Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report a concern through [GitHub private reporting](https://github.com/aprian1337/deras/security/advisories/new), with a title starting "Code of conduct".
 
 ## Making a change
 

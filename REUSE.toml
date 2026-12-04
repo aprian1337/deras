@@ -54,3 +54,10 @@ path = ".claude/skills/ui-taste/**"
 precedence = "override"
 SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 UIZZE"]
 SPDX-License-Identifier = "Apache-2.0"
+
+# The Contributor Covenant, adapted with this project's reporting channel.
+[[annotations]]
+path = "CODE_OF_CONDUCT.md"
+precedence = "override"
+SPDX-FileCopyrightText = "2014-2025 Organization for Ethical Source and contributors; 2026 The Deras Authors"
+SPDX-License-Identifier = "CC-BY-SA-4.0"
