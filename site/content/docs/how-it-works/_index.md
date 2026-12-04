@@ -7,4 +7,4 @@ weight = 2
 description = "The design of Deras: what it guarantees and how."
 +++
 
-Each page opens with the guarantee or behavior, then explains how Deras achieves it and where its limits are. Pages for storage, the node runtime, queues, and replication arrive with the milestones that build them.
+Each page opens with the guarantee or behavior, then explains how Deras achieves it and where its limits are. [Performance targets](@/docs/how-it-works/performance.md) lists what Deras is built to reach and how each number will be measured. Pages for storage, the node runtime, queues, and replication arrive with the milestones that build them.
