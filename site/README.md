@@ -49,5 +49,5 @@ External links are checked once a week by `.github/workflows/links.yml`, with [l
 
 ```sh
 zola build
-lychee --exclude '^https://deras\.dwikyapriyan\.workers\.dev' 'public/**/*.html'
+lychee --exclude '^https://deras\.(aprian1337\.dev|dwikyapriyan\.workers\.dev)' 'public/**/*.html'
 ```

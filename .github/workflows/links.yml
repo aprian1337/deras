@@ -62,7 +62,7 @@ jobs:
             --retry-wait-time 5
             --timeout 30
             --accept 200..=299,429
-            --exclude '^https://deras\.dwikyapriyan\.workers\.dev'
+            --exclude '^https://deras\.(aprian1337\.dev|dwikyapriyan\.workers\.dev)'
             --exclude '^https://github\.com/${{ github.repository }}/issues'
             --remap '^https://github\.com/${{ github.repository }}/(blob|tree)/main/(.*)$ file://${{ github.workspace }}/$2'
             --remap '^https://github\.com/${{ github.repository }}/?$ file://${{ github.workspace }}/'
