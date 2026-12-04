@@ -8,7 +8,7 @@ Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
 
 ## Thesis
 
-Deras is Indonesian for a downpour. The design is night rain: a deep violet-black ground, vertical streaks of light falling through it, and one rose accent where the light lands.
+Deras is Indonesian for a downpour. The design is rain at night under a streetlight: a warm charcoal ground, vertical streaks of amber light falling through it, and the logo's orange as the one accent where the light lands. The palette comes from the logo, so the mark and the interface read as one brand.
 
 It avoids the default developer-tool page: a centered headline over a gradient glow, a fake terminal, a row of identical feature cards, and invented numbers. Deras has no release yet, so the pages explain the design and show the real state of the project instead of selling a finished product.
 
@@ -25,8 +25,8 @@ A documentation and project site for engineers who evaluate and run a message br
 ## Authority
 
 - **Mode: create.** The project had no visual system before this file.
-- **Preserved:** the logo in `assets/` (wordmark and mark), unchanged. Its orange `#E8590C` belongs to the logo only and is never an interface color, so the interface keeps one accent.
-- **References:** five images the maintainer chose (dark navy and purple grounds, a light-streak curtain behind the hero, a wide geometric display face, dark cards with thin borders, a pink primary button beside an outlined one). They set the mood. They are not a layout to copy.
+- **Preserved:** the logo in `assets/` (wordmark and mark), unchanged. Its colors set the palette: orange `#E8590C` is the accent, cream `#F5EFE9` is the dark theme's text, stone `#1C1917` is the light theme's text.
+- **References:** five images the maintainer chose (dark grounds, a light-streak curtain behind the hero, a wide geometric display face, dark cards with thin borders, a bright primary button beside an outlined one). They set the model: dark, quiet, one bright action. Their navy, purple, and pink are not used, because the logo already owns a color.
 - **Departures from the references, on purpose:**
   - No pill badge above the headline. The project status is a sentence under the actions, because it is a fact the visitor needs, not a label.
   - Cards only where content has different weights. Equal cards in a mosaic say nothing about which promise matters most.
@@ -38,21 +38,23 @@ A documentation and project site for engineers who evaluate and run a message br
 
 Both themes ship. The site follows the reader's system setting and a header toggle overrides it. Dark is the reference look; light exists because people read docs in daylight. The landing hero keeps its night scene in both themes, since the streaks only read on a dark ground.
 
-One grey family, tinted toward violet. The accent is spent in four places only: the primary action, links, the current page in navigation, and focus rings.
+One grey family, tinted warm toward the logo's stone. The accent is spent in four places only: the primary action, links, the current page in navigation, and focus rings.
 
 | Token | Role | Dark | Light |
 |---|---|---|---|
-| `--ground` | Page background | `#0C0A1A` | `#F6F5FA` |
-| `--surface` | Cards, sidebar | `#151229` | `#FFFFFF` |
-| `--raised` | Code, hover, table header | `#1E1A38` | `#EEECF5` |
-| `--divider` | Decorative lines | `#2B2648` | `#DAD6E8` |
-| `--control` | Borders of inputs and outlined buttons | `#6A6394` | `#8A84A3` |
-| `--text` | Body and headings | `#EFEBF7` | `#17142B` |
-| `--text-2` | Secondary text | `#B9B2D0` | `#4A4562` |
-| `--text-3` | Captions, metadata | `#9A93B6` | `#5F5A78` |
-| `--accent` | Primary button fill | `#F08CB4` | `#B8326C` |
-| `--on-accent` | Text on the accent | `#1B0B16` | `#FFFFFF` |
-| `--link` | Links, current nav item, focus ring | `#F5A3C4` | `#A3285E` |
+| `--ground` | Page background | `#0E0C0B` | `#FAF7F4` |
+| `--surface` | Cards, sidebar | `#171412` | `#FFFFFF` |
+| `--raised` | Code, hover, table header | `#211D1A` | `#F1ECE7` |
+| `--divider` | Decorative lines | `#2E2925` | `#E2DBD4` |
+| `--control` | Borders of inputs and outlined buttons | `#6F655D` | `#8F857C` |
+| `--text` | Body and headings | `#F5EFE9` | `#1C1917` |
+| `--text-2` | Secondary text | `#CBC2B9` | `#4F4842` |
+| `--text-3` | Captions, metadata | `#A69B91` | `#635A53` |
+| `--accent` | Primary button fill | `#E8590C` | `#E8590C` |
+| `--on-accent` | Text on the accent | `#1C1917` | `#1C1917` |
+| `--link` | Links, current nav item, focus ring | `#FF8A4C` | `#B4430B` |
+
+The primary button is the logo's exact orange in both themes. Links use a lighter orange on dark and a deeper one on light, because the logo orange itself is too close to mid-grey to pass as text on either ground.
 
 Semantic colors for notes and warnings come later with the first page that needs them, and each will carry a text label, never color alone.
 
@@ -62,15 +64,17 @@ Target: WCAG 2.2 Level AA everywhere, in both themes. Ratios are computed with t
 
 | Pair | Dark | Light | Needed |
 |---|---|---|---|
-| Text on ground | 16.66 | 16.53 | 4.5 |
-| Text on raised | 14.20 | | 4.5 |
-| Secondary text on ground | 9.63 | 8.35 | 4.5 |
-| Secondary text on raised | 8.21 | | 4.5 |
-| Muted text on raised | 5.73 | 5.57 | 4.5 |
-| Link on raised | 8.67 | 5.94 | 4.5 |
-| Text on accent (button label) | 8.24 | 5.66 | 4.5 |
-| Control border on ground | 3.56 | 3.28 | 3.0 |
-| Control border on surface | 3.33 | 3.55 | 3.0 |
+| Text on ground | 17.10 | 16.39 | 4.5 |
+| Text on raised | 14.66 | | 4.5 |
+| Secondary text on ground | 11.11 | 8.42 | 4.5 |
+| Secondary text on raised | 9.52 | | 4.5 |
+| Muted text on raised | 6.15 | 5.74 | 4.5 |
+| Link on ground | 8.36 | 5.25 | 4.5 |
+| Link on raised | 7.16 | 4.77 | 4.5 |
+| Text on accent (button label) | 4.88 | 4.88 | 4.5 |
+| Accent on ground (button edge) | 6.41 | | 3.0 |
+| Control border on ground | 3.43 | 3.38 | 3.0 |
+| Control border on surface | 3.23 | 3.61 | 3.0 |
 
 Text never sits on the streaks. The streak layer fades out before it reaches the headline and copy.
 
@@ -96,7 +100,7 @@ Text never sits on the streaks. The streak layer fades out before it reaches the
 
 ### Motif
 
-Vertical streaks of light, thin and uneven, brighter at the top and fading downward. They appear in two places only:
+Vertical streaks of amber light, thin and uneven, brighter at the top and fading downward. They appear in two places only:
 
 1. The landing hero, as a curtain behind the diagram.
 2. A 3px band at the top of every docs page.
@@ -210,9 +214,9 @@ The console is a working surface, so it uses the same tokens, type, and shape at
 
 | Decision | Reason |
 |---|---|
-| Night-rain ground and streaks | The project's name means downpour; the motif is ours, not a trend |
-| Rose accent | The maintainer's reference; it reads against violet and stays clear of the logo's orange |
-| Logo orange kept out of the interface | One accent; the logo stays a mark, not a palette |
+| Rain under a streetlight | The project's name means downpour, and warm light fits the logo's orange |
+| Palette from the logo | The mark and the interface are one brand with one accent |
+| Warm charcoal, not pure black | Pure black makes the orange vibrate; a warm dark keeps it calm and matches the stone in the logo |
 | Unbounded for display | Continues the logo's round geometry |
 | System faces for body and code | Comfortable reading, no extra download |
 | Both themes | Docs are read in daylight as well as at night |
