@@ -882,21 +882,21 @@ Throughput (MB/s and msg/s), latency p50/p90/p99/p99.9/p99.99/max for publish-to
 
 Each milestone has exit criteria. A milestone is not done until its criteria pass in CI and its docs are written.
 
-Milestones and releases are separate. Nothing is released while M0 to M9 are being built: `main` moves forward, green but untagged. When M9 is complete, the whole plan ships at once as `0.0.2`, the first release after the `0.0.1` name reservation (12.1). There is no 1.0 target: the plan ends on the `0.0` line, and whether Deras ever moves to 1.x is the maintainer's decision (12.2).
+Releases follow milestones. M0 builds tooling only and is not released. From M1, each finished milestone ships as the next `0.0.x` release, so every release has a clear theme and the release pipeline runs for real from the first usable version. Fixes for security or data-loss bugs ship in between as their own `0.0.x` release. The stability track ends with `0.1.0`, the first release that promises compatibility (12.1, 12.2). This plan has no 1.x version.
 
 | Milestone | Release | Scope | Exit criteria |
 |---|---|---|---|
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
-| **M1 Single node** | - | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
-| **M2 Queues and groups** | - | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
-| **M3 Console and operability** | - | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
-| **M4 Cluster** | - | Multi-Raft replication, controller group, placement, balancer, partition moves, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
-| **M5 Hardening and security** | - | TLS/mTLS, authn/authz, namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
-| **M6 Compatibility** | - | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
-| **M7 Enterprise-grade** | - | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18) | Transaction model checked; N-1 upgrade test passes |
-| **M8 Cloud-native storage** | - | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
-| **M9 Platform** | 0.0.2, with M0 to M8 | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
-| **Stability track** | further 0.0.x | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
+| **M1 Single node** | `0.0.2` | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
+| **M2 Queues and groups** | next `0.0.x` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
+| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
+| **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group, placement, balancer, partition moves, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
+| **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
+| **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
+| **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18) | Transaction model checked; N-1 upgrade test passes |
+| **M8 Cloud-native storage** | next `0.0.x` | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
+| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
+| **Stability track** | release candidates, then `0.1.0` | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
 
 After the stability track: the `deras-sdk` repository with SDKs for other languages (see 5.17), then geo-replication, AMQP 1.0, serverless/scale-to-zero mode, SQL over streams.
 
@@ -906,34 +906,34 @@ After the stability track: the `deras-sdk` repository with SDKs for other langua
 
 ### 12.1 Versioning
 
-Deras follows Semantic Versioning 2.0.0 and Cargo's reading of it, and keeps the version number small and honest while the project matures:
+Deras follows Semantic Versioning 2.0.0 and Cargo's reading of it. The version says how much users can rely on: `0.0.x` while formats and APIs are still being shaped, `0.1.x` once Deras promises compatibility. This plan has no 1.x version.
 
-- **One release for the whole plan.** `0.0.1` only reserved the crate names. No release is tagged while M0 to M9 are built, so there is no trail of half-finished versions. When M9 is complete, everything ships together as `0.0.2`.
-- **Then the 0.0 line.** Every later release that is backward compatible, whether it fixes bugs or adds features, bumps only the last number: `0.0.3`, `0.0.4`, ... `0.0.150`, and beyond. There is no limit on the patch number.
-- **No 1.0 target.** The plan never schedules a 1.0. The highest line it expects is `0.1.x`, reached only through a breaking change. Moving to 1.x is the maintainer's decision, made when Deras is truly stable; 12.2 lists what that decision weighs.
-- **Compatible means compatible.** Cargo treats each `0.0.x` version as incompatible with the others, so SDK users move to a new release deliberately rather than through `cargo update`. Deras keeps them compatible anyway: a `0.0.x` release never breaks the native protocol, HTTP API, on-disk format, config, or the public Rust API of published crates. New features are added in compatible ways: new fields and APIs, protocol negotiation (section 12.3), and cluster feature levels for new formats (16.5). `cargo-semver-checks` and the spec diffs enforce this in CI.
-- **A breaking change moves to `0.1.0`, and that is a last resort.** If a break cannot be avoided, it waits until several are collected, gets an ADR, and ships as the next minor (`0.1.0`) with upgrade notes.
-- **Pre-releases for risky changes.** A release that changes storage, replication, or the protocol is first published as a pre-release of its own version (for example `0.0.8-beta.1`, then `0.0.8-rc.1`) on the `preview` channel (18.1).
-- **Milestones are not version numbers.** Milestones land on `main` as they finish; the `0.0.2` release notes list all of them.
-- **Feature maturity labels.** Each feature is marked `experimental`, `beta`, or `stable` in the docs, `deras --help`, and the console. Experimental features are off unless enabled in config, can change between releases (behind their flag, so default behavior stays compatible), and are never used by default settings. Until the maintainer moves Deras to 1.x (12.2), the README, docs, and every release note say that Deras is pre-1.0 software and is not yet recommended for production data.
+- **`0.0.1` reserved the names.** It holds only the shared types, so the crate names are taken. M0 is not released.
+- **One release per milestone, from M1.** Each finished milestone ships as the next `0.0.x`: M1 as `0.0.2`, then `0.0.3` and onward. Work in progress is never released mid-milestone, so each release is a usable whole with one set of release notes. The patch number has no limit.
+- **Fix releases in between.** A security or data-loss fix ships as soon as it is ready, as the next `0.0.x`, without waiting for the milestone. It contains the fix and nothing else that is unreleased.
+- **The 0.0 line may break, but never silently.** Cargo treats each `0.0.x` as incompatible with the others, so SDK users move to a new release deliberately rather than through `cargo update`. While formats are still being shaped, a `0.0.x` release may change the native protocol, HTTP API, on-disk format, config, or public Rust API. Every such change is a `BREAKING CHANGE` commit with upgrade notes in the release, and a node refuses data or peers it cannot read instead of misreading them. Breaks are kept rare and batched into milestone releases, never into fix releases.
+- **`0.1.0` is the first compatibility promise.** It ships at the end of the stability track, when the criteria in 12.2 hold. From then on, every `0.1.x` release is compatible (12.3), and Cargo lets users take each one with `cargo update`. An unavoidable break needs an ADR and starts the next line, `0.2.0`, with upgrade notes and an upgrade path (18.1).
+- **Pre-releases for risky changes.** A release that changes storage, replication, or the protocol is first published as a pre-release of its own version (for example `0.0.8-rc.1`) on the `preview` channel (18.1). `0.1.0` is preceded by release candidates (`0.1.0-rc.N`).
+- **No 1.x in this plan.** The plan ends on the `0.1` line.
+- **Feature maturity labels.** Each feature is marked `experimental`, `beta`, or `stable` in the docs, `deras --help`, and the console. Experimental features are off unless enabled in config, can change between releases (behind their flag, so default behavior stays compatible), and are never used by default settings. Until `0.1.0`, the README, docs, and every release note say that Deras is in development and not yet recommended for production data.
 
-### 12.2 What a 1.x decision weighs
+### 12.2 Criteria for 0.1.0
 
-A 1.x version would mean "safe to trust with production data, and stable to build on". It is not planned; the maintainer decides if and when. These are the conditions that decision rests on, published in a stability report when it is made:
+`0.1.0` means "safe to trust with production data, and stable to build on". It ships only when all of these hold, checked and published in a stability report:
 
 1. Every item in the stability track row of section 11 is done, including the external Jepsen-style review and the external security audit, published with their findings and fixes.
 2. The native protocol, HTTP API, on-disk format, and config format have had no breaking change for at least six months of releases.
 3. No data-loss, corruption, or critical security bug has been found in the latest release line for at least six months, while the full nightly simulation, fuzzing, and fault suites kept running.
 4. Release candidates have been public for at least two months, and every issue reported against them is fixed or explicitly deferred.
 5. At least three independent teams outside the project have run Deras with real workloads and their reported issues are resolved.
-6. Upgrades from every supported 0.x release and rollback before finalization pass under load (section 18).
+6. Upgrades from the last `0.0.x` release and rollback before finalization pass under load (section 18).
 7. Every feature marked `stable` has complete docs, and nothing `experimental` is enabled by default.
 
-Until then, releases simply continue on the `0.0` line.
+Until then, releases continue on the `0.0` line. If a criterion slips, the project ships more `0.0.x` releases instead of lowering the bar.
 
 ### 12.3 Compatibility, releases, and supply chain
 
-- **Compatibility within a line.** No breaking changes to the native protocol, HTTP API, on-disk format, or config within a release line (`0.0.x`, and any later line).
+- **Compatibility from 0.1.** No breaking changes to the native protocol, HTTP API, on-disk format, config, or public Rust API within a release line from `0.1.x` on. Before that, breaks follow the rules in 12.1.
 - **On-disk format** carries a version per segment and per state file; upgrades read N-1 formats, and downgrades within a minor version are supported until a new format is explicitly enabled.
 - **Protocol versioning** per API with negotiation; servers support at least the two previous minor versions of every API.
 - **MSRV**: latest stable minus two releases, bumped only in minor versions.
@@ -943,13 +943,13 @@ Until then, releases simply continue on the `0.0` line.
   - `ci.yml` runs on every pull request, in the merge queue, and on `main`: format, clippy, tests on Linux x86_64, Linux aarch64, and macOS, docs, MSRV, feature combinations, cargo-deny, unused dependencies, SemVer checks, spelling, REUSE, and a zizmor audit of the workflows. One aggregate check, `CI result`, is what branch rules require.
   - `pull-request.yml` checks that the title is a Conventional Commit and labels the pull request by area (changed paths), kind (title type), size (lines changed), and `breaking-change` (a `!` in the title).
   - Pull requests land with a merge commit (`Merge pull request #N from …`), so `main` records which pull request brought each change; the Conventional Commits underneath land unchanged and feed the changelog, which skips the merge commits themselves.
-  - A merge to `main` deploys nothing to users. A maintainer starts `release-plz.yml` by hand when a release is due; it opens one release pull request (`chore: release vX.Y.Z`) with the next version and a changelog generated from Conventional Commits. Until M9 is complete, nobody starts it (12.1).
+  - A merge to `main` deploys nothing to users. A maintainer starts `release-plz.yml` by hand when a milestone is complete or a fix release is due (12.1); it opens one release pull request (`chore: release vX.Y.Z`) with the next version and a changelog generated from Conventional Commits. On the `0.0` line the next version is always the next patch, even after a breaking change; the maintainer checks the number before merging.
   - Merging the release pull request is the decision to release. The release job, in the `release` environment, creates the `vX.Y.Z` tag and the GitHub Release with that changelog and publishes the crates. From M1, the new tag triggers `dist` to build, sign, and attest binaries and container images and attach them to the same GitHub Release. No manual steps, and no tag is ever created by hand.
   - The documentation website deploys from `main` through Cloudflare Workers Builds (section 17), because docs should follow the code; versioned docs pages are cut from release tags.
 - **Publishing to crates.io** uses trusted publishing (OIDC from the `release` environment, short-lived tokens), configured for `deras` and `deras-proto` against `release-plz.yml`. No long-lived registry token exists anywhere.
 - **API breakage** is caught before release: `cargo-semver-checks` on every published crate, a diff of the generated OpenAPI document, and a diff of the native protocol specification.
 - **Cluster feature versions** separate upgrading binaries from enabling new formats, so rolling upgrades and downgrades are safe (16.5).
-- **Support window**: the latest minor release gets bug fixes; security fixes go to the latest two minor releases. Each release states its support end date.
+- **Support window**: on the `0.0` line only the latest release is supported. From `0.1`, the latest release of the current line gets bug fixes, and when a new line starts, the previous one gets security and data-loss fixes for six more months. Each release states its support end date.
 
 ---
 
@@ -1052,7 +1052,7 @@ Deras is crash-only software: the process has no special shutdown state it relie
 
 **Rust crates**
 - Follow the Rust API Guidelines. Public types implement the common traits (`Debug`, `Clone` where cheap, `Send`, `Sync`), constructors with many options use builders, and errors are typed enums.
-- `cargo-semver-checks` runs on every PR that touches a published crate. A breaking change needs a new release line (12.1), an ADR, and an entry in the changelog.
+- `cargo-semver-checks` runs on every PR that touches a published crate. On the `0.0` line a breaking change needs a `BREAKING CHANGE` commit and upgrade notes; from `0.1`, it needs a new release line (12.1) and an ADR as well.
 
 ### 16.5 Upgrades and feature gates
 
@@ -1248,7 +1248,7 @@ Upgrading Deras should be boring. Users learn that a release is ready from the t
 
 - **Channels.** `stable` (every minor and patch release) and `security` (only releases that fix a security or data-loss issue). Pre-releases go to a separate `preview` channel that nobody receives unless they opt in.
 - **Support.** Each release line has a published support end date (section 12). The release manifest carries it, so tools can warn about unsupported versions.
-- **Allowed paths.** Any patch to any later patch of the same minor. Any `0.0.x` to any later `0.0.x` the release declares as reachable; if a breaking `0.1.0` ever exists, crossing it is one step of its own. From 1.0, any minor of the same major to any later one, provided every feature level in between was finalized. Each release declares the oldest version it can be upgraded from, and `deras upgrade plan` computes the steps when a direct upgrade is not allowed.
+- **Allowed paths.** Any patch to any later patch of the same minor. On the `0.0` line, any release to any later one the release declares as reachable; a release with a breaking format change may require passing through it. From the last `0.0.x` to `0.1.0` is one step of its own, and so is each later line change, provided every feature level in between was finalized. Each release declares the oldest version it can be upgraded from, and `deras upgrade plan` computes the steps when a direct upgrade is not allowed.
 - **Version skew.** Mixed versions inside a cluster are allowed only during an upgrade, and at most one minor apart. Clients and servers negotiate per API (section 12), so SDKs do not have to be upgraded in lockstep with the cluster.
 
 ### 18.2 The release manifest
@@ -1406,4 +1406,4 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Self-update | dist's installers can include a standalone updater backed by the `axoupdater` library, which reads install receipts written by dist; still marked experimental | `deras upgrade` only for installer-based installs; package-manager installs get the right command instead (18.3) | [dist updater](https://axodotdev.github.io/cargo-dist/book/installers/updater.html), [axoupdater](https://docs.rs/crate/axoupdater/latest) |
 | Update metadata security | The Update Framework defines rollback and indefinite-freeze attacks; real clients have shipped bugs in exactly these checks (go-tuf CVE-2022-29173, Rust `tough` GHSA-76g3-38jv-wxh4) | Signed manifest with serial and expiry, tested against these cases (18.2, 18.5) | [TUF security](https://theupdateframework.io/security/), [TUF spec](https://theupdateframework.io/specification), [CVE-2022-29173](https://nvd.nist.gov/vuln/detail/CVE-2022-29173), [GHSA-76g3-38jv-wxh4](https://cve.circl.lu/vuln/ghsa-76g3-38jv-wxh4) |
 | Update checks in servers | Grafana's `check_for_updates` only sends a GET for the latest version, separate from usage reporting; users asked for such checks to be easy to disable because they fill firewall logs | Plain GET of a static file, no identifiers, one setting to disable, one request per cluster, routed through the egress policy (18.3) | [Grafana option](https://mynixos.com/nixpkgs/option/services.grafana.settings.analytics.check_for_updates), [GitLab issue](https://gitlab.com/gitlab-org/gitlab/-/issues/33618) |
-| Pre-1.0 versioning | SemVer 2.0.0: major version zero is for initial development; Cargo treats `0.x` minor bumps as incompatible and `0.x.y` patches as compatible, and updates to the newest patch automatically | Stay on `0.0.x` with compatible releases only; a break means `0.1.0`; no 1.0 target, 1.x is the maintainer's decision (12.1, 12.2) | [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html), [Cargo SemVer compatibility](https://doc.rust-lang.org/cargo/reference/semver.html) |
+| Versioning in major version zero | SemVer 2.0.0: major version zero is for initial development; Cargo treats every `0.0.x` as incompatible, treats `0.x` minor bumps as incompatible and `0.x.y` patches as compatible, and updates to the newest compatible patch automatically | One `0.0.x` release per milestone from M1, breaks allowed with upgrade notes; `0.1.0` as the first compatibility promise after the criteria in 12.2; no 1.x in the plan (12.1) | [SemVer 2.0.0](https://semver.org/spec/v2.0.0.html), [Cargo SemVer compatibility](https://doc.rust-lang.org/cargo/reference/semver.html) |
