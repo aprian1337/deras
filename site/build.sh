@@ -16,14 +16,13 @@ zola_version=0.23.6
 zola_sha256=7d77a4220a4f699cba2fc0e0c7859f780e887e269159ad4fab90e11ea16c906f
 pagefind_version=1.6.0
 # Production is served at deras.aprian1337.dev. Workers Builds sets
-# WORKERS_CI_BRANCH; a branch other than main deploys as a preview at
-# <branch>-deras.dwikyapriyan.workers.dev, so its pages must link there and
-# not to production.
+# WORKERS_CI_BRANCH; any other branch deploys as a preview, reachable at both
+# <branch>-deras.dwikyapriyan.workers.dev and a per-version URL. A preview is
+# built with root-relative links so it works on either host: absolute links to
+# one host would be blocked by the other's Content-Security-Policy.
 default_url=https://deras.aprian1337.dev
-branch="${WORKERS_CI_BRANCH:-main}"
-if [ "$branch" != main ]; then
-  slug=$(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-57)
-  default_url="https://$slug-deras.dwikyapriyan.workers.dev"
+if [ "${WORKERS_CI_BRANCH:-main}" != main ]; then
+  default_url=/
 fi
 base_url="${1:-$default_url}"
 
