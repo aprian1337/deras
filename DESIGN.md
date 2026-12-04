@@ -226,6 +226,8 @@ The console is a working surface, so it uses the same tokens, type, and shape at
 - The streak motif appears only as the top band, as in the docs.
 - Layout starts from the task on each screen (find the lagging consumer, redrive the dead letters), not from a sidebar plus stat cards.
 - Every data view has empty, loading, and error states that name the cause and the next action.
+- **Sign-in page:** the logo, one card, and nothing else. With single sign-on set up, each provider is a full-width button named for it ("Continue with Google Workspace", "Continue with Microsoft"), above the local account form or in its place when local sign-in is turned off. Errors say what happened and what to do ("Your account is not in the allowed domain. Ask an admin to add it."), never just "Sign-in failed".
+- **Sign-in settings:** one provider at a time, in the order the work happens: choose the provider, copy the redirect URL, paste the client ID and secret, map groups to roles, run "Test sign-in", then turn it on. The secret field shows only whether a secret is set.
 
 ## Target and verification
 

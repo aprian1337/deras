@@ -124,7 +124,8 @@ The full design lives in [PLAN.md](PLAN.md).
 - Namespaces, quotas, role-based access control, TLS everywhere, encryption at rest
 - WebAssembly transforms and server-side subscription filters
 - Built-in schema registry
-- Web console, `deras` CLI, and `deras top` terminal dashboard
+- Web console with sign-in, and single sign-on through Google Workspace, Microsoft Entra ID, or any OpenID Connect provider
+- `deras` CLI and `deras top` terminal dashboard
 - Rust SDK; any language through the HTTP API until SDKs for other languages arrive
 
 **Run and integrate**
