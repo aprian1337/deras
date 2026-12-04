@@ -244,7 +244,10 @@ Served by the broker itself on the admin port, no separate deployment.
 | Message browser: search by offset, time, key, header; decode via schema registry | M3 |
 | Actions: create/alter/delete, purge, pause, produce test messages, reset offsets, DLQ redrive | M3 |
 | Live tail of a stream with filters | M3 |
+| Sign-in: local accounts, sessions, sign-out, idle timeout; the first sign-in with the generated admin credential sets a new password | M3 |
 | Access management: users, roles, API keys, quotas | M5 |
+| Single sign-on with OpenID Connect: presets for Google Workspace and Microsoft Entra ID, any other OIDC provider, set up from the console or config | M5 |
+| Passkeys (WebAuthn) for local accounts; SAML 2.0 and SCIM provisioning | M7 |
 | Benchmark results viewer (import `deras-bench` reports) | M5 |
 
 Visual design is not specified here. It lives in [DESIGN.md](DESIGN.md), shared by the console and the documentation site.
@@ -429,6 +432,7 @@ Both use the pure-Rust [`object_store`](https://crates.io/crates/object_store) c
 **Identity and access**
 - TLS 1.3 only via `rustls`; mTLS for clients optional, between nodes mandatory in production mode.
 - Authenticators: SCRAM-SHA-256/512, mTLS subject mapping, OIDC/JWT with JWKS rotation, API keys (stored as Argon2id hashes, shown once, scoped, expiring).
+- Console sign-in: local accounts with sessions, and single sign-on through OpenID Connect with Google Workspace and Microsoft Entra ID presets (5.14).
 - Authorization: default deny. RBAC with allow/deny rules on resource patterns (namespace, stream, subject, subscription, admin action). Every API checks authorization, including reads, describes, and passive or idempotent operations. An authorization matrix test generated from the RBAC model runs every endpoint against every role in CI.
 - Secrets are write-only: no API, console page, log line, metric label, or debug bundle ever returns a stored secret.
 
@@ -506,6 +510,19 @@ Using `wasmtime` (pure Rust, Cranelift JIT):
 - Live data comes over WebSocket from the control plane, which samples shard metrics at 1 Hz (configurable).
 - Shared request/response types come from `deras-proto`, so the compiler catches API drift between server, CLI, SDK, and console.
 - Console access follows the same RBAC as the API; a read-only role is built in.
+
+**Sign-in and single sign-on**
+
+Every console page except the sign-in page needs a session, in every mode except `deras dev`.
+
+- **Local accounts (M3).** Passwords are stored as Argon2id hashes. The first sign-in with the admin credential generated on first boot (5.10) must set a new password. Failed attempts are rate limited per account and per address, and every sign-in, failure, and sign-out is logged, and also written to the audit stream once it exists (M7).
+- **Sessions (M3).** An opaque session ID in a `Secure`, `HttpOnly`, `SameSite=Strict` cookie, plus a CSRF token on every state-changing request. Sessions end after 30 minutes idle and 12 hours in total by default, both configurable. An admin can list and revoke sessions, and changing a password revokes that user's other sessions.
+- **Single sign-on (M5).** OpenID Connect with the authorization code flow and PKCE. Google Workspace and Microsoft Entra ID come as presets: an admin pastes the client ID and secret, and Deras fills in the issuer, scopes, and claims. Any other OIDC provider (Okta, Keycloak, Authentik, and others) works through issuer discovery.
+- **Who may sign in.** Each provider is limited to the organization's own accounts: an allowed domain for Google Workspace (the `hd` claim), an allowed tenant for Microsoft Entra ID (the `tid` claim), or a required claim for other providers. ID tokens are checked for issuer, audience, expiry, and nonce, with keys from the provider's JWKS, refreshed on rotation.
+- **Roles from the provider.** Group or role claims map to Deras roles with rules such as `group deras-admins -> admin`. A user without a matching rule gets the default role, which is none unless configured. Users are created on their first sign-in and keep no password in Deras.
+- **Set up from the console or from config.** Settings, Sign-in walks through one provider at a time, shows the redirect URL to register with the provider, and has a "Test sign-in" step that must succeed before the provider can be turned on. The same settings can be written in the config file or `deras apply`, so a cluster can be set up without clicking. The client secret is write-only (5.10).
+- **Break-glass access.** A local admin account stays available when the identity provider is down. It can be turned off once SSO works, and it is turned back on only from the CLI on a node.
+- **Later (M7).** Passkeys (WebAuthn) as a second factor or a password replacement for local accounts, SAML 2.0 for providers without OIDC, and SCIM to create and remove users and groups from the provider.
 
 ### 5.15 Configuration
 
@@ -1013,11 +1030,11 @@ Releases follow milestones. M0 builds tooling only and is not released. From M1,
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
 | **M1 Single node** | `0.0.2` | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
 | **M2 Queues and groups** | next `0.0.x` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
-| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
+| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
 | **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group, placement, balancer, partition moves, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
-| **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
+| **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, console single sign-on (OpenID Connect, Google Workspace and Microsoft Entra ID presets), namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
 | **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
-| **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18) | Transaction model checked; N-1 upgrade test passes |
+| **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18), passkeys, SAML, SCIM | Transaction model checked; N-1 upgrade test passes |
 | **M8 Cloud-native storage** | next `0.0.x` | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
 | **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
 | **Stability track** | release candidates, then `0.1.0` | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
