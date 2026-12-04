@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 [files]
-extend-exclude = ["Cargo.lock", "assets/*.svg", ".claude/skills/**", "skills-lock.json"]
+extend-exclude = ["Cargo.lock", "assets/*.svg", "site/static/img/*.svg", "site/static/fonts/*", ".claude/skills/**", "skills-lock.json"]
 
 [default.extend-words]
 # "Deras" is Indonesian for torrential.

@@ -1,0 +1,35 @@
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+<svg class="diagram log-diagram glass" viewBox="0 0 400 304" role="img" aria-labelledby="log-title log-desc">
+  <title id="log-title">One log, three readers</title>
+  <desc id="log-desc">A log of eight numbered messages, oldest at offset 0 and newest at offset 7. A share group hands out messages one at a time: 3 and 4 are acknowledged and 5 is in flight. A stream reader reads in order from offset 1. A live tail receives each new message as it lands at offset 7.</desc>
+  <text class="d-label" x="16" y="28">Log</text>
+  <text class="d-label d-label--muted" x="380" y="28" text-anchor="end">newest</text>
+  <rect class="d-cell" x="16" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="37" y="70" text-anchor="middle">0</text>
+  <rect class="d-cell" x="62" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="83" y="70" text-anchor="middle">1</text>
+  <rect class="d-cell" x="108" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="129" y="70" text-anchor="middle">2</text>
+  <rect class="d-cell d-cell--acked" x="154" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="175" y="70" text-anchor="middle">3</text>
+  <rect class="d-cell d-cell--acked" x="200" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="221" y="70" text-anchor="middle">4</text>
+  <rect class="d-cell d-cell--flight" x="246" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="267" y="70" text-anchor="middle">5</text>
+  <rect class="d-cell" x="292" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="313" y="70" text-anchor="middle">6</text>
+  <rect class="d-cell" x="338" y="44" width="42" height="40" rx="6"/>
+  <text class="d-num" x="359" y="70" text-anchor="middle">7</text>
+  <path class="d-line" d="M175 84 V100 M221 84 V100 M267 84 V100 M175 100 H267 M221 100 V114"/>
+  <text class="d-label" x="221" y="134" text-anchor="middle">Share group</text>
+  <text class="d-sub" x="221" y="154" text-anchor="middle">3 and 4 acked, 5 in flight</text>
+  <path class="d-line" d="M83 84 V192"/>
+  <circle class="d-dot" cx="83" cy="198" r="5"/>
+  <text class="d-label" x="97" y="203">Stream reader</text>
+  <text class="d-sub" x="97" y="223">in order from offset 1</text>
+  <path class="d-line" d="M359 84 V258"/>
+  <circle class="d-dot d-dot--accent" cx="359" cy="264" r="5"/>
+  <text class="d-label" x="345" y="269" text-anchor="end">Live tail</text>
+  <text class="d-sub" x="345" y="289" text-anchor="end">each new message as it lands</text>
+</svg>

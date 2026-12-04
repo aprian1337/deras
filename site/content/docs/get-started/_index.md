@@ -1,0 +1,17 @@
++++
+title = "Get started"
+template = "docs-section.html"
+page_template = "docs-page.html"
+sort_by = "weight"
+weight = 1
+description = "Tutorials from install to a working setup."
++++
+
+There is nothing to install yet. The first release, 0.0.2, ships at the end of milestone M1 with a single node you can run, and these tutorials arrive with it:
+
+- Install Deras as a binary, with the install script, or as a container.
+- A quickstart that publishes and reads messages in five minutes.
+- Your first stream: partitions, keys, and replay.
+- A producer and consumer with the Rust SDK, and the same flow over HTTP.
+
+Until then, [How it works](@/docs/how-it-works/_index.md) explains the design, and [Internals](@/docs/internals/_index.md) shows how to build and test the code.

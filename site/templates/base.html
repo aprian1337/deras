@@ -1,0 +1,54 @@
+<!doctype html>
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ config.title }}{% endblock title %}</title>
+  <meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="{{ get_url(path='favicon.svg') }}" type="image/svg+xml">
+  <link rel="preload" href="{{ get_url(path='fonts/unbounded-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
+  <script src="{{ get_url(path='js/theme.js', cachebust=true) }}"></script>
+  <link rel="stylesheet" href="{{ get_url(path='css/site.css', cachebust=true) }}">
+  <link rel="stylesheet" href="{{ get_url(path='giallo-dark.css', cachebust=true) }}" media="(prefers-color-scheme: dark)" data-theme-css="dark">
+  <link rel="stylesheet" href="{{ get_url(path='giallo-light.css', cachebust=true) }}" media="(prefers-color-scheme: light)" data-theme-css="light">
+  <script src="{{ get_url(path='js/site.js', cachebust=true) }}" defer></script>
+  {% block head %}{% endblock head %}
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header glass">
+    <div class="wrap site-header__inner">
+      <a class="brand" href="{{ get_url(path='/') }}">
+        <img class="brand__logo brand__logo--dark" src="{{ get_url(path='img/logo-dark.svg') }}" alt="Deras home" width="120" height="37">
+        <img class="brand__logo brand__logo--light" src="{{ get_url(path='img/logo-light.svg') }}" alt="Deras home" width="120" height="37">
+      </a>
+      <nav class="site-nav" aria-label="Site">
+        <a href="{{ get_url(path='@/docs/_index.md') }}"{% if (current_path or "")[:6] == "/docs/" %} aria-current="page"{% endif %}>Docs</a>
+        <a href="{{ get_url(path='/') }}#roadmap">Roadmap</a>
+        <form class="site-search" action="{{ get_url(path='@/search.md') }}" method="get" role="search">
+          <label class="visually-hidden" for="site-search-input">Search the docs</label>
+          <input id="site-search-input" name="q" type="search" placeholder="Search" autocomplete="off" aria-keyshortcuts="/">
+        </form>
+        <a class="site-nav__search-link" href="{{ get_url(path='@/search.md') }}">Search</a>
+        <button class="theme-toggle" type="button" hidden>Theme</button>
+      </nav>
+    </div>
+  </header>
+  {% block body %}{% endblock body %}
+  <footer class="site-footer">
+    <div class="wrap site-footer__inner">
+      <p class="site-footer__name">Deras is an open source project under the Apache License 2.0.</p>
+      <ul class="site-footer__links">
+        <li><a href="{{ get_url(path='@/docs/_index.md') }}">Documentation</a></li>
+        <li><a href="{{ config.extra.repository }}">Source code</a></li>
+        <li><a href="{{ config.extra.repository }}/blob/main/CONTRIBUTING.md">Contributing</a></li>
+        <li><a href="{{ config.extra.repository }}/blob/main/SECURITY.md">Security policy</a></li>
+        <li><a href="{{ config.extra.repository }}/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

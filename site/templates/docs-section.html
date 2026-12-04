@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{# SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 #}
+{% block title %}{{ section.title }} | Deras docs{% endblock title %}
+{% block description %}{{ section.description or config.description }}{% endblock description %}
+{% block body_class %}docs{% endblock body_class %}
+{% block body %}
+<div class="docs-band" aria-hidden="true"></div>
+<div class="wrap docs-shell">
+  <aside class="docs-side">{% set current = section.path %}{% include "partials/sidebar.html" %}</aside>
+  <main id="main" class="docs-main">
+    <article class="prose" data-pagefind-body>
+      <h1 class="display">{{ section.title }}</h1>
+      <span hidden data-pagefind-meta="section">{{ section.title }}</span>
+      {{ section.content | safe }}
+      {% if section.pages %}
+      <ul class="page-list" data-pagefind-ignore>
+        {% for p in section.pages %}
+        <li><a href="{{ p.permalink }}">{{ p.title }}</a>{% if p.description %}<span>{{ p.description }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </article>
+  </main>
+  <div class="docs-aside">{% set toc_items = section.toc %}{% include "partials/toc.html" %}</div>
+</div>
+{% endblock body %}
