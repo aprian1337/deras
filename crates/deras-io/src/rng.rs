@@ -113,6 +113,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn below_rejects_with_the_right_threshold() {
+        // With this bound almost half of all draws are rejected, so a wrong
+        // threshold changes which values come out. Pinned like the raw sequence.
+        let mut rng = SeededRng::new(3);
+        let values: Vec<u64> = (0..6).map(|_| rng.below((1 << 63) + 1)).collect();
+        assert_eq!(values, PINNED_BELOW);
+    }
+
+    #[test]
     fn splitmix_matches_the_reference_sequence() {
         // Reference outputs of SplitMix64 for seed 0 (Vigna, prng.di.unimi.it).
         let mut sm = SplitMix64(0);
@@ -128,6 +137,15 @@ mod tests {
         let first: Vec<u64> = (0..3).map(|_| rng.next_u64()).collect();
         assert_eq!(first, PINNED_SEED_0);
     }
+
+    const PINNED_BELOW: [u64; 6] = [
+        6_370_013_938_770_462_304,
+        5_908_316_944_864_129_655,
+        2_013_115_070_431_952_552,
+        4_924_926_734_617_779_701,
+        3_684_811_182_836_072_513,
+        6_600_011_444_345_363_059,
+    ];
 
     // Cross-checked against an independent Python implementation of the reference algorithm.
     const PINNED_SEED_0: [u64; 3] = [

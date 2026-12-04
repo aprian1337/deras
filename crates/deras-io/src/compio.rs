@@ -245,6 +245,14 @@ impl Stream for CompioStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drivers_have_stable_names() {
+        // These names appear in logs and metric labels, so dashboards depend on them.
+        assert_eq!(ActiveDriver::IoUring.as_str(), "io_uring");
+        assert_eq!(ActiveDriver::Polling.as_str(), "polling");
+        assert_eq!(ActiveDriver::Iocp.as_str(), "iocp");
+    }
     use crate::contract;
 
     fn temp_root(name: &str) -> PathBuf {

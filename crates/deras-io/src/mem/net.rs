@@ -306,6 +306,122 @@ mod tests {
         });
     }
 
+    /// Counts how often it is woken.
+    struct CountingWaker(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for CountingWaker {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn counting_waker() -> (std::sync::Arc<CountingWaker>, Waker) {
+        let counter = std::sync::Arc::new(CountingWaker(std::sync::atomic::AtomicUsize::new(0)));
+        let waker = Waker::from(std::sync::Arc::clone(&counter));
+        (counter, waker)
+    }
+
+    fn woken(counter: &CountingWaker) -> usize {
+        counter.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn connected(net: &MemNetwork) -> (MemStream, MemStream) {
+        let listener = net.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let client = net.connect(listener.local_addr().unwrap()).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn each_direction_buffers_64_kib() {
+        let net = MemNetwork::new();
+        block_on(async {
+            let (mut client, _server) = connected(&net).await;
+            let (n, _) = client.write(vec![1; 100 * 1024]).await;
+            assert_eq!(n.unwrap(), 64 * 1024);
+        });
+    }
+
+    #[test]
+    fn a_write_wakes_a_waiting_reader() {
+        let net = MemNetwork::new();
+        block_on(async {
+            let (mut client, mut server) = connected(&net).await;
+            let (counter, waker) = counting_waker();
+            let mut cx = std::task::Context::from_waker(&waker);
+            let mut read = std::pin::pin!(server.read(Vec::with_capacity(8)));
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(woken(&counter), 0);
+            client.write(b"hi".to_vec()).await.0.unwrap();
+            assert_eq!(woken(&counter), 1, "the write wakes the reader");
+        });
+    }
+
+    #[test]
+    fn a_read_wakes_a_waiting_writer() {
+        let net = MemNetwork::new();
+        block_on(async {
+            let (mut client, mut server) = connected(&net).await;
+            client.write(vec![1; PIPE_CAPACITY]).await.0.unwrap();
+            let (counter, waker) = counting_waker();
+            let mut cx = std::task::Context::from_waker(&waker);
+            let mut write = std::pin::pin!(client.write(b"more".to_vec()));
+            assert!(write.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(woken(&counter), 0);
+            server.read(Vec::with_capacity(8)).await.0.unwrap();
+            assert_eq!(woken(&counter), 1, "the read wakes the writer");
+        });
+    }
+
+    #[test]
+    fn a_read_fills_only_the_spare_capacity() {
+        let net = MemNetwork::new();
+        block_on(async {
+            let (mut client, mut server) = connected(&net).await;
+            client.write(vec![9; 100]).await.0.unwrap();
+            let mut buf = Vec::with_capacity(16);
+            buf.extend_from_slice(&[0; 4]);
+            let spare = buf.capacity() - buf.len();
+            let (n, buf) = server.read(buf).await;
+            assert_eq!(n.unwrap(), spare);
+            assert_eq!(buf.len(), 4 + spare);
+        });
+    }
+
+    #[test]
+    fn port_zero_binds_count_up_from_the_first_ephemeral_port() {
+        let net = MemNetwork::new();
+        block_on(async {
+            let a = net.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+            let b = net.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+            assert_eq!(a.local_addr().unwrap().port(), FIRST_EPHEMERAL_PORT);
+            assert_eq!(b.local_addr().unwrap().port(), FIRST_EPHEMERAL_PORT + 1);
+        });
+    }
+
+    #[test]
+    fn ephemeral_ports_run_out_below_the_last_port() {
+        let net = MemNetwork::new();
+        block_on(async {
+            let mut listeners = Vec::new();
+            loop {
+                match net.bind("127.0.0.1:0".parse().unwrap()).await {
+                    Ok(listener) => listeners.push(listener),
+                    Err(e) => {
+                        assert_eq!(e.kind(), io::ErrorKind::AddrNotAvailable);
+                        break;
+                    }
+                }
+            }
+            assert_eq!(
+                listeners.len(),
+                usize::from(u16::MAX - FIRST_EPHEMERAL_PORT)
+            );
+            let last = listeners.last().unwrap().local_addr().unwrap().port();
+            assert_eq!(last, u16::MAX - 1);
+        });
+    }
+
     #[test]
     fn dropping_a_stream_breaks_the_peer() {
         let net = MemNetwork::new();

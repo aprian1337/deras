@@ -90,6 +90,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_system_clock_moves_forward() {
+        let clock = SystemClock::new();
+        let before = clock.now();
+        std::thread::sleep(core::time::Duration::from_millis(2));
+        let after = clock.now();
+        assert!(after > before, "{before} then {after}");
+        assert!(after.as_nanos() >= 2_000_000, "{after}");
+    }
+
+    #[test]
     fn manual_clock_never_goes_backwards() {
         let clock = ManualClock::new();
         clock.advance_to(Instant::from_nanos(10));
