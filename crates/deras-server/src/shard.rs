@@ -101,6 +101,10 @@ async fn serve(
         config.core
     ));
     let _ = ready.send(Ok(()));
+    if config.index == 0 && crate::fault_requested("shard-error-after-ready") {
+        log::line("shard 0 stopping with an error, as DERAS_FAULT asks");
+        return Err(());
+    }
     spawn_ticker(Rc::clone(host), shutdown.clone());
 
     let active = Rc::new(Cell::new(0_usize));
