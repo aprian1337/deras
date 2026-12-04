@@ -25,8 +25,9 @@
   var toggle = document.querySelector(".theme-toggle");
   function label() {
     var next = current() === "dark" ? "light" : "dark";
-    toggle.textContent = next === "light" ? "Light" : "Dark";
+    toggle.setAttribute("data-next", next);
     toggle.setAttribute("aria-label", "Switch to " + next + " theme");
+    toggle.title = "Switch to " + next + " theme";
   }
 
   if (toggle) {

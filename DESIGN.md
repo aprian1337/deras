@@ -130,7 +130,7 @@ Vertical streaks of amber light, thin and uneven, brighter at the top and fading
 
 ### Icons and imagery
 
-- No icon set in the skeleton. Text labels carry every control. When icons arrive, they come from one set chosen for this design, with consistent stroke, and each icon has a reason it is there.
+- No icon set. Text labels carry every control except the theme toggle, whose sun and moon are understood without words and keep the crowded header short on phones. Its two icons are hand-drawn in the diagrams' style (`currentColor`, 1.75 stroke, round caps), and the button keeps its name in `aria-label` and a tooltip. Any later icon needs the same kind of reason.
 - No emoji in interface text.
 - No stock illustrations or people. Imagery is diagrams of how Deras works.
 
@@ -198,7 +198,7 @@ Scale: 4, 8, 12, 16, 24, 32, 48, 72, 112px. Section padding is 112px on desktop 
 | Focus | 2px `--link` outline with 2px offset, on every interactive element |
 | Code block | `--raised`, 8px radius, scrolls inside itself, never the page |
 | Table | Header row on `--raised`, rows separated by `--divider`, wrapped in a scroll box on narrow screens |
-| Theme toggle | A button labeled with the theme it switches to |
+| Theme toggle | A 44px round button whose icon shows the theme it switches to: a sun on dark, a moon on light. `aria-label` and `title` say "Switch to light theme" or "Switch to dark theme" |
 | Search | Opens from the header, `/` focuses it, results grouped by section |
 | Mobile menu | A native disclosure (`<details>`), works without JavaScript, labeled "Menu" |
 
