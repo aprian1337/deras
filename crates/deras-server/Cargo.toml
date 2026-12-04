@@ -27,3 +27,7 @@ deras-proto.workspace = true
 
 [lints]
 workspace = true
+
+# The node ships as a release binary even though the crate is not on crates.io.
+[package.metadata.dist]
+dist = true

@@ -41,3 +41,8 @@ print_stderr = "warn"
 panic = "abort"
 lto = "thin"
 codegen-units = 1
+
+# Release binaries built by `dist`. Same settings as release, kept separate so
+# release binaries can change without touching local `--release` builds.
+[profile.dist]
+inherits = "release"
