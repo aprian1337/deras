@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Proves the binary half of a release without publishing anything (PLAN.md 16.6):
+# `dist` builds the node for every release target, each archive gets a GitHub build
+# provenance attestation and a Sigstore signature, and both are verified before the
+# archives are kept as workflow artifacts for seven days. No tag, no GitHub Release.
+#
+# From M1, the same steps run on the `vX.Y.Z` tag that release-plz.yml creates and
+# attach the archives to that release.
+name: Release dry run
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-dry-run-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # Sigstore signing and the attestation both use the workflow's OIDC identity
+      attestations: write # store the build provenance attestation
+      artifact-metadata: write # link the attestation to the stored artifact
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu runners, so the binaries need the oldest glibc.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ runner.os == 'Linux' && !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No build cache: a release build starts clean so nothing from an earlier run ends up in it.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-dist@0.34.0,cosign@3.1.6
+      - name: Build the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: dist build --artifacts=local --target "$TARGET"
+      - name: Sign with Sigstore
+        run: |
+          for archive in target/distrib/*.tar.xz; do
+            cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
+          done
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/distrib/*.tar.xz
+      - name: Verify checksum, attestation, and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          cd target/distrib
+          for archive in *.tar.xz; do
+            shasum -a 256 -c "$archive.sha256"
+            gh attestation verify "$archive" --repo "$REPOSITORY" \
+              --signer-workflow "$REPOSITORY/.github/workflows/release-dry-run.yml"
+            cosign verify-blob "$archive" --bundle "$archive.sigstore.json" \
+              --certificate-identity "https://github.com/$WORKFLOW_REF" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deras-server-${{ matrix.target }}
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.tar.xz.sha256
+            target/distrib/*.tar.xz.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
