@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Static assets only: the Worker serves public/ and runs no script.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "deras",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash"
+  },
+  // Preview builds upload a version per branch without deploying it.
+  "previews": {}
+}

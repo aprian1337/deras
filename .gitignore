@@ -9,3 +9,5 @@
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/coverage/
+/site/public/
+/site/.tools/
