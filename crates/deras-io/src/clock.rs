@@ -73,9 +73,7 @@ impl ManualClock {
 
     /// Moves the clock to `to`. Earlier instants are ignored, so time never goes backwards.
     pub fn advance_to(&self, to: Instant) {
-        if to > self.now.get() {
-            self.now.set(to);
-        }
+        self.now.set(self.now.get().max(to));
     }
 }
 

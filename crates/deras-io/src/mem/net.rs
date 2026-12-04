@@ -35,9 +35,7 @@ struct NetInner {
 
 impl NetInner {
     fn ephemeral(&mut self, ip: IpAddr) -> io::Result<SocketAddr> {
-        if self.next_port < FIRST_EPHEMERAL_PORT {
-            self.next_port = FIRST_EPHEMERAL_PORT;
-        }
+        self.next_port = self.next_port.max(FIRST_EPHEMERAL_PORT);
         while self.next_port < u16::MAX {
             let addr = SocketAddr::new(ip, self.next_port);
             self.next_port += 1;
