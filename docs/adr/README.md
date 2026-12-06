@@ -17,3 +17,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0003](0003-compio-fusion-driver.md) | compio with the fusion driver for the data plane | Accepted |
 | [0004](0004-pure-rust-rule.md) | The pure-Rust rule | Accepted |
 | [0005](0005-own-multi-raft.md) | Our own sans-I/O Multi-Raft | Accepted |
+| [0006](0006-on-disk-format-v1.md) | On-disk format v1 | Accepted |
