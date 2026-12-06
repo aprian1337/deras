@@ -322,47 +322,51 @@ The production runtime and the deterministic simulator (`deras-sim`) are two dri
 
 ### 5.4 Storage engine
 
-**On-disk layout per partition**
+**On-disk format** ([ADR 0006](docs/adr/0006-on-disk-format-v1.md) has the byte-level layout)
 
 ```
-data/<namespace>/<stream>/<partition>/
-├── 00000000000000000000.log      record batches (Raft log entries ARE the record batches)
-├── 00000000000000000000.idx      sparse offset index (relative offset u32 → file position u32)
-├── 00000000000000000000.tix      sparse time index (timestamp → offset)
-├── 00000000000004194304.log      next segment, named by base offset
-├── raft.state                    term, vote, commit index (small, atomically replaced)
-└── snapshot/                     compaction and share-state snapshots
+<data_dir>/
+├── deras.format                      format version, node ID, cluster ID
+├── clean-shutdown                    present only between a graceful stop and the next start
+└── streams/<stream_uid>/<partition_index>/
+    ├── partition.meta                IDs and the names at creation
+    ├── raft.state.0, raft.state.1    term, vote, commit index; two alternating checksummed copies
+    ├── 00000000000000000000.log      4 KiB segment header, then record batches (Raft log entries ARE the record batches)
+    ├── 00000000000000000000.idx      sparse offset index (relative offset u32 → file position u32)
+    ├── 00000000000000000000.tix      sparse time index (max timestamp → relative offset)
+    ├── 00000000000004194304.log      next segment, named by base offset
+    └── snapshot/                     producer state, compaction and share-group snapshots
 ```
+
+Directories are named by random 128-bit IDs, not by stream names, so renames move nothing and a re-created stream never meets old files. They belong to partitions, not shards, so a partition moves between cores or nodes without rewriting data (5.20).
 
 **Record batch format (v1)**
 
 ```
-base_offset          u64
-batch_len            u32
-raft_term            u64      Raft term the batch was written in
-format_version       u8
-crc32c               u32      covers everything below
-attributes           u16      compression codec, timestamp type, transactional, control
-last_offset_delta    u32
-base_timestamp       i64
-max_timestamp        i64
-producer_id          u64
-producer_epoch       u16
-base_sequence        u32
-record_count         u32
-records[]                     varint-encoded: attrs, ts_delta, offset_delta, key, value, headers, queue fields
+Deras header, 64 bytes, little-endian
+magic "DRSB" · header_version · flags · header_len · batch_len
+header_crc     CRC32C of the header
+body_crc       CRC32C of the body (equal to Kafka's batch crc)
+base_offset    u64
+term           u64      Raft term the batch was written in
+prev_link      u64      xxh3-64 link of the previous batch: a hash chain per partition
+partition_uid  u128
+
+Body: Kafka record batch v2 from `attributes` to the end, byte for byte
+attributes · last_offset_delta · base_timestamp · max_timestamp
+producer_id · producer_epoch · base_sequence · record_count · records[]
 ```
 
-The format maps one-to-one onto Kafka's record batch v2 fields, so the Kafka gateway converts batches with a header rewrite, not a re-encode of every record.
+The header carries everything recovery needs to check a batch before trusting its length: its own checksum, partition, offset, term, and its place in the chain (5.18 item 3). The body is Kafka's, so the Kafka gateway serves a batch by rewriting a 21-byte prefix and reusing `body_crc` as Kafka's checksum, with no re-encode. Queue fields (`deliver_at`, `expires_at`, `priority`, `group_id`, `dedup_id`) travel as record headers under the reserved `__deras.` prefix, marked by a header flag; only those batches need a re-encode when read through Kafka.
 
 **Write path**
 
 1. Batches arrive at the partition leader shard, already compressed by the producer.
-2. The leader assigns offsets and appends to the active segment through an aligned, pre-registered buffer. Writes use `O_DIRECT`; Deras manages its own cache and does not depend on the kernel page cache.
+2. The leader assigns offsets and appends to the active segment through an aligned, pre-registered buffer. Writes use `O_DIRECT`, aligned to the alignment `statx` reports; the last partial block is kept in memory and rewritten with its acknowledged bytes unchanged, so a torn write cannot damage them. Segment files grow in preallocated 32 MiB chunks so appends rarely change file metadata. Deras manages its own cache and does not depend on the kernel page cache.
 3. **Group commit**: one `fsync` (or `IORING_OP_FSYNC` with `DATASYNC`) covers every batch that arrived during the previous flush. Policies: `per-batch` (default), `interval:<ms>`, `none` (benchmarks and caches only).
 4. Raft replicates the batch; the reply goes out when the commit index covers it (for `acks=quorum`).
 5. Sparse index entries are added every `index_interval_bytes` (default 4 KiB).
-6. Segments roll at `segment_bytes` (default 1 GiB) or `segment_ms`.
+6. Segments roll at `segment_bytes` (default 1 GiB, at most 4 GiB) or `segment_ms`.
 
 **Read path**
 
