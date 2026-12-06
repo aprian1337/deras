@@ -19,19 +19,27 @@ mod log;
 mod shard;
 mod shutdown;
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
 
-use args::Args;
+use args::{Action, Args};
 
 fn main() -> ExitCode {
-    let args = match Args::parse(std::env::args().skip(1)) {
-        Ok(args) => args,
+    let action = match Args::parse(std::env::args().skip(1)) {
+        Ok(action) => action,
         Err(message) => {
             log::line(&format!("{message}\n\n{}", args::USAGE));
             return ExitCode::from(2);
         }
+    };
+    if let Some(text) = action.stdout_text() {
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        return ExitCode::SUCCESS;
+    }
+    let Action::Run(args) = action else {
+        return ExitCode::FAILURE;
     };
     if let Err(e) = std::fs::create_dir_all(&args.data_dir) {
         log::line(&format!(
