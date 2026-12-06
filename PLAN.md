@@ -431,7 +431,7 @@ Both use the pure-Rust [`object_store`](https://crates.io/crates/object_store) c
 
 ### 5.9 Network protocols
 
-- **Native protocol**: length-prefixed frames, multiplexed request streams per connection, per-API versioning with negotiation at handshake, zero-copy batch payloads. Consumption uses **credit-based flow control**: the server pushes up to the credits a consumer grants, which gives push latency with pull backpressure.
+- **Native protocol**: length-prefixed frames, multiplexed request streams per connection, per-API versioning with negotiation at handshake, zero-copy batch payloads. Consumption uses **credit-based flow control**: the server pushes up to the credits a consumer grants, which gives push latency with pull backpressure. [ADR 0007](docs/adr/0007-native-protocol-v0.md) fixes v0: a 24-byte frame header, a message section and a raw-batch section per frame, credits in records and bytes, and stable error codes.
 - **QUIC transport** (via `compio-quic`/`quinn-proto`) for clients on lossy or mobile networks and for 0-RTT reconnects.
 - **Gateways** (Kafka, MQTT, HTTP) are protocol adapters that translate into the same core requests. They run on the data-plane shards (Kafka, MQTT) or the control plane (HTTP) and share auth, quotas, and metrics.
 

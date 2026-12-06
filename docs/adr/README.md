@@ -18,3 +18,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0004](0004-pure-rust-rule.md) | The pure-Rust rule | Accepted |
 | [0005](0005-own-multi-raft.md) | Our own sans-I/O Multi-Raft | Accepted |
 | [0006](0006-on-disk-format-v1.md) | On-disk format v1 | Accepted |
+| [0007](0007-native-protocol-v0.md) | Native protocol v0 | Accepted |
