@@ -18,6 +18,7 @@ use compio::driver::{DriverType, ProactorBuilder};
 use compio::io::{AsyncRead, AsyncReadAt, AsyncWrite, AsyncWriteAt};
 use compio::runtime::{Runtime, RuntimeBuilder};
 
+use crate::direct::{self, DirectBuf};
 use crate::{BufResult, File, Fs, Listener, Network, OpenMode, SeededRng, Stream};
 
 /// Which I/O backend a shard runtime uses.
@@ -140,7 +141,43 @@ impl Fs for CompioFs {
                 options.create_new(true);
             }
         }
-        options.open(self.root.join(path)).await.map(CompioFile)
+        let file = options.open(self.root.join(path)).await?;
+        Ok(CompioFile {
+            file,
+            direct: false,
+        })
+    }
+
+    /// On Linux, opens with `O_DIRECT` and checks with `statx` that the file
+    /// system takes direct reads aligned to
+    /// [`DIRECT_ALIGN`](crate::DIRECT_ALIGN). Where it does not (`tmpfs`
+    /// before Linux 6.6, a device with blocks over 4 KiB), and on other
+    /// platforms, the file is opened for ordinary reads instead.
+    async fn open_direct(&self, path: &Path) -> io::Result<CompioFile> {
+        let path = self.root.join(path);
+        #[cfg(target_os = "linux")]
+        {
+            let mut options = compio::fs::OpenOptions::new();
+            options.read(true).custom_flags(linux::o_direct());
+            match options.open(&path).await {
+                Ok(file) if linux::takes_direct_reads(&file) => {
+                    return Ok(CompioFile { file, direct: true });
+                }
+                // The file system cannot read this file directly: read it
+                // through the page cache.
+                Ok(_) => {}
+                Err(e) if linux::refuses_direct(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let file = compio::fs::OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .await?;
+        Ok(CompioFile {
+            file,
+            direct: false,
+        })
     }
 
     async fn remove(&self, path: &Path) -> io::Result<()> {
@@ -226,9 +263,60 @@ fn sync_dir_blocking(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Direct I/O on Linux.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io;
+
+    use rustix::fs::{AtFlags, OFlags, StatxFlags, statx};
+
+    use crate::DIRECT_ALIGN;
+
+    /// The `O_DIRECT` flag, as compio's open options take it.
+    pub(super) fn o_direct() -> i32 {
+        i32::try_from(OFlags::DIRECT.bits())
+            .unwrap_or_else(|_| unreachable!("open flags fit in an i32"))
+    }
+
+    /// Whether `open` failed because the file system has no direct I/O.
+    pub(super) fn refuses_direct(e: &io::Error) -> bool {
+        e.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error())
+    }
+
+    /// Whether direct reads aligned to [`DIRECT_ALIGN`] work on `file`.
+    ///
+    /// Linux 6.1 and later report the alignment direct I/O needs; 0 means
+    /// the file cannot be read directly. An older kernel reports nothing,
+    /// and then the `O_DIRECT` open having succeeded is all there is to go
+    /// on: every common device has blocks of 512 or 4096 bytes.
+    pub(super) fn takes_direct_reads(file: &compio::fs::File) -> bool {
+        statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::DIOALIGN).map_or(true, |stat| {
+            alignment_fits(
+                stat.stx_mask,
+                stat.stx_dio_offset_align,
+                stat.stx_dio_mem_align,
+            )
+        })
+    }
+
+    /// Whether `statx`'s answer allows direct reads aligned to
+    /// [`DIRECT_ALIGN`]: `mask` says which fields the kernel filled in.
+    pub(super) fn alignment_fits(mask: u32, offset_align: u32, mem_align: u32) -> bool {
+        if !StatxFlags::from_bits_retain(mask).contains(StatxFlags::DIOALIGN) {
+            return true;
+        }
+        let fits = |align: u32| align != 0 && align as usize <= DIRECT_ALIGN;
+        fits(offset_align) && fits(mem_align)
+    }
+}
+
 /// An open file on a compio runtime.
 #[derive(Debug)]
-pub struct CompioFile(compio::fs::File);
+pub struct CompioFile {
+    file: compio::fs::File,
+    /// Opened with `O_DIRECT`.
+    direct: bool,
+}
 
 impl File for CompioFile {
     async fn read_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
@@ -236,26 +324,50 @@ impl File for CompioFile {
             return (Ok(0), buf);
         }
         let start = buf.len();
-        let CompioBufResult(result, slice) = self.0.read_at(buf.slice(start..), pos).await;
+        let CompioBufResult(result, slice) = self.file.read_at(buf.slice(start..), pos).await;
         (result, slice.into_inner())
     }
 
     async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
-        let mut file = &self.0;
+        let mut file = &self.file;
         let CompioBufResult(result, buf) = file.write_at(buf, pos).await;
         (result, buf)
     }
 
     async fn sync_data(&self) -> io::Result<()> {
-        self.0.sync_data().await
+        self.file.sync_data().await
     }
 
     async fn size(&self) -> io::Result<u64> {
-        Ok(self.0.metadata().await?.len())
+        Ok(self.file.metadata().await?.len())
     }
 
     async fn set_len(&self, len: u64) -> io::Result<()> {
-        self.0.set_len(len).await
+        self.file.set_len(len).await
+    }
+
+    async fn read_direct(
+        &self,
+        mut buf: DirectBuf,
+        pos: u64,
+        len: usize,
+    ) -> (io::Result<usize>, DirectBuf) {
+        buf.clear();
+        if !direct::is_aligned(pos, len) || len > buf.capacity() {
+            return (Err(io::ErrorKind::InvalidInput.into()), buf);
+        }
+        let (bytes, pad, capacity) = buf.into_parts();
+        // The kernel reads into the aligned window and nothing else.
+        let CompioBufResult(result, slice) =
+            self.file.read_at(bytes.slice(pad..pad + len), pos).await;
+        (
+            result,
+            DirectBuf::from_parts(slice.into_inner(), pad, capacity),
+        )
+    }
+
+    fn is_direct(&self) -> bool {
+        self.direct
     }
 }
 
@@ -485,6 +597,67 @@ mod tests {
             let (n, buf) = server.read(Vec::with_capacity(2)).await;
             assert_eq!((n.unwrap(), buf.as_slice()), (2, &b"hi"[..]));
         });
+    }
+
+    /// Where the temporary directory's file system takes direct reads, the
+    /// handle really is opened with `O_DIRECT`, and reports it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_reads_use_o_direct_where_the_file_system_allows() {
+        let root = temp_root("direct");
+        std::fs::write(root.join("blocks"), vec![7u8; 2 * crate::DIRECT_ALIGN]).unwrap();
+        let rt = runtime(Driver::Polling).unwrap();
+        let file = rt
+            .block_on(CompioFs::new(&root).open_direct(Path::new("blocks")))
+            .unwrap();
+        let flags = rustix::fs::fcntl_getfl(&file.file).unwrap();
+        assert_eq!(
+            flags.contains(rustix::fs::OFlags::DIRECT),
+            file.is_direct(),
+            "is_direct reports the flag the descriptor carries"
+        );
+        assert_eq!(
+            file.is_direct(),
+            linux::takes_direct_reads(&file.file),
+            "a file system that takes direct reads gets them"
+        );
+        let (n, buf) = rt.block_on(file.read_direct(
+            DirectBuf::new(crate::DIRECT_ALIGN),
+            crate::DIRECT_ALIGN as u64,
+            crate::DIRECT_ALIGN,
+        ));
+        assert_eq!(n.unwrap(), crate::DIRECT_ALIGN);
+        assert!(buf.filled().iter().all(|&b| b == 7));
+        drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_reads_need_alignments_the_buffers_meet() {
+        use rustix::fs::StatxFlags;
+        let told = StatxFlags::DIOALIGN.bits() | StatxFlags::SIZE.bits();
+        let align = u32::try_from(crate::DIRECT_ALIGN).unwrap();
+        assert!(
+            linux::alignment_fits(StatxFlags::SIZE.bits(), 0, 0),
+            "a kernel that reports no alignment is taken at the open's word"
+        );
+        assert!(linux::alignment_fits(told, 512, 512));
+        assert!(linux::alignment_fits(told, align, 4));
+        assert!(!linux::alignment_fits(told, 0, 0), "0 means no direct I/O");
+        assert!(!linux::alignment_fits(told, 0, 512));
+        assert!(!linux::alignment_fits(told, 512, 0));
+        assert!(!linux::alignment_fits(told, 2 * align, 512));
+        assert!(!linux::alignment_fits(told, 512, 2 * align));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_einval_means_no_direct_io() {
+        let einval = io::Error::from_raw_os_error(rustix::io::Errno::INVAL.raw_os_error());
+        assert!(linux::refuses_direct(&einval));
+        let enoent = io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error());
+        assert!(!linux::refuses_direct(&enoent));
     }
 
     #[test]

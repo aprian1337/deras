@@ -89,7 +89,7 @@ GUNGRAUN_BASELINE=main cargo bench        # on your branch
 
 Everything a benchmark function does is counted, including dropping its arguments. Build test fixtures such as the in-memory file system in `setup`, and return them along with the result to a `teardown` that drops them, so that a change to the fixture does not show up as a change to the code under test.
 
-If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then push again; the finding becomes a Suggestion, and the reviewer decides.
+If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then re-run the Instruction counts check (it reads the description as it is when it runs); the finding becomes a Suggestion, and the reviewer decides.
 
 ### Fuzzing and Miri
 
@@ -122,7 +122,7 @@ cargo build -p deras-server && sudo packaging/systemd/test-unit.sh target/debug/
 
 ### Mutation testing
 
-CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to eight jobs that run side by side. Run the same check locally with:
+CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to eight jobs that run side by side. Each process in the job is capped at 3 GiB of memory, so a mutant that keeps growing a buffer fails its own tests instead of exhausting the runner and losing the rest of its job. Run the same check locally with:
 
 ```sh
 git diff origin/main... -- '*.rs' > pr.diff

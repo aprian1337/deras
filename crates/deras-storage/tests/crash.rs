@@ -26,7 +26,7 @@ use deras_storage::{
     Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, SegmentHeader, StorageError,
     TailCache, file_name,
 };
-use support::{PARTITION, partition_fs, produced};
+use support::{PARTITION, partition_fs, produced, segment_cache};
 
 const DIR: &str = "p";
 
@@ -118,8 +118,12 @@ async fn workload(fs: &MemFs, seed: u64, config: LogConfig) -> Run {
 async fn read_all(log: &mut PartitionLog<MemFs>, cache: &mut TailCache) -> Vec<u8> {
     let mut out = Vec::new();
     let mut next = log.start_offset();
+    let mut segments = segment_cache(8);
     for _ in 0..10_000 {
-        let read = log.read(next, 1 << 20, &mut out, cache).await.unwrap();
+        let read = log
+            .read(next, 1 << 20, &mut out, cache, &mut segments)
+            .await
+            .unwrap();
         if read.count == 0 {
             return out;
         }
