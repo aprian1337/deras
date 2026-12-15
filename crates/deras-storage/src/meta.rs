@@ -1396,11 +1396,58 @@ mod tests {
         let (mut log, _) = open(&fs).unwrap();
         assert!(!log.needs_compaction());
         let chunk = vec![7; 1 << 20];
-        for _ in 0..4 {
+        for _ in 0..3 {
             block_on(log.append(&chunk)).unwrap();
+            // A small log is not worth rewriting, however small its snapshot.
+            assert!(!log.needs_compaction());
         }
+        block_on(log.append(&chunk)).unwrap();
         assert!(log.needs_compaction());
         block_on(log.compact(&chunk)).unwrap();
         assert!(!log.needs_compaction());
+    }
+
+    #[test]
+    fn a_record_needs_its_magic_and_zeroed_spare_bytes_even_with_a_good_checksum() {
+        let mut bytes = Vec::new();
+        encode_record(5, Kind::Entry, b"payload", &mut bytes);
+        assert!(record_at(&bytes, 0).is_some());
+        let reseal = |bytes: &mut Vec<u8>| {
+            let crc = record_crc(bytes);
+            bytes[at::RECORD_CRC..at::RECORD_CRC + 4].copy_from_slice(&crc.to_le_bytes());
+        };
+        let mut wrong_magic = bytes.clone();
+        wrong_magic[0] ^= 1;
+        reseal(&mut wrong_magic);
+        assert_eq!(record_at(&wrong_magic, 0), None);
+        let mut spare = bytes.clone();
+        spare[at::KIND + 1] = 1;
+        reseal(&mut spare);
+        assert_eq!(record_at(&spare, 0), None);
+        let mut kind = bytes;
+        kind[at::KIND] = 2;
+        reseal(&mut kind);
+        assert_eq!(record_at(&kind, 0), None);
+    }
+
+    #[test]
+    fn a_record_longer_than_the_limit_is_not_a_record() {
+        let mut bytes = Vec::new();
+        encode_record(
+            1,
+            Kind::Entry,
+            &vec![3; MAX_META_RECORD_BYTES + 1],
+            &mut bytes,
+        );
+        assert_eq!(record_at(&bytes, 0), None);
+        bytes.truncate(bytes.len() - 1);
+        let len = u32::try_from(MAX_META_RECORD_BYTES).unwrap();
+        bytes[at::LEN..at::LEN + 4].copy_from_slice(&len.to_le_bytes());
+        let crc = record_crc(&bytes);
+        bytes[at::RECORD_CRC..at::RECORD_CRC + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            record_at(&bytes, 0).map(|found| found.end),
+            Some(bytes.len())
+        );
     }
 }
