@@ -11,6 +11,7 @@ pub mod api;
 pub mod batch;
 pub mod error;
 pub mod frame;
+pub mod route;
 pub mod subject;
 mod wire;
 
