@@ -1,17 +1,27 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Release binaries, built by `dist`. See PLAN.md section 16.6.
-# The workflow is .github/workflows/release-dry-run.yml, written by hand rather
-# than generated, so every action stays pinned to a commit and passes zizmor.
+# Release binaries, built by `dist`. See PLAN.md sections 12.3 and 16.6.
+# The workflows are .github/workflows/release-build.yml and release-binaries.yml, written
+# by hand rather than generated, so every action stays pinned to a commit and passes zizmor.
 [workspace]
 members = ["cargo:."]
 
 [dist]
 cargo-dist-version = "0.34.0"
-# No generated CI: the hand-written workflow calls `dist build` directly.
+# No generated CI: the hand-written workflows call `dist build` directly.
 ci = []
+# Archives and installers are hosted on the GitHub Release of the `vX.Y.Z` tag.
+hosting = "github"
+# PLAN.md 12.3 lists Linux and macOS only. A PowerShell installer would need a Windows
+# target, which CI does not test, so there is none.
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"]
 unix-archive = ".tar.xz"
 checksum = "sha256"
 precise-builds = true
+installers = ["shell", "homebrew"]
+# release-binaries.yml pushes the formula to this tap itself, so dist warns that its own
+# Homebrew publish job is off; that is expected.
+tap = "aprian1337/homebrew-tap"
+# Installs never update themselves (PLAN.md section 18); `deras upgrade` arrives with #100.
+install-updater = false

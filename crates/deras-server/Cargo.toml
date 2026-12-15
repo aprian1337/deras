@@ -9,6 +9,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 publish = false
 
@@ -35,3 +36,12 @@ workspace = true
 # The node ships as a release binary even though the crate is not on crates.io.
 [package.metadata.dist]
 dist = true
+
+# `cargo binstall` downloads the release archive instead of building from source.
+# The crate is not on crates.io, so binstall reads this from the repository:
+# `cargo binstall --git https://github.com/aprian1337/deras deras-server`.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+pkg-fmt = "txz"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+disabled-strategies = ["quick-install"]

@@ -11,6 +11,7 @@ edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
 repository = "https://github.com/aprian1337/deras"
+homepage = "https://deras.aprian1337.dev"
 authors = ["The Deras Authors"]
 
 [workspace.dependencies]
