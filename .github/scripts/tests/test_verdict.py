@@ -171,6 +171,107 @@ class Parsers(unittest.TestCase):
             code, found, _ = collected("--check", "Fuzz smoke", "--parser", "fuzz", "--input", logs)
             self.assertEqual((code, found[0]["level"]), (0, "suggestion"))
 
+    def budgets_case(self, change):
+        """collect.py on the budgets fixture after `change` edits it: (exit code, findings, report)."""
+        report = json.loads(Path(fixture("budgets.json")).read_text())
+        series = {(s["role"], s["driver"]): s for s in report["series"]}
+        change(report, series)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "budgets.json")
+            path.write_text(json.dumps(report))
+            return collected("--check", "Resource budgets", "--parser", "budgets", "--input", str(path))
+
+    def test_budgets_within_limits_and_like_main_find_nothing(self):
+        code, found, report = self.budgets_case(lambda report, series: None)
+        self.assertEqual((code, found, report.get("improvements", [])), (0, [], []))
+
+    def test_a_node_that_does_not_start_is_critical_unless_main_fails_too(self):
+        def broken(report, series):
+            series[("candidate", "polling")].update(
+                error={"message": "the node exited (exit status: 78) before it was ready", "log": "[main] bad"},
+                samples=[], time_to_ready_us=None, idle_rss_kib=None, peak_rss_kib=None)
+        code, found, _ = self.budgets_case(broken)
+        self.assertEqual(code, 1)
+        self.assertEqual([(f["level"], f["origin"]) for f in found], [("critical", "new")])
+        self.assertIn("polling", found[0]["title"])
+        self.assertIn("[main] bad", found[0]["detail"])
+        self.assertEqual(found[0]["reproduce"], "cargo xtask budgets --driver polling")
+
+        def both(report, series):
+            broken(report, series)
+            series[("baseline", "polling")]["error"] = {"message": "also broken", "log": ""}
+        code, found, _ = self.budgets_case(both)
+        self.assertEqual((code, found[0]["origin"]), (0, "main"))
+
+    def test_over_budget_is_must_fix_and_the_key_ignores_the_number(self):
+        def slow(factor):
+            def change(report, series):
+                spread = series[("candidate", "io_uring")]["time_to_ready_us"]
+                for k in spread:
+                    spread[k] = 200_000 + factor * 1000 + {"min": 0, "median": 1, "max": 2}[k]
+            return change
+        code, found, _ = self.budgets_case(slow(1))
+        over = [f for f in found if f["rule"] == "budget-time_to_ready"]
+        self.assertEqual(code, 1)
+        self.assertEqual([(f["level"], f["origin"]) for f in over], [("must-fix", "new")])
+        self.assertIn("201.0 ms", over[0]["detail"])
+        self.assertIn("the budget is 200.0 ms", over[0]["detail"])
+        _, again, _ = self.budgets_case(slow(50))
+        self.assertEqual(over[0]["key"], [f for f in again if f["rule"] == "budget-time_to_ready"][0]["key"])
+        # The limit itself is within the budget.
+        def at_limit(report, series):
+            series[("candidate", "io_uring")]["idle_rss_kib"]["median"] = report["budgets"]["idle_memory"]["limit"]
+        code, found, _ = self.budgets_case(at_limit)
+        self.assertEqual([f["rule"] for f in found if f["level"] == "must-fix"], [])
+
+    def test_over_budget_on_main_too_does_not_block(self):
+        def both(report, series):
+            for role in ("candidate", "baseline"):
+                series[(role, "polling")]["idle_rss_kib"].update(min=200_000, median=200_000, max=200_000)
+        code, found, _ = self.budgets_case(both)
+        self.assertEqual(code, 0)
+        self.assertEqual([(f["rule"], f["origin"]) for f in found], [("budget-idle_memory", "main")])
+
+    def test_a_rise_from_main_is_a_suggestion_only_when_the_ranges_do_not_overlap(self):
+        def rise(report, series):
+            base = series[("baseline", "io_uring")]["idle_rss_kib"]
+            series[("candidate", "io_uring")]["idle_rss_kib"].update(
+                min=base["max"] + 1024, median=base["median"] + 2048, max=base["max"] + 4096)
+        code, found, _ = self.budgets_case(rise)
+        self.assertEqual(code, 0)
+        self.assertEqual([(f["level"], f["rule"]) for f in found], [("suggestion", "budget-up-idle_rss_kib")])
+        self.assertIn("Idle memory", found[0]["title"])
+        # One start as low as main's highest means the rise may be noise: nothing is reported.
+        def overlap(report, series):
+            rise(report, series)
+            base = series[("baseline", "io_uring")]["idle_rss_kib"]
+            series[("candidate", "io_uring")]["idle_rss_kib"]["min"] = base["max"]
+        _, found, _ = self.budgets_case(overlap)
+        self.assertEqual(found, [])
+        # A rise under the notable minimum (1 MiB here) is not reported either.
+        def small(report, series):
+            base = series[("baseline", "io_uring")]["idle_rss_kib"]
+            series[("candidate", "io_uring")]["idle_rss_kib"].update(
+                min=base["max"] + 1, median=base["median"] + 512, max=base["max"] + 600)
+        _, found, _ = self.budgets_case(small)
+        self.assertEqual(found, [])
+
+    def test_a_clear_fall_from_main_is_an_improvement(self):
+        def faster(report, series):
+            series[("candidate", "polling")]["time_to_ready_us"].update(min=100, median=200, max=300)
+            series[("baseline", "polling")]["time_to_ready_us"].update(min=40_000, median=50_000, max=60_000)
+        code, found, report = self.budgets_case(faster)
+        self.assertEqual((code, found), (0, []))
+        self.assertEqual(report["improvements"], ["Time to ready, polling: 50.0 ms → 0.2 ms (-100%)"])
+
+    def test_a_missing_budgets_report_is_a_failure_nobody_understood(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, found, _ = collected("--check", "Resource budgets", "--parser", "budgets", "--input",
+                                       str(Path(directory, "missing.json")), "--", sys.executable, "-c",
+                                       "import sys; print('error: could not build'); sys.exit(1)")
+        self.assertEqual(code, 1)
+        self.assertEqual([(f["rule"], f["level"]) for f in found], [("check-failed", "must-fix")])
+
     def test_typos_never_block(self):
         code, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"))
         self.assertEqual(code, 0)

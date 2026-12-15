@@ -623,15 +623,61 @@ jobs:
         with:
           name: systemd
 
-  # The one check that branch rules require. Adding a job above
-  # means adding it to `needs` here, not changing repository settings.
+  budgets:
+    name: Resource budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The base branch's node is the baseline. Built into the same target directory first, so
+      # the pull request's build after it only recompiles what changed. If the base branch
+      # does not build, the numbers are held against the budgets alone.
+      - name: Build the base branch's node
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
+          if cargo build --release --locked -p deras-server \
+              --manifest-path "${RUNNER_TEMP}/base/Cargo.toml" --target-dir target; then
+            cp target/release/deras-server "${RUNNER_TEMP}/base-server"
+          else
+            echo "::notice::The base branch does not build; comparing with the budgets only."
+          fi
+      # Both nodes start in turns on this runner, five times per I/O driver, so they see the
+      # same noise; medians are held against docs/quality/budgets.toml. Over a budget is Must
+      # fix, a node that does not start is Critical, and a clear rise from the base branch is
+      # a Suggestion. The numbers are in the job summary on every run.
+      - name: Time to ready and idle memory
+        run: |
+          baseline=()
+          if [ -x "${RUNNER_TEMP}/base-server" ]; then
+            baseline=(--baseline "${RUNNER_TEMP}/base-server")
+          fi
+          python3 .github/scripts/collect.py --check "Resource budgets" --parser budgets \
+            --input "${RUNNER_TEMP}/budgets.json" -- \
+            cargo xtask budgets "${baseline[@]}" --report "${RUNNER_TEMP}/budgets.json" --summary "${GITHUB_STEP_SUMMARY}"
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: budgets
+
   # The one check that branch rules require. Adding a job above means adding it to `needs`
   # here, not changing repository settings. It fails only on a blocking finding that this
   # pull request introduced, or on a job that failed without saying why.
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd, budgets]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

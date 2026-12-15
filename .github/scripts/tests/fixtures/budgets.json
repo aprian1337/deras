@@ -1,0 +1,176 @@
+{
+  "budgets": {
+    "idle_memory": {
+      "limit": 102400,
+      "notable_min": 1024,
+      "notable_percent": 10,
+      "reason": "PLAN 8.1: a node with defaults idles in at most 100 MiB. Caches and buffer pools have explicit limits (architecture rule 5), so an idle node holds almost nothing.",
+      "unit": "KiB"
+    },
+    "time_to_ready": {
+      "limit": 200000,
+      "notable_min": 5000,
+      "notable_percent": 25,
+      "reason": "docs/quality/m1-targets.md: an empty node is ready within 200 ms, so restarts and rolling upgrades are bound by recovery, not by start-up.",
+      "unit": "us"
+    }
+  },
+  "budgets_file": "docs/quality/budgets.toml",
+  "runs": 3,
+  "schema": 1,
+  "series": [
+    {
+      "driver": "io_uring",
+      "error": null,
+      "idle_rss_kib": {
+        "max": 3404,
+        "median": 3364,
+        "min": 3280
+      },
+      "peak_rss_kib": {
+        "max": 3404,
+        "median": 3364,
+        "min": 3280
+      },
+      "role": "candidate",
+      "samples": [
+        {
+          "hwm_kib": 3404,
+          "ready_us": 3270,
+          "rss_kib": 3404
+        },
+        {
+          "hwm_kib": 3364,
+          "ready_us": 2218,
+          "rss_kib": 3364
+        },
+        {
+          "hwm_kib": 3280,
+          "ready_us": 3820,
+          "rss_kib": 3280
+        }
+      ],
+      "status": "serving on 4 shards",
+      "time_to_ready_us": {
+        "max": 3820,
+        "median": 3270,
+        "min": 2218
+      }
+    },
+    {
+      "driver": "io_uring",
+      "error": null,
+      "idle_rss_kib": {
+        "max": 3376,
+        "median": 3372,
+        "min": 3332
+      },
+      "peak_rss_kib": {
+        "max": 3376,
+        "median": 3372,
+        "min": 3332
+      },
+      "role": "baseline",
+      "samples": [
+        {
+          "hwm_kib": 3376,
+          "ready_us": 3327,
+          "rss_kib": 3376
+        },
+        {
+          "hwm_kib": 3372,
+          "ready_us": 2603,
+          "rss_kib": 3372
+        },
+        {
+          "hwm_kib": 3332,
+          "ready_us": 3014,
+          "rss_kib": 3332
+        }
+      ],
+      "status": "serving on 4 shards",
+      "time_to_ready_us": {
+        "max": 3327,
+        "median": 3014,
+        "min": 2603
+      }
+    },
+    {
+      "driver": "polling",
+      "error": null,
+      "idle_rss_kib": {
+        "max": 3100,
+        "median": 3008,
+        "min": 3004
+      },
+      "peak_rss_kib": {
+        "max": 3100,
+        "median": 3008,
+        "min": 3004
+      },
+      "role": "candidate",
+      "samples": [
+        {
+          "hwm_kib": 3100,
+          "ready_us": 2988,
+          "rss_kib": 3100
+        },
+        {
+          "hwm_kib": 3004,
+          "ready_us": 3878,
+          "rss_kib": 3004
+        },
+        {
+          "hwm_kib": 3008,
+          "ready_us": 2853,
+          "rss_kib": 3008
+        }
+      ],
+      "status": "serving on 4 shards",
+      "time_to_ready_us": {
+        "max": 3878,
+        "median": 2988,
+        "min": 2853
+      }
+    },
+    {
+      "driver": "polling",
+      "error": null,
+      "idle_rss_kib": {
+        "max": 3096,
+        "median": 3088,
+        "min": 3056
+      },
+      "peak_rss_kib": {
+        "max": 3096,
+        "median": 3088,
+        "min": 3056
+      },
+      "role": "baseline",
+      "samples": [
+        {
+          "hwm_kib": 3088,
+          "ready_us": 5419,
+          "rss_kib": 3088
+        },
+        {
+          "hwm_kib": 3056,
+          "ready_us": 2749,
+          "rss_kib": 3056
+        },
+        {
+          "hwm_kib": 3096,
+          "ready_us": 3329,
+          "rss_kib": 3096
+        }
+      ],
+      "status": "serving on 4 shards",
+      "time_to_ready_us": {
+        "max": 5419,
+        "median": 3329,
+        "min": 2749
+      }
+    }
+  ],
+  "settle_ms": 500
+}

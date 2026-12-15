@@ -860,6 +860,135 @@ def parse_commits(check, text, code, opts):
     return Result(found, understood=True)
 
 
+BUDGET_MEASURES = (
+    # key in the report, budget in the report or None, what it is called, how to show a value
+    ("time_to_ready_us", "time_to_ready", "Time to ready", lambda us: f"{us / 1000:.1f} ms"),
+    ("idle_rss_kib", "idle_memory", "Idle memory", lambda kib: f"{kib / 1024:.1f} MiB"),
+    ("peak_rss_kib", None, "Peak memory", lambda kib: f"{kib / 1024:.1f} MiB"),
+)
+
+
+def budget_report(path):
+    """The JSON report `cargo xtask budgets --report` wrote, or None if it is missing or not one."""
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(report, dict) or report.get("schema") != 1:
+        return None
+    budgets, series = report.get("budgets"), report.get("series")
+    if not isinstance(budgets, dict) or not isinstance(series, list):
+        return None
+    for name in ("time_to_ready", "idle_memory"):
+        budget = budgets.get(name)
+        if not isinstance(budget, dict) or not all(
+                isinstance(budget.get(k), int) and budget.get(k) > 0 for k in ("limit", "notable_percent", "notable_min")):
+            return None
+    return report
+
+
+def spread(series, key):
+    value = series.get(key) if series else None
+    if isinstance(value, dict) and all(isinstance(value.get(k), int) for k in ("min", "median", "max")):
+        return value
+    return None
+
+
+def parse_budgets(check, text, code, opts):
+    """`cargo xtask budgets`: time to ready and idle memory against docs/quality/budgets.toml.
+
+    A node that does not become ready, or stops while idle, is Critical. A median over its
+    budget is Must fix. Against the base branch, measured on the same runner in turns: a
+    median that rose by at least the budget's notable_percent and notable_min, with no run
+    of the pull request as low as the base branch's highest, is a Suggestion; the same fall
+    is listed as an improvement. Requiring the two ranges not to overlap is what keeps
+    noise on a shared runner from ever reporting a change. A problem the base branch has
+    too is shown with origin main and does not block.
+    """
+    report = budget_report(opts.inputs[0]) if opts.inputs else None
+    if report is None:
+        return Result()
+    budgets, runs = report["budgets"], report.get("runs")
+    by_role = {"candidate": {}, "baseline": {}}
+    for series in report["series"]:
+        if isinstance(series, dict) and series.get("role") in by_role and isinstance(series.get("driver"), str):
+            by_role[series["role"]][series["driver"]] = series
+    found, improvements = [], []
+    reproduce = "cargo xtask budgets --driver {driver}"
+
+    def span(value, show):
+        low, high = show(value["min"]), show(value["max"])
+        return low if low == high else f"{low} to {high}"
+
+    for driver, mine in sorted(by_role["candidate"].items()):
+        base = by_role["baseline"].get(driver)
+        base_failed = bool(base and base.get("error"))
+        error = mine.get("error")
+        if error:
+            message = str(error.get("message") if isinstance(error, dict) else error)
+            log = error.get("log") if isinstance(error, dict) else None
+            found.append(F.make(
+                check, "critical", f"deras-server does not run on the {driver} driver",
+                rule="budget-no-start", path="docs/quality/budgets.toml",
+                detail="\n".join(filter(None, [message, "The base branch fails the same way." if base_failed else None,
+                                                f"End of the node's log:\n{log}" if log else None])),
+                reproduce=reproduce.format(driver=driver), origin="main" if base_failed else "new",
+                fix="Run the command, read the node's log, and fix what stops the node from starting with default settings."))
+            continue
+        if base_failed:
+            found.append(F.make(
+                check, "suggestion", f"The base branch could not be measured on the {driver} driver",
+                rule="budget-no-baseline", origin="main",
+                detail=str(base["error"].get("message") if isinstance(base["error"], dict) else base["error"]),
+                fix="Nothing to do in this pull request; the numbers are held against the budgets only."))
+            base = None
+        risen = set()
+        for key, budget_name, label, show in BUDGET_MEASURES:
+            value = spread(mine, key)
+            if value is None:
+                continue
+            notable = budgets["idle_memory" if budget_name is None else budget_name]
+            if budget_name:
+                budget = budgets[budget_name]
+                if value["median"] > budget["limit"]:
+                    base_value = spread(base, key)
+                    over_on_main = bool(base_value and base_value["median"] > budget["limit"])
+                    found.append(F.make(
+                        check, "must-fix", f"{label} on the {driver} driver is over its budget",
+                        rule=f"budget-{budget_name}", path="docs/quality/budgets.toml",
+                        detail=(f"Median {show(value['median'])} over {runs} starts"
+                                + ("" if span(value, show) == show(value["median"]) else f" ({span(value, show)})")
+                                + f"; the budget is {show(budget['limit'])}. "
+                                f"{budget.get('reason') or ''}").strip()
+                               + (f" The base branch is over it too, at {show(base_value['median'])}." if over_on_main else ""),
+                        reproduce=reproduce.format(driver=driver), origin="main" if over_on_main else "new",
+                        fix="Find what grew (a cache or buffer allocated up front, work done before ready) and make it "
+                            "lazy or bounded. Raising the budget takes a pull request that says why in docs/quality/budgets.toml."))
+                    risen.add(key)
+                    continue
+            base_value = spread(base, key)
+            if base_value is None:
+                continue
+            change = value["median"] - base_value["median"]
+            threshold = max(base_value["median"] * notable["notable_percent"] / 100, notable["notable_min"])
+            percent = change * 100.0 / base_value["median"] if base_value["median"] else 0.0
+            summary = f"{label}, {driver}: {show(base_value['median'])} → {show(value['median'])} ({percent:+.0f}%)"
+            if change >= threshold and value["min"] > base_value["max"]:
+                risen.add(key)
+                if key == "peak_rss_kib" and "idle_rss_kib" in risen:
+                    continue  # the same memory, already reported as idle memory
+                found.append(F.make(
+                    check, "suggestion", f"{label} on the {driver} driver is up from the base branch",
+                    rule=f"budget-up-{key}",
+                    detail=(f"{summary}. Every start of this pull request ({span(value, show)}) "
+                            f"is above every start of the base branch ({span(base_value, show)})."),
+                    reproduce="cargo xtask budgets --driver " + driver + " --baseline <deras-server built from the base branch>",
+                    fix="Within the budget, so it does not block; worth a look if the change was not meant to cost this."))
+            elif -change >= threshold and value["max"] < base_value["min"]:
+                improvements.append(summary)
+    return Result(found, understood=True, improvements=improvements)
+
+
 def plural(count, word):
     return f"{count} {word}{'' if count == 1 else 's'}"
 
@@ -884,6 +1013,7 @@ PARSERS = {
     "reuse": parse_reuse,
     "zizmor": parse_zizmor,
     "commits": parse_commits,
+    "budgets": parse_budgets,
     "generic": parse_generic,
 }
 
@@ -997,7 +1127,7 @@ def main(argv=None):
         code, text = 0, ""
         for name in opts.inputs:
             path = Path(name)
-            if path.is_file() and not {"junit", "mutants", "fuzz"} & set(opts.parser):
+            if path.is_file() and not {"junit", "mutants", "fuzz", "budgets"} & set(opts.parser):
                 text += path.read_text(encoding="utf-8", errors="replace")
 
     results = [PARSERS[name](opts.check, text, code, opts) for name in opts.parser]
