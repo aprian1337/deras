@@ -12,9 +12,11 @@ every field of it, and then
   that comment as out of date as soon as a newer run starts;
 - puts each blocking finding that has a changed line as an inline review
   comment on that line, once, however many times CI runs;
-- resolves its own review threads whose finding is gone, with a reply naming
+- resolves its own review threads whose finding is gone, then replies naming
   the commit that fixed it, so fixed findings stop holding up the merge
-  (the ruleset requires every review thread to be resolved).
+  (the ruleset requires every review thread to be resolved). A thread it
+  cannot resolve is reported with GitHub's reason, and the job fails after
+  the verdict is posted, so a merge held up by it is never a mystery.
 
 Environment: GH_TOKEN, REPOSITORY, RUN_ID, RUN_URL, HEAD_SHA, HEAD_OWNER,
 HEAD_BRANCH, ACTION (requested or completed), CONCLUSION, and optionally
@@ -45,12 +47,21 @@ MUTANT_TITLE = re.compile(r"^No test fails if `(?P<what>.+)`$")
 MAX_INLINE = 30
 
 
+class GitHubError(Exception):
+    """A call GitHub refused, with the reason it gave."""
+
+
 def gh(*args, input_json=None):
     cmd = ["gh", "api", *args]
     data = json.dumps(input_json).encode() if input_json is not None else None
     if data is not None:
         cmd += ["--input", "-"]
-    return subprocess.run(cmd, input=data, capture_output=True, check=True).stdout
+    done = subprocess.run(cmd, input=data, capture_output=True, check=False)
+    if done.returncode != 0:
+        # One line, so the reason cannot start a workflow command of its own in the log.
+        reason = " ".join((done.stderr or done.stdout).decode("utf-8", "replace").split()) or f"exit status {done.returncode}"
+        raise GitHubError(f"gh api {args[0]}: {reason}")
+    return done.stdout
 
 
 def gh_json(*args, input_json=None):
@@ -247,12 +258,29 @@ def plan(verdict, sha, lines, threads):
     return review, resolve, open_keys
 
 
-def resolve_threads(repo, number, sha, threads):
+def resolve_threads(repo, number, sha, threads, call=None):
+    """Resolve each thread, then say which commit fixed it. Returns the reasons for the threads it could not resolve.
+
+    The reply comes only after the thread is resolved: a thread that stays open is tried again on the
+    next run, and replying first would repeat the reply on every run. One refused thread does not stop
+    the others.
+    """
+    call = call or gh
     mutation = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
+    failed = []
     for thread in threads:
-        gh(f"repos/{repo}/pulls/{number}/comments/{thread['comment']}/replies", "-X", "POST",
-           input_json={"body": f"Fixed: CI no longer reports this on `{sha[:7]}`."})
-        gh("graphql", "-f", f"query={mutation}", "-F", f"id={thread['id']}")
+        try:
+            call("graphql", "-f", f"query={mutation}", "-F", f"id={thread['id']}")
+        except GitHubError as error:
+            failed.append(f"thread on comment {thread['comment']} not resolved: {error}")
+            continue
+        try:
+            call(f"repos/{repo}/pulls/{number}/comments/{thread['comment']}/replies", "-X", "POST",
+                 input_json={"body": f"Fixed: CI no longer reports this on `{sha[:7]}`."})
+        except GitHubError as error:
+            # The thread is resolved, which is what the merge needs; only the note is missing.
+            print(f"::warning::thread on comment {thread['comment']} resolved without its reply: {error}")
+    return failed
 
 
 def main():
@@ -304,13 +332,16 @@ def main():
     if review:
         try:
             gh(f"repos/{repo}/pulls/{number}/reviews", "-X", "POST", input_json=review)
-        except subprocess.CalledProcessError as error:
+        except GitHubError as error:
             # One comment GitHub cannot place rejects the whole review; the verdict comment has them all.
-            print(error.stderr.decode("utf-8", "replace"), file=sys.stderr)
-    resolve_threads(repo, number, sha, resolve)
+            print(f"::warning::inline comments not posted: {error}")
+    failed = resolve_threads(repo, number, sha, resolve)
+    for reason in failed:
+        print(f"::error::{reason}")
     print(f"verdict on #{number}: {'pass' if verdict['passed'] else 'blocked'}, "
-          f"{len(review['comments']) if review else 0} inline, {len(resolve)} resolved")
-    return 0
+          f"{len(review['comments']) if review else 0} inline, {len(resolve) - len(failed)} of {len(resolve)} resolved")
+    # The verdict is posted; a thread left open still blocks the merge, so the job says so.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

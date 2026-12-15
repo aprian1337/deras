@@ -435,6 +435,76 @@ class ReviewPlan(unittest.TestCase):
         self.assertIsNone(review_body)
         self.assertEqual(resolve, [])
 
+    THREADS = ({"id": "T1", "comment": 11, "key": "1" * 16, "resolved": False},
+               {"id": "T2", "comment": 22, "key": "2" * 16, "resolved": False})
+
+    def calls(self, refuse=()):
+        made = []
+
+        def call(*args, input_json=None):
+            made.append(args)
+            if any(word in arg for arg in args for word in refuse):
+                raise review.GitHubError(f"gh api {args[0]}: Resource not accessible by integration")
+            return b"{}"
+        return made, call
+
+    def test_a_thread_is_resolved_before_its_reply(self):
+        made, call = self.calls()
+        self.assertEqual(review.resolve_threads("o/r", 7, self.SHA, self.THREADS, call), [])
+        self.assertEqual([args[0] for args in made],
+                         ["graphql", "repos/o/r/pulls/7/comments/11/replies",
+                          "graphql", "repos/o/r/pulls/7/comments/22/replies"])
+        self.assertIn("id=T1", made[0])
+
+    def test_a_refused_thread_gets_no_reply_and_the_rest_still_resolve(self):
+        made, call = self.calls(refuse=("id=T1",))
+        failed = review.resolve_threads("o/r", 7, self.SHA, self.THREADS, call)
+        self.assertEqual(len(failed), 1)
+        self.assertIn("comment 11", failed[0])
+        self.assertIn("Resource not accessible by integration", failed[0])
+        self.assertNotIn(("repos/o/r/pulls/7/comments/11/replies",), [args[:1] for args in made])
+        self.assertIn("id=T2", made[1])
+        self.assertEqual(made[2][0], "repos/o/r/pulls/7/comments/22/replies")
+
+    def test_a_refused_reply_still_counts_the_thread_as_resolved(self):
+        _, call = self.calls(refuse=("/replies",))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            failed = review.resolve_threads("o/r", 7, self.SHA, self.THREADS, call)
+        self.assertEqual(failed, [])
+        self.assertIn("::warning::thread on comment 11 resolved without its reply", out.getvalue())
+
+    def test_a_refused_call_carries_the_reason_on_one_line(self):
+        fake = Path(tempfile.mkdtemp()) / "gh"
+        fake.write_text("#!/bin/sh\nprintf 'HTTP 403: no\\n::set-env name=X::y\\n' >&2\nexit 1\n")
+        fake.chmod(0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{fake.parent}{os.pathsep}{path}"
+        try:
+            with self.assertRaises(review.GitHubError) as caught:
+                review.gh("graphql", "-f", "query=x")
+        finally:
+            os.environ["PATH"] = path
+        self.assertEqual(str(caught.exception), "gh api graphql: HTTP 403: no ::set-env name=X::y")
+
+    def test_the_job_fails_after_posting_the_verdict_when_a_thread_stays_open(self):
+        from unittest import mock
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as raw:
+            json.dump(self.verdict([], [{"id": "clippy", "name": "Clippy", "result": "success"}]) | {"schema": 1}, raw)
+        env = {"REPOSITORY": "o/r", "HEAD_SHA": self.SHA, "PR_NUMBER": "7", "VERDICT_FILE": raw.name}
+        posted = []
+        for failed, code in (([], 0), (["thread on comment 11 not resolved: no"], 1)):
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(review, "load_verdict", lambda v: {**v, "passed": True}), \
+                    mock.patch.object(review, "commentable_lines", lambda *a: {}), \
+                    mock.patch.object(review, "bot_threads", lambda *a: list(self.THREADS[:1])), \
+                    mock.patch.object(review, "sticky", lambda *a: None), \
+                    mock.patch.object(review, "gh", lambda *a, **k: posted.append(a)), \
+                    mock.patch.object(review, "resolve_threads", lambda *a, failed=failed: failed), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(review.main(), code)
+            self.assertEqual(posted.pop()[0], "repos/o/r/issues/7/comments")
+            self.assertEqual("::error::thread on comment 11" in out.getvalue(), bool(failed))
+
     def test_a_broken_verdict_file_is_rejected(self):
         self.assertIsNone(review.load_verdict('{"schema": 99}'))
         self.assertIsNone(review.load_verdict("not json"))
