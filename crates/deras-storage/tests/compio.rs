@@ -14,13 +14,15 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
+use deras_io::Instant;
 use deras_io::compio::{CompioFs, Driver, runtime};
 use deras_proto::batch::Link;
 use deras_proto::{Offset, Term};
 use deras_storage::{
-    ActiveSegment, SEAL_LEN, SEAL_MAGIC, SealedSegment, SegmentConfig, SegmentHeader,
+    ActiveSegment, LogConfig, PartitionLog, SEAL_LEN, SEAL_MAGIC, SealedSegment, SegmentConfig,
+    SegmentHeader, TailCache,
 };
-use support::{Chain, PARTITION, Spec, check};
+use support::{Chain, PARTITION, Spec, check, produced};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("deras-storage-{name}-{}", std::process::id()));
@@ -113,4 +115,104 @@ fn segments_work_on_io_uring() {
         return;
     }
     round_trip(Driver::IoUring, "io-uring");
+}
+
+/// Runs a partition log on real files: appends that roll segments, group
+/// commits, a reopen that reads every batch back, and recovery from a torn
+/// write after the last batch (issue #79).
+fn log_round_trip(driver: Driver, name: &str) {
+    let root = temp_dir(name);
+    let rt = runtime(driver).unwrap();
+    rt.block_on(async {
+        let fs = CompioFs::new(&root);
+        // The partition's directory exists before its log is created.
+        std::fs::create_dir(root.join("p")).unwrap();
+        let mut config = LogConfig::default();
+        config.segment.write_buffer_bytes = 64 * 1024;
+        config.segment.preallocate_bytes = 128 * 1024;
+        config.segment.max_segment_bytes = 256 * 1024;
+        config.segment.limits.max_batch_len = 64 * 1024;
+        let mut cache = TailCache::new(1 << 20);
+        let mut log = PartitionLog::create(fs.clone(), "p", PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let mut batches = Vec::new();
+        for i in 0..600_usize {
+            let mut batch = produced(
+                1 + i % 5,
+                (i * 53) % 2000,
+                1_000 + 10 * i64::try_from(i).unwrap(),
+                1,
+            );
+            log.append(&mut batch, Term::new(1), 0, &mut cache)
+                .await
+                .unwrap();
+            batches.push(batch);
+            if i % 8 == 7 {
+                log.commit(Instant::ZERO).await.unwrap();
+            }
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        assert!(log.segment_count() > 3, "the appends rolled segments");
+        let next = log.next_offset();
+        log.close(&mut cache).await.unwrap();
+
+        // Bytes of a write the crash tore, past the preallocated space.
+        let mut logs: Vec<_> = std::fs::read_dir(root.join("p"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "log"))
+            .collect();
+        logs.sort();
+        let newest = logs.last().unwrap();
+        let mut bytes = std::fs::read(newest).unwrap();
+        bytes.extend_from_slice(&[0xa5; 300]);
+        std::fs::write(newest, bytes).unwrap();
+
+        let (mut log, recovery) =
+            PartitionLog::open(fs.clone(), "p", PARTITION, config, 0, &mut cache)
+                .await
+                .unwrap();
+        // The preallocated zeros after the last batch go too.
+        assert!(recovery.active.unwrap().cut_bytes >= 300);
+        assert_eq!(log.next_offset(), next);
+        let mut out = Vec::new();
+        let mut from = Offset::ZERO;
+        while from < next {
+            from = log
+                .read(from, 64 * 1024, &mut out, &mut cache)
+                .await
+                .unwrap()
+                .next_offset;
+        }
+        assert_eq!(out, batches.concat());
+        assert_eq!(
+            log.offset_for_time(1_005).await.unwrap(),
+            Some(Offset::new(1))
+        );
+        log.close(&mut cache).await.unwrap();
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn partition_logs_work_on_the_polling_driver() {
+    log_round_trip(Driver::Polling, "log-polling");
+}
+
+/// Runs where `io_uring` is available, as for segments.
+#[cfg(target_os = "linux")]
+#[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the skip must be visible in the test output"
+)]
+fn partition_logs_work_on_io_uring() {
+    let required = std::env::var("DERAS_REQUIRE_IO_URING").is_ok_and(|v| v == "1");
+    if let Err(e) = runtime(Driver::IoUring) {
+        assert!(!required, "io_uring is required but unavailable: {e}");
+        eprintln!("skipping: io_uring unavailable here ({e})");
+        return;
+    }
+    log_round_trip(Driver::IoUring, "log-io-uring");
 }

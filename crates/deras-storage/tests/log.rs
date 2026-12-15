@@ -1,0 +1,767 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The partition log on in-memory files: group commit, rolling, reads, the
+//! tail cache, the fsync policies, and recovery after a crash at any point.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "tests fail loudly, as clippy.toml lets them"
+)]
+
+mod support;
+
+use core::num::NonZeroU32;
+use core::time::Duration;
+use std::io;
+use std::path::Path;
+
+use deras_io::mem::{MemFs, block_on};
+use deras_io::{File, Fs, Instant, OpenMode};
+use deras_proto::batch::Attributes;
+use deras_proto::{Offset, PartitionUid, Term};
+use deras_storage::{
+    AppendError, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends, Recovery,
+    StorageError, TailCache, file_name,
+};
+use support::{PARTITION, produced};
+
+const DIR: &str = "p";
+const T1: Term = Term::new(1);
+
+/// Small segments, blocks and buffers, so a few batches roll and wrap.
+fn small() -> LogConfig {
+    let mut config = LogConfig::default();
+    config.segment.index_interval_bytes = 300;
+    config.segment.block_bytes = 512;
+    config.segment.write_buffer_bytes = 1024;
+    config.segment.preallocate_bytes = 2048;
+    config.segment.max_segment_bytes = 12 * 1024;
+    config.segment.limits.max_batch_len = 4096;
+    config
+}
+
+fn with_policy(policy: FsyncPolicy) -> LogConfig {
+    let mut config = small();
+    config.fsync = policy;
+    config
+}
+
+fn interval(ms: u32) -> FsyncPolicy {
+    FsyncPolicy::Interval {
+        interval_ms: NonZeroU32::new(ms).unwrap(),
+    }
+}
+
+fn at_ms(ms: u64) -> Instant {
+    Instant::ZERO.saturating_add(Duration::from_millis(ms))
+}
+
+async fn create(fs: &MemFs, config: LogConfig, cache: &mut TailCache) -> PartitionLog<MemFs> {
+    PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, cache)
+        .await
+        .unwrap()
+}
+
+async fn open(
+    fs: &MemFs,
+    config: LogConfig,
+    cache: &mut TailCache,
+) -> Result<(PartitionLog<MemFs>, Recovery), StorageError> {
+    PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, cache).await
+}
+
+/// Reads every committed batch from `from`, one read after another.
+async fn read_all(log: &mut PartitionLog<MemFs>, from: Offset, cache: &mut TailCache) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut next = from;
+    for _ in 0..10_000 {
+        let read = log.read(next, 1 << 20, &mut out, cache).await.unwrap();
+        if read.count == 0 {
+            assert_eq!(next, log.committed_offset());
+            return out;
+        }
+        next = read.next_offset;
+    }
+    panic!("reads never reached the committed offset");
+}
+
+fn log_path(base: u64, kind: FileKind) -> std::path::PathBuf {
+    Path::new(DIR).join(file_name(Offset::new(base), kind))
+}
+
+#[test]
+fn a_new_partition_needs_an_empty_directory_and_an_old_one_its_segments() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let err = open(&fs, small(), &mut cache).await.unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
+            "{err}"
+        );
+        let log = create(&fs, small(), &mut cache).await;
+        assert_eq!(
+            (
+                log.start_offset(),
+                log.next_offset(),
+                log.committed_offset()
+            ),
+            (Offset::ZERO, Offset::ZERO, Offset::ZERO)
+        );
+        assert_eq!(log.segment_count(), 1);
+        assert_eq!(log.partition(), PARTITION);
+        assert_eq!(log.dir(), Path::new(DIR));
+        assert_eq!(*log.config(), small());
+        let err = PartitionLog::create(fs.clone(), DIR, PARTITION, small(), 0, &mut cache)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Io { source, .. } if source.kind() == io::ErrorKind::AlreadyExists),
+            "{err}"
+        );
+        let mut bad = small();
+        bad.segment_ms = 0;
+        assert!(matches!(
+            PartitionLog::create(fs.clone(), "q", PARTITION, bad, 0, &mut cache).await,
+            Err(StorageError::Config(_))
+        ));
+        assert!(matches!(
+            open(&fs, bad, &mut cache).await,
+            Err(StorageError::Config(_))
+        ));
+        // Files that are not segments are left alone.
+        fs.open(Path::new("p/raft.state"), OpenMode::Create)
+            .await
+            .unwrap();
+        let (log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert_eq!(recovery.segments, 1);
+        assert_eq!(log.next_offset(), Offset::ZERO);
+        assert!(
+            fs.list(Path::new(DIR))
+                .await
+                .unwrap()
+                .iter()
+                .any(|n| n == "raft.state")
+        );
+    });
+}
+
+#[test]
+fn one_sync_commits_every_batch_appended_since_the_last() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let syncs = fs.stats().syncs;
+        let mut batches = Vec::new();
+        for i in 0..5 {
+            let mut batch = produced(2, 40, 1000 + i, 1);
+            let appended = log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            assert_eq!(
+                appended.base_offset,
+                Offset::new(2 * u64::try_from(i).unwrap())
+            );
+            batches.push(batch);
+        }
+        assert_eq!(log.next_offset(), Offset::new(10));
+        // Nothing counts as written, and nothing can be read, before the commit.
+        assert_eq!(log.committed_offset(), Offset::ZERO);
+        let mut out = Vec::new();
+        assert!(matches!(
+            log.read(Offset::new(1), 100, &mut out, &mut cache).await,
+            Err(StorageError::OffsetOutOfRange { offset, start, end })
+                if offset == Offset::new(1) && start == Offset::ZERO && end == Offset::ZERO
+        ));
+        assert_eq!(fs.stats().syncs, syncs, "appends do not sync");
+        assert_eq!(log.commit(Instant::ZERO).await.unwrap(), Offset::new(10));
+        assert_eq!(fs.stats().syncs, syncs + 1, "one sync for five batches");
+        assert_eq!(fs.syncs_of(&log_path(0, FileKind::Log)), 2);
+        assert_eq!(log.durable_offset(), Offset::new(10));
+        // A commit with nothing new does not sync again.
+        assert_eq!(log.commit(Instant::ZERO).await.unwrap(), Offset::new(10));
+        assert_eq!(fs.stats().syncs, syncs + 1);
+        let stats = log.stats();
+        assert_eq!((stats.appends, stats.commits, stats.fsyncs), (5, 2, 1));
+        assert_eq!(
+            stats.appended_bytes,
+            batches.iter().map(|b| b.len() as u64).sum::<u64>()
+        );
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            batches.concat()
+        );
+    });
+}
+
+#[test]
+fn group_commit_answers_each_waiter_once_its_batch_is_on_disk() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut pending = PendingAppends::new(64);
+        let mut answered = Vec::new();
+        // Each round takes the producers that arrived during the last sync.
+        for (round, arrivals) in [3, 1, 7, 2].into_iter().enumerate() {
+            for producer in 0..arrivals {
+                let mut batch = produced(1, 10, 0, 0);
+                let appended = log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+                pending
+                    .push(appended.last_offset, (round, producer))
+                    .unwrap();
+            }
+            let committed = log.commit(Instant::ZERO).await.unwrap();
+            while let Some(waiter) = pending.pop_committed(committed) {
+                answered.push(waiter);
+            }
+            assert!(pending.is_empty());
+        }
+        assert_eq!(answered.len(), 13);
+        assert_eq!(log.stats().fsyncs, 4, "one sync per round, not per batch");
+    });
+}
+
+#[test]
+fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut batches = Vec::new();
+        for i in 0..20 {
+            let mut batch = produced(1 + i % 3, 100, 0, 0);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            batches.push(batch);
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        let reads = fs.stats().reads;
+        let all = read_all(&mut log, Offset::ZERO, &mut cache).await;
+        assert_eq!(all, batches.concat());
+        assert_eq!(
+            fs.stats().reads,
+            reads,
+            "the tail is read with no file read"
+        );
+        assert!(cache.stats().hits > 0);
+
+        // A new process starts with an empty cache: the same bytes come from disk.
+        drop(log);
+        let mut cold = TailCache::new(1 << 16);
+        let (mut log, _) = open(&fs, small(), &mut cold).await.unwrap();
+        let mut out = Vec::new();
+        let read = log
+            .read(Offset::ZERO, 1, &mut out, &mut cold)
+            .await
+            .unwrap();
+        assert!(!read.cached);
+        assert_eq!((read.count, read.next_offset), (1, Offset::new(1)));
+        assert_eq!(out, batches[0]);
+        assert!(fs.stats().reads > reads);
+        assert_eq!(read_all(&mut log, Offset::ZERO, &mut cold).await, all);
+        // The batch holding an offset comes back whole, from its start.
+        out.clear();
+        let read = log
+            .read(Offset::new(2), 1, &mut out, &mut cold)
+            .await
+            .unwrap();
+        assert_eq!((read.count, read.next_offset), (1, Offset::new(3)));
+        assert_eq!(out, batches[1]);
+        // Past the committed offset is out of range; at it, nothing is read.
+        let end = log.committed_offset();
+        let read = log.read(end, 1 << 20, &mut out, &mut cold).await.unwrap();
+        assert_eq!((read.count, read.bytes, read.next_offset), (0, 0, end));
+        assert!(matches!(
+            log.read(end.next().unwrap(), 1, &mut out, &mut cold).await,
+            Err(StorageError::OffsetOutOfRange { .. })
+        ));
+    });
+}
+
+#[test]
+fn segments_roll_by_size_and_by_age_and_reads_cross_them() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(4096);
+    block_on(async {
+        let mut config = small();
+        config.segment_ms = 1000;
+        let mut log = create(&fs, config, &mut cache).await;
+        let mut batches = Vec::new();
+        let mut wall = 0;
+        for i in 0..40_i64 {
+            // Every tenth batch arrives after the age limit.
+            if i % 10 == 9 {
+                wall += 1000;
+            }
+            let mut batch = produced(2, 300, i, 0);
+            log.append(&mut batch, T1, wall, &mut cache).await.unwrap();
+            batches.push(batch);
+            if i % 4 == 3 {
+                log.commit(Instant::ZERO).await.unwrap();
+            }
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        let rolls = log.stats().rolls;
+        assert!(rolls >= 4, "{rolls} rolls");
+        assert_eq!(log.segment_count() as u64, rolls + 1);
+        let logs = fs
+            .list(Path::new(DIR))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.to_string_lossy().ends_with(".log"))
+            .count();
+        assert_eq!(logs as u64, rolls + 1);
+        // The cache holds only the newest few: the rest comes from disk.
+        let reads = fs.stats().reads;
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            batches.concat()
+        );
+        assert!(fs.stats().reads > reads);
+
+        // Every segment opens again, and the chain holds across them.
+        drop(log);
+        let (mut log, recovery) = open(&fs, config, &mut cache).await.unwrap();
+        assert_eq!(recovery.segments as u64, rolls + 1);
+        assert_eq!(recovery.indexes_rebuilt, 0);
+        assert_eq!(log.committed_offset(), Offset::new(80));
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            batches.concat()
+        );
+        // Appends go on in the newest segment.
+        let mut batch = produced(1, 10, 0, 0);
+        let appended = log.append(&mut batch, T1, wall, &mut cache).await.unwrap();
+        assert_eq!(appended.base_offset, Offset::new(80));
+    });
+}
+
+#[test]
+fn a_batch_that_would_overflow_relative_offsets_rolls_the_segment() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut config = small();
+        config.segment.max_segment_bytes = 64 * 1024;
+        let mut log = create(&fs, config, &mut cache).await;
+        let mut first = produced(1, 10, 0, 0);
+        log.append(&mut first, T1, 0, &mut cache).await.unwrap();
+        // A batch that claims u32::MAX more offsets than it has records:
+        // the codec leaves that to the server, which only checks the range.
+        let mut wide = produced(1, 10, 0, 0);
+        wide[66..70].copy_from_slice(&i32::MAX.to_be_bytes());
+        refresh_body_crc(&mut wide);
+        let appended = log.append(&mut wide, T1, 0, &mut cache).await.unwrap();
+        assert_eq!(appended.base_offset, Offset::new(1));
+        assert_eq!(log.stats().rolls, 0, "a delta of i32::MAX still fits");
+        let mut next = produced(1, 10, 0, 0);
+        next[66..70].copy_from_slice(&i32::MAX.to_be_bytes());
+        refresh_body_crc(&mut next);
+        log.append(&mut next, T1, 0, &mut cache).await.unwrap();
+        assert_eq!(
+            log.stats().rolls,
+            1,
+            "past u32::MAX the batch needs a new segment"
+        );
+        log.commit(Instant::ZERO).await.unwrap();
+        drop(log);
+        let (log, recovery) = open(&fs, config, &mut cache).await.unwrap();
+        assert_eq!(recovery.segments, 2);
+        assert_eq!(
+            log.next_offset(),
+            Offset::new(2 + 2 * (i32::MAX as u64 + 1) - 1)
+        );
+    });
+}
+
+#[test]
+fn refused_batches_change_nothing_and_do_not_poison() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut short = vec![0; 10];
+        assert!(matches!(
+            log.append(&mut short, T1, 0, &mut cache).await,
+            Err(StorageError::Append(AppendError::NotOneBatch {
+                len: 10,
+                ..
+            }))
+        ));
+        let mut other = produced(1, 10, 0, 0);
+        // Another partition's batch fails its checks even once stamped.
+        other[48..64].copy_from_slice(&PartitionUid::new(1).to_le_bytes());
+        assert!(matches!(
+            log.append(&mut other, T1, 0, &mut cache).await,
+            Err(StorageError::Append(AppendError::Batch(_)))
+        ));
+        let mut ok = produced(1, 10, 0, 0);
+        log.append(&mut ok, Term::new(5), 0, &mut cache)
+            .await
+            .unwrap();
+        let mut stale = produced(1, 10, 0, 0);
+        assert!(matches!(
+            log.append(&mut stale, Term::new(4), 0, &mut cache).await,
+            Err(StorageError::Append(AppendError::TermWentBack { .. }))
+        ));
+        assert!(!log.is_poisoned());
+        assert_eq!(log.next_offset(), Offset::new(1));
+        assert_eq!(log.commit(Instant::ZERO).await.unwrap(), Offset::new(1));
+    });
+}
+
+#[test]
+fn a_failed_sync_poisons_the_log_until_it_is_opened_again() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut acked = produced(1, 10, 0, 0);
+        log.append(&mut acked, T1, 0, &mut cache).await.unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        let mut lost = produced(1, 10, 0, 0);
+        log.append(&mut lost, T1, 0, &mut cache).await.unwrap();
+        fs.faults().fail_next_sync(io::ErrorKind::Other);
+        assert!(matches!(
+            log.commit(Instant::ZERO).await,
+            Err(StorageError::Io { op: "sync log", .. })
+        ));
+        assert!(log.is_poisoned());
+        assert_eq!(
+            log.committed_offset(),
+            Offset::new(1),
+            "nothing more counts as written"
+        );
+        let mut out = Vec::new();
+        for result in [
+            log.commit(Instant::ZERO).await.map(|_| ()),
+            log.append(&mut produced(1, 1, 0, 0), T1, 0, &mut cache)
+                .await
+                .map(|_| ()),
+            // Even what was committed before, though it is in the cache.
+            log.read(Offset::ZERO, 100, &mut out, &mut cache)
+                .await
+                .map(|_| ()),
+            log.offset_for_time(0).await.map(|_| ()),
+        ] {
+            assert!(matches!(result, Err(StorageError::Poisoned)));
+        }
+        assert_eq!(out, [] as [u8; 0], "nothing was read");
+        drop(log);
+        fs.crash();
+        let (mut log, _) = open(&fs, small(), &mut cache).await.unwrap();
+        assert!(!log.is_poisoned());
+        assert_eq!(read_all(&mut log, Offset::ZERO, &mut cache).await, acked);
+    });
+}
+
+#[test]
+fn interval_and_none_count_batches_as_written_before_they_are_synced() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, with_policy(interval(50)), &mut cache).await;
+        let syncs = fs.stats().syncs;
+        log.append(&mut produced(1, 10, 0, 0), T1, 0, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.commit(at_ms(10)).await.unwrap(), Offset::new(1));
+        assert_eq!(log.durable_offset(), Offset::ZERO);
+        assert_eq!(log.sync_due(), Some(at_ms(60)));
+        assert_eq!(fs.stats().syncs, syncs);
+        log.append(&mut produced(1, 10, 0, 0), T1, 0, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.commit(at_ms(59)).await.unwrap(), Offset::new(2));
+        assert_eq!(
+            log.sync_due(),
+            Some(at_ms(60)),
+            "the first unsynced batch sets the time"
+        );
+        assert_eq!(log.commit(at_ms(60)).await.unwrap(), Offset::new(2));
+        assert_eq!(fs.stats().syncs, syncs + 1);
+        assert_eq!(
+            (log.durable_offset(), log.sync_due()),
+            (Offset::new(2), None)
+        );
+        assert_eq!(log.commit(at_ms(500)).await.unwrap(), Offset::new(2));
+        assert_eq!(fs.stats().syncs, syncs + 1, "nothing new to sync");
+
+        let fs = MemFs::new();
+        let mut log = create(&fs, with_policy(FsyncPolicy::None), &mut cache).await;
+        let syncs = fs.stats().syncs;
+        for _ in 0..3 {
+            log.append(&mut produced(1, 10, 0, 0), T1, 0, &mut cache)
+                .await
+                .unwrap();
+            log.commit(at_ms(1_000_000)).await.unwrap();
+        }
+        assert_eq!(log.committed_offset(), Offset::new(3));
+        assert_eq!(log.durable_offset(), Offset::ZERO);
+        assert_eq!((fs.stats().syncs, log.sync_due()), (syncs, None));
+        // A clean close syncs what the policy left unsynced.
+        log.close(&mut cache).await.unwrap();
+        fs.crash();
+        let (log, _) = open(&fs, with_policy(FsyncPolicy::None), &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.committed_offset(), Offset::new(3));
+    });
+}
+
+#[test]
+fn time_lookups_find_the_first_record_late_enough() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        // Batches of four records, 10 ms apart, each batch 100 ms after the last.
+        for i in 0..12 {
+            log.append(&mut produced(4, 200, i * 100, 10), T1, 0, &mut cache)
+                .await
+                .unwrap();
+        }
+        // Rolls committed the older batches; the newest is not committed
+        // and is never found.
+        assert!(log.committed_offset() > Offset::ZERO);
+        assert_eq!(log.offset_for_time(1101).await.unwrap(), None);
+        log.commit(Instant::ZERO).await.unwrap();
+        assert!(log.segment_count() > 1);
+        for (ts, expected) in [
+            (i64::MIN, Some(0)),
+            (0, Some(0)),
+            (1, Some(1)),
+            (30, Some(3)),
+            (31, Some(4)),
+            (99, Some(4)),
+            (520, Some(22)),
+            (1130, Some(47)),
+            (1131, None),
+            (i64::MAX, None),
+        ] {
+            assert_eq!(
+                log.offset_for_time(ts).await.unwrap(),
+                expected.map(Offset::new),
+                "time {ts}"
+            );
+        }
+        let mut late = produced(4, 10, 5000, 10);
+        log.append(&mut late, T1, 0, &mut cache).await.unwrap();
+        assert_eq!(log.offset_for_time(5000).await.unwrap(), None);
+        log.commit(Instant::ZERO).await.unwrap();
+        assert_eq!(
+            log.offset_for_time(5001).await.unwrap(),
+            Some(Offset::new(49))
+        );
+
+        // Under log-append time every record has the batch's largest timestamp.
+        let mut stamped = produced(3, 10, 7000, 10);
+        let attributes = Attributes::default().get() | 0b1000;
+        stamped[64..66].copy_from_slice(&attributes.to_be_bytes());
+        refresh_body_crc(&mut stamped);
+        log.append(&mut stamped, T1, 0, &mut cache).await.unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        assert_eq!(
+            log.offset_for_time(7015).await.unwrap(),
+            Some(Offset::new(52))
+        );
+    });
+}
+
+/// Recomputes `body_crc` after a test changed the body.
+fn refresh_body_crc(batch: &mut [u8]) {
+    let crc = crc32c::crc32c(&batch[64..]);
+    batch[16..20].copy_from_slice(&crc.to_le_bytes());
+}
+
+#[test]
+fn recovery_cuts_a_torn_tail_and_keeps_every_committed_batch() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut committed = Vec::new();
+        for _ in 0..3 {
+            let mut batch = produced(1, 100, 0, 0);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            committed.push(batch);
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        // A batch appended but never committed: the crash tears its write,
+        // leaving its first bytes after the committed ones.
+        let mut torn = produced(1, 900, 0, 0);
+        log.append(&mut torn, T1, 0, &mut cache).await.unwrap();
+        drop(log);
+        fs.crash();
+        let end = 4096 + committed.iter().map(Vec::len).sum::<usize>();
+        let file = fs
+            .open(&log_path(0, FileKind::Log), OpenMode::Existing)
+            .await
+            .unwrap();
+        file.write_at(torn[..300].to_vec(), end as u64)
+            .await
+            .0
+            .unwrap();
+        file.sync_data().await.unwrap();
+        let syncs = fs.syncs_of(&log_path(0, FileKind::Log));
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        let recovered = recovery.active.unwrap();
+        assert_eq!(recovered.end.get() as usize, end);
+        assert!(recovered.cut_bytes > 0);
+        assert!(recovered.torn.is_some(), "{recovered:?}");
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            committed.concat()
+        );
+        assert_eq!(
+            fs.syncs_of(&log_path(0, FileKind::Log)),
+            syncs + 1,
+            "recovery syncs once"
+        );
+        assert_eq!(fs.stats().syncs, fs.stats().syncs);
+    });
+}
+
+mod model {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Append { records: usize, value_len: usize },
+        Commit { ms: u64 },
+        Read { at: u64, max_bytes: usize },
+        Time { ms: i64 },
+        Close,
+        Crash,
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            6 => (1..5_usize, 0..800_usize)
+                .prop_map(|(records, value_len)| Op::Append { records, value_len }),
+            3 => (0..200_u64).prop_map(|ms| Op::Commit { ms }),
+            4 => (0..400_u64, 1..3000_usize).prop_map(|(at, max_bytes)| Op::Read { at, max_bytes }),
+            1 => (-10..200_i64).prop_map(|ms| Op::Time { ms }),
+            1 => Just(Op::Close),
+            1 => Just(Op::Crash),
+        ]
+    }
+
+    fn policy() -> impl Strategy<Value = FsyncPolicy> {
+        prop_oneof![
+            Just(FsyncPolicy::PerBatch),
+            (1..100_u32).prop_map(interval),
+            Just(FsyncPolicy::None),
+        ]
+    }
+
+    /// A batch the model holds: stamped bytes, offsets, first record time.
+    struct Held {
+        bytes: Vec<u8>,
+        base: u64,
+        last: u64,
+        first_ms: i64,
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Every operation agrees with a model: reads return exactly the
+        /// model's batches from the one holding the offset, never past the
+        /// committed offset; a clean close keeps everything and a crash
+        /// keeps a prefix with at least the batches on disk.
+        #[test]
+        fn the_log_agrees_with_a_model(fsync in policy(), ops in prop::collection::vec(op(), 1..80)) {
+            let config = with_policy(fsync);
+            let fs = MemFs::new();
+            let mut cache = TailCache::new(3000);
+            block_on(async {
+                let mut log = create(&fs, config, &mut cache).await;
+                let mut held: Vec<Held> = Vec::new();
+                let mut ms = 0_i64;
+                for op in ops {
+                    match op {
+                        Op::Append { records, value_len } => {
+                            ms += 3;
+                            let mut bytes = produced(records, value_len, ms, 1);
+                            let appended = log.append(&mut bytes, T1, ms, &mut cache).await.unwrap();
+                            let base = held.last().map_or(0, |h| h.last + 1);
+                            assert_eq!(appended.base_offset, Offset::new(base));
+                            let last = base + records as u64 - 1;
+                            assert_eq!(appended.last_offset, Offset::new(last));
+                            held.push(Held { bytes, base, last, first_ms: ms });
+                        }
+                        Op::Commit { ms: at } => {
+                            let committed = log.commit(at_ms(at)).await.unwrap();
+                            let next = held.last().map_or(0, |h| h.last + 1);
+                            match fsync {
+                                FsyncPolicy::PerBatch => {
+                                    assert_eq!(committed, Offset::new(next));
+                                    assert_eq!(log.durable_offset(), committed);
+                                }
+                                _ => assert_eq!(committed, Offset::new(next)),
+                            }
+                        }
+                        Op::Read { at, max_bytes } => {
+                            let committed = log.committed_offset().get();
+                            let from = Offset::new(at);
+                            let mut out = Vec::new();
+                            let result = log.read(from, max_bytes, &mut out, &mut cache).await;
+                            if at > committed {
+                                assert!(matches!(result, Err(StorageError::OffsetOutOfRange { .. })));
+                                continue;
+                            }
+                            let read = result.unwrap();
+                            if at == committed {
+                                assert_eq!(read.count, 0);
+                                continue;
+                            }
+                            let first = held.iter().position(|h| h.base <= at && at <= h.last).unwrap();
+                            let expected = &held[first..first + read.count];
+                            assert!(read.count >= 1);
+                            assert_eq!(out, expected.iter().flat_map(|h| h.bytes.iter().copied()).collect::<Vec<_>>());
+                            let last = expected.last().unwrap();
+                            assert!(last.last < committed, "never past the committed offset");
+                            assert_eq!(read.next_offset, Offset::new(last.last + 1));
+                            assert!(read.count == 1 || read.bytes <= max_bytes);
+                        }
+                        Op::Time { ms: ts } => {
+                            let committed = log.committed_offset().get();
+                            // Record i of a batch is at first_ms + i, and batches only get later.
+                            let expected = held
+                                .iter()
+                                .filter(|h| h.base < committed)
+                                .find(|h| h.first_ms + i64::try_from(h.last - h.base).unwrap() >= ts)
+                                .map(|h| Offset::new(h.base + u64::try_from(ts - h.first_ms).unwrap_or(0)));
+                            assert_eq!(log.offset_for_time(ts).await.unwrap(), expected, "time {ts}");
+                        }
+                        Op::Close => {
+                            log.close(&mut cache).await.unwrap();
+                            fs.crash();
+                            let (reopened, _) = open(&fs, config, &mut cache).await.unwrap();
+                            log = reopened;
+                            let next = held.last().map_or(0, |h| h.last + 1);
+                            assert_eq!(log.committed_offset(), Offset::new(next));
+                        }
+                        Op::Crash => {
+                            let durable = log.durable_offset().get();
+                            drop(log);
+                            fs.crash();
+                            let (reopened, _) = open(&fs, config, &mut cache).await.unwrap();
+                            log = reopened;
+                            let next = log.next_offset().get();
+                            assert!(next >= durable, "batches on disk survive");
+                            held.retain(|h| h.last < next);
+                            assert_eq!(held.last().map_or(0, |h| h.last + 1), next, "a whole batch prefix");
+                            assert_eq!(log.committed_offset(), Offset::new(next));
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
