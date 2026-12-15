@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Segment files of a partition log: appending batches, sparse offset and
-//! time indexes, sealing, and opening sealed segments (ADR 0006).
+//! The partition log and its segment files: appending batches, sparse
+//! offset and time indexes, sealing, and opening sealed segments (ADR 0006),
+//! and over them the [`PartitionLog`] with group commit, fsync policies,
+//! segment rolling, a per-shard [`TailCache`], and crash recovery
+//! (PLAN 5.4).
 //!
 //! A segment is a log file of batches behind a 4 KiB header, with two sparse
 //! index files beside it. Files are named by the segment's base offset:
@@ -13,6 +16,13 @@
 //! themselves run on the positional file traits of [`deras_io`], so the
 //! simulator drives them on in-memory files and the server on `io_uring`
 //! (ADR 0002). Nothing here reads a clock: the caller passes creation times.
+//!
+//! After a crash, [`PartitionLog::open`] checks every batch of the newest
+//! segment and cuts off a write the crash tore, so the log holds a prefix of
+//! what was appended and, under the default `per-batch` fsync policy, every
+//! batch a commit acknowledged. A bit flipped on disk inside batches already
+//! synced to the newest segment looks the same as a torn write and is cut
+//! too; telling them apart needs a durable recovery point (issue #80).
 //!
 //! ```
 //! use std::path::Path;
@@ -64,16 +74,22 @@
 //! # Ok::<_, StorageError>(())
 //! ```
 
+mod cache;
+mod commit;
 mod config;
 mod error;
 mod header;
 mod index;
 mod io;
+mod log;
+mod policy;
 mod scan;
 mod segment;
 mod stage;
 mod state;
 
+pub use cache::{CacheSlot, CacheStats, TailCache};
+pub use commit::PendingAppends;
 pub use config::{ConfigError, MAX_SEGMENT_END, SegmentConfig};
 pub use error::{AppendError, Corruption, Position, StorageError};
 pub use header::{
@@ -83,6 +99,8 @@ pub use header::{
 pub use index::{
     OFFSET_ENTRY_LEN, OFFSET_INDEX_MAGIC, TIME_ENTRY_LEN, TIME_INDEX_MAGIC, TRAILER_LEN,
 };
+pub use log::{LogRead, LogStats, PartitionLog, Recovery};
+pub use policy::{FsyncPolicy, LogConfig, ParsePolicyError};
 pub use scan::ReadBatches;
-pub use segment::{ActiveSegment, BatchLocation, SealedSegment};
+pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
 pub use state::Appended;

@@ -1326,7 +1326,18 @@ fn preallocation_never_grows_a_log_past_the_largest_end() {
         let active = create(&fs, Offset::ZERO, config).await;
         let log = file(&fs, Offset::ZERO, FileKind::Log).await;
         assert_eq!(log.size().await.unwrap(), 8192, "capped at the largest end");
-        let sealed = active.seal().await.unwrap();
-        assert_eq!(sealed.next_offset(), Offset::ZERO);
+        drop(active);
+        fs.crash();
+        let (recovered, _) = ActiveSegment::recover(
+            &fs,
+            Path::new(DIR),
+            PARTITION,
+            Offset::ZERO,
+            Some(Link::genesis(PARTITION)),
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recovered.next_offset(), Offset::ZERO);
     });
 }

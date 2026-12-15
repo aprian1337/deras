@@ -216,6 +216,8 @@ pub struct ReadBatches {
     pub bytes: usize,
     /// Position of the batch after the last one returned.
     pub next: Position,
+    /// Offset of the last record of the last batch returned, if any was.
+    pub last_offset: Option<Offset>,
 }
 
 /// Appends whole batches starting at `from` to `out`: as many as fit in
@@ -232,6 +234,7 @@ pub(crate) async fn read<F: File>(
     first.map_err(StorageError::io("read segment"))?;
     let mut cursor = start;
     let mut count = 0;
+    let mut last_offset = None;
     let mut expect = Expect::default();
     // Each step takes a batch or ends the read; one more reads the rest of
     // an oversized first batch.
@@ -249,6 +252,7 @@ pub(crate) async fn read<F: File>(
                 expect = after(&meta);
                 cursor += used;
                 count += 1;
+                last_offset = Some(meta.last_offset);
             }
             Ok(Decoded::Incomplete { needed }) => {
                 let have = out.len() - cursor;
@@ -284,6 +288,7 @@ pub(crate) async fn read<F: File>(
             from + u32::try_from(bytes)
                 .unwrap_or_else(|_| unreachable!("a read stays inside the segment")),
         ),
+        last_offset,
     })
 }
 
