@@ -235,7 +235,8 @@ jobs:
           tool: cargo-mutants,cargo-nextest
       # Mutates only the lines this pull request changes, so the cost follows the size of the
       # change. A mutant the tests do not catch fails the job; accepted ones are listed, with a
-      # reason, in .cargo/mutants.toml.
+      # reason, in .cargo/mutants.toml. Survivors become inline review comments through
+      # mutants-review.yml, which reads the artifact below.
       - name: Every mutant of the changed code is caught
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -247,7 +248,7 @@ jobs:
             exit 0
           fi
           status=0
-          cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool nextest --no-shuffle || status=$?
+          cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool nextest --no-shuffle --annotations=none || status=$?
           for kind in missed timeout; do
             if [ -s "mutants.out/${kind}.txt" ]; then
               echo "::group::${kind} mutants"
@@ -269,6 +270,17 @@ jobs:
           if [ -s "mutants.out/timeout.txt" ]; then
             echo "::warning::some mutants made tests hang; they count as caught"
           fi
+      - name: Keep the surviving mutants for the review
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-testing
+          path: |
+            mutants.out/missed.txt
+            mutants.out/outcomes.json
+            mutants.out/diff/
+          if-no-files-found: ignore
+          retention-days: 7
 
   bench:
     name: Instruction counts

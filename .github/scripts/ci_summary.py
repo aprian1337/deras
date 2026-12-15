@@ -34,7 +34,7 @@ HINTS = {
     "SemVer": "A public API changed in a way that needs a version bump; see the report in the log.",
     "Spelling, licenses, and workflows": "Fix the spelling, add the SPDX header (`reuse lint`), or fix the workflow finding (zizmor).",
     "Commit messages": "Each commit subject must be a lowercase Conventional Commit of at most 72 characters, for example `fix(server): handle --help`, with one of the types feat, fix, perf, refactor, docs, test, build, ci, chore, or revert. Reword with `git rebase -i` and force-push.",
-    "Mutation testing": "A changed line can be broken without any test failing. Add a test that fails for each mutant listed.",
+    "Mutation testing": "A changed line can be broken without any test failing. Each surviving mutant gets a review comment on its line; add a test that fails for it.",
     "Instruction counts": "A benchmark needs more than 2% more instructions than the base branch. If that is worth it, add `Accepted regression:` with the reason to the pull request description.",
     "Fuzz smoke": "A fuzz target crashed; the log has the input. Reproduce with `cargo +nightly fuzz run <target> <input>`.",
     "Miri": "Miri found undefined behavior or an out-of-bounds access; the log shows where.",

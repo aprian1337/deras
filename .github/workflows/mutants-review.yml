@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Reviews a pull request when mutation testing finds surviving mutants: one inline comment on
+# each changed line where a mutant survived, saying what was changed and how to fix it, so
+# everyone reading the pull request sees the gap where it is.
+#
+# It runs from main after CI completes, so it can review pull requests from forks, whose own
+# token cannot write. It never checks out or runs code from the pull request: the script comes
+# from main, and the results are read from the CI run's artifact through the API. Mutant names
+# and diffs come from the pull request's code, so they are untrusted and only ever placed inside
+# code spans and code blocks.
+name: Mutation review
+
+on: # zizmor: ignore[dangerous-triggers] runs trusted code from main only; see the comment above
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: mutation-review-${{ github.event.workflow_run.id }}
+
+jobs:
+  review:
+    name: Review surviving mutants
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the mutation results artifact of the CI run
+      pull-requests: write # the review with one comment per surviving mutant
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Review the surviving mutants
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: python3 .github/scripts/mutants_review.py
