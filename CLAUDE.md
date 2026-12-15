@@ -134,13 +134,14 @@ A change is not done until it is tested at the right layer (see `PLAN.md` sectio
 
 ## Commands
 
-`cargo xtask ci`, `sim`, `lints`, `pure-rust`, and `sans-io` work today, as do `cargo insta review`, `cargo mutants`, the Gungraun benchmarks, fuzzing, and Miri. The other entry points land during M0; keep this list current:
+`cargo xtask ci`, `sim`, `lints`, `pure-rust`, `sans-io`, and `budgets` work today, as do `cargo insta review`, `cargo mutants`, the Gungraun benchmarks, fuzzing, and Miri. The other entry points land during M0; keep this list current:
 
 ```sh
 cargo xtask ci            # fmt, clippy, tests, doc tests, lint inheritance, pure-Rust check
 cargo xtask lints         # every crate inherits the workspace lints
 cargo xtask pure-rust     # no C or C++ in the default build except the crypto provider
 cargo xtask sans-io       # state machine crates reach no runtime or simulator
+cargo xtask budgets       # release node's time to ready and idle memory against docs/quality/budgets.toml (Linux)
 cargo nextest run         # tests
 cargo insta review        # accept or reject changed snapshots
 cargo mutants --in-diff pr.diff  # mutation testing on a diff, as CI runs it (CONTRIBUTING.md)

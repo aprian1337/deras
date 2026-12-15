@@ -17,9 +17,9 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 | Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery scans the whole active segment (PR #110) | #80 |
 | Restart after a clean stop, same data | Serving within 2 s | | | #80 |
 | Acknowledged writes lost in crash and power-loss runs | None | None | Simulator only | #79, #80, #121 |
-| Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.4 MiB with 4 shards, no storage loaded | #123 |
-| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #123 |
-| Time to ready, empty data directory | At most 200 ms from exec | | 7 ms | #123 |
+| Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.0 to 3.3 MiB with 4 shards, no storage loaded; checked on every pull request by Resource budgets | #123 |
+| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #134 |
+| Time to ready, empty data directory | At most 200 ms from exec | | About 3 ms; checked on every pull request by Resource budgets | #123 |
 | Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | Not measured | #94 |
 | Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Not checked | #125 |
 | Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | Not measured | #94 |
@@ -148,7 +148,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Mutation testing | | Done on each diff; weekly full run in #122 |
 | Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Gap: #121 |
 | The no-allocation rule is checked by a test | TigerBeetle static allocation | Gap: #125 |
-| Memory and start-up budgets are checked | | Gap: #123 |
+| Memory and start-up budgets are checked | | Done for an empty node: `docs/quality/budgets.toml`, Resource budgets in CI; memory per partition and under W1 load in #134 |
 
 ## Gaps
 
@@ -158,7 +158,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | A sealed segment does not record its end | A cut log reads as whole | #112 |
 | No crash or power-loss test on a real file system | The simulator cannot see a missing sync system call | #121 |
 | No nightly long runs | Rare bugs in new storage code need millions of seeds and hours of fuzzing | #122 |
-| Memory and start-up time are not checked | Growth goes unnoticed until the benchmark report | #123 |
+| Memory per partition and under load are not checked | Growth with partition count or load goes unnoticed until the benchmark report | #134 |
 | The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
 | The configuration parser is not fuzzed | A panic on a bad file is a crash at start | #126 |
 | No terminal output convention | Four commands are about to define their own | #127 |
@@ -174,7 +174,7 @@ Issues in the same step can run in parallel. The longest chain is #79 â†’ #85 â†
 | Step | Issues | Waiting on |
 |---|---|---|
 | 1, in progress | #112 (PR #113), then #79 (PR #110) and #95 (PR #111) | #112 before both merges |
-| 2, can start now | #87, #122, #123 (idle and start-up checks), #126, #127 | #76 and #77 for #87, both closed |
+| 2, can start now | #87, #122, #126, #127 | #76 and #77 for #87, both closed |
 | 3 | #80, #81, #82, #83, #85, #121 (storage-level runs), #125 (storage paths) | #79 |
 | 4 | #86 | #85 |
 | 4 | #96, #97 | #95; #98 for #96, closed |

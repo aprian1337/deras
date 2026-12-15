@@ -63,6 +63,9 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Miri | Undefined behavior, or a test that fails under Miri | | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
 | Documentation site, systemd unit | | The check fails | |
+| Resource budgets | The node does not start and report ready | The median time to ready or idle memory is over its budget in `docs/quality/budgets.toml` | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
+
+The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build.
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
