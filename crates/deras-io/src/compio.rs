@@ -166,6 +166,64 @@ impl Fs for CompioFs {
         .await
         .map_err(|e| io::Error::other(format!("listing a directory failed: {e:?}")))?
     }
+
+    async fn list_dirs(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        // As for `list`: only when partitions and streams open, never on the
+        // produce or fetch path.
+        let dir = self.root.join(dir);
+        compio::runtime::spawn_blocking(move || -> io::Result<Vec<OsString>> {
+            let mut names = Vec::new();
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    names.push(entry.file_name());
+                }
+            }
+            names.sort();
+            Ok(names)
+        })
+        .await
+        .map_err(|e| io::Error::other(format!("listing a directory failed: {e:?}")))?
+    }
+
+    async fn create_dir(&self, path: &Path) -> io::Result<()> {
+        compio::fs::create_dir(self.root.join(path)).await
+    }
+
+    async fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        compio::fs::remove_dir(self.root.join(path)).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        compio::fs::rename(self.root.join(from), self.root.join(to)).await
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        let dir = self.root.join(dir);
+        compio::runtime::spawn_blocking(move || sync_dir_blocking(&dir))
+            .await
+            .map_err(|e| io::Error::other(format!("syncing a directory failed: {e:?}")))?
+    }
+}
+
+/// Syncs a directory so the names in it are durable.
+///
+/// On Unix a directory is opened read-only and synced like a file. Windows
+/// cannot open a directory that way, and NTFS journals name changes itself,
+/// so there it only checks that the directory exists.
+fn sync_dir_blocking(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::metadata(dir)?.is_dir() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::NotADirectory.into())
+        }
+    }
 }
 
 /// An open file on a compio runtime.
@@ -216,9 +274,59 @@ impl Network for CompioNetwork {
     }
 
     async fn connect(&self, addr: SocketAddr) -> io::Result<CompioStream> {
-        compio::net::TcpStream::connect(addr)
-            .await
-            .map(CompioStream)
+        let stream = compio::net::TcpStream::connect(addr).await?;
+        stream.set_nodelay(true)?;
+        Ok(CompioStream(stream))
+    }
+}
+
+/// How many connections the kernel queues for a listener before `accept`.
+const BACKLOG: i32 = 1024;
+
+/// Binds a listener outside any runtime, for a thread to adopt with
+/// [`CompioListener::from_std`].
+///
+/// With `shared`, the socket sets `SO_REUSEPORT` before binding, so every
+/// shard can bind its own socket to the same port and the kernel spreads new
+/// connections across them. Bind the first with the configured port, then the
+/// others with the port it got, which differs when the configured one is 0.
+///
+/// # Errors
+///
+/// Returns the operating system's error, such as
+/// [`io::ErrorKind::AddrInUse`]. `shared` fails with
+/// [`io::ErrorKind::Unsupported`] where the platform has no `SO_REUSEPORT`.
+pub fn bind_std(addr: SocketAddr, shared: bool) -> io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_reuse_address(true)?;
+    if shared {
+        set_reuse_port(&socket)?;
+    }
+    socket.bind(&addr.into())?;
+    socket.listen(BACKLOG)?;
+    Ok(socket.into())
+}
+
+/// Sets `SO_REUSEPORT` where the platform has it. One function holds both
+/// versions, so the one that compiles is the one that is tested.
+fn set_reuse_port(socket: &socket2::Socket) -> io::Result<()> {
+    #[cfg(all(
+        unix,
+        not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
+    ))]
+    return socket.set_reuse_port(true);
+    #[cfg(not(all(
+        unix,
+        not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
+    )))]
+    {
+        let _ = socket;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this platform cannot share a port between sockets (SO_REUSEPORT)",
+        ))
     }
 }
 
@@ -226,11 +334,26 @@ impl Network for CompioNetwork {
 #[derive(Debug)]
 pub struct CompioListener(compio::net::TcpListener);
 
+impl CompioListener {
+    /// Adopts a listener from [`bind_std`]. Call it on the runtime's thread,
+    /// inside the runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system's error if the runtime cannot register it.
+    pub fn from_std(listener: std::net::TcpListener) -> io::Result<Self> {
+        listener.set_nonblocking(true)?;
+        compio::net::TcpListener::from_std(listener).map(Self)
+    }
+}
+
 impl Listener for CompioListener {
     type Stream = CompioStream;
 
     async fn accept(&self) -> io::Result<(CompioStream, SocketAddr)> {
         let (stream, peer) = self.0.accept().await?;
+        // Responses are small and written whole; Nagle's delay would only add latency.
+        stream.set_nodelay(true)?;
         Ok((CompioStream(stream), peer))
     }
 
@@ -239,7 +362,7 @@ impl Listener for CompioListener {
     }
 }
 
-/// A TCP stream on a compio runtime.
+/// A TCP connection on a compio runtime, with `TCP_NODELAY` set.
 #[derive(Debug)]
 pub struct CompioStream(compio::net::TcpStream);
 
@@ -261,11 +384,16 @@ impl Stream for CompioStream {
     async fn shutdown(&mut self) -> io::Result<()> {
         self.0.shutdown().await
     }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::write_all;
 
     #[test]
     fn drivers_have_stable_names() {
@@ -319,6 +447,44 @@ mod tests {
             Err(e) => panic!("io_uring is required but unavailable: {e}"),
         }
         contracts(Driver::IoUring, "io-uring");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_listeners_bind_one_port() {
+        let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let first = bind_std(any, true).unwrap();
+        let addr = first.local_addr().unwrap();
+        let second = bind_std(addr, true).unwrap();
+        assert_eq!(second.local_addr().unwrap(), addr);
+        // Some kernels let a second socket bind without the option too, so
+        // check the option itself.
+        assert!(socket2::SockRef::from(&second).reuse_port().unwrap());
+        drop(second);
+
+        let alone = bind_std(any, false).unwrap();
+        assert!(!socket2::SockRef::from(&alone).reuse_port().unwrap());
+        let err = bind_std(alone.local_addr().unwrap(), true).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::AddrInUse,
+            "a port bound without sharing stays exclusive"
+        );
+
+        runtime(Driver::Polling).unwrap().block_on(async {
+            let listener = CompioListener::from_std(first).unwrap();
+            assert_eq!(listener.local_addr().unwrap(), addr);
+            let mut client = CompioNetwork.connect(addr).await.unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            assert_eq!(server.local_addr().unwrap(), addr);
+            assert!(
+                server.0.nodelay().unwrap(),
+                "accepted streams send without delay"
+            );
+            write_all(&mut client, b"hi".to_vec()).await.0.unwrap();
+            let (n, buf) = server.read(Vec::with_capacity(2)).await;
+            assert_eq!((n.unwrap(), buf.as_slice()), (2, &b"hi"[..]));
+        });
     }
 
     #[test]

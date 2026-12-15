@@ -3,7 +3,7 @@
 
 //! Checks the fuzz targets share.
 
-use deras_proto::api::{ApiKey, Push, Request, Response};
+use deras_proto::api::{ApiKey, ErrorResponse, Push, Request, Response};
 use deras_proto::frame::Kind;
 
 /// Decodes `meta` as the message `kind` of `api_key` at `api_version`. If it
@@ -28,6 +28,7 @@ pub fn check_message(kind: Kind, api_key: ApiKey, api_version: u16, meta: &[u8])
             again.encode(&mut second);
         }
         Kind::Response => {
+            check_error_response(meta);
             let Ok(message) = Response::decode(api_key, api_version, meta) else {
                 return;
             };
@@ -53,4 +54,21 @@ pub fn check_message(kind: Kind, api_key: ApiKey, api_version: u16, meta: &[u8])
         first.len() <= meta.len(),
         "the canonical form is never longer"
     );
+}
+
+/// The short form of a response that only carries a status: whatever
+/// decodes re-encodes canonically and never carries success.
+fn check_error_response(meta: &[u8]) {
+    let Ok(response) = ErrorResponse::decode(meta) else {
+        return;
+    };
+    assert!(!response.status.is_ok(), "an error response carries an error");
+    let mut first = Vec::new();
+    response.encode(&mut first);
+    let again = ErrorResponse::decode(&first).unwrap();
+    assert_eq!(again, response);
+    let mut second = Vec::new();
+    again.encode(&mut second);
+    assert_eq!(first, second);
+    assert!(first.len() <= meta.len(), "the canonical form is never longer");
 }

@@ -20,3 +20,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0006](0006-on-disk-format-v1.md) | On-disk format v1 | Accepted |
 | [0007](0007-native-protocol-v0.md) | Native protocol v0 | Accepted |
 | [0008](0008-seal-trailer.md) | A seal trailer ends every sealed log | Accepted |
+| [0009](0009-node-metadata-log.md) | A mirrored metadata log on each node | Proposed |

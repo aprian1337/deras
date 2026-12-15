@@ -505,8 +505,9 @@ pub struct ActiveSegment<F> {
 impl<F: File> ActiveSegment<F> {
     /// Creates the files of a new segment in `dir` and writes its header.
     ///
-    /// The log is preallocated and its header synced; the index files start
-    /// empty.
+    /// The log is preallocated and its header synced, and so is `dir`, so the
+    /// new files survive a crash; the index files start empty. `dir` must
+    /// exist.
     ///
     /// # Errors
     ///
@@ -541,6 +542,12 @@ impl<F: File> ActiveSegment<F> {
         log.sync_data()
             .await
             .map_err(StorageError::io("sync log"))?;
+        // A new file survives a crash only once its directory is synced too
+        // (ADR 0006); without it, a crash after a roll could drop the
+        // segment and every batch acknowledged in it.
+        fs.sync_dir(dir)
+            .await
+            .map_err(StorageError::io("sync partition directory"))?;
         let state = ActiveState::new(header, config);
         let visible = state.tail();
         Ok(Self {

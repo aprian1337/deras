@@ -337,6 +337,9 @@ fuzz_target!(|data: &[u8]| {
     let mut input = Input(data);
     let fs = MemFs::new();
     block_on(async {
+        // Whoever places partitions creates their directories, durably.
+        fs.create_dir(Path::new(DIR)).await.unwrap();
+        fs.sync_dir(Path::new("")).await.unwrap();
         if input.byte() % 2 == 0 {
             raw(&fs, input).await;
         } else {

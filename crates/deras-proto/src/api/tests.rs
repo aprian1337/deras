@@ -755,6 +755,23 @@ fn only_produce_without_acks_and_credit_may_skip_the_reply() {
 }
 
 #[test]
+fn an_error_response_is_its_status_then_its_tags() {
+    let status = Status::error(ErrorCode::SERVER_BUSY, "busy").with_retry_after_ms(5);
+    let mut meta = Vec::new();
+    ErrorResponse::new(status).encode(&mut meta);
+    // code 14, message present "busy", one tag: 0 with length 1 holding 5.
+    assert_eq!(meta, [14, 0, 1, 4, b'b', b'u', b's', b'y', 1, 0, 1, 5]);
+    assert_eq!(
+        ErrorResponse::decode(&[0, 0, 0, 0]),
+        Err(MessageError::OutOfRange {
+            field: "ErrorResponse.status.code",
+            value: 0
+        }),
+        "success never travels in this form"
+    );
+}
+
+#[test]
 fn a_response_exposes_its_status() {
     let status = Status::error(ErrorCode::NOT_LEADER, "moved");
     let response = Response::Ping(PingResponse::new(status, 0));
@@ -1213,6 +1230,35 @@ proptest! {
         round_trip(InitProducerIdRequest::new(name.as_deref(), current), &mut meta);
         let mut meta = Vec::new();
         round_trip(InitProducerIdResponse::new(status(&status_spec), producer), &mut meta);
+    }
+
+    #[test]
+    fn error_responses_round_trip(status_spec in status_spec()) {
+        let response = ErrorResponse::new(status(&status_spec));
+        let mut meta = Vec::new();
+        response.encode(&mut meta);
+        if response.status.is_ok() {
+            prop_assert!(ErrorResponse::decode(&meta).is_err());
+        } else {
+            prop_assert_eq!(ErrorResponse::decode(&meta), Ok(response));
+            for len in 0..meta.len() {
+                prop_assert!(ErrorResponse::decode(&meta[..len]).is_err());
+            }
+            meta.push(0);
+            prop_assert!(ErrorResponse::decode(&meta).is_err());
+        }
+    }
+
+    /// Any bytes either fail to decode as an error response or decode to one
+    /// that re-encodes to the same bytes.
+    #[test]
+    fn error_responses_decode_canonically(meta in vec(any::<u8>(), 0..64)) {
+        if let Ok(response) = ErrorResponse::decode(&meta) {
+            let mut again = Vec::new();
+            response.encode(&mut again);
+            prop_assert_eq!(ErrorResponse::decode(&again), Ok(response));
+            prop_assert!(again.len() <= meta.len());
+        }
     }
 
     /// Any bytes, under any API and kind, either fail to decode or decode to

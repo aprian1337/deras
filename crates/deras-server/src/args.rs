@@ -720,7 +720,7 @@ mod tests {
         Options:
           --config PATH       TOML configuration file (also DERAS_CONFIG)
           --data-dir PATH     directory for the node's data (data_dir)
-          --listen ADDR       native protocol address of shard 0 (listen.native)
+          --listen ADDR       native protocol address every shard shares (listen.native)
           --shards N          number of shards, or auto (runtime.shards)
           --driver NAME       I/O driver: auto, io_uring, or polling (runtime.driver)
           --drain-timeout MS  SIGTERM drain time (runtime.drain_timeout_ms)

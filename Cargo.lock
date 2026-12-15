@@ -319,6 +319,7 @@ version = "0.0.1"
 dependencies = [
  "compio",
  "getrandom",
+ "socket2",
 ]
 
 [[package]]
@@ -339,10 +340,10 @@ name = "deras-server"
 version = "0.0.1"
 dependencies = [
  "compio",
- "deras-core",
  "deras-io",
  "deras-proto",
  "deras-term",
+ "gungraun",
  "insta",
  "proptest",
  "serde_json",

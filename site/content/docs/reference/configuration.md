@@ -70,7 +70,7 @@ Directory that holds the node's data and its crash records. The node creates it 
 
 ## `listen.native`
 
-Address of the native protocol listener of shard 0. Shard *i* listens on this port plus *i*, so every port up to this one plus the shard count minus one must fit in 65535. Port 0 gives each shard a free port chosen by the operating system. The default keeps the node reachable from this machine only.
+Address where clients reach the native protocol. Every shard accepts on this port, and the operating system spreads new connections across them. Shard *i* also listens on this port plus one plus *i*, which Metadata gives to clients that route each partition to its shard, so this port plus the shard count must fit in 65535. Port 0 picks a free shared port and a free port for each shard. The default keeps the node reachable from this machine only.
 
 | | |
 |---|---|

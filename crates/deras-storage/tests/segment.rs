@@ -26,7 +26,9 @@ use deras_storage::{
 };
 use proptest::prelude::*;
 use support::faulty::{Faulty, Op};
-use support::{Chain, PARTITION, Spec, Written, check, raw_batch, reseal_index, seal_trailer};
+use support::{
+    Chain, PARTITION, Spec, Written, check, partition_fs, raw_batch, reseal_index, seal_trailer,
+};
 
 const DIR: &str = "p";
 
@@ -148,7 +150,7 @@ proptest! {
         base in 0u64..1 << 40,
         batches in arb_batches(),
     ) {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         block_on(async {
             let base = Offset::new(base);
             let mut segment = create(&fs, base, config).await;
@@ -181,7 +183,7 @@ proptest! {
     /// Indexes rebuilt from the log equal the ones written while appending.
     #[test]
     fn rebuilt_indexes_answer_like_written_ones(config in arb_config(), batches in arb_batches()) {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         block_on(async {
             let mut segment = create(&fs, Offset::ZERO, config).await;
             let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -213,7 +215,7 @@ proptest! {
 
 #[test]
 fn appended_batches_stay_hidden_until_a_flush_and_never_show_in_part() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // A batch four times the write buffer is written in pieces as it is staged.
         let config = config(256, 512, 2, 4);
@@ -240,7 +242,7 @@ fn appended_batches_stay_hidden_until_a_flush_and_never_show_in_part() {
 
 #[test]
 fn a_sealed_log_cut_inside_a_batch_fails_even_behind_a_seal_trailer() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
         let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -330,11 +332,11 @@ const DAMAGES: [IndexDamage; 4] = [
 fn a_sealed_log_cut_back_to_a_batch_boundary_is_refused() {
     // Before seal trailers, such a log opened as a shorter segment that
     // answered "not here" for batches it had held (found by fuzzing).
-    let (_, _, boundaries) = block_on(sealed(&MemFs::new(), 12));
+    let (_, _, boundaries) = block_on(sealed(&partition_fs(), 12));
     // Every boundary but the last, which the trailer follows.
     for &cut in &boundaries[..boundaries.len() - 1] {
         for damage in DAMAGES {
-            let fs = MemFs::new();
+            let fs = partition_fs();
             block_on(async {
                 sealed(&fs, 12).await;
                 damage_index(&fs, damage).await;
@@ -356,7 +358,7 @@ fn a_sealed_log_cut_back_to_a_batch_boundary_is_refused() {
 #[test]
 fn a_seal_trailer_must_agree_with_the_batches() {
     for damage in DAMAGES {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         block_on(async {
             let (model, chain, boundaries) = sealed(&fs, 12).await;
             damage_index(&fs, damage).await;
@@ -426,7 +428,7 @@ fn a_seal_trailer_must_agree_with_the_batches() {
 
 #[test]
 fn a_damaged_seal_trailer_is_refused() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let (_, _, boundaries) = sealed(&fs, 5).await;
         let end = *boundaries.last().unwrap();
@@ -469,7 +471,7 @@ fn damaged_index_files_are_rebuilt_from_the_log() {
     ];
     for (name, damage) in cases {
         for kind in [FileKind::OffsetIndex, FileKind::TimeIndex] {
-            let fs = MemFs::new();
+            let fs = partition_fs();
             block_on(async {
                 let mut segment = create(&fs, Offset::ZERO, small()).await;
                 let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -503,7 +505,7 @@ fn damaged_index_files_are_rebuilt_from_the_log() {
 
 #[test]
 fn missing_index_files_are_rebuilt() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::new(50), small()).await;
         let mut chain = Chain::new(Offset::new(50), Link::genesis(PARTITION));
@@ -522,7 +524,7 @@ fn missing_index_files_are_rebuilt() {
 
 #[test]
 fn an_index_with_entries_missing_is_not_trusted() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // Sealed with a coarse interval and opened with a fine one, the
         // index lacks entries the fine interval calls for. The 41st batch
@@ -547,7 +549,7 @@ fn an_index_with_entries_missing_is_not_trusted() {
 
 #[test]
 fn an_index_of_another_segment_is_not_trusted() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // Two segments with the same base in different partitions' places.
         let mut a = create(&fs, Offset::ZERO, small()).await;
@@ -585,7 +587,7 @@ fn an_index_of_another_segment_is_not_trusted() {
 
 #[test]
 fn damaged_logs_are_reported_where_they_go_wrong() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
         let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -621,7 +623,7 @@ fn damaged_logs_are_reported_where_they_go_wrong() {
 
 #[test]
 fn headers_and_file_sizes_are_checked_on_open() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         drop(
             create(&fs, Offset::new(7), small())
@@ -684,7 +686,7 @@ fn headers_and_file_sizes_are_checked_on_open() {
 
 #[test]
 fn an_empty_segment_seals_and_opens() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::new(3), small()).await;
         segment.sync().await.unwrap();
@@ -703,7 +705,7 @@ fn an_empty_segment_seals_and_opens() {
 
 #[test]
 fn refused_batches_change_nothing() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut config = small();
         config.max_segment_bytes = 4096 + 1000;
@@ -825,6 +827,30 @@ async fn assert_poisoned<F: File>(segment: &mut ActiveSegment<F>, chain: &Chain)
     ));
 }
 
+/// A segment whose directory did not sync could vanish in a crash with
+/// every batch acknowledged in it, so creating it fails.
+#[test]
+fn a_failed_directory_sync_fails_the_create() {
+    let fs = Faulty::default();
+    fs.fail(Op::SyncDir, "");
+    let result = block_on(ActiveSegment::create(
+        &fs,
+        Path::new(DIR),
+        header(Offset::ZERO),
+        config(1, 512, 2, 1),
+    ));
+    assert!(
+        matches!(
+            result,
+            Err(StorageError::Io {
+                op: "sync partition directory",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn a_failed_write_or_sync_poisons_the_segment() {
     // Batches of about 100 bytes: one index entry each at interval 1, so
@@ -929,7 +955,7 @@ fn a_cancelled_write_poisons_the_segment() {
 
 #[test]
 fn synced_batches_survive_a_crash_and_unsynced_ones_do_not() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
         let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -960,7 +986,7 @@ fn synced_batches_survive_a_crash_and_unsynced_ones_do_not() {
 
 #[test]
 fn short_writes_and_reads_are_resumed() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, config(128, 512, 8, 4)).await;
         let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -988,7 +1014,7 @@ fn short_writes_and_reads_are_resumed() {
 
 #[test]
 fn reads_check_their_start() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
         let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -1023,7 +1049,7 @@ fn reads_check_their_start() {
 
 #[test]
 fn rolling_starts_the_next_segment_where_the_last_ended() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
         let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
@@ -1062,7 +1088,7 @@ fn rolling_starts_the_next_segment_where_the_last_ended() {
 
 #[test]
 fn unusable_settings_are_refused() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut bad = small();
         bad.block_bytes = 1000;
@@ -1141,7 +1167,7 @@ fn logs_whose_batches_do_not_follow_each_other_are_refused() {
         ),
     ];
     for (name, bad, expected) in cases {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         block_on(async {
             write_log(&fs, base, &[&first, &bad]).await;
             let err = open(&fs, base, small()).await.unwrap_err();
@@ -1170,7 +1196,7 @@ fn logs_whose_batches_do_not_follow_each_other_are_refused() {
         ),
     ];
     for (bad, expected) in cases {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         block_on(async {
             write_log(&fs, base, &[&bad]).await;
             let err = open(&fs, base, small()).await.unwrap_err();
@@ -1182,7 +1208,7 @@ fn logs_whose_batches_do_not_follow_each_other_are_refused() {
 #[test]
 fn logs_past_the_offsets_a_segment_can_hold_are_refused() {
     let genesis = Link::genesis(PARTITION);
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // Relative offsets end at 2^32 - 1.
         let (a, link) = raw_batch(Offset::ZERO, genesis, i32::MAX, 1);
@@ -1199,7 +1225,7 @@ fn logs_past_the_offsets_a_segment_can_hold_are_refused() {
             },
         );
     });
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // A batch ending at the last offset leaves no next offset.
         let base = Offset::new(u64::MAX - 1);
@@ -1225,7 +1251,7 @@ fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
             .unwrap()
             .1
     };
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let (a, link) = raw_batch(Offset::ZERO, genesis, i32::MAX, 1);
         let (b, link) = raw_batch(Offset::new(1 << 31), link, i32::MAX, 1);
@@ -1241,7 +1267,7 @@ fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
             })
         );
     });
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let base = Offset::new(u64::MAX - 1);
         let (a, _) = raw_batch(base, genesis, 1, 1);
@@ -1259,7 +1285,7 @@ fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
 
 #[test]
 fn recovery_reads_the_log_in_large_chunks() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut config = small();
     config.max_segment_bytes = 1 << 20;
     block_on(async {
@@ -1295,7 +1321,7 @@ fn recovery_reads_the_log_in_large_chunks() {
 
 #[test]
 fn a_trusted_index_does_not_let_a_log_run_past_its_offsets() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
         let (a, link) = raw_batch(Offset::ZERO, Link::genesis(PARTITION), i32::MAX, 1);
@@ -1336,7 +1362,7 @@ fn a_trusted_index_does_not_let_a_log_run_past_its_offsets() {
 
 #[test]
 fn reads_check_the_chain_a_lookup_cannot() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // One index entry per batch, so opening checks only the last batch.
         let mut segment = create(&fs, Offset::ZERO, config(1, 512, 2, 4)).await;
@@ -1378,7 +1404,7 @@ fn reads_check_the_chain_a_lookup_cannot() {
 
 #[test]
 fn a_time_index_promising_a_batch_the_log_lacks_is_corruption() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let base = Offset::new(10);
         let config = config(1, 512, 2, 4);
@@ -1414,7 +1440,7 @@ fn a_time_index_promising_a_batch_the_log_lacks_is_corruption() {
 
 #[test]
 fn active_index_files_are_written_four_kibibytes_at_a_time() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         // Every batch gets an 8-byte offset entry and, its timestamp rising,
         // a 12-byte time entry.
@@ -1605,7 +1631,7 @@ fn preallocation_never_grows_a_log_past_the_largest_end() {
     let mut config = config(256, 512, 2, 64);
     config.limits.max_batch_len = 4096;
     config.max_segment_bytes = 8192;
-    let fs = MemFs::new();
+    let fs = partition_fs();
     block_on(async {
         let active = create(&fs, Offset::ZERO, config).await;
         let log = file(&fs, Offset::ZERO, FileKind::Log).await;
@@ -1628,7 +1654,7 @@ fn preallocation_never_grows_a_log_past_the_largest_end() {
 
 #[test]
 fn recovery_reports_a_sealed_segment_whose_batches_fill_it() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut link = Link::genesis(PARTITION);
     let mut batches = Vec::new();
     for i in 0..3 {

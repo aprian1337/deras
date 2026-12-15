@@ -377,7 +377,8 @@ fn apply_env(
 /// exist. Port 0 picks a free port per shard.
 fn check_ports(config: &Config, shards: usize) -> Option<Problem> {
     let port = config.listen.value.port();
-    let last = usize::from(port) + shards - 1;
+    // The shared port, then one port per shard after it.
+    let last = usize::from(port) + shards;
     if port == 0 || u16::try_from(last).is_ok() {
         return None;
     }
@@ -385,11 +386,12 @@ fn check_ports(config: &Config, shards: usize) -> Option<Problem> {
         option: Some(String::from("listen.native")),
         source: Some(config.listen.source.clone()),
         what: format!(
-            "port {port} plus {shards} shards needs ports up to {last}, past the last port, 65535"
+            "port {port} and a port for each of {shards} shards need ports up to {last}, \
+             past the last port, 65535"
         ),
         fix: format!(
             "use a port of at most {}, fewer shards, or port 0 for any free ports",
-            usize::from(u16::MAX) + 1 - shards
+            usize::from(u16::MAX) - shards
         ),
     })
 }

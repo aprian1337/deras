@@ -63,7 +63,7 @@ Every API this build serves and its versions, as `Hello` announces them. Key 1, 
 
 ## Messages
 
-Each message lists its fields in wire order. Every response starts with a `status`: an error code, 0 on success, and an optional message that says what happened and what to do.
+Each message lists its fields in wire order. Every response starts with a `status`: an error code, 0 on success, and an optional message that says what happened and what to do. A response to a request the server could not decode, such as one for an API or version it does not serve or one with a field out of range, carries only the `status` and then the tagged fields, because the server cannot build that API's own response. Read the status first: when the code is not 0 and the API's own layout does not fit, the response has this short form.
 
 ### Hello
 

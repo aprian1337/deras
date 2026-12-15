@@ -12,13 +12,29 @@
 
 pub(crate) mod faulty;
 
-use deras_io::File;
+use std::path::Path;
+
+use deras_io::mem::{MemFs, block_on};
+use deras_io::{File, Fs};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     ActiveSegment, BatchLocation, Position, ReadBatches, SEAL_LEN, SEGMENT_HEADER_LEN, SealTrailer,
     SealedSegment, StorageError, TRAILER_LEN,
 };
+
+/// A memory file system holding the partition directories the tests use,
+/// `p` and `q`, created durably as whoever places partitions creates them.
+pub(crate) fn partition_fs() -> MemFs {
+    let fs = MemFs::new();
+    block_on(async {
+        for dir in ["p", "q"] {
+            fs.create_dir(Path::new(dir)).await.unwrap();
+        }
+        fs.sync_dir(Path::new("")).await.unwrap();
+    });
+    fs
+}
 
 pub(crate) const PARTITION: PartitionUid =
     PartitionUid::new(0x00de_7a50_0000_0000_0000_0000_0000_0078);

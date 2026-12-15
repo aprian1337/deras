@@ -3,7 +3,8 @@
 
 //! Checks of the configuration and the command line, for the `config` fuzz
 //! target and for the tests here, which run the same checks on every pull
-//! request without nightly Rust.
+//! request without nightly Rust. The checks of a protocol session, for the
+//! `session` target, are in [`session()`].
 //!
 //! `config` turns bytes into a configuration file, `DERAS_*` variables,
 //! flags, and a CPU count, then holds the result to these rules:
@@ -705,6 +706,10 @@ fn parse_json(doc: &str) -> serde_json::Value {
         Err(e) => panic!("not JSON ({e}): {doc}"),
     }
 }
+
+mod session;
+
+pub use session::{hello, new_session, session};
 
 #[cfg(test)]
 mod tests;

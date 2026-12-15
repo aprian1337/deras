@@ -36,9 +36,14 @@ pub trait Fs {
     type File: File;
 
     /// Opens `path` for reading and writing.
+    ///
+    /// The directory that holds `path` must exist. A file created here is
+    /// durable only after [`File::sync_data`] for its contents and
+    /// [`Fs::sync_dir`] on its directory for its name.
     async fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Self::File>;
 
-    /// Removes the file at `path`.
+    /// Removes the file at `path`. The removal is durable only after
+    /// [`Fs::sync_dir`] on its directory.
     async fn remove(&self, path: &Path) -> io::Result<()>;
 
     /// Returns the names of the files in the directory `dir`, sorted.
@@ -46,6 +51,34 @@ pub trait Fs {
     /// Only regular files are listed, by name without the directory. A
     /// partition finds its segments this way when it opens.
     async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
+
+    /// Returns the names of the directories in the directory `dir`, sorted,
+    /// by name without the directory.
+    async fn list_dirs(&self, dir: &Path) -> io::Result<Vec<OsString>>;
+
+    /// Creates the directory `path`, whose parent must exist.
+    ///
+    /// Fails with [`io::ErrorKind::AlreadyExists`] if something exists at
+    /// `path`. The new directory is durable only after [`Fs::sync_dir`] on
+    /// its parent.
+    async fn create_dir(&self, path: &Path) -> io::Result<()>;
+
+    /// Removes the empty directory `path`. The removal is durable only after
+    /// [`Fs::sync_dir`] on its parent.
+    async fn remove_dir(&self, path: &Path) -> io::Result<()>;
+
+    /// Moves the file or directory `from` to `to`, replacing a file at `to`.
+    ///
+    /// Both must be on this file system, and the parent of `to` must exist.
+    /// The move is atomic: a crash leaves the entry under one of its two
+    /// names, never both and never neither. It is durable only after
+    /// [`Fs::sync_dir`] on both parents.
+    async fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Makes the names in the directory `dir` durable: files and directories
+    /// created, removed, or renamed in it since the last sync survive a
+    /// crash from now on (ADR 0006).
+    async fn sync_dir(&self, dir: &Path) -> io::Result<()>;
 }
 
 /// An open file with positional reads and writes.

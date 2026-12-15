@@ -39,6 +39,85 @@ async fn listing<F: Fs>(fs: &F) {
     fs.remove(Path::new("contract-other")).await.unwrap();
 }
 
+/// Creates, fills, renames, syncs and removes directories.
+async fn directories<F: Fs>(fs: &F) {
+    let kind = |result: io::Result<()>| result.unwrap_err().kind();
+    let root = Path::new("");
+    let dir = Path::new("contract-dir");
+    let missing = fs
+        .open(&dir.join("f"), OpenMode::Create)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        missing.kind(),
+        io::ErrorKind::NotFound,
+        "a file needs its directory"
+    );
+    assert_eq!(
+        fs.list(dir).await.unwrap_err().kind(),
+        io::ErrorKind::NotFound,
+        "listing a missing directory"
+    );
+
+    fs.create_dir(dir).await.unwrap();
+    assert_eq!(kind(fs.create_dir(dir).await), io::ErrorKind::AlreadyExists);
+    fs.create_dir(&dir.join("sub")).await.unwrap();
+    let file = fs.open(&dir.join("f"), OpenMode::CreateNew).await.unwrap();
+    write_all_at(&file, b"moved".to_vec(), 0).await.0.unwrap();
+    file.sync_data().await.unwrap();
+    fs.sync_dir(dir).await.unwrap();
+    fs.sync_dir(root).await.unwrap();
+    assert_eq!(fs.list(dir).await.unwrap(), ["f"], "list skips directories");
+    assert_eq!(fs.list_dirs(dir).await.unwrap(), ["sub"]);
+    assert_eq!(fs.list_dirs(root).await.unwrap(), ["contract-dir"]);
+    assert_eq!(
+        kind(fs.remove_dir(dir).await),
+        io::ErrorKind::DirectoryNotEmpty,
+        "a directory with entries is not removed"
+    );
+
+    fs.rename(&dir.join("f"), &dir.join("sub/g")).await.unwrap();
+    fs.sync_dir(dir).await.unwrap();
+    fs.sync_dir(&dir.join("sub")).await.unwrap();
+    assert!(
+        fs.list(dir).await.unwrap().is_empty(),
+        "the old name is gone"
+    );
+    assert_eq!(
+        read_all_at(&file, 0, 16).await,
+        b"moved",
+        "an open handle follows a rename"
+    );
+    let other = fs.open(&dir.join("h"), OpenMode::CreateNew).await.unwrap();
+    fs.rename(&dir.join("h"), &dir.join("sub/g")).await.unwrap();
+    let replaced = fs
+        .open(&dir.join("sub/g"), OpenMode::Existing)
+        .await
+        .unwrap();
+    assert_eq!(
+        replaced.size().await.unwrap(),
+        0,
+        "a rename replaces a file"
+    );
+    drop((file, other, replaced));
+
+    fs.rename(dir, Path::new("contract-moved")).await.unwrap();
+    fs.sync_dir(root).await.unwrap();
+    let moved = Path::new("contract-moved");
+    assert_eq!(fs.list(&moved.join("sub")).await.unwrap(), ["g"]);
+    fs.remove(&moved.join("sub/g")).await.unwrap();
+    fs.remove_dir(&moved.join("sub")).await.unwrap();
+    fs.remove_dir(moved).await.unwrap();
+    fs.sync_dir(root).await.unwrap();
+    assert_eq!(
+        fs.list_dirs(root).await.unwrap(),
+        Vec::<std::ffi::OsString>::new()
+    );
+    assert_eq!(kind(fs.remove_dir(moved).await), io::ErrorKind::NotFound);
+    assert_eq!(kind(fs.sync_dir(moved).await), io::ErrorKind::NotFound);
+}
+
 /// File system contract. Paths are relative to the root `fs` was created with.
 pub(crate) async fn fs<F: Fs>(fs: &F) {
     let path = Path::new("contract-file");
@@ -148,6 +227,8 @@ pub(crate) async fn fs<F: Fs>(fs: &F) {
     );
     let err = fs.remove(path).await.unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+    directories(fs).await;
 }
 
 async fn read_exact<S: Stream>(stream: &mut S, len: usize) -> Vec<u8> {
@@ -173,6 +254,16 @@ pub(crate) async fn network<N: Network>(net: &N) {
     let mut client = net.connect(addr).await.unwrap();
     let (mut server, peer) = listener.accept().await.unwrap();
     assert!(peer.ip().is_loopback());
+    assert_eq!(
+        server.local_addr().unwrap(),
+        addr,
+        "the server end is where the client connected"
+    );
+    assert_eq!(
+        client.local_addr().unwrap(),
+        peer,
+        "the client end is the peer the server sees"
+    );
 
     write_all(&mut client, b"ping".to_vec()).await.0.unwrap();
     assert_eq!(read_exact(&mut server, 4).await, b"ping");
