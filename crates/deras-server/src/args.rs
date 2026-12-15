@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use deras_term::{ColorChoice, Diagnostic, Exit, Format, Painter, Style, Table};
 
-use crate::config::{OPTIONS, Spec, by_flag, suggest};
+use crate::config::{OPTIONS, Spec, by_flag, quote_back, suggest};
 
 /// What the process was asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,13 +332,10 @@ fn check(args: &Args, effective: bool, output: bool) -> Option<Diagnostic> {
     None
 }
 
-/// `text` cut to 60 characters, for quoting a user's input back.
+/// `text` cut to 60 characters, for quoting a user's input back, with its
+/// control characters escaped so the message stays on one line.
 fn quoted(text: &str) -> String {
-    const MAX: usize = 60;
-    match text.char_indices().nth(MAX) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text.to_owned(),
-    }
+    quote_back(text, 60)
 }
 
 /// The help text, with one line per option flag from the configuration table.
@@ -683,6 +680,25 @@ mod tests {
         let text = error(&[&long]);
         let start = format!("error: unknown option `--{}...`", "x".repeat(58));
         assert!(text.starts_with(&start), "{text}");
+    }
+
+    /// #137, found by the `config` fuzz target: an argument with a line
+    /// break or an escape sequence is quoted back on one line.
+    #[test]
+    fn quoted_input_stays_on_one_line() {
+        let text = error(&["--x\n\u{1b}[2Jy"]);
+        assert_eq!(
+            text.lines().next(),
+            Some("error: unknown option `--x\\n\\u{1b}[2Jy`")
+        );
+        let text = error(&["--color", &"\u{1b}".repeat(20)]);
+        assert!(
+            text.starts_with(&format!(
+                "error: --color `{}...` is not accepted",
+                "\\u{1b}".repeat(10)
+            )),
+            "{text}"
+        );
     }
 
     #[test]

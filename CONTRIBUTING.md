@@ -100,6 +100,8 @@ cargo +nightly fuzz run decode -- -max_total_time=60
 
 A crash saves its input under `fuzz/artifacts/`. Fix the bug, add a unit test with that input, and add the input to `fuzz/corpus/<target>/` if it reaches code the seeds did not.
 
+The `config` target fuzzes the configuration file, the `DERAS_*` variables, and the command line together. Its checks also run on stable Rust in `cargo test -p deras-server`, over every input in `fuzz/corpus/config/` and then random inputs. To see the configuration a saved input stands for, run it with `DERAS_FUZZ_DEBUG=1 cargo +nightly fuzz run config <input>`. Its seeds are written from the TOML in `crates/deras-server/src/fuzzing/tests.rs`; after changing one, run `DERAS_WRITE_SEEDS=1 cargo test -p deras-server seeds_are_current`.
+
 CI also runs the tests of `deras-proto` and `deras-io` under [Miri](https://github.com/rust-lang/miri), which catches undefined behavior and out-of-bounds access:
 
 ```sh

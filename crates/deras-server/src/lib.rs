@@ -15,11 +15,18 @@
 //!
 //! Under systemd the node reports readiness, feeds the watchdog while every
 //! shard makes progress, and announces a drain (PLAN 5.16).
+//!
+//! The binary is a single call to [`main`]. Everything lives in this library
+//! so that tests and fuzz targets can reach the configuration and the
+//! command line without starting a process.
 
 mod args;
 mod config;
 mod counter;
 mod crash;
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing;
 mod log;
 mod notify;
 mod shard;
@@ -45,7 +52,8 @@ use watchdog::{Heartbeats, Watchdog};
 /// Time asked of systemd for exiting after the drain deadline passed.
 const EXIT_MARGIN: Duration = Duration::from_secs(5);
 
-fn main() -> ExitCode {
+/// Runs `deras-server` with the arguments and environment of this process.
+pub fn main() -> ExitCode {
     let env = ColorEnv::from_process();
     // `env::args` would panic on an argument that is not UTF-8.
     let parsed = std::env::args_os()

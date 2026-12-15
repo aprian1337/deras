@@ -8,7 +8,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::options::{Kind, OPTIONS, by_key};
-use super::{Config, ConfigFile, Problem, Source, apply, suggest};
+use super::{Config, ConfigFile, MAX_QUOTED, Problem, Source, apply, cut, suggest};
 
 /// Applies every key of `file` to `config`, recording each problem.
 pub(super) fn apply_file(config: &mut Config, file: &ConfigFile, problems: &mut Vec<Problem>) {
@@ -50,6 +50,32 @@ fn walk(
             path: file.path.clone(),
             line: line_of(&file.text, key.span().start),
         };
+        // `runtime.shards` is the key `shards` in the table `runtime`, but the
+        // quoted `"runtime.shards"` is one key with a dot in its name. Taking
+        // it for the option would let a file set one option twice, which TOML
+        // forbids, with the winner decided by key order.
+        if key.get_ref().contains('.') {
+            let fix = match by_key(&full) {
+                Some(spec) => match spec.section() {
+                    Some(section) => format!(
+                        "remove the quotes, as in `{}`, or write `{}` under `[{section}]`",
+                        spec.key,
+                        spec.name()
+                    ),
+                    None => format!("remove the quotes, as in `{}`", spec.key),
+                },
+                None => {
+                    String::from("remove it; `deras-server config reference` lists every option")
+                }
+            };
+            problems.push(Problem {
+                option: Some(cut(&full, MAX_QUOTED)),
+                source: Some(source),
+                what: String::from("a quoted key with a dot names no option"),
+                fix,
+            });
+            continue;
+        }
         if let Some(spec) = by_key(&full) {
             let result = text_of(value, spec.kind)
                 .map_err(|found| Problem {
@@ -76,7 +102,7 @@ fn walk(
             None => String::from("remove it; `deras-server config reference` lists every option"),
         };
         problems.push(Problem {
-            option: Some(full),
+            option: Some(cut(&full, MAX_QUOTED)),
             source: Some(source),
             what: String::from("unknown option"),
             fix,

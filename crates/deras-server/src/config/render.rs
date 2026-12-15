@@ -270,7 +270,7 @@ Every option has a default, so a node starts with no configuration at all. Each 
 2. The option's environment variable: `DERAS_` followed by the key in upper case, with `_` in place of `.`. `runtime.shards` is `DERAS_RUNTIME_SHARDS`.
 3. The option's command-line flag, for the options that have one.
 
-The node checks the whole configuration before it touches the data directory. If anything is wrong, it lists every problem, each with the option, where the bad value came from, and how to fix it, then exits with status 78 without creating or writing a file. Unknown keys in the file are errors. An unknown `DERAS_*` variable only gets a warning, since other tools may share the prefix.
+The node checks the whole configuration before it touches the data directory. If anything is wrong, it lists every problem, each with the option, where the bad value came from, and how to fix it, then exits with status 78 without creating or writing a file. Unknown keys in the file are errors, and so is a quoted key with a dot, such as `\"runtime.shards\"`: TOML reads it as one key, not as `shards` in the table `runtime`. An unknown `DERAS_*` variable only gets a warning, since other tools may share the prefix.
 
 ```sh
 # Check the file, without starting the node.

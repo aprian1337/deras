@@ -119,7 +119,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 |---|---|---|
 | One option table drives the file, environment, flags, validation, and reference docs | | Done: #89 |
 | Every problem listed with its fix; nothing touched on invalid configuration | | Done: exit 78 |
-| The parser is fuzzed | PLAN 10.1 | Gap: #126 |
+| The parser is fuzzed | PLAN 10.1 | Done: the `config` fuzz target covers the file, the environment, and the command line in Fuzz smoke (#126) |
 | The disk is measured once and the profile reused on identical hardware | Redpanda `rpk iotune`, ScyllaDB | #99 |
 
 ### Packaging and releases
@@ -160,7 +160,6 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | No nightly long runs | Rare bugs in new storage code need millions of seeds and hours of fuzzing | #122 |
 | Memory per partition and under load are not checked | Growth with partition count or load goes unnoticed until the benchmark report | #134 |
 | The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
-| The configuration parser is not fuzzed | A panic on a bad file is a crash at start | #126 |
 | No terminal output convention | Four commands are about to define their own | #127 |
 | Release archives are not reproducible | Nobody can check a binary against its source | #128 |
 | The benchmark report does not yet ask for the disk baseline, write amplification, or CPU per GB | The bars above cannot be checked without them | #94 |
