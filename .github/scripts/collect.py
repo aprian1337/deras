@@ -518,10 +518,13 @@ def parse_mutants(check, text, code, opts):
                 else:
                     title = f"`{what}` made the tests hang (counted as caught)"
                     fix = "A test that hangs instead of failing is slow to diagnose; consider a timeout or an assertion that fails fast."
+                # Kept out of the f-string below: Python 3.10, the system Python on the
+                # ubuntu-22.04 release runners, refuses a backslash inside one.
+                pattern = REGEX_SPECIAL.sub(r"\\\1", what)
                 found.append(
                     F.make(check, level, title, rule=f"mutant-{kind}", path=path, line=line,
                            detail=short_diff(diff), fix=fix,
-                           reproduce=f"cargo mutants --file {shell_quote(path)} --re {shell_quote(REGEX_SPECIAL.sub(r'\\\1', what))}")
+                           reproduce=f"cargo mutants --file {shell_quote(path)} --re {shell_quote(pattern)}")
                 )
     # 2 means mutants survived and 3 that some timed out; either must come with the results to read.
     return Result(found, understood=code in (0, 4) or (code in (2, 3) and bool(found)))
