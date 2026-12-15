@@ -56,7 +56,7 @@ The controller keeps three voters, or five once the cluster has at least five no
 
 ## Partitions that grow and shrink
 
-Each partition owns a range of key hashes. A message with a key goes to the partition whose range holds the key's hash.
+Each partition owns a range of key hashes. A message with a key goes to the partition whose range holds the key's hash, so every message with the same key lands in the same partition, in order. Messages without a key are spread over the partitions in turn, one batch at a time.
 
 When a partition grows too busy, it can **split**: it stops taking writes at an offset, and two new partitions take half of its range each. Two quiet neighbors can **merge** into one the same way. Each new partition remembers where it came from.
 
