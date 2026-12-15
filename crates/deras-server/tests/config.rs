@@ -271,17 +271,15 @@ fn an_argument_that_is_not_utf8_is_a_bad_command_line() {
 
 #[test]
 fn a_closed_stdout_is_a_failure() {
+    // Output piped into a reader that has already quit.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
     let dir = Scratch::new("closed");
     let out = Command::new(env!("CARGO_BIN_EXE_deras-server"))
         .current_dir(&dir.0)
         .env_clear()
         .args(["config", "reference"])
-        .stdout(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap(),
-        )
+        .stdout(writer)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
