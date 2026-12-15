@@ -251,23 +251,25 @@ pub fn bind_std(addr: SocketAddr, shared: bool) -> io::Result<std::net::TcpListe
     Ok(socket.into())
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
-))]
+/// Sets `SO_REUSEPORT` where the platform has it. One function holds both
+/// versions, so the one that compiles is the one that is tested.
 fn set_reuse_port(socket: &socket2::Socket) -> io::Result<()> {
-    socket.set_reuse_port(true)
-}
-
-#[cfg(not(all(
-    unix,
-    not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
-)))]
-fn set_reuse_port(_socket: &socket2::Socket) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "this platform cannot share a port between sockets (SO_REUSEPORT)",
-    ))
+    #[cfg(all(
+        unix,
+        not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
+    ))]
+    return socket.set_reuse_port(true);
+    #[cfg(not(all(
+        unix,
+        not(any(target_os = "solaris", target_os = "illumos", target_os = "cygwin"))
+    )))]
+    {
+        let _ = socket;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this platform cannot share a port between sockets (SO_REUSEPORT)",
+        ))
+    }
 }
 
 /// A TCP listener on a compio runtime.
@@ -397,9 +399,13 @@ mod tests {
         let addr = first.local_addr().unwrap();
         let second = bind_std(addr, true).unwrap();
         assert_eq!(second.local_addr().unwrap(), addr);
+        // Some kernels let a second socket bind without the option too, so
+        // check the option itself.
+        assert!(socket2::SockRef::from(&second).reuse_port().unwrap());
         drop(second);
 
         let alone = bind_std(any, false).unwrap();
+        assert!(!socket2::SockRef::from(&alone).reuse_port().unwrap());
         let err = bind_std(alone.local_addr().unwrap(), true).unwrap_err();
         assert_eq!(
             err.kind(),
