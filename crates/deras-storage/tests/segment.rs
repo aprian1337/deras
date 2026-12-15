@@ -827,6 +827,30 @@ async fn assert_poisoned<F: File>(segment: &mut ActiveSegment<F>, chain: &Chain)
     ));
 }
 
+/// A segment whose directory did not sync could vanish in a crash with
+/// every batch acknowledged in it, so creating it fails.
+#[test]
+fn a_failed_directory_sync_fails_the_create() {
+    let fs = Faulty::default();
+    fs.fail(Op::SyncDir, "");
+    let result = block_on(ActiveSegment::create(
+        &fs,
+        Path::new(DIR),
+        header(Offset::ZERO),
+        config(1, 512, 2, 1),
+    ));
+    assert!(
+        matches!(
+            result,
+            Err(StorageError::Io {
+                op: "sync partition directory",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn a_failed_write_or_sync_poisons_the_segment() {
     // Batches of about 100 bytes: one index entry each at interval 1, so

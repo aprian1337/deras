@@ -363,6 +363,46 @@ fn a_segment_the_crash_left_half_created_is_created_again() {
     panic!("no crash left the next segment half created");
 }
 
+/// A roll creates the next segment's files; a crash right after the batch
+/// that rolled was acknowledged must keep them, and so the batch, though a
+/// file system drops names nobody synced.
+#[test]
+fn a_crash_after_a_roll_keeps_the_new_segment() {
+    let config = small(FsyncPolicy::PerBatch);
+    let mut cache = TailCache::new(1 << 16);
+    let fs = partition_fs();
+    let batches = block_on(async {
+        let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let mut batches = Vec::new();
+        for _ in 0..3 {
+            let mut batch = produced(1, 900, 0, 0);
+            log.append(&mut batch, Term::new(1), 0, &mut cache)
+                .await
+                .unwrap();
+            batches.push(batch);
+        }
+        // Too old for the segment: the append rolls first.
+        let mut batch = produced(1, 10, 0, 0);
+        log.append(&mut batch, Term::new(1), 5000, &mut cache)
+            .await
+            .unwrap();
+        batches.push(batch);
+        log.commit(Instant::ZERO).await.unwrap();
+        batches
+    });
+    fs.crash();
+    block_on(async {
+        let (mut log, recovery) =
+            PartitionLog::open(fs.clone(), DIR, PARTITION, config, 77, &mut cache)
+                .await
+                .unwrap();
+        assert_eq!(recovery.segments, 2, "the rolled segment survived");
+        assert_eq!(read_all(&mut log, &mut cache).await, batches.concat());
+    });
+}
+
 /// A newest log that is all zeros, of any length a segment may have, never
 /// held a batch and is created again; one with a byte set past the header,
 /// or longer than a full segment and its seal trailer rounded up to a
