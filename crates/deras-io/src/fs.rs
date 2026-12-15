@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
+use crate::direct::{self, DirectBuf};
+
 /// The result of an operation that takes ownership of a buffer and returns it.
 ///
 /// Completion-based I/O (`io_uring`) needs the buffer to stay alive until the
@@ -51,6 +53,20 @@ pub trait Fs {
     /// Only regular files are listed, by name without the directory. A
     /// partition finds its segments this way when it opens.
     async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
+
+    /// Opens the existing file at `path` read-only, for direct reads that
+    /// bypass the kernel's page cache where the platform and the file system
+    /// allow them, and for ordinary reads elsewhere; [`File::is_direct`] says
+    /// which. Either way [`File::read_direct`] works on it.
+    ///
+    /// Data written through another handle and not synced yet is still read
+    /// correctly: the kernel writes it back before a direct read of it.
+    ///
+    /// The default opens the file as [`open`](Self::open) does, for drivers
+    /// without direct I/O.
+    async fn open_direct(&self, path: &Path) -> io::Result<Self::File> {
+        self.open(path, OpenMode::Existing).await
+    }
 
     /// Returns the names of the directories in the directory `dir`, sorted,
     /// by name without the directory.
@@ -169,6 +185,50 @@ pub trait File {
 
     /// Truncates or extends the file to `len` bytes; extension fills with zeros.
     async fn set_len(&self, len: u64) -> io::Result<()>;
+
+    /// Empties the window of `buf` and reads up to `len` bytes at `pos` into
+    /// it, straight from the device when the file was opened for direct reads
+    /// ([`Fs::open_direct`]).
+    ///
+    /// `pos` and `len` must be multiples of [`DIRECT_ALIGN`](crate::DIRECT_ALIGN),
+    /// and `len` at most the buffer's capacity; otherwise the read fails with
+    /// [`io::ErrorKind::InvalidInput`] and reads nothing. Returns the number of
+    /// bytes read, which may be fewer than `len`, as at the end of the file;
+    /// a short count need not be aligned.
+    ///
+    /// The default reads with [`read_at`](Self::read_at) into a temporary
+    /// buffer and copies, for files without direct I/O.
+    async fn read_direct(
+        &self,
+        mut buf: DirectBuf,
+        pos: u64,
+        len: usize,
+    ) -> (io::Result<usize>, DirectBuf) {
+        buf.clear();
+        if !direct::is_aligned(pos, len) || len > buf.capacity() {
+            return (Err(io::ErrorKind::InvalidInput.into()), buf);
+        }
+        let mut done = 0;
+        let mut scratch = Vec::with_capacity(len);
+        // Every pass reads at least one byte or stops, so this ends.
+        while done < len {
+            let (result, back) = self.read_at(scratch, pos + done as u64).await;
+            scratch = back;
+            match result {
+                Ok(0) => break,
+                Ok(n) => done += n,
+                Err(e) => return (Err(e), buf),
+            }
+        }
+        buf.extend(&scratch);
+        (Ok(done), buf)
+    }
+
+    /// Whether reads bypass the kernel's page cache: the file was opened with
+    /// [`Fs::open_direct`] where direct I/O is available.
+    fn is_direct(&self) -> bool {
+        false
+    }
 }
 
 /// Writes all of `buf` at `pos`, retrying short writes.
@@ -200,8 +260,79 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::mem::{MemFs, block_on};
-    use crate::{Fs, OpenMode};
+    use crate::mem::{MemFile, MemFs, block_on};
+    use crate::{DIRECT_ALIGN, Fs, OpenMode};
+
+    /// A file with the default direct reads, over an in-memory file.
+    struct Plain(MemFile);
+
+    impl File for Plain {
+        async fn read_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+            self.0.read_at(buf, pos).await
+        }
+
+        async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+            self.0.write_at(buf, pos).await
+        }
+
+        async fn sync_data(&self) -> io::Result<()> {
+            self.0.sync_data().await
+        }
+
+        async fn size(&self) -> io::Result<u64> {
+            self.0.size().await
+        }
+
+        async fn set_len(&self, len: u64) -> io::Result<()> {
+            self.0.set_len(len).await
+        }
+    }
+
+    #[test]
+    fn the_default_direct_read_reads_on_after_a_short_read() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            let data: Vec<u8> = (0..4 * DIRECT_ALIGN)
+                .map(|i| u8::try_from(i % 251).unwrap())
+                .collect();
+            write_all_at(&file, data.clone(), 0).await.0.unwrap();
+            let file = Plain(file);
+            assert!(!file.is_direct());
+
+            fs.faults().short_next_read(100);
+            let before = fs.stats().reads;
+            let pos = DIRECT_ALIGN as u64;
+            let (n, buf) = file
+                .read_direct(DirectBuf::new(2 * DIRECT_ALIGN), pos, 2 * DIRECT_ALIGN)
+                .await;
+            assert_eq!(n.unwrap(), 2 * DIRECT_ALIGN, "a whole window, in two reads");
+            assert_eq!(buf.filled(), &data[DIRECT_ALIGN..3 * DIRECT_ALIGN]);
+            assert_eq!(
+                fs.stats().reads - before,
+                2,
+                "no read once the window is full"
+            );
+
+            let (n, buf) = file
+                .read_direct(buf, 3 * DIRECT_ALIGN as u64, 2 * DIRECT_ALIGN)
+                .await;
+            assert_eq!(n.unwrap(), DIRECT_ALIGN, "the end of the file stops a read");
+            assert_eq!(buf.filled(), &data[3 * DIRECT_ALIGN..]);
+
+            for (pos, len, what) in [
+                (1, DIRECT_ALIGN, "a position off the block size"),
+                (0, DIRECT_ALIGN + 1, "a length off the block size"),
+                (0, 3 * DIRECT_ALIGN, "a length over the capacity"),
+            ] {
+                let (n, back) = file
+                    .read_direct(DirectBuf::new(2 * DIRECT_ALIGN), pos, len)
+                    .await;
+                assert_eq!(n.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{what}");
+                assert_eq!(back.filled(), &[] as &[u8], "{what} reads nothing");
+            }
+        });
+    }
 
     #[test]
     fn free_space_never_passes_the_total() {

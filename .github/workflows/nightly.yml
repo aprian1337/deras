@@ -255,6 +255,9 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
+          # As in CI: a mutant can make a loop allocate without end, so each process is capped
+          # at 3 GiB and such a mutant fails its tests instead of losing the whole shard (#163).
+          ulimit -v 3145728
           status=0
           cargo mutants -p deras-storage -p deras-core -p deras-proto --shard "$(( SHARD - 1 ))/${SHARDS}" \
             --test-tool nextest --no-shuffle --annotations=none --output "${RUNNER_TEMP}" || status=$?

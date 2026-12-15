@@ -20,7 +20,7 @@ use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     ActiveSegment, BatchLocation, Position, ReadBatches, SEAL_LEN, SEGMENT_HEADER_LEN, SealTrailer,
-    SealedSegment, StorageError, TRAILER_LEN,
+    SealedSegment, SegmentCache, SegmentCacheConfig, StorageError, TRAILER_LEN,
 };
 
 /// A memory file system holding the partition directories the tests use,
@@ -38,6 +38,17 @@ pub(crate) fn partition_fs() -> MemFs {
 
 pub(crate) const PARTITION: PartitionUid =
     PartitionUid::new(0x00de_7a50_0000_0000_0000_0000_0000_0078);
+
+/// A segment cache of `blocks` blocks of 4 KiB, small enough that tests
+/// both hit and evict, with reads of up to 4 blocks and one read ahead.
+pub(crate) fn segment_cache(blocks: usize) -> SegmentCache {
+    let mut config = SegmentCacheConfig::default();
+    config.capacity_bytes = blocks * 4096;
+    config.block_bytes = 4096;
+    config.read_bytes = 4 * 4096;
+    config.read_ahead_bytes = 4096;
+    SegmentCache::new(config).unwrap()
+}
 
 /// What a test wants in a batch.
 #[derive(Clone, Copy, Debug)]

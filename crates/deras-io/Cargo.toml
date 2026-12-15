@@ -28,8 +28,9 @@ getrandom = { version = "0.4.3", optional = true }
 socket2 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-# Free space on the data disk (`statvfs`), for the disk-full reserve (#81).
-# Already in the tree through compio, and pure Rust on Linux.
+# Already in the tree through compio, and pure Rust on Linux: free space on
+# the data disk (`statvfs`) for the disk-full reserve, and `statx` and
+# `O_DIRECT` for direct reads.
 rustix = { workspace = true, optional = true }
 
 [features]

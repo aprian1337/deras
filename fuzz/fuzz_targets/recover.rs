@@ -25,7 +25,8 @@ use deras_io::{File, Fs, Instant, OpenMode};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    FileKind, FsyncPolicy, LogConfig, PartitionLog, StorageError, TailCache, file_name,
+    FileKind, FsyncPolicy, LogConfig, PartitionLog, SegmentCache, SegmentCacheConfig, StorageError,
+    TailCache, file_name,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -118,9 +119,16 @@ async fn read_all(log: &mut PartitionLog<MemFs>, cache: &mut TailCache, held: Op
     let mut from = log.start_offset();
     let mut out = Vec::new();
     let mut count = 0;
+    // A small segment cache, so reads both hit and evict.
+    let mut config = SegmentCacheConfig::default();
+    config.capacity_bytes = 8 * 4096;
+    config.block_bytes = 4096;
+    config.read_bytes = 4 * 4096;
+    config.read_ahead_bytes = 4096;
+    let mut segments = SegmentCache::new(config).unwrap();
     while from < committed {
         let before = out.len();
-        let Ok(read) = log.read(from, 1, &mut out, cache).await else {
+        let Ok(read) = log.read(from, 1, &mut out, cache, &mut segments).await else {
             return;
         };
         assert_eq!(read.count, 1, "a one-byte limit returns one whole batch");
@@ -134,7 +142,9 @@ async fn read_all(log: &mut PartitionLog<MemFs>, cache: &mut TailCache, held: Op
     if let Some(held) = held {
         assert_eq!(count, held.len());
     }
-    let past = log.read(Offset::new(committed.get() + 1), 1, &mut out, cache).await;
+    let past = log
+        .read(Offset::new(committed.get() + 1), 1, &mut out, cache, &mut segments)
+        .await;
     assert!(past.is_err(), "nothing is read past the committed offset");
     for ts in [i64::MIN, 0, 1_000, 1_100, i64::MAX] {
         if let Ok(Some(found)) = log.offset_for_time(ts).await {

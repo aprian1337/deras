@@ -31,6 +31,7 @@ seed 7: counter: 2064 steps, trace ec0b91b18817083a
 seed 7: partition log: 350 steps, trace efec4380fc9b1606
 seed 7: disk full: 665 steps, trace aff1f79ea8f74f10
 seed 7: stream catalog: 238 steps, trace 7d0d982ebcaad2cc
+seed 7: cold reads: 619 steps, trace 06b512cd2f8cbb85
 all invariants held
 ```
 

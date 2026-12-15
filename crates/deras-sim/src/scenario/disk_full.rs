@@ -11,11 +11,11 @@ use deras_io::mem::{MemFs, block_on};
 use deras_io::{Fs, Instant, Rng, SeededRng};
 use deras_proto::{Offset, Term};
 use deras_storage::{
-    FsyncPolicy, FullCause, LogConfig, PartitionLog, PendingAppends, SpaceConfig, SpaceEvent,
-    SpaceGuard, StorageError, TailCache,
+    FsyncPolicy, FullCause, LogConfig, PartitionLog, PendingAppends, SegmentCache, SpaceConfig,
+    SpaceEvent, SpaceGuard, StorageError, TailCache,
 };
 
-use super::partition_log::{PARTITION, config, encode};
+use super::partition_log::{PARTITION, config, encode, segment_cache};
 use super::{Outcome, Violation, checks, index, nanos};
 use crate::TraceHash;
 
@@ -163,6 +163,7 @@ struct State {
     rng: SeededRng,
     fs: MemFs,
     cache: TailCache,
+    segments: SegmentCache,
     config: LogConfig,
     guard: SpaceGuard,
     /// The disk's size now; `None` once space returned for good.
@@ -198,6 +199,7 @@ async fn run(seed: u64, plant: DiskPlant) -> DiskOutcome {
         rng,
         fs: MemFs::new(),
         cache: TailCache::new(64 * 1024),
+        segments: segment_cache(seed),
         config,
         // The reserve drawn is in range, so the guard is built.
         guard: match guard {
@@ -617,7 +619,13 @@ impl State {
             return Err(self.violation("the log is not open".into()));
         };
         let read = log
-            .read(Offset::new(from), max_bytes, out, &mut self.cache)
+            .read(
+                Offset::new(from),
+                max_bytes,
+                out,
+                &mut self.cache,
+                &mut self.segments,
+            )
             .await
             .map_err(|e| Violation {
                 at: self.now,

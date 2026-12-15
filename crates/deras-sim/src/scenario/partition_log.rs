@@ -13,7 +13,10 @@ use deras_io::mem::{MemFs, block_on};
 use deras_io::{Fs, Instant, Rng, SeededRng};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, EncodeError, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
-use deras_storage::{FsyncPolicy, LogConfig, PartitionLog, PendingAppends, TailCache};
+use deras_storage::{
+    FsyncPolicy, LogConfig, PartitionLog, PendingAppends, SegmentCache, SegmentCacheConfig,
+    TailCache,
+};
 
 use super::{Outcome, Violation, checks, index, nanos};
 use crate::TraceHash;
@@ -51,8 +54,12 @@ pub struct LogTally {
     pub crashes: u64,
     /// Reads of the newest batch served from memory.
     pub tail_reads: u64,
-    /// Consumer reads that went to the file system.
+    /// Consumer reads the tail cache could not serve.
     pub cold_reads: u64,
+    /// Blocks the segment cache served from memory.
+    pub segment_hits: u64,
+    /// Blocks the segment cache dropped to make room.
+    pub segment_evictions: u64,
 }
 
 /// The result of one partition log run.
@@ -83,7 +90,8 @@ pub struct LogOutcome {
 ///   `interval` made at most one and `none` made none.
 /// - Every read returns the model's batches from the one holding the offset,
 ///   never past the committed offset; reading the newest batch touches no
-///   file; reads by time match the model.
+///   file, and a read the segment cache serves touches none either; reads
+///   by time match the model.
 /// - At the end, after a clean close and a crash, every batch is there.
 #[must_use]
 pub fn partition_log(seed: u64) -> LogOutcome {
@@ -154,6 +162,7 @@ struct State {
     rng: SeededRng,
     fs: MemFs,
     cache: TailCache,
+    segments: SegmentCache,
     config: LogConfig,
     log: Option<PartitionLog<MemFs>>,
     held: Vec<Held>,
@@ -196,6 +205,7 @@ async fn run(seed: u64, plant: Plant) -> LogOutcome {
         rng,
         fs: MemFs::new(),
         cache: TailCache::new(capacity),
+        segments: segment_cache(seed),
         config,
         log: None,
         held: Vec::new(),
@@ -215,6 +225,9 @@ async fn run(seed: u64, plant: Plant) -> LogOutcome {
         .trace
         .write_debug(&(config.fsync, config.segment, fsync_latency, capacity));
     let result = state.drive(&events).await;
+    let segments = state.segments.stats();
+    state.tally.segment_hits = segments.hits;
+    state.tally.segment_evictions = segments.evictions;
     LogOutcome {
         outcome: Outcome {
             seed,
@@ -248,6 +261,20 @@ pub(super) fn config(rng: &mut SeededRng) -> LogConfig {
         _ => FsyncPolicy::PerBatch,
     };
     config
+}
+
+/// A small segment cache, so reads away from the tail both hit and evict.
+/// Its settings come from a generator of their own, so they leave the
+/// rest of the run as the seed always made it.
+pub(super) fn segment_cache(seed: u64) -> SegmentCache {
+    let mut rng = SeededRng::new(seed ^ 0x5e9c_ac4e_0000_0082);
+    let block = 4096 << rng.below(3);
+    let mut config = SegmentCacheConfig::DEFAULT;
+    config.capacity_bytes = block * index(rng.below(24));
+    config.block_bytes = block;
+    config.read_bytes = block * (1 + index(rng.below(8)));
+    config.read_ahead_bytes = block * index(rng.below(3));
+    SegmentCache::new(config).unwrap_or_else(|e| unreachable!("valid settings: {e}"))
 }
 
 fn events(rng: &mut SeededRng, fsync_latency: Duration) -> Vec<(Instant, Event)> {
@@ -543,6 +570,7 @@ impl State {
         let (base, len) = (newest.base, newest.bytes.len());
         let in_cache = base >= self.cached_from && len <= self.cache.capacity();
         let before = self.fs.stats().reads;
+        let misses = self.segments.stats().misses;
         let mut out = Vec::new();
         let read = self.read_at(base, 1, &mut out).await?;
         let Some(read) = read else {
@@ -552,7 +580,10 @@ impl State {
         if self.planted(Plant::ColdTail) {
             reads += 1;
         }
-        if (reads == 0, read.cached) != (in_cache, in_cache) {
+        // Out of the tail cache, the segment cache serves the batch when it
+        // holds its blocks, and reads the file exactly when it does not.
+        let from_memory = in_cache || self.segments.stats().misses == misses;
+        if (reads == 0, read.cached) != (from_memory, in_cache) {
             return Err(self.violation(format!(
                 "reading the newest batch at {base}, of {len} bytes, made {reads} file reads \
                  and came from the cache: {}",
@@ -611,7 +642,13 @@ impl State {
             return Err(self.violation("the log is not open".into()));
         };
         let result = log
-            .read(Offset::new(from), max_bytes, out, &mut self.cache)
+            .read(
+                Offset::new(from),
+                max_bytes,
+                out,
+                &mut self.cache,
+                &mut self.segments,
+            )
             .await;
         let past = from > committed;
         let mut read = match (result, past) {
@@ -787,7 +824,13 @@ impl State {
                 break;
             }
             match log
-                .read(Offset::new(from), READ_BACK, &mut out, &mut self.cache)
+                .read(
+                    Offset::new(from),
+                    READ_BACK,
+                    &mut out,
+                    &mut self.cache,
+                    &mut self.segments,
+                )
                 .await
             {
                 Ok(read) => from = read.next_offset.get(),
@@ -850,7 +893,13 @@ impl State {
                 break;
             }
             let read = log
-                .read(Offset::new(from), READ_BACK, &mut out, &mut self.cache)
+                .read(
+                    Offset::new(from),
+                    READ_BACK,
+                    &mut out,
+                    &mut self.cache,
+                    &mut self.segments,
+                )
                 .await
                 .map_err(|e| self.violation(format!("reading back after close: {e}")))?;
             from = read.next_offset.get();

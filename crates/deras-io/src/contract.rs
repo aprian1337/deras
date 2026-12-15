@@ -10,7 +10,9 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use crate::{File, Fs, Listener, Network, OpenMode, Stream, write_all, write_all_at};
+use crate::{
+    DIRECT_ALIGN, DirectBuf, File, Fs, Listener, Network, OpenMode, Stream, write_all, write_all_at,
+};
 
 async fn read_all_at<F: File>(file: &F, pos: u64, len: usize) -> Vec<u8> {
     let mut buf = Vec::with_capacity(len);
@@ -37,6 +39,95 @@ async fn listing<F: Fs>(fs: &F) {
     );
     drop(other);
     fs.remove(Path::new("contract-other")).await.unwrap();
+}
+
+/// Direct reads of `contract-file` after it was filled through another handle.
+async fn direct_reads<F: Fs>(fs: &F, file: &F::File) {
+    let len = 2 * DIRECT_ALIGN + 100;
+    let data: Vec<u8> = (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    write_all_at(file, data.clone(), 0).await.0.unwrap();
+    file.set_len(len as u64).await.unwrap();
+
+    let err = fs
+        .open_direct(Path::new("contract-missing"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.kind(),
+        io::ErrorKind::NotFound,
+        "direct open of a missing file"
+    );
+
+    let direct = fs.open_direct(Path::new("contract-file")).await.unwrap();
+    let buf = DirectBuf::new(4 * DIRECT_ALIGN);
+
+    let (n, buf) = direct.read_direct(buf, 0, 2 * DIRECT_ALIGN).await;
+    let n = n.unwrap();
+    assert!(n > 0, "an aligned read makes progress");
+    assert_eq!(buf.filled(), &data[..n], "unsynced writes are visible");
+
+    // A read shorter than the window reads its length and no further, though
+    // the file and the window both hold more.
+    let (n, buf) = direct.read_direct(buf, 0, DIRECT_ALIGN).await;
+    let n = n.unwrap();
+    assert!(n > 0);
+    assert!(n <= DIRECT_ALIGN, "a read stays within its length");
+    assert_eq!(buf.filled(), &data[..n]);
+
+    let (n, buf) = direct
+        .read_direct(buf, DIRECT_ALIGN as u64, 2 * DIRECT_ALIGN)
+        .await;
+    let n = n.unwrap();
+    assert!(n > 0);
+    assert!(n <= 2 * DIRECT_ALIGN, "a read stays within its length");
+    assert_eq!(buf.filled(), &data[DIRECT_ALIGN..DIRECT_ALIGN + n]);
+
+    let (n, buf) = direct
+        .read_direct(buf, 2 * DIRECT_ALIGN as u64, DIRECT_ALIGN)
+        .await;
+    assert_eq!(n.unwrap(), 100, "a read at the end of the file is short");
+    assert_eq!(buf.filled(), &data[2 * DIRECT_ALIGN..]);
+
+    let (n, buf) = direct
+        .read_direct(buf, 4 * DIRECT_ALIGN as u64, DIRECT_ALIGN)
+        .await;
+    assert_eq!(n.unwrap(), 0, "reading past the end returns nothing");
+    assert_eq!(
+        buf.filled(),
+        &[] as &[u8],
+        "an empty read leaves nothing behind"
+    );
+
+    for (pos, len, what) in [
+        (1, DIRECT_ALIGN, "a position off the block size"),
+        (0, DIRECT_ALIGN + 1, "a length off the block size"),
+        (0, 5 * DIRECT_ALIGN, "a length over the capacity"),
+    ] {
+        let (n, back) = direct
+            .read_direct(DirectBuf::new(4 * DIRECT_ALIGN), pos, len)
+            .await;
+        assert_eq!(n.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{what}");
+        assert_eq!(back.filled(), &[] as &[u8], "{what} reads nothing");
+    }
+    drop(buf);
+
+    let (n, _) = direct.write_at(b"x".to_vec(), 0).await;
+    assert!(
+        n.is_err(),
+        "a handle opened for direct reads does not write"
+    );
+    assert_eq!(
+        read_all_at(file, 0, 1).await,
+        &data[..1],
+        "a refused write changes nothing"
+    );
+    drop(direct);
+    file.set_len(7).await.unwrap();
+    write_all_at(file, b"hello\0\0".to_vec(), 0)
+        .await
+        .0
+        .unwrap();
 }
 
 /// Creates, fills, renames, syncs and removes directories, then reads the
@@ -138,6 +229,43 @@ async fn space<F: Fs>(fs: &F) {
     );
 }
 
+/// Reads of a file that holds "hello world": where they start and end, and
+/// what they do with the buffer they are given.
+async fn reads<F: File>(file: &F) {
+    assert_eq!(read_all_at(file, 0, 64).await, b"hello world");
+    assert_eq!(
+        read_all_at(file, 6, 64).await,
+        b"world",
+        "reads start at the position"
+    );
+    assert_eq!(
+        read_all_at(file, 11, 64).await,
+        b"",
+        "reading at the end returns nothing"
+    );
+    assert_eq!(
+        read_all_at(file, 100, 64).await,
+        b"",
+        "reading past the end returns nothing"
+    );
+
+    let (n, buf) = file.read_at(b"ab".to_vec(), 0).await;
+    assert_eq!(n.unwrap(), 0, "a full buffer has no room to read into");
+    assert_eq!(buf, b"ab", "existing buffer contents are kept");
+
+    let mut prefixed = Vec::with_capacity(16);
+    prefixed.extend_from_slice(b">>");
+    let (n, prefixed) = file.read_at(prefixed, 0).await;
+    let n = n.unwrap();
+    assert!(n > 0);
+    assert_eq!(
+        &prefixed[..2],
+        b">>",
+        "reads append after the current length"
+    );
+    assert_eq!(&prefixed[2..], &b"hello world"[..n]);
+}
+
 /// File system contract. Paths are relative to the root `fs` was created with.
 pub(crate) async fn fs<F: Fs>(fs: &F) {
     let path = Path::new("contract-file");
@@ -158,38 +286,7 @@ pub(crate) async fn fs<F: Fs>(fs: &F) {
         .await
         .0
         .unwrap();
-    assert_eq!(read_all_at(&file, 0, 64).await, b"hello world");
-    assert_eq!(
-        read_all_at(&file, 6, 64).await,
-        b"world",
-        "reads start at the position"
-    );
-    assert_eq!(
-        read_all_at(&file, 11, 64).await,
-        b"",
-        "reading at the end returns nothing"
-    );
-    assert_eq!(
-        read_all_at(&file, 100, 64).await,
-        b"",
-        "reading past the end returns nothing"
-    );
-
-    let (n, buf) = file.read_at(b"ab".to_vec(), 0).await;
-    assert_eq!(n.unwrap(), 0, "a full buffer has no room to read into");
-    assert_eq!(buf, b"ab", "existing buffer contents are kept");
-
-    let mut prefixed = Vec::with_capacity(16);
-    prefixed.extend_from_slice(b">>");
-    let (n, prefixed) = file.read_at(prefixed, 0).await;
-    let n = n.unwrap();
-    assert!(n > 0);
-    assert_eq!(
-        &prefixed[..2],
-        b">>",
-        "reads append after the current length"
-    );
-    assert_eq!(&prefixed[2..], &b"hello world"[..n]);
+    reads(&file).await;
 
     write_all_at(&file, b"!".to_vec(), 13).await.0.unwrap();
     assert_eq!(
@@ -231,6 +328,7 @@ pub(crate) async fn fs<F: Fs>(fs: &F) {
     );
 
     listing(fs).await;
+    direct_reads(fs, &file).await;
 
     drop((file, reopened, created));
     fs.remove(path).await.unwrap();

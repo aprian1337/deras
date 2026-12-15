@@ -16,6 +16,7 @@ mod clock;
 pub mod compio;
 #[cfg(test)]
 mod contract;
+mod direct;
 mod fs;
 pub mod mem;
 mod net;
@@ -24,6 +25,7 @@ mod sm;
 mod time;
 
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use direct::{DIRECT_ALIGN, DirectBuf};
 pub use fs::{BufResult, File, Fs, OpenMode, Space, is_no_space, write_all_at};
 pub use net::{Listener, Network, Stream, write_all};
 pub use rng::{Rng, SeededRng};

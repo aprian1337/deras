@@ -577,7 +577,7 @@ def parse_bench(check, text, code, opts):
             title = f"{name}: instruction count over the {opts.limit:g}% limit" + (
                 " (accepted in the pull request description)" if opts.accepted else "")
             fix = ("Find what made this path slower, or, if the cost is worth it, add a line starting "
-                   "`Accepted regression:` and the reason to the pull request description, then push again.")
+                   "`Accepted regression:` and the reason to the pull request description, then re-run this check.")
         elif pct >= opts.notable:
             level, rule, title = "suggestion", "bench-up", f"{name}: instruction count up"
             fix = "Within the limit, so it does not block; worth a look if the change was not meant to touch this path."
@@ -759,6 +759,19 @@ def parse_typos(check, text, code, opts):
     return Result(found, understood=bool(found) and code in (0, 2))
 
 
+def json_in(text, opener):
+    """The first JSON value that starts a line with `opener`, or None.
+
+    A tool's log is read along with its output, and comes first: zizmor colours its log
+    even without a terminal, so its escape codes hold "[" long before the JSON starts."""
+    for start in re.finditer("^" + re.escape(opener), text, re.MULTILINE):
+        try:
+            return json.JSONDecoder().raw_decode(text, start.start())[0]
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
 # Split so that REUSE itself does not read this text as the script's own header.
 REUSE_FIX = ("Start the file with `SPDX-" "FileCopyrightText: 2026 The Deras Authors` and `SPDX-"
              "License-Identifier: Apache-2.0` comments, or cover it in REUSE.toml.")
@@ -766,10 +779,8 @@ REUSE_FIX = ("Start the file with `SPDX-" "FileCopyrightText: 2026 The Deras Aut
 
 def parse_reuse(check, text, code, opts):
     """reuse lint: a file without SPDX license or copyright information is Must fix."""
-    start = text.find("{")
-    try:
-        data = json.loads(text[start:]) if start >= 0 else {}
-    except json.JSONDecodeError:
+    data = json_in(text, "{")
+    if data is None:
         return Result()
     problems = data.get("non_compliant") or {}
     missing = {}
@@ -801,10 +812,8 @@ def parse_zizmor(check, text, code, opts):
     """zizmor: High severity is Critical, Medium is Must fix, Low and Informational are
     Suggestions. A Low confidence finding is one level lower, because zizmor says
     it may be a false positive."""
-    start = text.find("[")
-    try:
-        data = json.loads(text[start:]) if start >= 0 else []
-    except json.JSONDecodeError:
+    data = json_in(text, "[")
+    if data is None:
         return Result()
     found = []
     for item in data if isinstance(data, list) else []:

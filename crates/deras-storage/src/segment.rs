@@ -24,8 +24,9 @@ use crate::index::{
     check_file, decode_offsets, decode_times, encode_offsets, encode_times, trailer,
 };
 use crate::io::{read_exact_at, write_all_at};
-use crate::scan::{self, Bounds, Expect, Meta, ReadBatches, Walked};
+use crate::scan::{self, Bounds, Expect, Meta, ReadBatches, Source, Walked};
 use crate::seal::{SEAL_LEN, SealError, SealTrailer};
+use crate::segment_cache::{SegmentCache, SegmentTag};
 use crate::space::{DiskFull, FullCause};
 use crate::stage::{Stage, Write};
 use crate::state::{ActiveState, Appended, Tail};
@@ -87,21 +88,57 @@ pub struct Recovered {
 #[derive(Debug)]
 struct Reader<F> {
     log: F,
+    /// The log opened for direct reads, which reads through the segment
+    /// cache use when the partition has opened it.
+    direct: Option<F>,
+    /// The segment's tag in the segment cache that read it last.
+    tag: Option<SegmentTag>,
     header: SegmentHeader,
     config: SegmentConfig,
     scratch: Vec<u8>,
 }
 
 impl<F: File> Reader<F> {
-    /// Bounds of a scan from an index entry.
+    const fn new(log: F, header: SegmentHeader, config: SegmentConfig, scratch: Vec<u8>) -> Self {
+        Self {
+            log,
+            direct: None,
+            tag: None,
+            header,
+            config,
+            scratch,
+        }
+    }
+
+    /// Bounds of a scan from an index entry, through the file.
     fn bounds(&self, end: u32) -> Bounds<'_, F> {
+        self.bounds_in(end, None)
+    }
+
+    /// Bounds of a scan from an index entry, through `cache` if given; the
+    /// segment must have its tag in that cache ([`Self::tag_in`]).
+    fn bounds_in<'a>(&'a self, end: u32, cache: Option<&'a mut SegmentCache>) -> Bounds<'a, F> {
+        let source = match (cache, self.tag) {
+            (None, _) => Source::File(&self.log),
+            (Some(cache), Some(tag)) => Source::Cached {
+                file: self.direct.as_ref().unwrap_or(&self.log),
+                cache,
+                tag,
+            },
+            (Some(_), None) => unreachable!("a segment is tagged before a cached read"),
+        };
         Bounds {
-            file: &self.log,
+            source,
             partition: self.header.partition_uid,
             limits: self.config.limits,
             end,
             chunk: scan::lookup_chunk(self.config.index_interval_bytes),
         }
+    }
+
+    /// Gives the segment its tag in `cache`, for reads through it.
+    fn tag_in(&mut self, cache: &mut SegmentCache) {
+        self.tag = Some(cache.tag(self.tag));
     }
 
     fn rel(&self, offset: Offset) -> Option<u32> {
@@ -117,7 +154,11 @@ impl<F: File> Reader<F> {
         index: &SparseIndex,
         visible: Tail,
         offset: Offset,
+        mut cache: Option<&mut SegmentCache>,
     ) -> Result<Option<BatchLocation>, StorageError> {
+        if let Some(cache) = cache.as_deref_mut() {
+            self.tag_in(cache);
+        }
         if offset >= visible.next_offset {
             return Ok(None);
         }
@@ -135,7 +176,7 @@ impl<F: File> Reader<F> {
         };
         let mut scratch = core::mem::take(&mut self.scratch);
         let walked = scan::walk(
-            self.bounds(visible.end),
+            self.bounds_in(visible.end, cache),
             entry.position,
             start,
             &mut scratch,
@@ -214,12 +255,15 @@ impl<F: File> Reader<F> {
         }
     }
 
+    /// Reads through `cache` need the segment tagged in it
+    /// ([`Self::tag_in`]).
     async fn read(
         &self,
         visible_end: u32,
         from: Position,
         max_bytes: usize,
         out: &mut Vec<u8>,
+        mut cache: Option<&mut SegmentCache>,
     ) -> Result<ReadBatches, StorageError> {
         if from.get() < DATA_START || from.get() > visible_end {
             return Err(StorageError::OutOfRange {
@@ -235,7 +279,14 @@ impl<F: File> Reader<F> {
                 last_offset: None,
             });
         }
-        scan::read(self.bounds(visible_end), from.get(), max_bytes, out).await
+        let bounds = self.bounds_in(visible_end, cache.as_deref_mut());
+        let read = scan::read(bounds, from.get(), max_bytes, out).await?;
+        // The consumer is given the whole batches read, not all the bytes
+        // read to find where they end.
+        if let (Some(cache), Some(tag)) = (cache, self.tag) {
+            cache.given(tag, from.get(), read.bytes);
+        }
+        Ok(read)
     }
 
     /// Reads every batch from the start of the log up to `end`, checking each
@@ -562,12 +613,7 @@ impl<F: File> ActiveSegment<F> {
         let state = ActiveState::new(header, config);
         let visible = state.tail();
         Ok(Self {
-            reader: Reader {
-                log,
-                header,
-                config,
-                scratch: Vec::new(),
-            },
+            reader: Reader::new(log, header, config, Vec::new()),
             idx,
             tix,
             dir: Arc::from(dir),
@@ -643,12 +689,7 @@ impl<F: File> ActiveSegment<F> {
         // a seal trailer may end past it, but no batch does.
         let scan_end = u32::try_from(len.min(u64::from(config.max_segment_bytes)))
             .unwrap_or_else(|_| unreachable!("max_segment_bytes is a u32"));
-        let mut reader = Reader {
-            log,
-            header,
-            config,
-            scratch: Vec::new(),
-        };
+        let mut reader = Reader::new(log, header, config, Vec::new());
         let (tail, index, stopped) = reader.scan_all(scan_end).await?;
         let end = tail.end;
         // Sealing writes the trailer before the next segment is created, so
@@ -729,7 +770,51 @@ impl<F: File> ActiveSegment<F> {
             end.get() <= self.visible.end,
             "reads stay inside the visible batches"
         );
-        self.reader.read(end.get(), from, max_bytes, out).await
+        self.reader
+            .read(end.get(), from, max_bytes, out, None)
+            .await
+    }
+
+    /// [`read_to`](Self::read_to) through the shard's segment cache.
+    pub(crate) async fn read_to_cached(
+        &mut self,
+        end: Position,
+        from: Position,
+        max_bytes: usize,
+        out: &mut Vec<u8>,
+        cache: &mut SegmentCache,
+    ) -> Result<ReadBatches, StorageError> {
+        self.check()?;
+        assert!(
+            end.get() <= self.visible.end,
+            "reads stay inside the visible batches"
+        );
+        self.reader.tag_in(cache);
+        self.reader
+            .read(end.get(), from, max_bytes, out, Some(cache))
+            .await
+    }
+
+    /// [`find_offset`](Self::find_offset) through the shard's segment cache.
+    pub(crate) async fn find_offset_cached(
+        &mut self,
+        offset: Offset,
+        cache: &mut SegmentCache,
+    ) -> Result<Option<BatchLocation>, StorageError> {
+        self.check()?;
+        self.reader
+            .find_offset(self.state.index(), self.visible, offset, Some(cache))
+            .await
+    }
+
+    /// Whether the log still needs a handle for direct reads.
+    pub(crate) const fn wants_direct(&self) -> bool {
+        self.reader.direct.is_none()
+    }
+
+    /// Gives the segment the handle for direct reads of its log.
+    pub(crate) fn set_direct(&mut self, file: F) {
+        self.reader.direct = Some(file);
     }
 
     /// The segment's header.
@@ -1024,7 +1109,7 @@ impl<F: File> ActiveSegment<F> {
     ) -> Result<Option<BatchLocation>, StorageError> {
         self.check()?;
         self.reader
-            .find_offset(self.state.index(), self.visible, offset)
+            .find_offset(self.state.index(), self.visible, offset, None)
             .await
     }
 
@@ -1062,7 +1147,7 @@ impl<F: File> ActiveSegment<F> {
     ) -> Result<ReadBatches, StorageError> {
         self.check()?;
         self.reader
-            .read(self.visible.end, from, max_bytes, out)
+            .read(self.visible.end, from, max_bytes, out, None)
             .await
     }
 
@@ -1292,12 +1377,7 @@ impl<F: File> SealedSegment<F> {
         .await?;
         let tix = open_file(fs, dir, base_offset, FileKind::TimeIndex, OpenMode::Create).await?;
         let mut segment = Self {
-            reader: Reader {
-                log,
-                header,
-                config,
-                scratch,
-            },
+            reader: Reader::new(log, header, config, scratch),
             tail: Tail {
                 next_offset: base_offset,
                 last_link: header.prev_link,
@@ -1520,8 +1600,43 @@ impl<F: File> SealedSegment<F> {
         offset: Offset,
     ) -> Result<Option<BatchLocation>, StorageError> {
         self.reader
-            .find_offset(&self.index, self.tail, offset)
+            .find_offset(&self.index, self.tail, offset, None)
             .await
+    }
+
+    /// [`find_offset`](Self::find_offset) through the shard's segment cache.
+    pub(crate) async fn find_offset_cached(
+        &mut self,
+        offset: Offset,
+        cache: &mut SegmentCache,
+    ) -> Result<Option<BatchLocation>, StorageError> {
+        self.reader
+            .find_offset(&self.index, self.tail, offset, Some(cache))
+            .await
+    }
+
+    /// [`read`](Self::read) through the shard's segment cache.
+    pub(crate) async fn read_cached(
+        &mut self,
+        from: Position,
+        max_bytes: usize,
+        out: &mut Vec<u8>,
+        cache: &mut SegmentCache,
+    ) -> Result<ReadBatches, StorageError> {
+        self.reader.tag_in(cache);
+        self.reader
+            .read(self.tail.end, from, max_bytes, out, Some(cache))
+            .await
+    }
+
+    /// Whether the log still needs a handle for direct reads.
+    pub(crate) const fn wants_direct(&self) -> bool {
+        self.reader.direct.is_none()
+    }
+
+    /// Gives the segment the handle for direct reads of its log.
+    pub(crate) fn set_direct(&mut self, file: F) {
+        self.reader.direct = Some(file);
     }
 
     /// The first batch whose largest timestamp is at or after `timestamp_ms`,
@@ -1551,7 +1666,9 @@ impl<F: File> SealedSegment<F> {
         max_bytes: usize,
         out: &mut Vec<u8>,
     ) -> Result<ReadBatches, StorageError> {
-        self.reader.read(self.tail.end, from, max_bytes, out).await
+        self.reader
+            .read(self.tail.end, from, max_bytes, out, None)
+            .await
     }
 }
 

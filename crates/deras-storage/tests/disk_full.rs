@@ -25,7 +25,7 @@ use deras_storage::{
     DiskFull, FsyncPolicy, FullCause, LogConfig, PartitionLog, SpaceConfig, SpaceGuard,
     StorageError, TailCache,
 };
-use support::{PARTITION, partition_fs, produced};
+use support::{PARTITION, partition_fs, produced, segment_cache};
 
 const DIR: &str = "p";
 const T1: deras_proto::Term = deras_proto::Term::new(1);
@@ -129,8 +129,12 @@ fn same(held: &[u8], expected: &[u8], what: &str) {
 async fn read_all(log: &mut PartitionLog<MemFs>, cache: &mut TailCache) -> Vec<u8> {
     let mut out = Vec::new();
     let mut next = log.start_offset();
+    let mut segments = segment_cache(8);
     for _ in 0..10_000 {
-        let read = log.read(next, 1 << 20, &mut out, cache).await.unwrap();
+        let read = log
+            .read(next, 1 << 20, &mut out, cache, &mut segments)
+            .await
+            .unwrap();
         if read.count == 0 {
             assert_eq!(next, log.committed_offset());
             return out;

@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Component, Path};
 use std::rc::Rc;
 
+use crate::direct::{self, DirectBuf};
 use crate::{BufResult, File, Fs, OpenMode, Space};
 
 /// An in-memory file system that models what survives a crash.
@@ -293,10 +294,12 @@ fn halted() -> io::Error {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FsStats {
-    /// Calls of [`File::read_at`].
+    /// Calls of [`File::read_at`] and [`File::read_direct`].
     pub reads: u64,
     /// Bytes those calls returned.
     pub bytes_read: u64,
+    /// Files opened with [`Fs::open_direct`].
+    pub direct_opens: u64,
     /// Calls of [`File::write_at`].
     pub writes: u64,
     /// Calls of [`File::sync_data`] that succeeded.
@@ -655,6 +658,29 @@ impl Fs for MemFs {
         Ok(MemFile {
             inner: Rc::clone(&self.inner),
             ino,
+            direct: false,
+        })
+    }
+
+    /// Opens the file read-only, with direct reads: [`File::read_direct`]
+    /// checks alignment as the kernel would, and writes fail.
+    async fn open_direct(&self, path: &Path) -> io::Result<MemFile> {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.look()?;
+        let (dir, name) = inner.parent(path)?;
+        let ino = *inner
+            .dir(dir)?
+            .current
+            .get(name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if inner.is_dir(ino) {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        inner.stats.direct_opens += 1;
+        Ok(MemFile {
+            inner: Rc::clone(&self.inner),
+            ino,
+            direct: true,
         })
     }
 
@@ -821,6 +847,8 @@ impl MemFs {
 pub struct MemFile {
     inner: Rc<RefCell<Inner>>,
     ino: Ino,
+    /// Opened by [`Fs::open_direct`]: read-only, with direct reads.
+    direct: bool,
 }
 
 impl MemFile {
@@ -867,6 +895,9 @@ impl File for MemFile {
     }
 
     async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        if self.direct {
+            return (Err(read_only()), buf);
+        }
         let room = self.inner.borrow().room();
         let result = self.with(|contents, faults, stats| {
             faults.change()?;
@@ -928,6 +959,9 @@ impl File for MemFile {
     }
 
     async fn set_len(&self, len: u64) -> io::Result<()> {
+        if self.direct {
+            return Err(read_only());
+        }
         self.with(|contents, faults, _| {
             let len = index(len)?;
             faults.change()?;
@@ -937,17 +971,107 @@ impl File for MemFile {
             Ok(())
         })
     }
+
+    async fn read_direct(
+        &self,
+        mut buf: DirectBuf,
+        pos: u64,
+        len: usize,
+    ) -> (io::Result<usize>, DirectBuf) {
+        buf.clear();
+        // The kernel refuses a misaligned direct read with `EINVAL`, and so
+        // does this, for every file, so the simulator finds a misaligned
+        // read that a file system without direct I/O would let pass.
+        if !direct::is_aligned(pos, len) || len > buf.capacity() {
+            return (Err(io::ErrorKind::InvalidInput.into()), buf);
+        }
+        let result = self.with(|contents, faults, stats| {
+            let start = index(pos)?;
+            let available = contents.current.len().saturating_sub(start);
+            let mut n = available.min(len);
+            if let Some(max) = faults.short_next_read.take() {
+                n = n.min(max);
+            }
+            if n > 0 {
+                buf.extend(&contents.current[start..start + n]);
+            }
+            stats.reads += 1;
+            stats.bytes_read += n as u64;
+            Ok(n)
+        });
+        (result, buf)
+    }
+
+    fn is_direct(&self) -> bool {
+        self.direct
+    }
+}
+
+/// The error of a write through a file opened read-only, as Linux gives it.
+fn read_only() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the file was opened read-only for direct reads",
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DIRECT_ALIGN;
     use crate::contract;
     use crate::mem::block_on;
 
     #[test]
     fn passes_the_file_contract() {
         block_on(contract::fs(&MemFs::new()));
+    }
+
+    #[test]
+    fn direct_handles_say_so_and_their_reads_are_counted() {
+        let fs = MemFs::new();
+        block_on(async {
+            let path = Path::new("a");
+            let file = fs.open(path, OpenMode::Create).await.unwrap();
+            assert!(!file.is_direct());
+            crate::write_all_at(&file, vec![9; 3 * DIRECT_ALIGN], 0)
+                .await
+                .0
+                .unwrap();
+            let direct = fs.open_direct(path).await.unwrap();
+            assert!(direct.is_direct());
+            assert_eq!(
+                fs.open_direct(Path::new("b")).await.unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            fs.create_dir(Path::new("d")).await.unwrap();
+            assert_eq!(
+                fs.open_direct(Path::new("d")).await.unwrap_err().kind(),
+                io::ErrorKind::IsADirectory
+            );
+            assert_eq!(
+                fs.stats().direct_opens,
+                1,
+                "a missing file or a directory is not opened"
+            );
+
+            let before = fs.stats();
+            // A read may take the whole window.
+            let (n, buf) = direct
+                .read_direct(DirectBuf::new(2 * DIRECT_ALIGN), 0, 2 * DIRECT_ALIGN)
+                .await;
+            assert_eq!(n.unwrap(), 2 * DIRECT_ALIGN);
+            let (n, _) = direct
+                .read_direct(buf, 2 * DIRECT_ALIGN as u64, 2 * DIRECT_ALIGN)
+                .await;
+            assert_eq!(n.unwrap(), DIRECT_ALIGN);
+            let after = fs.stats();
+            assert_eq!(after.reads - before.reads, 2);
+            assert_eq!(
+                after.bytes_read - before.bytes_read,
+                3 * DIRECT_ALIGN as u64
+            );
+        });
     }
 
     /// Syncs copy only what changed; random writes, length changes, syncs,
@@ -1217,6 +1341,7 @@ mod tests {
                 FsStats {
                     reads: 1,
                     bytes_read: 3,
+                    direct_opens: 0,
                     writes: 1,
                     syncs: 1,
                     dir_syncs: 0,
