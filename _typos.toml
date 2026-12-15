@@ -9,6 +9,8 @@ extend-exclude = [
   "site/static/fonts/*",
   ".claude/skills/**",
   "skills-lock.json",
+  # Real tool output, misspellings included, that the CI scripts are tested against.
+  ".github/scripts/tests/fixtures/**",
 ]
 
 [default.extend-words]

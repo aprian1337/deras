@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Applies area, kind, and size labels to a pull request after the Pull request workflow runs.
+#
+# Labeling pull requests from forks needs a token that can write labels, which a
+# `pull_request` run does not get. This runs from main on `workflow_run` instead, so it gets
+# one, and it is safe because it never checks out, builds, or runs code from the pull
+# request: it reads the pull request through the API, and the labeler reads main's
+# .github/labeler.yml. Never add a checkout of the pull request here.
+name: Labels
+
+on: # zizmor: ignore[dangerous-triggers] metadata only, from main; see the comment above
+  workflow_run:
+    workflows: [Pull request]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: labels-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  labels:
+    name: Labels
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # read .github/labeler.yml from main
+      pull-requests: write # apply labels
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/labeler.yml
+          sparse-checkout-cone-mode: false
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          number="$(gh api "repos/${REPO}/pulls?state=open&head=${HEAD_OWNER}:${HEAD_BRANCH}" \
+            --jq "map(select(.head.sha == \"${HEAD_SHA}\")) | .[0].number // empty")"
+          if [ -z "${number}" ]; then
+            echo "no open pull request has ${HEAD_SHA} as its head; nothing to label"
+          fi
+          echo "number=${number}" >> "${GITHUB_OUTPUT}"
+      - name: Area labels from changed paths
+        if: steps.pr.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.pr.outputs.number }}
+          sync-labels: true
+      - name: Kind and size labels from the title and the diff
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          pr="$(gh api "repos/${REPO}/pulls/${NUMBER}")"
+          TITLE="$(jq -r .title <<< "${pr}")"
+          ADDITIONS="$(jq -r .additions <<< "${pr}")"
+          DELETIONS="$(jq -r .deletions <<< "${pr}")"
+
+          type="$(printf '%s' "${TITLE}" | sed -nE 's/^([a-z]+)(\([^)]*\))?(!)?: .*/\1/p')"
+          breaking="$(printf '%s' "${TITLE}" | sed -nE 's/^[a-z]+(\([^)]*\))?(!): .*/\2/p')"
+          case "${type}" in
+            feat) kind="kind/feature" ;;
+            fix) kind="kind/fix" ;;
+            perf) kind="kind/perf" ;;
+            refactor) kind="kind/refactor" ;;
+            docs) kind="kind/docs" ;;
+            test) kind="kind/test" ;;
+            build|ci|chore|revert) kind="kind/maintenance" ;;
+            *) kind="" ;;
+          esac
+
+          changed=$(( ADDITIONS + DELETIONS ))
+          if   [ "${changed}" -lt 10 ];   then size="size/XS"
+          elif [ "${changed}" -lt 100 ];  then size="size/S"
+          elif [ "${changed}" -lt 400 ];  then size="size/M"
+          elif [ "${changed}" -lt 1000 ]; then size="size/L"
+          else                                size="size/XL"
+          fi
+
+          current="$(gh api "repos/${REPO}/issues/${NUMBER}/labels" --jq '.[].name')"
+          while IFS= read -r label; do
+            case "${label}" in
+              kind/*|size/*|breaking-change)
+                if [ "${label}" != "${kind}" ] && [ "${label}" != "${size}" ] && { [ "${label}" != "breaking-change" ] || [ -z "${breaking}" ]; }; then
+                  gh api -X DELETE "repos/${REPO}/issues/${NUMBER}/labels/${label}" --silent
+                fi
+                ;;
+            esac
+          done <<< "${current}"
+
+          add=("${size}")
+          [ -n "${kind}" ] && add+=("${kind}")
+          [ -n "${breaking}" ] && add+=("breaking-change")
+          args=()
+          for label in "${add[@]}"; do args+=(-f "labels[]=${label}"); done
+          gh api -X POST "repos/${REPO}/issues/${NUMBER}/labels" "${args[@]}" --silent
+          echo "applied: ${add[*]}"

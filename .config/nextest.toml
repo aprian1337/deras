@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The `ci` profile runs every test to the end and tries a failing test twice more. A test that
+# passes on a retry is flaky: CI reports it as such instead of failing the pull request for a
+# change that did not cause it (CONTRIBUTING.md, "The CI verdict"). The JUnit report is what
+# CI reads its findings from. Local runs use the default profile, which does not retry.
+[profile.ci]
+retries = 2
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci.junit]
+path = "junit.xml"

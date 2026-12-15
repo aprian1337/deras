@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Uploads what a job's checks found, for the "CI result" job to decide the verdict.
+# Run it with `if: ${{ !cancelled() }}` as a job's last step, so failed checks report too.
+name: Upload findings
+description: Uploads the findings file that .github/scripts/collect.py wrote.
+inputs:
+  name:
+    description: A name unique within the run, such as the job id and the matrix value.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Make sure there is a findings file
+      shell: bash
+      env:
+        CHECK: ${{ inputs.name }}
+      # A job that broke before any check ran still uploads an empty report, so the verdict
+      # can tell "nothing found" from "nothing ran" by the job's result.
+      run: |
+        if [ ! -f "${RUNNER_TEMP}/findings.json" ]; then
+          printf '{"schema": 1, "check": "%s", "job": "%s", "findings": []}\n' "${CHECK}" "${GITHUB_JOB}" > "${RUNNER_TEMP}/findings.json"
+        fi
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: findings-${{ inputs.name }}
+        path: ${{ runner.temp }}/findings.json
+        if-no-files-found: error
+        retention-days: 7

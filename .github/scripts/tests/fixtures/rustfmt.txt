@@ -1,0 +1,9 @@
+Diff in /home/runner/work/deras/deras/crates/deras-proto/src/frame.rs:131:
+ 
+     /// Bytes this frame takes on the wire.
+     #[must_use]
+[31m-    pub const fn encoded_len(&self)->usize{
+[m[32m+    pub const fn encoded_len(&self) -> usize {
+[m         HEADER_LEN + self.payload.len()
+     }
+ 

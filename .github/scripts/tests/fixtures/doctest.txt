@@ -1,0 +1,40 @@
+   Compiling deras-proto v0.0.1 (/home/runner/work/deras/deras/crates/deras-proto)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+   Doc-tests deras_proto
+
+running 12 tests
+test crates/deras-proto/src/frame.rs - frame (line 19) ... ok
+test crates/deras-proto/src/batch/reserved.rs - batch::reserved (line 21) ... ok
+test crates/deras-proto/src/batch/mod.rs - batch (line 30) ... ok
+test crates/deras-proto/src/batch/mod.rs - batch::Attributes (line 237) ... ok
+test crates/deras-proto/src/lib.rs - NodeId (line 81) ... ok
+test crates/deras-proto/src/frame.rs - frame::Frame<'_>::encoded_len (line 134) ... FAILED
+test crates/deras-proto/src/lib.rs - Offset (line 19) ... ok
+test crates/deras-proto/src/lib.rs - PartitionUid (line 153) ... ok
+test crates/deras-proto/src/lib.rs - Term (line 115) ... ok
+test crates/deras-proto/src/subject.rs - subject (line 29) ... ok
+test crates/deras-proto/src/subject.rs - subject::Subject (line 203) ... ok
+test crates/deras-proto/src/subject.rs - subject::Pattern (line 278) ... ok
+
+failures:
+
+---- crates/deras-proto/src/frame.rs - frame::Frame<'_>::encoded_len (line 134) stdout ----
+Test executable failed (exit status: 101).
+
+stderr:
+
+thread 'main' (28324) panicked at /tmp/rustdoctestXXXXXX/doctest_bundle_2024.rs:99:1:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+
+failures:
+    crates/deras-proto/src/frame.rs - frame::Frame<'_>::encoded_len (line 134)
+
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+all doctests ran in 0.25s; merged doctests compilation took 0.24s
+error: doctest failed, to rerun pass `-p deras-proto --doc`

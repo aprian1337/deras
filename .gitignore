@@ -11,3 +11,4 @@
 /fuzz/coverage/
 /site/public/
 /site/.tools/
+__pycache__/

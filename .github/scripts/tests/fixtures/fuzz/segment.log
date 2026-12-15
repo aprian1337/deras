@@ -1,0 +1,81 @@
+#6112	NEW    cov: 1839 ft: 6965 corp: 309/18Kb lim: 119 exec/s: 277 rss: 676Mb L: 118/119 MS: 3 CrossOver-InsertRepeatedBytes-CopyPart-
+#6126	NEW    cov: 1839 ft: 6966 corp: 310/18Kb lim: 119 exec/s: 278 rss: 676Mb L: 59/119 MS: 4 InsertByte-CrossOver-ShuffleBytes-EraseBytes-
+#6147	NEW    cov: 1845 ft: 6972 corp: 311/18Kb lim: 119 exec/s: 279 rss: 676Mb L: 66/119 MS: 1 CMP- DE: "00000000000007356416.log"-
+#6153	NEW    cov: 1845 ft: 6973 corp: 312/18Kb lim: 119 exec/s: 279 rss: 676Mb L: 113/119 MS: 1 CrossOver-
+#6168	REDUCE cov: 1845 ft: 6973 corp: 312/18Kb lim: 119 exec/s: 280 rss: 676Mb L: 68/119 MS: 5 InsertByte-ChangeBit-InsertByte-InsertByte-EraseBytes-
+#6193	NEW    cov: 1845 ft: 6974 corp: 313/18Kb lim: 119 exec/s: 281 rss: 676Mb L: 47/119 MS: 5 EraseBytes-ChangeBit-InsertByte-InsertByte-InsertByte-
+#6208	REDUCE cov: 1845 ft: 6974 corp: 313/18Kb lim: 119 exec/s: 282 rss: 676Mb L: 44/119 MS: 5 InsertByte-ChangeBit-ChangeBinInt-ChangeByte-EraseBytes-
+#6229	NEW    cov: 1845 ft: 6975 corp: 314/18Kb lim: 119 exec/s: 283 rss: 676Mb L: 117/119 MS: 1 CopyPart-
+#6253	REDUCE cov: 1845 ft: 6975 corp: 314/18Kb lim: 119 exec/s: 284 rss: 676Mb L: 89/119 MS: 4 ChangeBit-InsertRepeatedBytes-ChangeBit-EraseBytes-
+#6268	NEW    cov: 1845 ft: 6977 corp: 315/18Kb lim: 119 exec/s: 272 rss: 676Mb L: 102/119 MS: 5 ShuffleBytes-CMP-ChangeByte-EraseBytes-CopyPart- DE: "00000000000004200704.idx"-
+#6282	NEW    cov: 1845 ft: 6978 corp: 316/18Kb lim: 119 exec/s: 273 rss: 676Mb L: 54/119 MS: 4 PersAutoDict-CopyPart-PersAutoDict-ChangeASCIIInt- DE: "00000000004278234624.tix"-"\001I$\222I$\222I"-
+#6348	REDUCE cov: 1845 ft: 6978 corp: 316/18Kb lim: 119 exec/s: 276 rss: 676Mb L: 22/119 MS: 1 EraseBytes-
+#6374	REDUCE cov: 1845 ft: 6978 corp: 316/18Kb lim: 119 exec/s: 277 rss: 676Mb L: 89/119 MS: 1 EraseBytes-
+#6375	NEW    cov: 1845 ft: 6979 corp: 317/18Kb lim: 119 exec/s: 277 rss: 676Mb L: 111/119 MS: 1 InsertByte-
+#6397	REDUCE cov: 1845 ft: 6979 corp: 317/18Kb lim: 119 exec/s: 278 rss: 676Mb L: 35/119 MS: 2 PersAutoDict-EraseBytes- DE: "\226-"-
+#6443	NEW    cov: 1845 ft: 6980 corp: 318/18Kb lim: 119 exec/s: 280 rss: 676Mb L: 85/119 MS: 1 InsertRepeatedBytes-
+#6510	NEW    cov: 1845 ft: 6985 corp: 319/19Kb lim: 119 exec/s: 271 rss: 706Mb L: 117/119 MS: 2 EraseBytes-CrossOver-
+#6584	NEW    cov: 1846 ft: 6986 corp: 320/19Kb lim: 119 exec/s: 274 rss: 722Mb L: 97/119 MS: 4 ChangeByte-CrossOver-InsertByte-InsertRepeatedBytes-
+#6760	NEW    cov: 1846 ft: 6987 corp: 321/19Kb lim: 119 exec/s: 270 rss: 722Mb L: 23/119 MS: 1 ShuffleBytes-
+
+thread '<unnamed>' (3252) panicked at fuzz_targets/segment.rs:145:13:
+offset 4280877128: found None, expected Some(Position(37669))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+==3252== ERROR: libFuzzer: deadly signal
+    #0 0x639462fbf601  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x1ce601) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #1 0x6394631889fb  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x3979fb) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #2 0x639463125dd5  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x334dd5) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #3 0x786b43447dcf  (/usr/lib/x86_64-linux-gnu/libc.so.6+0x47dcf) (BuildId: 86304dcc94791043688c314c38955023b3ccc64a)
+    #4 0x786b434ae0cb  (/usr/lib/x86_64-linux-gnu/libc.so.6+0xae0cb) (BuildId: 86304dcc94791043688c314c38955023b3ccc64a)
+    #5 0x786b43447c9d  (/usr/lib/x86_64-linux-gnu/libc.so.6+0x47c9d) (BuildId: 86304dcc94791043688c314c38955023b3ccc64a)
+    #6 0x786b434288eb  (/usr/lib/x86_64-linux-gnu/libc.so.6+0x288eb) (BuildId: 86304dcc94791043688c314c38955023b3ccc64a)
+    #7 0x639463228549  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x437549) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #8 0x639463226f89  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x435f89) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #9 0x63946304c624  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x25b624) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #10 0x639463227211  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x436211) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #11 0x639463214ee1  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x423ee1) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #12 0x63946320e298  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x41d298) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #13 0x63946321561c  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x42461c) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #14 0x63946323b32b  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x44a32b) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #15 0x6394630422c0  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x2512c0) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #16 0x6394630064cd  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x2154cd) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #17 0x6394630318c4  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x2408c4) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #18 0x639463045ac5  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x254ac5) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #19 0x63946304b2bc  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x25a2bc) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #20 0x63946304c1b4  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x25b1b4) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #21 0x63946304cf98  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x25bf98) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #22 0x63946304b8ad  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x25a8ad) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #23 0x639463126cd2  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x335cd2) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #24 0x639463135b89  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x344b89) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #25 0x63946313de44  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x34ce44) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #26 0x639463144be7  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x353be7) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #27 0x63946308868f  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x29768f) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #28 0x63946304d042  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x25c042) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+    #29 0x786b4342a8c0  (/usr/lib/x86_64-linux-gnu/libc.so.6+0x2a8c0) (BuildId: 86304dcc94791043688c314c38955023b3ccc64a)
+    #30 0x786b4342a9d7  (/usr/lib/x86_64-linux-gnu/libc.so.6+0x2a9d7) (BuildId: 86304dcc94791043688c314c38955023b3ccc64a)
+    #31 0x639462f1fde4  (/home/runner/work/deras/deras/fuzz/target/x86_64-unknown-linux-gnu/release/segment+0x12ede4) (BuildId: bd89816a05852b406c56d1438286e3f0b3d151da)
+
+NOTE: libFuzzer has rudimentary signal handlers.
+      Combine libFuzzer with AddressSanitizer or similar for better crash reports.
+SUMMARY: libFuzzer: deadly signal
+MS: 3 InsertRepeatedBytes-ChangeBinInt-CopyPart-; base unit: 942320ab1910275f7962bc9162b964e15d1315f0
+0x25,0x0,0xff,0xff,0x7,0x0,0xff,0xff,0xff,0x28,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x27,0xff,0xff,0xff,0x1,0x0,0x0,0x0,0x0,0x0,0x0,0x4,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x27,0xff,0xff,0xff,0x1,0x0,0x0,0x0,0x0,0x0,0x0,0x4,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x6,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x9a,0x9a,0x9a,0x9a,0x9a,0x9a,0x9a,0x9a,0x82,0x98,0x98,0x98,0x98,0x98,0x98,0x98,0x98,0x98,0x98,0x98,0x98,0x82,0x82,0x1,0x0,0xae,0x0,0xff,0x0,0x5a,
+%\000\377\377\007\000\377\377\377(\377\377\377\377\377\377\377\377'\377\377\377\001\000\000\000\000\000\000\004\377\377\377\377\377\377\377\377\377\377\377'\377\377\377\001\000\000\000\000\000\000\004\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\377\006\377\377\377\377\377\377\377\377\377\377\377\232\232\232\232\232\232\232\232\202\230\230\230\230\230\230\230\230\230\230\230\230\202\202\001\000\256\000\377\000Z
+artifact_prefix='/home/runner/work/deras/deras/fuzz/artifacts/segment/'; Test unit written to /home/runner/work/deras/deras/fuzz/artifacts/segment/crash-4c2744d9b686f932645fe898e5a833c64916fee3
+Base64: JQD//wcA////KP//////////J////wEAAAAAAAAE//////////////8n////AQAAAAAAAAT///////////////////////////////8G//////////////+ampqampqamoKYmJiYmJiYmJiYmJiCggEArgD/AFo=
+
+────────────────────────────────────────────────────────────────────────────────
+
+Failing input:
+
+	fuzz/artifacts/segment/crash-4c2744d9b686f932645fe898e5a833c64916fee3
+
+Output of `std::fmt::Debug`:
+
+	[37, 0, 255, 255, 7, 0, 255, 255, 255, 40, 255, 255, 255, 255, 255, 255, 255, 255, 39, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 4, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 39, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 4, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 6, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 154, 154, 154, 154, 154, 154, 154, 154, 130, 152, 152, 152, 152, 152, 152, 152, 152, 152, 152, 152, 152, 130, 130, 1, 0, 174, 0, 255, 0, 90]
+
+Reproduce with:
+
+	cargo fuzz run --target=x86_64-unknown-linux-gnu segment fuzz/artifacts/segment/crash-4c2744d9b686f932645fe898e5a833c64916fee3
+
+Minimize test case with:

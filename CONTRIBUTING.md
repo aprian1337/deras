@@ -35,7 +35,36 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 
    Give the pull request a title in the same style. Pull requests are merged with a merge commit that names the pull request (`Merge pull request #N from …`), and each commit underneath lands on `main` as is: keep them focused, clean up with `git rebase -i` before review, and rebase on `main` rather than merging it into your branch.
 
-CI and labels run on every pull request. When CI finishes, a comment on the pull request lists any failed checks with the failing step, the error lines from the log, and how to fix them, and it is updated on every later run. A maintainer reviews and merges.
+CI and labels run on every pull request. CI posts its verdict as one comment on the pull request and keeps it up to date on every push; a maintainer reviews and merges.
+
+### The CI verdict
+
+Every problem a check finds is a finding with one of three levels:
+
+- **Critical** blocks the merge: the code is wrong, unsafe, or insecure, or a test fails.
+- **Must fix** blocks the merge: the code works but breaks a rule this project keeps, such as a lint, an uncaught mutant, or a slowdown over the limit.
+- **Suggestion** never blocks: worth a look, and the reviewer decides.
+
+The required check, **CI result**, fails only on a Critical or Must fix finding that the pull request itself introduced. A finding that is already on `main`, such as a new advisory against an existing dependency or a fuzz crash that the base branch has too, is listed under "Already failing on main" and does not block. A job that fails without saying why counts as Must fix, so a broken check can never pass quietly.
+
+Each finding says where it is, what is wrong, the command that reproduces it, and how to fix it. Blocking findings on changed lines also get an inline review comment. When a push fixes one, CI replies on its thread and resolves it; you never need to resolve those threads yourself.
+
+| Check | Critical | Must fix | Suggestion |
+| --- | --- | --- | --- |
+| Test | A test or doc test fails on all three attempts; the code does not build | A test is flaky (fails, then passes on a retry) in a crate the pull request changes | A test is flaky in a crate the pull request does not change |
+| Clippy, Docs, Feature combinations, MSRV | The code does not build (except under MSRV and feature combinations, where it is Must fix) | A lint or rustdoc error | A compiler warning |
+| Format | | `cargo fmt` or `taplo fmt` would change a file | |
+| Dependencies | A new vulnerability or unsoundness advisory | Any other cargo-deny error (license, source, ban, yanked or unmaintained crate); an unused dependency; an `xtask` lint | Two versions of one crate; other cargo-deny warnings |
+| SemVer | | A breaking API change without a major version bump | |
+| Commit messages | | A subject that is not a Conventional Commit | A subject over 72 characters; a commit without `Refs:`, `Closes:`, or `Fixes:` |
+| Mutation testing | | A mutant on a changed line that no test catches | A mutant that makes a test hang (it counts as caught) |
+| Instruction counts | | A benchmark needs more than 2% more instructions than the base branch | The same with `Accepted regression:` in the description; any rise from 0.5% |
+| Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
+| Miri | Undefined behavior, or a test that fails under Miri | | |
+| Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
+| Documentation site, systemd unit | | The check fails | |
+
+A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
 ### Snapshot tests
 
@@ -43,7 +72,7 @@ Stable outputs, such as simulator traces for fixed seeds, are pinned with [insta
 
 ### Benchmarks
 
-Hot paths have [Gungraun](https://github.com/gungraun/gungraun) benchmarks, which count instructions under Valgrind instead of timing. Counts barely move between runs, so CI compares every pull request with its base branch on the same runner and fails if any benchmark needs more than 2% more instructions. The comparison is in the job summary. To run them locally you need Valgrind and the runner at the same version as the `gungraun` crate:
+Hot paths have [Gungraun](https://github.com/gungraun/gungraun) benchmarks, which count instructions under Valgrind instead of timing. Counts barely move between runs, so CI compares every pull request with its base branch on the same runner: more than 2% more instructions is Must fix, a rise from 0.5% is a Suggestion, and the old and new counts are in the verdict. To run them locally you need Valgrind and the runner at the same version as the `gungraun` crate:
 
 ```sh
 cargo install gungraun-runner --version 0.20.1
@@ -51,11 +80,11 @@ GUNGRAUN_SAVE_BASELINE=main cargo bench   # on main
 GUNGRAUN_BASELINE=main cargo bench        # on your branch
 ```
 
-If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then push again; the job then warns instead of failing, and the reviewer decides.
+If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then push again; the finding becomes a Suggestion, and the reviewer decides.
 
 ### Fuzzing and Miri
 
-Anything that parses bytes from the network or disk has a [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) target in `fuzz/`, and CI runs each target for 60 seconds on every pull request. Both need nightly Rust:
+Anything that parses bytes from the network or disk has a [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) target in `fuzz/`, and CI runs every target for 60 seconds on every pull request, with a seed taken from the commit so a run can be repeated. Each crash is run again on its saved input, on the pull request and on the base branch, so a crash the pull request did not cause does not block it. The crashing inputs are kept as the `fuzz-crashes` artifact of the run. Both need nightly Rust; CI pins the version in `NIGHTLY` in `.github/workflows/ci.yml`:
 
 ```sh
 cargo install cargo-fuzz
@@ -82,7 +111,7 @@ cargo build -p deras-server && sudo packaging/systemd/test-unit.sh target/debug/
 
 ### Mutation testing
 
-CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, so everyone reading the pull request sees it. Run the same check locally with:
+CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to eight jobs that run side by side. Run the same check locally with:
 
 ```sh
 git diff origin/main... -- '*.rs' > pr.diff

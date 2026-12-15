@@ -1,0 +1,21 @@
+--- crates/deras-proto/src/frame.rs
++++ replace += with *= in Frame<'_>::count_to
+@@ -119,17 +119,17 @@
+         self.payload.is_empty()
+     }
+ 
+     /// Counts up to `n`, one step at a time.
+     #[must_use]
+     pub const fn count_to(n: u32) -> u32 {
+         let mut i = 0;
+         while i < n {
+-            i += 1;
++            i *= /* ~ changed by cargo-mutants ~ */ 1;
+         }
+         i
+     }
+ 
+     /// Bytes this frame takes on the wire.
+     #[must_use]
+     pub const fn encoded_len(&self) -> usize {
+         HEADER_LEN + self.payload.len()

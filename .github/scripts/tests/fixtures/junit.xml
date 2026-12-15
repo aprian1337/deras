@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="0" failures="1" errors="0" uuid="1c1b1562-2353-48ca-a9c9-50e7b0c2be0f" timestamp="2026-12-15T10:19:05.146+00:00" time="0.019">
+    <testsuite name="deras-proto" tests="2" skipped="0" errors="0" failures="1">
+        <testcase name="fixture_tests::flaky_once" classname="deras-proto" timestamp="2026-12-15T10:19:05.154+00:00" time="0.005">
+            <flakyFailure timestamp="2026-12-15T10:19:05.146+00:00" time="0.005" message="thread &apos;fixture_tests::flaky_once&apos; (18181) panicked at crates/deras-proto/src/lib.rs:246:13" type="test failure with exit code 101">thread &apos;fixture_tests::flaky_once&apos; (18181) panicked at crates/deras-proto/src/lib.rs:246:13:
+first attempt fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test fixture_tests::flaky_once ... FAILED
+
+failures:
+
+failures:
+    fixture_tests::flaky_once
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;fixture_tests::flaky_once&apos; (18181) panicked at crates/deras-proto/src/lib.rs:246:13:
+first attempt fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+        </testcase>
+        <testcase name="fixture_tests::always_fails" classname="deras-proto" timestamp="2026-12-15T10:19:05.146+00:00" time="0.005">
+            <failure message="thread &apos;fixture_tests::always_fails&apos; (18182) panicked at crates/deras-proto/src/lib.rs:238:9" type="test failure with exit code 101">thread &apos;fixture_tests::always_fails&apos; (18182) panicked at crates/deras-proto/src/lib.rs:238:9:
+assertion `left == right` failed: sum is wrong
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <rerunFailure timestamp="2026-12-15T10:19:05.154+00:00" time="0.006" message="thread &apos;fixture_tests::always_fails&apos; (18186) panicked at crates/deras-proto/src/lib.rs:238:9" type="test failure with exit code 101">thread &apos;fixture_tests::always_fails&apos; (18186) panicked at crates/deras-proto/src/lib.rs:238:9:
+assertion `left == right` failed: sum is wrong
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test fixture_tests::always_fails ... FAILED
+
+failures:
+
+failures:
+    fixture_tests::always_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;fixture_tests::always_fails&apos; (18186) panicked at crates/deras-proto/src/lib.rs:238:9:
+assertion `left == right` failed: sum is wrong
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </rerunFailure>
+            <rerunFailure timestamp="2026-12-15T10:19:05.161+00:00" time="0.005" message="thread &apos;fixture_tests::always_fails&apos; (18188) panicked at crates/deras-proto/src/lib.rs:238:9" type="test failure with exit code 101">thread &apos;fixture_tests::always_fails&apos; (18188) panicked at crates/deras-proto/src/lib.rs:238:9:
+assertion `left == right` failed: sum is wrong
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test fixture_tests::always_fails ... FAILED
+
+failures:
+
+failures:
+    fixture_tests::always_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;fixture_tests::always_fails&apos; (18188) panicked at crates/deras-proto/src/lib.rs:238:9:
+assertion `left == right` failed: sum is wrong
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </rerunFailure>
+            <system-out>
+running 1 test
+test fixture_tests::always_fails ... FAILED
+
+failures:
+
+failures:
+    fixture_tests::always_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;fixture_tests::always_fails&apos; (18182) panicked at crates/deras-proto/src/lib.rs:238:9:
+assertion `left == right` failed: sum is wrong
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>
