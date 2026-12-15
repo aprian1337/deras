@@ -1,0 +1,442 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Static node configuration (PLAN 5.15).
+//!
+//! Each option starts at its default and can be set, in rising precedence, by
+//! the TOML file, by its `DERAS_*` environment variable, and by its flag.
+//! Every value keeps where it came from, for `config show --effective`.
+//! Loading only reads: it checks everything, reports every problem at once with
+//! the option, the source of the bad value, and the fix, and touches nothing,
+//! so an invalid configuration fails before the data directory is created or
+//! written (issue #89).
+
+mod file;
+mod options;
+mod render;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io::Read as _;
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use deras_io::compio::Driver;
+
+pub(crate) use options::{OPTIONS, Spec, by_flag};
+pub(crate) use render::{reference, shards_reason, show};
+
+use options::{MAX_SHARDS, SHARED_CORES_UP_TO};
+
+/// Largest configuration file the node reads. A node file is a few hundred
+/// bytes; anything near this is a mistake, such as pointing at a data file.
+pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Environment variables with the `DERAS_` prefix that are not options.
+const NOT_OPTIONS: [&str; 2] = ["DERAS_CONFIG", "DERAS_FAULT"];
+
+/// Longest piece of a rejected value quoted back in a message.
+const MAX_QUOTED: usize = 80;
+
+/// Where a value came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Default,
+    File { path: PathBuf, line: usize },
+    Env(&'static str),
+    Flag(&'static str),
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Default => f.write_str("default"),
+            Self::File { path, line } => write!(f, "{}:{line}", path.display()),
+            Self::Env(name) => write!(f, "environment variable {name}"),
+            Self::Flag(flag) => write!(f, "flag {flag}"),
+        }
+    }
+}
+
+/// A value and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Setting<T> {
+    pub(crate) value: T,
+    pub(crate) source: Source,
+}
+
+impl<T> Setting<T> {
+    const fn default(value: T) -> Self {
+        Self {
+            value,
+            source: Source::Default,
+        }
+    }
+
+    fn set(&mut self, value: T, source: Source) {
+        self.value = value;
+        self.source = source;
+    }
+}
+
+/// How many shards to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shards {
+    /// Size from the CPUs available to the process (PLAN 5.20).
+    Auto,
+    Count(NonZeroUsize),
+}
+
+/// The merged configuration, each value with its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(crate) data_dir: Setting<PathBuf>,
+    pub(crate) listen: Setting<SocketAddr>,
+    pub(crate) shards: Setting<Shards>,
+    pub(crate) control_plane_cores: Setting<usize>,
+    pub(crate) driver: Setting<Driver>,
+    pub(crate) drain_timeout: Setting<Duration>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            data_dir: Setting::default(PathBuf::from("deras-data")),
+            listen: Setting::default(SocketAddr::from(([127, 0, 0, 1], 7400))),
+            shards: Setting::default(Shards::Auto),
+            control_plane_cores: Setting::default(2),
+            driver: Setting::default(Driver::Auto),
+            drain_timeout: Setting::default(Duration::from_millis(5000)),
+        }
+    }
+}
+
+impl Config {
+    /// The shard count for a machine whose process may use `cores` CPUs.
+    pub(crate) fn shard_count(&self, cores: NonZeroUsize) -> usize {
+        match self.shards.value {
+            Shards::Count(count) => count.get(),
+            Shards::Auto if cores.get() <= SHARED_CORES_UP_TO => cores.get(),
+            Shards::Auto => cores
+                .get()
+                .saturating_sub(self.control_plane_cores.value)
+                .clamp(1, MAX_SHARDS),
+        }
+    }
+}
+
+/// What the node runs with: the configuration resolved for this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Node {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) listen: SocketAddr,
+    pub(crate) shards: usize,
+    /// CPUs the process may use, read once before any shard is pinned.
+    pub(crate) cores: NonZeroUsize,
+    pub(crate) driver: Driver,
+    pub(crate) drain_timeout: Duration,
+}
+
+/// A configuration file read from disk.
+#[derive(Clone, Debug)]
+pub(crate) struct ConfigFile {
+    pub(crate) path: PathBuf,
+    pub(crate) text: String,
+}
+
+/// Everything a configuration is built from.
+pub(crate) struct Inputs<'a> {
+    pub(crate) file: Option<&'a ConfigFile>,
+    /// The process environment; only `DERAS_*` variables are read.
+    pub(crate) env: &'a [(OsString, OsString)],
+    /// Flags from the command line, in order.
+    pub(crate) flags: &'a [(&'static Spec, String)],
+    /// CPUs the process may use.
+    pub(crate) cores: NonZeroUsize,
+}
+
+/// A valid configuration.
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    pub(crate) config: Config,
+    pub(crate) node: Node,
+    /// The file it was read from, if any.
+    pub(crate) file: Option<PathBuf>,
+    /// Things worth fixing that do not stop the node, such as an unknown
+    /// `DERAS_*` variable.
+    pub(crate) warnings: Vec<String>,
+}
+
+/// Why a configuration cannot be used, with the warnings found on the way,
+/// which are worth showing too.
+#[derive(Debug)]
+pub(crate) struct Invalid {
+    pub(crate) problems: Vec<Problem>,
+    pub(crate) warnings: Vec<String>,
+}
+
+/// One reason a configuration is invalid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Problem {
+    /// The option at fault, when there is one.
+    pub(crate) option: Option<String>,
+    /// Where the bad value came from.
+    pub(crate) source: Option<Source>,
+    pub(crate) what: String,
+    pub(crate) fix: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.option, &self.source) {
+            (Some(option), Some(source)) => write!(f, "{option} ({source}): ")?,
+            (Some(option), None) => write!(f, "{option}: ")?,
+            (None, Some(source)) => write!(f, "{source}: ")?,
+            (None, None) => {}
+        }
+        write!(f, "{}\n  fix: {}", self.what, self.fix)
+    }
+}
+
+/// Reads a configuration file, refusing anything over [`MAX_FILE_BYTES`].
+pub(crate) fn read_file(path: &Path) -> Result<ConfigFile, Problem> {
+    let problem = |what: String, fix: &str| Problem {
+        option: None,
+        source: None,
+        what: format!("{}: {what}", path.display()),
+        fix: fix.to_owned(),
+    };
+    let file = std::fs::File::open(path).map_err(|e| {
+        problem(
+            format!("cannot open the configuration file: {e}"),
+            "check the path given with --config or DERAS_CONFIG",
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            problem(
+                format!("cannot read the configuration file: {e}"),
+                "check that it is a readable file",
+            )
+        })?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(problem(
+            format!("the configuration file is larger than {MAX_FILE_BYTES} bytes"),
+            "check that --config or DERAS_CONFIG points at the node's TOML file",
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| {
+        problem(
+            format!(
+                "the configuration file is not UTF-8 (at byte {})",
+                e.utf8_error().valid_up_to()
+            ),
+            "save it as UTF-8, as TOML requires",
+        )
+    })?;
+    Ok(ConfigFile {
+        path: path.to_owned(),
+        text,
+    })
+}
+
+/// Builds and checks the configuration. Reads nothing but the metadata of the
+/// data directory, and writes nothing.
+pub(crate) fn load(inputs: &Inputs<'_>) -> Result<Loaded, Invalid> {
+    let mut config = Config::default();
+    let mut problems = Vec::new();
+    let mut warnings = Vec::new();
+    if let Some(file) = inputs.file {
+        file::apply_file(&mut config, file, &mut problems);
+    }
+    apply_env(&mut config, inputs.env, &mut problems, &mut warnings);
+    for (spec, text) in inputs.flags {
+        // Every option reachable by a flag has one.
+        let flag = spec.flag.unwrap_or("--");
+        if let Err(problem) = apply(&mut config, spec, text, Source::Flag(flag)) {
+            problems.push(problem);
+        }
+    }
+    if !problems.is_empty() {
+        // Checks across options would compare against values that failed.
+        return Err(Invalid { problems, warnings });
+    }
+
+    let shards = config.shard_count(inputs.cores);
+    problems.extend(check_ports(&config, shards));
+    problems.extend(check_data_dir(&config));
+    if !problems.is_empty() {
+        return Err(Invalid { problems, warnings });
+    }
+    let node = Node {
+        data_dir: config.data_dir.value.clone(),
+        listen: config.listen.value,
+        shards,
+        cores: inputs.cores,
+        driver: config.driver.value,
+        drain_timeout: config.drain_timeout.value,
+    };
+    Ok(Loaded {
+        config,
+        node,
+        file: inputs.file.map(|f| f.path.clone()),
+        warnings,
+    })
+}
+
+/// Sets one option from text, or describes why the text is not accepted.
+fn apply(config: &mut Config, spec: &Spec, text: &str, source: Source) -> Result<(), Problem> {
+    (spec.set)(config, text, source.clone()).map_err(|options::Rejected| Problem {
+        option: Some(spec.key.to_owned()),
+        source: Some(source),
+        what: format!("`{}` is not accepted", shorten(text)),
+        fix: format!("set it to {}", spec.expected),
+    })
+}
+
+fn apply_env(
+    config: &mut Config,
+    env: &[(OsString, OsString)],
+    problems: &mut Vec<Problem>,
+    warnings: &mut Vec<String>,
+) {
+    let mut ours: Vec<(&str, &OsString)> = env
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_str()?, value)))
+        .filter(|(name, _)| name.starts_with("DERAS_") && !NOT_OPTIONS.contains(name))
+        .collect();
+    // Sorted, so messages come in the same order on every run.
+    ours.sort_unstable_by_key(|(name, _)| *name);
+    for (name, value) in ours {
+        let Some(spec) = options::by_env(name) else {
+            let hint = suggest(name, OPTIONS.iter().map(|s| s.env))
+                .map_or_else(String::new, |s| format!("; did you mean {s}?"));
+            warnings.push(format!(
+                "{name} is not a configuration option, so it is ignored{hint}"
+            ));
+            continue;
+        };
+        let source = Source::Env(spec.env);
+        let result = match value.to_str() {
+            Some(text) => apply(config, spec, text, source),
+            None => Err(Problem {
+                option: Some(spec.key.to_owned()),
+                source: Some(source),
+                what: String::from("the value is not valid UTF-8"),
+                fix: format!("set it to {}", spec.expected),
+            }),
+        };
+        if let Err(problem) = result {
+            problems.push(problem);
+        }
+    }
+}
+
+/// Shard *i* listens on the configured port plus *i*, so the last port must
+/// exist. Port 0 picks a free port per shard.
+fn check_ports(config: &Config, shards: usize) -> Option<Problem> {
+    let port = config.listen.value.port();
+    let last = usize::from(port) + shards - 1;
+    if port == 0 || u16::try_from(last).is_ok() {
+        return None;
+    }
+    Some(Problem {
+        option: Some(String::from("listen.native")),
+        source: Some(config.listen.source.clone()),
+        what: format!(
+            "port {port} plus {shards} shards needs ports up to {last}, past the last port, 65535"
+        ),
+        fix: format!(
+            "use a port of at most {}, fewer shards, or port 0 for any free ports",
+            usize::from(u16::MAX) + 1 - shards
+        ),
+    })
+}
+
+/// The data directory may be missing, since the node creates it, but if the
+/// path exists it must be a directory, and a path that cannot even be checked,
+/// such as one under a file, would fail at start.
+fn check_data_dir(config: &Config) -> Option<Problem> {
+    let path = &config.data_dir.value;
+    let (what, fix) = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => return None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Ok(_) => (
+            format!("{} exists and is not a directory", path.display()),
+            "point it at a directory, or at a path that does not exist yet",
+        ),
+        Err(e) => (
+            format!("{} cannot be checked: {e}", path.display()),
+            "point it at a directory the node can reach",
+        ),
+    };
+    Some(Problem {
+        option: Some(String::from("data_dir")),
+        source: Some(config.data_dir.source.clone()),
+        what,
+        fix: fix.to_owned(),
+    })
+}
+
+/// The candidate `name` most likely meant: the only one it is the start of,
+/// such as `runtime.drain` for `runtime.drain_timeout_ms`, or else the
+/// closest one, if it is close enough to be a typo.
+fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    let mut extending = candidates.clone().filter(|c| c.starts_with(name));
+    if let (Some(only), None) = (extending.next(), extending.next()) {
+        return Some(only);
+    }
+    candidates
+        .map(|candidate| (distance(name, candidate), candidate))
+        .filter(|(d, candidate)| *d <= candidate.len() / 3)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, candidate)| candidate)
+}
+
+/// Levenshtein distance, case-insensitive. Inputs longer than 64 bytes are
+/// not compared, which keeps the work bounded.
+fn distance(a: &str, b: &str) -> usize {
+    const LIMIT: usize = 64;
+    if a.len() > LIMIT || b.len() > LIMIT {
+        return usize::MAX;
+    }
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            let replace = diagonal + usize::from(ca != cb);
+            row[j + 1] = replace.min(above + 1).min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// `text` as it is quoted back in a message: control characters escaped, so a
+/// value cannot break up or recolour the output, and cut to [`MAX_QUOTED`]
+/// characters, so one long value cannot flood the log.
+fn shorten(text: &str) -> String {
+    let mut quoted = String::new();
+    for c in text.chars().take(MAX_QUOTED) {
+        if c.is_control() {
+            quoted.extend(c.escape_debug());
+        } else {
+            quoted.push(c);
+        }
+    }
+    if text.chars().nth(MAX_QUOTED).is_some() {
+        quoted.push_str("...");
+    }
+    quoted
+}
+
+#[cfg(test)]
+mod tests;

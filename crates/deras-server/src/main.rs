@@ -9,50 +9,160 @@
 //! shards, so the runtime, the driver, and the process lifecycle can be
 //! exercised end to end.
 //!
-//! Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0; a panic
-//! writes a crash record and aborts.
+//! The configuration is checked in full before anything else happens
+//! (PLAN 5.15). Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0;
+//! a panic writes a crash record and aborts.
 
 mod args;
+mod config;
 mod counter;
 mod crash;
 mod log;
 mod shard;
 mod shutdown;
 
+use std::io::Write as _;
+use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
 
-use args::Args;
+use args::{Args, Command};
+use config::{Inputs, Loaded, Node};
+
+/// Exit status for an invalid configuration (`EX_CONFIG` in sysexits.h), so
+/// a supervisor can tell it from a crash and stop restarting.
+const EXIT_CONFIG: u8 = 78;
+/// Exit status for a command line that cannot be parsed.
+const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
-    let args = match Args::parse(std::env::args().skip(1)) {
+    // `env::args` would panic on an argument that is not UTF-8.
+    let parsed = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|arg| format!("argument `{}` is not valid UTF-8", arg.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(Args::parse);
+    let args = match parsed {
         Ok(args) => args,
         Err(message) => {
-            log::line(&format!("{message}\n\n{}", args::USAGE));
-            return ExitCode::from(2);
+            stderr(&format!("{message}\n\n{}", args::usage()));
+            return ExitCode::from(EXIT_USAGE);
         }
     };
-    if let Err(e) = std::fs::create_dir_all(&args.data_dir) {
+    match args.command {
+        Command::Help => stdout(&args::usage()),
+        Command::Version => stdout(&format!("deras-server {}", env!("CARGO_PKG_VERSION"))),
+        Command::Reference => stdout(config::reference().trim_end()),
+        Command::Validate => with_config(&args, |_| stdout("the configuration is valid")),
+        Command::Show { effective } => with_config(&args, |loaded| {
+            stdout(config::show(loaded, effective).trim_end())
+        }),
+        Command::Run => with_config(&args, |loaded| run(&loaded.node, loaded)),
+    }
+}
+
+/// Loads the configuration and hands it to `then`, or reports every problem
+/// and exits with [`EXIT_CONFIG`] before anything touches the data directory.
+fn with_config(args: &Args, then: impl FnOnce(&Loaded) -> ExitCode) -> ExitCode {
+    // Read once, before any shard thread is pinned (PLAN 5.20).
+    let cores = thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    let env: Vec<_> = std::env::vars_os().collect();
+    let path = args
+        .config
+        .clone()
+        .or_else(|| std::env::var_os("DERAS_CONFIG").map(Into::into));
+    let file = match path.as_deref().map(config::read_file).transpose() {
+        Ok(file) => file,
+        Err(problem) => return invalid(&[problem], &[]),
+    };
+    let inputs = Inputs {
+        file: file.as_ref(),
+        env: &env,
+        flags: &args.flags,
+        cores,
+    };
+    match config::load(&inputs) {
+        Ok(loaded) => {
+            for warning in &loaded.warnings {
+                stderr(&format!("warning: {warning}"));
+            }
+            then(&loaded)
+        }
+        Err(rejected) => invalid(&rejected.problems, &rejected.warnings),
+    }
+}
+
+fn invalid(problems: &[config::Problem], warnings: &[String]) -> ExitCode {
+    for warning in warnings {
+        stderr(&format!("warning: {warning}"));
+    }
+    for problem in problems {
+        stderr(&format!("error: {problem}"));
+    }
+    stderr(&format!(
+        "the configuration is invalid ({} {}); nothing was started and the data directory \
+         was not touched",
+        problems.len(),
+        if problems.len() == 1 {
+            "problem"
+        } else {
+            "problems"
+        }
+    ));
+    ExitCode::from(EXIT_CONFIG)
+}
+
+/// Writes one line to stdout. A closed stdout is a failure: whoever asked
+/// for the output did not get it.
+fn stdout(text: &str) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// Writes one line to stderr without a thread prefix, for command output.
+fn stderr(text: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{text}");
+}
+
+/// Runs the node until SIGTERM or a failed shard.
+fn run(node: &Node, loaded: &Loaded) -> ExitCode {
+    if let Err(e) = std::fs::create_dir_all(&node.data_dir) {
         log::line(&format!(
             "cannot create data directory {}: {e}",
-            args.data_dir.display()
+            node.data_dir.display()
         ));
         return ExitCode::FAILURE;
     }
-    crash::install_hook(args.data_dir.clone());
+    crash::install_hook(node.data_dir.clone());
 
+    let shards = match loaded.config.shards.value {
+        config::Shards::Auto => format!(
+            "{} shards ({})",
+            node.shards,
+            config::shards_reason(&loaded.config, node.cores)
+        ),
+        config::Shards::Count(_) => format!("{} shards", node.shards),
+    };
     log::line(&format!(
-        "deras-server {} starting {} shards, data directory {}",
+        "deras-server {} starting {shards}, data directory {}",
         env!("CARGO_PKG_VERSION"),
-        args.shards,
-        args.data_dir.display()
+        node.data_dir.display()
     ));
+    start_shards(node)
+}
 
+fn start_shards(node: &Node) -> ExitCode {
     let (bound_tx, bound_rx) = mpsc::channel();
     let (exited_tx, exited_rx) = mpsc::channel();
-    for (index, mailbox) in counter::mailboxes(args.shards).into_iter().enumerate() {
-        let config = shard::Config::new(&args, index);
+    for (index, mailbox) in counter::mailboxes(node.shards).into_iter().enumerate() {
+        let config = shard::Config::new(node, index);
         let bound = bound_tx.clone();
         let exit = ExitNotice {
             index,
@@ -75,7 +185,7 @@ fn main() -> ExitCode {
     drop(exited_tx);
 
     let mut ready = 0;
-    while ready < args.shards {
+    while ready < node.shards {
         match bound_rx.recv() {
             Ok(Ok(())) => ready += 1,
             Ok(Err(message)) => {
@@ -85,7 +195,7 @@ fn main() -> ExitCode {
             Err(_) => break,
         }
     }
-    if ready == args.shards {
+    if ready == node.shards {
         log::line("ready");
         inject_fault();
     }

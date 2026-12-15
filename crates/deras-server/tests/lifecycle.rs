@@ -31,20 +31,25 @@ struct Server {
 }
 
 impl Server {
+    /// Starts a node with `shards` shards in a fresh data directory.
     fn start(name: &str, shards: usize, env: &[(&str, &str)]) -> (Self, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("deras-server-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = temp_dir(name);
+        Self::start_in(&dir, shards, env)
+    }
+
+    /// Starts a node with `shards` shards in `dir`, as it is.
+    fn start_in(dir: &Path, shards: usize, env: &[(&str, &str)]) -> (Self, PathBuf) {
+        let server = Self::launch(dir, &["--shards", &shards.to_string()], env);
+        (server, dir.to_owned())
+    }
+
+    /// Starts a node in `dir` with `args` and waits until it is ready.
+    fn launch(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_deras-server"))
-            .args([
-                "--listen",
-                "127.0.0.1:0",
-                "--shards",
-                &shards.to_string(),
-                "--drain-timeout",
-                "2000",
-            ])
+            .args(["--listen", "127.0.0.1:0", "--drain-timeout", "2000"])
+            .args(args)
             .arg("--data-dir")
-            .arg(&dir)
+            .arg(dir)
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -65,7 +70,7 @@ impl Server {
             addrs: Vec::new(),
         };
         server.wait_for("ready");
-        (server, dir)
+        server
     }
 
     /// Reads log lines until one ends with `suffix`, collecting shard addresses.
@@ -291,6 +296,28 @@ fn panic_writes_a_crash_record() {
         assert!(record.contains(field), "missing `{field}` in:\n{record}");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_shards_explains_its_count() {
+    let dir = temp_dir("auto");
+    let mut server = Server::launch(&dir, &[], &[]);
+    let starting = server
+        .log
+        .iter()
+        .find(|l| l.contains(" starting "))
+        .unwrap();
+    assert!(starting.contains(" shards (auto: "), "{starting}");
+    server.sigterm();
+    assert!(server.wait().success(), "{:#?}", server.log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A fresh, empty path for a data directory.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("deras-server-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 fn crash_record(dir: &Path) -> String {

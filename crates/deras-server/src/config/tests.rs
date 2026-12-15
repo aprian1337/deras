@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::os::unix::ffi::OsStringExt as _;
+
+use super::*;
+
+fn cores(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect()
+}
+
+fn file(text: &str) -> ConfigFile {
+    ConfigFile {
+        path: PathBuf::from("deras.toml"),
+        text: text.to_owned(),
+    }
+}
+
+fn run(
+    file: Option<&ConfigFile>,
+    env: &[(&str, &str)],
+    flags: &[(&str, &str)],
+) -> Result<Loaded, Invalid> {
+    let env = super::tests::env(env);
+    let flags: Vec<_> = flags
+        .iter()
+        .map(|(flag, value)| (by_flag(flag).unwrap(), (*value).to_owned()))
+        .collect();
+    load(&Inputs {
+        file,
+        env: &env,
+        flags: &flags,
+        cores: cores(8),
+    })
+}
+
+fn problems(result: Result<Loaded, Invalid>) -> String {
+    let invalid = result.unwrap_err();
+    invalid
+        .problems
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn defaults_need_no_input() {
+    let loaded = run(None, &[], &[]).unwrap();
+    assert_eq!(loaded.config, Config::default());
+    assert_eq!(
+        loaded.node,
+        Node {
+            data_dir: PathBuf::from("deras-data"),
+            listen: "127.0.0.1:7400".parse().unwrap(),
+            shards: 6,
+            cores: cores(8),
+            driver: Driver::Auto,
+            drain_timeout: Duration::from_secs(5),
+        }
+    );
+    assert_eq!(loaded.warnings, Vec::<String>::new());
+    assert_eq!(loaded.file, None);
+}
+
+#[test]
+fn flags_beat_the_environment_which_beats_the_file() {
+    let toml = file(
+        "data_dir = \"/srv/file\"\n[runtime]\nshards = 2\ndriver = \"io_uring\"\n\
+         drain_timeout_ms = 100\n",
+    );
+    let loaded = run(
+        Some(&toml),
+        &[
+            ("DERAS_RUNTIME_SHARDS", "3"),
+            ("DERAS_RUNTIME_DRIVER", "polling"),
+        ],
+        &[("--shards", "4")],
+    )
+    .unwrap();
+    let c = &loaded.config;
+    let at = |line| Source::File {
+        path: PathBuf::from("deras.toml"),
+        line,
+    };
+    assert_eq!(c.data_dir.source, at(1));
+    assert_eq!(
+        c.drain_timeout,
+        Setting {
+            value: Duration::from_millis(100),
+            source: at(5)
+        }
+    );
+    assert_eq!(c.driver.source, Source::Env("DERAS_RUNTIME_DRIVER"));
+    assert_eq!(c.shards.source, Source::Flag("--shards"));
+    assert_eq!(loaded.node.shards, 4);
+    assert_eq!(loaded.node.data_dir, PathBuf::from("/srv/file"));
+    assert_eq!(loaded.node.driver, Driver::Polling);
+    assert_eq!(loaded.node.drain_timeout, Duration::from_millis(100));
+    assert_eq!(loaded.file, Some(PathBuf::from("deras.toml")));
+}
+
+#[test]
+fn every_problem_is_reported_at_once() {
+    let toml = file("[runtime]\nshards = 0\nshard = 2\ndriver = 1\n[tls]\ncert = \"x\"\n");
+    let text = problems(run(
+        Some(&toml),
+        &[("DERAS_RUNTIME_DRAIN_TIMEOUT_MS", "soon")],
+        &[("--listen", "localhost")],
+    ));
+    insta::assert_snapshot!(text, @r#"
+    runtime.shards (deras.toml:2): `0` is not accepted
+      fix: set it to "auto" or a whole number from 1 to 1024
+    runtime.shard (deras.toml:3): unknown option
+      fix: rename it to `runtime.shards`, or remove it
+    runtime.driver (deras.toml:4): expected a string, found an integer
+      fix: set it to "auto", "io_uring", or "polling"
+    tls (deras.toml:5): unknown option
+      fix: remove it; `deras-server config reference` lists every option
+    runtime.drain_timeout_ms (environment variable DERAS_RUNTIME_DRAIN_TIMEOUT_MS): `soon` is not accepted
+      fix: set it to a whole number of milliseconds from 0 to 600000
+    listen.native (flag --listen): `localhost` is not accepted
+      fix: set it to an IP address and port, such as "0.0.0.0:7400" or "[::]:7400"
+    "#);
+}
+
+#[test]
+fn toml_syntax_errors_point_at_their_line() {
+    let toml = file("data_dir = \"/srv\"\n[runtime\nshards = 2\n");
+    let problems = run(Some(&toml), &[], &[]).unwrap_err().problems;
+    assert_eq!(problems.len(), 1);
+    let problem = &problems[0];
+    assert_eq!(problem.option, None);
+    assert_eq!(
+        problem.source,
+        Some(Source::File {
+            path: PathBuf::from("deras.toml"),
+            line: 2
+        })
+    );
+    assert!(
+        problem.what.starts_with("the file is not valid TOML: "),
+        "{problem}"
+    );
+    assert_eq!(problem.fix, "correct the TOML syntax at that line");
+}
+
+#[test]
+fn file_values_must_have_the_right_type() {
+    let cases = [
+        ("data_dir = 1", "expected a string, found an integer"),
+        (
+            "[runtime]\ndrain_timeout_ms = \"5\"",
+            "expected a integer, found a string",
+        ),
+        (
+            "[runtime]\nshards = 1.0",
+            "expected a integer or \"auto\", found a float",
+        ),
+        ("[runtime]\nshards = true", "found a boolean"),
+        ("[runtime]\nshards = 1979-05-27", "found a date or time"),
+        ("[runtime]\nshards = [1]", "found an array"),
+        ("[runtime]\nshards = { n = 1 }", "found a table"),
+        (
+            "[runtime]\nshards = 999999999999999999999999999999999999999999",
+            "an integer that does not fit",
+        ),
+    ];
+    for (text, expected) in cases {
+        let text = problems(run(Some(&file(text)), &[], &[]));
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn file_integers_may_use_any_toml_form() {
+    let cases = [
+        ("0x10", 16),
+        ("0o20", 16),
+        ("0b10000", 16),
+        ("1_6", 16),
+        ("+16", 16),
+    ];
+    for (literal, shards) in cases {
+        let toml = file(&format!("[runtime]\nshards = {literal}\n"));
+        let loaded = run(Some(&toml), &[], &[]).unwrap();
+        assert_eq!(loaded.node.shards, shards, "{literal}");
+    }
+    let toml = file("[runtime]\nshards = -1\n");
+    assert!(problems(run(Some(&toml), &[], &[])).contains("`-1` is not accepted"));
+    let toml = file("[runtime]\nshards = \"auto\"\n");
+    assert_eq!(run(Some(&toml), &[], &[]).unwrap().node.shards, 6);
+}
+
+#[test]
+fn dotted_keys_and_inline_tables_work_like_sections() {
+    let toml = file("runtime.shards = 3\nlisten = { native = \"0.0.0.0:9000\" }\n");
+    let loaded = run(Some(&toml), &[], &[]).unwrap();
+    assert_eq!(loaded.node.shards, 3);
+    assert_eq!(loaded.node.listen, "0.0.0.0:9000".parse().unwrap());
+}
+
+#[test]
+fn only_known_tables_are_opened() {
+    // `data_dir` is a top-level option, not a table; `runtime.x.y` is too deep.
+    let toml = file("[data_dir]\npath = \"/srv\"\n[runtime.extra]\nshards = 1\n");
+    let text = problems(run(Some(&toml), &[], &[]));
+    assert!(
+        text.contains("data_dir (deras.toml:1): expected a string, found a table"),
+        "{text}"
+    );
+    assert!(
+        text.contains("runtime.extra (deras.toml:3): unknown option"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unknown_environment_variables_are_warnings() {
+    let loaded = run(
+        None,
+        &[
+            ("DERAS_RUNTIME_SHRADS", "4"),
+            ("DERAS_SOMETHING_ELSE", "1"),
+            ("DERAS_CONFIG", "x.toml"),
+            ("DERAS_FAULT", "none"),
+            ("PATH", "/bin"),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.warnings,
+        [
+            "DERAS_RUNTIME_SHRADS is not a configuration option, so it is ignored; did you mean \
+             DERAS_RUNTIME_SHARDS?",
+            "DERAS_SOMETHING_ELSE is not a configuration option, so it is ignored",
+        ]
+    );
+    assert_eq!(loaded.config, Config::default());
+}
+
+#[test]
+fn environment_values_must_be_utf8() {
+    let env = vec![(
+        OsString::from("DERAS_DATA_DIR"),
+        OsString::from_vec(vec![b'/', 0xff]),
+    )];
+    let problems = load(&Inputs {
+        file: None,
+        env: &env,
+        flags: &[],
+        cores: cores(1),
+    })
+    .unwrap_err()
+    .problems;
+    assert_eq!(
+        problems[0].to_string(),
+        "data_dir (environment variable DERAS_DATA_DIR): the value is not valid UTF-8\n  fix: set \
+         it to the path of a directory"
+    );
+    // A variable whose name is not UTF-8 is not ours.
+    let env = vec![(OsString::from_vec(vec![b'D', 0xff]), OsString::from("1"))];
+    assert!(
+        load(&Inputs {
+            file: None,
+            env: &env,
+            flags: &[],
+            cores: cores(1)
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_last_shard_must_have_a_port() {
+    let flags =
+        |port: &str, shards: &str| run(None, &[], &[("--listen", port), ("--shards", shards)]);
+    assert!(flags("127.0.0.1:65534", "2").is_ok());
+    assert!(flags("127.0.0.1:65535", "1").is_ok());
+    assert!(flags("127.0.0.1:0", "1024").is_ok());
+    insta::assert_snapshot!(problems(flags("127.0.0.1:65534", "3")), @"
+    listen.native (flag --listen): port 65534 plus 3 shards needs ports up to 65536, past the last port, 65535
+      fix: use a port of at most 65533, fewer shards, or port 0 for any free ports
+    ");
+}
+
+#[test]
+fn cross_checks_wait_for_the_options_to_be_valid() {
+    // The bad driver is reported alone, not with a port clash computed from it.
+    let text = problems(run(
+        None,
+        &[("DERAS_RUNTIME_DRIVER", "x")],
+        &[("--listen", "127.0.0.1:65535"), ("--shards", "2")],
+    ));
+    assert!(text.starts_with("runtime.driver"), "{text}");
+    assert!(!text.contains("listen.native"), "{text}");
+}
+
+#[test]
+fn the_data_directory_may_be_missing_but_not_a_file() {
+    let dir = std::env::temp_dir().join(format!("deras-config-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let not_a_dir = dir.join("file");
+    std::fs::write(&not_a_dir, b"").unwrap();
+
+    let missing = dir.join("missing");
+    let under_a_file = not_a_dir.join("data");
+    let ok = |path: &Path| run(None, &[], &[("--data-dir", path.to_str().unwrap())]);
+    assert!(ok(&dir).is_ok());
+    assert!(ok(&missing).is_ok());
+    assert!(!missing.exists(), "loading must not create the directory");
+    let text = problems(ok(&not_a_dir));
+    assert_eq!(
+        text,
+        format!(
+            "data_dir (flag --data-dir): {} exists and is not a directory\n  fix: point it at a \
+             directory, or at a path that does not exist yet",
+            not_a_dir.display()
+        )
+    );
+    let text = problems(ok(&under_a_file));
+    assert!(
+        text.starts_with(&format!(
+            "data_dir (flag --data-dir): {} cannot be checked: ",
+            under_a_file.display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n  fix: point it at a directory the node can reach"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_sizing_follows_plan_5_20() {
+    let count = |shards: Shards, reserved: usize, n: usize| {
+        let mut config = Config::default();
+        config.shards.value = shards;
+        config.control_plane_cores.value = reserved;
+        config.shard_count(cores(n))
+    };
+    // Up to 4 CPUs, the control plane shares cores with the shards.
+    assert_eq!(count(Shards::Auto, 2, 1), 1);
+    assert_eq!(count(Shards::Auto, 2, 4), 4);
+    assert_eq!(count(Shards::Auto, 2, 5), 3);
+    assert_eq!(count(Shards::Auto, 2, 64), 62);
+    assert_eq!(count(Shards::Auto, 0, 64), 64);
+    assert_eq!(count(Shards::Auto, 6, 6), 1);
+    assert_eq!(count(Shards::Auto, 64, 8), 1);
+    assert_eq!(count(Shards::Auto, 2, 5000), MAX_SHARDS);
+    let three = Shards::Count(NonZeroUsize::new(3).unwrap());
+    assert_eq!(count(three, 2, 64), 3);
+    assert_eq!(count(three, 2, 1), 3);
+}
+
+#[test]
+fn problems_display_what_they_know() {
+    let problem = |option: Option<&str>, source: Option<Source>| Problem {
+        option: option.map(str::to_owned),
+        source,
+        what: String::from("bad"),
+        fix: String::from("fix it"),
+    };
+    assert_eq!(problem(None, None).to_string(), "bad\n  fix: fix it");
+    assert_eq!(
+        problem(Some("a.b"), None).to_string(),
+        "a.b: bad\n  fix: fix it"
+    );
+    assert_eq!(
+        problem(None, Some(Source::Default)).to_string(),
+        "default: bad\n  fix: fix it"
+    );
+    assert_eq!(
+        problem(Some("a.b"), Some(Source::Flag("--x"))).to_string(),
+        "a.b (flag --x): bad\n  fix: fix it"
+    );
+}
+
+#[test]
+fn read_file_is_bounded_and_checked() {
+    let dir = std::env::temp_dir().join(format!("deras-config-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("deras.toml");
+
+    std::fs::write(&path, b"data_dir = \"/srv\"\n").unwrap();
+    let read = read_file(&path).unwrap();
+    assert_eq!(read.path, path);
+    assert_eq!(read.text, "data_dir = \"/srv\"\n");
+
+    let exact = usize::try_from(MAX_FILE_BYTES).unwrap();
+    std::fs::write(&path, vec![b'#'; exact]).unwrap();
+    assert_eq!(read_file(&path).unwrap().text.len(), exact);
+    std::fs::write(&path, vec![b'#'; exact + 1]).unwrap();
+    let problem = read_file(&path).unwrap_err();
+    assert!(
+        problem.what.ends_with("is larger than 1048576 bytes"),
+        "{problem}"
+    );
+
+    std::fs::write(&path, b"ok = 1\n\xff").unwrap();
+    let problem = read_file(&path).unwrap_err();
+    assert!(
+        problem.what.ends_with("is not UTF-8 (at byte 7)"),
+        "{problem}"
+    );
+    assert_eq!(problem.fix, "save it as UTF-8, as TOML requires");
+
+    let problem = read_file(&dir.join("missing.toml")).unwrap_err();
+    assert!(
+        problem.what.contains("cannot open the configuration file"),
+        "{problem}"
+    );
+    assert_eq!(problem.option, None);
+
+    // A directory opens on Linux but cannot be read.
+    let problem = read_file(&dir).unwrap_err();
+    assert!(
+        problem.what.contains("cannot read the configuration file"),
+        "{problem}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn suggestions_are_for_typos_only() {
+    let keys = ["runtime.shards", "runtime.driver", "data_dir"];
+    assert_eq!(
+        suggest("runtime.shard", keys.into_iter()),
+        Some("runtime.shards")
+    );
+    assert_eq!(
+        suggest("RUNTIME.DRIVRE", keys.into_iter()),
+        Some("runtime.driver")
+    );
+    assert_eq!(suggest("datadir", keys.into_iter()), Some("data_dir"));
+    assert_eq!(suggest("tls", keys.into_iter()), None);
+    assert_eq!(suggest("runtime.cpus", keys.into_iter()), None);
+    // A key cut short points at the only option it starts.
+    let keys = ["runtime.driver", "runtime.drain_timeout_ms"];
+    assert_eq!(
+        suggest("runtime.drain", keys.into_iter()),
+        Some("runtime.drain_timeout_ms")
+    );
+    // Two options start with it, so the closest one wins.
+    assert_eq!(
+        suggest("runtime.dr", keys.into_iter()),
+        Some("runtime.driver")
+    );
+    assert_eq!(
+        suggest("runtime.drive", keys.into_iter()),
+        Some("runtime.driver")
+    );
+}
+
+#[test]
+fn distance_is_levenshtein() {
+    assert_eq!(distance("", ""), 0);
+    assert_eq!(distance("abc", ""), 3);
+    assert_eq!(distance("", "abc"), 3);
+    assert_eq!(distance("kitten", "sitting"), 3);
+    assert_eq!(distance("flaw", "lawn"), 2);
+    // Deletions and insertions inside the strings, not only at the ends.
+    assert_eq!(distance("abcd", "a"), 3);
+    assert_eq!(distance("a", "abcd"), 3);
+    assert_eq!(distance("abxcd", "abcd"), 1);
+    assert_eq!(distance("abcd", "abxcd"), 1);
+    assert_eq!(distance("Shards", "shards"), 0);
+    assert_eq!(distance(&"a".repeat(65), "a"), usize::MAX);
+    assert_eq!(distance("a", &"a".repeat(65)), usize::MAX);
+    assert_eq!(distance(&"a".repeat(64), &"a".repeat(64)), 0);
+}
+
+#[test]
+fn long_values_are_shortened() {
+    assert_eq!(shorten("short"), "short");
+    let exact = "é".repeat(MAX_QUOTED);
+    assert_eq!(shorten(&exact), exact);
+    let long = "é".repeat(MAX_QUOTED + 1);
+    assert_eq!(shorten(&long), format!("{exact}..."));
+    // Control characters cannot break up or recolour the output.
+    assert_eq!(shorten("a\nb\t\u{1b}[31m\"c\""), "a\\nb\\t\\u{1b}[31m\"c\"");
+}
+
+#[test]
+fn sources_display() {
+    assert_eq!(Source::Default.to_string(), "default");
+    assert_eq!(
+        Source::File {
+            path: PathBuf::from("/etc/deras.toml"),
+            line: 7
+        }
+        .to_string(),
+        "/etc/deras.toml:7"
+    );
+    assert_eq!(
+        Source::Env("DERAS_X").to_string(),
+        "environment variable DERAS_X"
+    );
+    assert_eq!(Source::Flag("--x").to_string(), "flag --x");
+}
