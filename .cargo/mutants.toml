@@ -31,6 +31,8 @@ exclude_re = [
   # so this skips nothing that runs there.
   'replace Notifier::open -> Result<Self, String> with Ok\(Default::default\(\)\)',
   'replace abstract_addr -> io::Result<std::os::unix::net::SocketAddr> with Ok\(Default::default\(\)\)',
+  # xxh3 is the only key-hash version, and its code is 1: the mutant returns the right answer.
+  'replace HashVersion::code -> u8 with 1',
   # Metadata recovery stops at the first index neither copy holds, so no record past a break
   # has that index and > reads the same as >=.
   'replace > with >= in together',
