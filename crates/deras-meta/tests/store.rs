@@ -232,6 +232,10 @@ fn directories_the_log_does_not_know_are_moved_aside_not_deleted() {
     assert_dirs_match(&fs, store.catalog());
     let aside = dirs(&fs, &path(&["quarantine"]));
     assert_eq!(aside.len(), 3, "{aside:?}");
+    // Each is numbered in the order it was moved.
+    let mut numbers: Vec<&str> = aside.iter().map(|n| n.split('-').next().unwrap()).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, ["0", "1", "2"]);
     let kept = aside
         .iter()
         .find(|n| n.ends_with(&StreamUid::new(42).to_string()))
@@ -492,7 +496,7 @@ fn a_crash_at_any_point_leaves_the_streams_before_or_after() {
                 } else {
                     fs.crash();
                 }
-                let (mut store, recovery) =
+                let (store, recovery) =
                     open(&fs).unwrap_or_else(|e| panic!("{step:?} at {halt}, torn {torn}: {e}"));
                 assert!(recovery.quarantined.is_empty(), "{recovery:?}");
                 let now = store.catalog().snapshot();
@@ -500,6 +504,17 @@ fn a_crash_at_any_point_leaves_the_streams_before_or_after() {
                     now == before || now == after,
                     "{step:?} at {halt}, torn {torn}: neither before nor after"
                 );
+                assert_dirs_match(&fs, store.catalog());
+                // What the open finished or undid is durable: power lost
+                // right after it changes nothing.
+                drop(store);
+                fs.crash();
+                let (mut store, recovery) = open(&fs).unwrap();
+                assert!(
+                    recovery.quarantined.is_empty() && recovery.undone.is_empty(),
+                    "{step:?} at {halt}, torn {torn}: {recovery:?}"
+                );
+                assert_eq!(store.catalog().snapshot(), now);
                 assert_dirs_match(&fs, store.catalog());
                 let outcome = run(&mut store, step).unwrap();
                 assert_eq!(
@@ -592,4 +607,52 @@ fn shards_follow_the_streams_on_every_start() {
     drop(store);
     let (store, _) = open(&fs).unwrap();
     assert_eq!(store.shards(), &first);
+}
+
+#[test]
+fn names_that_only_look_like_the_logs_are_moved_aside() {
+    let fs = fs();
+    let (mut store, _) = open(&fs).unwrap();
+    let uid = create(&mut store, "orders", "orders.>", 2);
+    drop(store);
+    let shouting = path(&["streams", &uid.to_string().to_uppercase()]);
+    let strays = [
+        shouting.clone(),
+        path(&["streams", &uid.to_string(), "2"]),
+        path(&["streams", &uid.to_string(), "01"]),
+        path(&["streams", &uid.to_string(), "+1"]),
+    ];
+    block_on(async {
+        for dir in &strays {
+            fs.create_dir(dir).await.unwrap();
+        }
+    });
+    let (store, recovery) = open(&fs).unwrap();
+    let mut moved = recovery.quarantined.clone();
+    moved.sort();
+    let mut expected = strays.to_vec();
+    expected.sort();
+    assert_eq!(moved, expected);
+    assert_dirs_match(&fs, store.catalog());
+}
+
+#[test]
+fn streams_without_a_metadata_directory_refuse_to_start() {
+    let fs = fs();
+    let (mut store, _) = open(&fs).unwrap();
+    let uid = create(&mut store, "orders", "orders.>", 1);
+    drop(store);
+    block_on(async {
+        let meta = path(&["meta"]);
+        for name in fs.list(&meta).await.unwrap() {
+            fs.remove(&meta.join(name)).await.unwrap();
+        }
+        fs.remove_dir(&meta).await.unwrap();
+    });
+    let err = open(&fs).err().unwrap();
+    assert!(
+        matches!(err, StoreError::NoMetadata { count: 1, .. }),
+        "{err}"
+    );
+    assert_eq!(dirs(&fs, &path(&["streams"])), [uid.to_string()]);
 }

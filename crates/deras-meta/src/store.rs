@@ -797,3 +797,30 @@ async fn remove_tree<S: Fs>(fs: &S, dir: &Path) -> Result<bool, StoreError> {
     }
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use deras_io::mem::{MemFs, block_on};
+
+    use super::*;
+
+    #[test]
+    fn a_missing_directory_lists_as_empty_and_removes_as_absent() {
+        let fs = MemFs::new();
+        block_on(async {
+            fs.create_dir(Path::new("d")).await.unwrap();
+            fs.create_dir(Path::new("d/sub")).await.unwrap();
+            let gone = Path::new("gone");
+            assert_eq!(
+                list_dirs_or_none(&fs, gone).await.unwrap(),
+                Vec::<OsString>::new()
+            );
+            assert!(!remove_tree(&fs, gone).await.unwrap());
+            assert!(remove_tree(&fs, Path::new("d")).await.unwrap());
+            assert_eq!(
+                fs.list_dirs(Path::new("")).await.unwrap(),
+                Vec::<OsString>::new()
+            );
+        });
+    }
+}

@@ -216,3 +216,21 @@ proptest! {
         prop_assert_eq!(restored, catalog);
     }
 }
+
+#[test]
+fn a_token_count_the_bytes_cannot_hold_is_refused_where_it_stands() {
+    // A snapshot with no streams and 33 tokens claimed, 32 present: each
+    // token is 33 bytes, so the count is refused before any token is read.
+    let mut bytes = vec![1, 0x53];
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    let at = bytes.len();
+    bytes.extend_from_slice(&33u32.to_le_bytes());
+    for n in 1..=32u128 {
+        bytes.extend_from_slice(&n.to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&n.to_le_bytes());
+    }
+    assert_eq!(decode_snapshot(&bytes), Err(DecodeError::Short(at)));
+    bytes[at] = 32;
+    assert_eq!(decode_snapshot(&bytes).map(|s| s.tokens.len()), Ok(32));
+}

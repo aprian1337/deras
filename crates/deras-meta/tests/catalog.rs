@@ -335,3 +335,160 @@ fn the_node_default_and_the_stream_limit_apply() {
     let error = refused(catalog.plan_create(&CreateStream::new("c", vec!["c"]), &mut rng));
     assert!(error.to_string().contains("holds 2 streams"), "{error}");
 }
+
+/// Hands out the given numbers, in order, as random bits.
+struct Script(std::collections::VecDeque<u64>);
+
+impl Script {
+    fn new(numbers: &[u64]) -> Self {
+        Self(numbers.iter().copied().collect())
+    }
+}
+
+impl deras_io::Rng for Script {
+    fn next_u64(&mut self) -> u64 {
+        self.0.pop_front().expect("the script has a number left")
+    }
+}
+
+fn created(plan: Plan) -> StreamMeta {
+    match plan {
+        Plan::Write(Change::Create { stream, .. }) => stream,
+        other => panic!("not a create: {other:?}"),
+    }
+}
+
+#[test]
+fn ids_take_128_bits_and_never_repeat_a_partition() {
+    let mut catalog = Catalog::new(Limits::default());
+    let mut request = CreateStream::new("a", vec!["a"]);
+    request.partitions = 2;
+    // The high half comes first. The second partition draws 5 again and
+    // takes the next id.
+    let plan = catalog
+        .plan_create(&request, &mut Script::new(&[1, 2, 0, 5, 0, 5, 0, 6]))
+        .unwrap();
+    let stream = created(plan.clone());
+    assert_eq!(stream.uid, StreamUid::new((1 << 64) | 2));
+    let ids: Vec<u128> = stream.partitions.iter().map(|p| p.uid.get()).collect();
+    assert_eq!(ids, [5, 6]);
+    commit(&mut catalog, plan);
+
+    // Another stream never takes an id one of the first stream's holds.
+    let mut request = CreateStream::new("b", vec!["b"]);
+    request.partitions = 1;
+    let stream = created(
+        catalog
+            .plan_create(&request, &mut Script::new(&[0, 3, 0, 6, 0, 7]))
+            .unwrap(),
+    );
+    let ids: Vec<u128> = stream.partitions.iter().map(|p| p.uid.get()).collect();
+    assert_eq!(ids, [7]);
+}
+
+#[test]
+fn a_create_must_be_pending_and_numbered_from_zero() {
+    let mut rng = SeededRng::new(10);
+    let stream = created(
+        Catalog::new(Limits::default())
+            .plan_create(&CreateStream::new("a", vec!["a"]), &mut rng)
+            .unwrap(),
+    );
+    let mut deleting = stream.clone();
+    deleting.deleting = true;
+    let mut unnumbered = stream.clone();
+    unnumbered.partitions.clear();
+    let mut late = stream;
+    late.partitions[0].index = 1;
+    for bad in [deleting, unnumbered, late] {
+        let mut catalog = Catalog::new(Limits::default());
+        assert!(
+            catalog
+                .apply(&Change::Create {
+                    stream: bad.clone()
+                })
+                .is_err(),
+            "{bad:?}"
+        );
+        assert_eq!(catalog, Catalog::new(Limits::default()));
+    }
+}
+
+#[test]
+fn a_stream_may_have_exactly_the_most_partitions() {
+    let mut rng = SeededRng::new(11);
+    let mut limits = Limits::default();
+    limits.max_partitions = NonZeroU32::new(3).unwrap();
+    let catalog = Catalog::new(limits);
+    let mut request = CreateStream::new("a", vec!["a"]);
+    request.partitions = 3;
+    assert!(catalog.plan_create(&request, &mut rng).is_ok());
+    request.partitions = 4;
+    let error = refused(catalog.plan_create(&request, &mut rng));
+    assert!(
+        matches!(error, CatalogError::TooManyPartitions { .. }),
+        "{error}"
+    );
+}
+
+/// A catalog with streams `a` and `b`, `b` growing, and a remembered token.
+fn growing() -> Catalog {
+    let mut rng = SeededRng::new(12);
+    let mut catalog = Catalog::new(Limits::default());
+    let mut request = CreateStream::new("a", vec!["a"]);
+    request.token = RequestToken::new(9);
+    let plan = catalog.plan_create(&request, &mut rng).unwrap();
+    commit(&mut catalog, plan);
+    let b = create(&mut catalog, &mut rng, "b", &["b"]);
+    let mut grow = AlterStream::new(b, 1);
+    grow.partitions = Some(3);
+    let Plan::Write(grow) = catalog.plan_alter(&grow, &mut rng).unwrap() else {
+        panic!("a grow is written")
+    };
+    catalog.apply(&grow).unwrap();
+    catalog
+}
+
+#[test]
+fn catalogs_differ_by_stream_order_and_by_tokens() {
+    let catalog = growing();
+    let snapshot = catalog.snapshot();
+    assert_eq!(snapshot.tokens.len(), 1);
+    assert_ne!(Catalog::new(Limits::default()), catalog);
+
+    let mut reordered = snapshot.clone();
+    reordered.streams.reverse();
+    let reordered = Catalog::restore(Limits::default(), reordered).unwrap();
+    assert_ne!(reordered, catalog);
+
+    let mut forgetful = snapshot;
+    forgetful.tokens.clear();
+    let forgetful = Catalog::restore(Limits::default(), forgetful).unwrap();
+    assert_ne!(forgetful, catalog);
+}
+
+#[test]
+fn a_snapshot_a_catalog_never_writes_is_refused() {
+    let snapshot = growing().snapshot();
+    let done = snapshot.tokens[0];
+
+    let mut full = snapshot.clone();
+    full.tokens = vec![done; REMEMBERED_TOKENS];
+    assert!(Catalog::restore(Limits::default(), full.clone()).is_ok());
+    full.tokens.push(done);
+    assert!(Catalog::restore(Limits::default(), full).is_err());
+
+    let mut unnumbered = snapshot.clone();
+    unnumbered.streams[0].partitions.clear();
+    let mut empty_grow = snapshot.clone();
+    match &mut empty_grow.streams[1].pending {
+        Some(deras_meta::Pending::Grow { added, .. }) => added.clear(),
+        other => panic!("b is growing, not {other:?}"),
+    }
+    for bad in [unnumbered, empty_grow] {
+        assert!(
+            Catalog::restore(Limits::default(), bad.clone()).is_err(),
+            "{bad:?}"
+        );
+    }
+}

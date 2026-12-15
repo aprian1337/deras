@@ -515,4 +515,47 @@ mod tests {
             .unwrap();
         assert_eq!(explicit.iter().collect::<Vec<_>>(), [("fsync", "none")]);
     }
+
+    #[test]
+    fn distance_counts_the_fewest_edits() {
+        for (a, b, edits) in [
+            ("", "", 0),
+            ("abc", "abc", 0),
+            ("ab", "", 2),
+            ("", "abc", 3),
+            ("abc", "abd", 1),
+            ("flaw", "lawn", 2),
+            ("kitten", "sitting", 3),
+            ("fsync", "fysnc", 2),
+        ] {
+            assert_eq!(distance(a, b), edits, "{a:?} to {b:?}");
+        }
+        // Names past 64 bytes are never compared; 64 bytes still are.
+        let long = "a".repeat(64);
+        assert_eq!(distance(&long, &long), 0);
+        assert_eq!(distance(&"a".repeat(65), "a"), usize::MAX);
+    }
+
+    #[test]
+    fn a_value_is_checked_up_to_its_length_limit() {
+        let fsync = &SETTINGS[0];
+        assert_eq!(fsync.name, "fsync");
+        // Leading zeros are a valid interval, so only the limit refuses these.
+        let at_limit = format!("interval:{:0>width$}", 250, width = MAX_VALUE_LEN - 9);
+        assert_eq!(at_limit.len(), MAX_VALUE_LEN);
+        assert_eq!(canonical(fsync, &at_limit).unwrap(), "interval:250");
+        let over = format!("interval:{:0>width$}", 250, width = MAX_VALUE_LEN - 8);
+        assert!(matches!(
+            canonical(fsync, &over),
+            Err(SettingError::Invalid { name: "fsync", .. })
+        ));
+    }
+
+    #[test]
+    fn explicit_settings_know_whether_they_hold_any() {
+        assert!(Explicit::default().is_empty());
+        let one = Explicit::parse([("fsync", "none")]).unwrap();
+        assert!(!one.is_empty());
+        assert_eq!(one.len(), 1);
+    }
 }

@@ -278,4 +278,33 @@ mod tests {
         let read = block_on(PartitionFile::read(&fs, Path::new("p"))).unwrap();
         assert_eq!(read, Some(sample()));
     }
+
+    /// The reason `read` gives for a file of `len` bytes that is no
+    /// `partition.meta`.
+    fn refusal(len: u64) -> String {
+        let fs = MemFs::new();
+        block_on(async {
+            fs.create_dir(Path::new("p")).await.unwrap();
+            let file = fs
+                .open(&Path::new("p").join(PARTITION_META), OpenMode::Create)
+                .await
+                .unwrap();
+            let len = usize::try_from(len).unwrap();
+            deras_io::write_all_at(&file, vec![0xAB; len], 0)
+                .await
+                .0
+                .unwrap();
+            match PartitionFile::read(&fs, Path::new("p")).await {
+                Err(PartitionFileError::Corrupt { why, .. }) => why.to_owned(),
+                other => panic!("{len} bytes read as {other:?}"),
+            }
+        })
+    }
+
+    #[test]
+    fn a_file_is_read_up_to_the_length_limit_and_refused_past_it() {
+        let too_long = "it is longer than any partition.meta";
+        assert_ne!(refusal(MAX_LEN), too_long);
+        assert_eq!(refusal(MAX_LEN + 1), too_long);
+    }
 }

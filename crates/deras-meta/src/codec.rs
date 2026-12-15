@@ -522,3 +522,108 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader over `body`, after the version byte.
+    fn reader(body: &[u8]) -> (Vec<u8>, usize) {
+        let mut bytes = vec![CODEC_VERSION];
+        bytes.extend_from_slice(body);
+        (bytes, 1)
+    }
+
+    fn partition(uid: u128, index: u32, out: &mut Vec<u8>) {
+        out.extend_from_slice(&uid.to_le_bytes());
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+
+    #[test]
+    fn a_count_the_bytes_cannot_hold_is_refused_where_it_stands() {
+        // Two partitions claimed, one and most of a second present: the count
+        // is refused before any partition is read.
+        let mut body = 2u32.to_le_bytes().to_vec();
+        partition(1, 0, &mut body);
+        body.extend_from_slice(&[0; PARTITION_LEN - 1]);
+        let (bytes, at) = reader(&body);
+        let mut r = Reader::new(&bytes).unwrap();
+        assert_eq!(r.partitions(Some(0)), Err(DecodeError::Short(at)));
+
+        // Exactly as many as the bytes hold reads.
+        let mut body = 2u32.to_le_bytes().to_vec();
+        partition(1, 0, &mut body);
+        partition(2, 1, &mut body);
+        let (bytes, _) = reader(&body);
+        let mut r = Reader::new(&bytes).unwrap();
+        assert_eq!(r.partitions(Some(0)).map(|p| p.len()), Ok(2));
+    }
+
+    #[test]
+    fn a_partition_needs_an_id_and_the_next_index() {
+        for (uid, index) in [(0, 0), (5, 1)] {
+            let mut body = 1u32.to_le_bytes().to_vec();
+            partition(uid, index, &mut body);
+            let (bytes, at) = reader(&body);
+            let mut r = Reader::new(&bytes).unwrap();
+            assert_eq!(
+                r.partitions(Some(0)),
+                Err(DecodeError::Invalid {
+                    what: "partition",
+                    at: at + 4
+                }),
+                "id {uid}, index {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_read_back_all_at_once_and_only_in_name_order() {
+        let all = Explicit::parse([
+            ("fsync", "none"),
+            ("max_message_bytes", "2048"),
+            ("retention_bytes", "-1"),
+            ("retention_ms", "1000"),
+            ("timestamp_type", "append"),
+        ])
+        .unwrap();
+        assert_eq!(all.len(), SETTINGS.len());
+        let mut body = Vec::new();
+        put_settings(&all, &mut body);
+        let (bytes, _) = reader(&body);
+        assert_eq!(Reader::new(&bytes).unwrap().settings(), Ok(all));
+
+        // A value as a client may send it, but not as it is stored.
+        let mut body = vec![1];
+        put_str("fsync", &mut body);
+        put_str("interval:0250", &mut body);
+        let (bytes, at) = reader(&body);
+        assert_eq!(
+            Reader::new(&bytes).unwrap().settings(),
+            Err(DecodeError::Invalid {
+                what: "setting",
+                at: at + 1
+            })
+        );
+
+        // Two settings out of order, and one setting twice.
+        for pairs in [
+            ["max_message_bytes", "2048", "fsync", "none"],
+            ["fsync", "none", "fsync", "none"],
+        ] {
+            let mut body = vec![2];
+            for text in pairs {
+                put_str(text, &mut body);
+            }
+            let (bytes, at) = reader(&body);
+            assert_eq!(
+                Reader::new(&bytes).unwrap().settings(),
+                Err(DecodeError::Invalid {
+                    what: "setting",
+                    at: at + 1 + 2 + pairs[0].len() + 2 + pairs[1].len()
+                }),
+                "{pairs:?}"
+            );
+        }
+    }
+}
