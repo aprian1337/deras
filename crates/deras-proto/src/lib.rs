@@ -9,6 +9,7 @@ use core::fmt;
 
 pub mod batch;
 pub mod frame;
+pub mod subject;
 
 /// Position of a message within one partition.
 ///

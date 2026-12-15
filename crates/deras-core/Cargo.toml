@@ -15,6 +15,7 @@ publish = false
 [dependencies]
 deras-io.workspace = true
 deras-proto.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 gungraun.workspace = true
@@ -22,6 +23,10 @@ proptest.workspace = true
 
 [[bench]]
 name = "counter"
+harness = false
+
+[[bench]]
+name = "subject"
 harness = false
 
 [lints]

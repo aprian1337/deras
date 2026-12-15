@@ -20,6 +20,8 @@ Producers publish to a **subject**, a channel name such as `orders.eu.created`. 
 
 Publishing to a subject that no stream captures is rejected, never silently dropped.
 
+Subject names are made of tokens separated by dots. Each token uses ASCII letters, digits, and `- _ : @ = ~`, and names are case-sensitive. A name is at most 255 bytes and 32 tokens. In patterns, `*` and `>` must be whole tokens, and `>` can only be the last one. Two streams in the same namespace cannot capture the same subject, so creating a stream whose patterns overlap another stream's is refused.
+
 ## Ways to read
 
 A **subscription** reads a stream. Its kind decides how messages are handed out:
