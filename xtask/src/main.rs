@@ -9,6 +9,8 @@
     reason = "xtask is a CLI that reports to the terminal"
 )]
 
+#[cfg(target_os = "linux")]
+mod budgets;
 mod checks;
 
 use std::env;
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
         Some("pure-rust") => report(checks::pure_rust()),
         Some("sans-io") => report(checks::sans_io()),
         Some("site") => site(&args[1..]),
+        Some("budgets") => budgets(&args[1..]),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -71,7 +74,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  site       build the documentation site into site/public (needs zola and npx)\n  site serve run the site locally with live reload (search needs a full build)\n  site check check the site's internal links\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and idle memory (Linux)\n  site       build the documentation site into site/public (needs zola and npx)\n  site serve run the site locally with live reload (search needs a full build)\n  site check check the site's internal links\n  help  show this message"
     );
 }
 
@@ -100,6 +103,19 @@ fn sim(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Measures the release node against its resource budgets.
+#[cfg(target_os = "linux")]
+fn budgets(args: &[String]) -> ExitCode {
+    budgets::run(args)
+}
+
+/// The budgets are read from `/proc`, which only Linux has.
+#[cfg(not(target_os = "linux"))]
+fn budgets(_args: &[String]) -> ExitCode {
+    eprintln!("cargo xtask budgets runs on Linux only: it reads memory from /proc");
+    ExitCode::from(2)
 }
 
 /// Builds, serves, or checks the documentation site in `site/`.
