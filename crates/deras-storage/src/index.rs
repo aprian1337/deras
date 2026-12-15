@@ -19,7 +19,7 @@
 //! | Bytes  | Field                                   |
 //! |--------|-----------------------------------------|
 //! | 0..4   | magic `DRIX` (`.idx`) or `DRTX` (`.tix`)|
-//! | 4      | `format_version`, 1                     |
+//! | 4      | `format_version`, 2                     |
 //! | 5..8   | reserved, zero                          |
 //! | 8..12  | entry count                             |
 //! | 12..16 | CRC32C of the entries                   |
@@ -621,7 +621,7 @@ mod tests {
         encode_offsets(&[entry(0, 4096), entry(7, 8192)], &mut entries);
         let good = trailer(IndexKind::Offsets, OWNER, &entries);
         assert_eq!(&good[..4], b"DRIX");
-        assert_eq!(good[4], 1);
+        assert_eq!(good[4], 2);
         assert_eq!(good[8..12], 2_u32.to_le_bytes());
         assert_eq!(good[12..16], crc32c::crc32c(&entries).to_le_bytes());
         assert_eq!(good[16..24], 1000_u64.to_le_bytes());

@@ -331,7 +331,7 @@ The production runtime and the deterministic simulator (`deras-sim`) are two dri
 └── streams/<stream_uid>/<partition_index>/
     ├── partition.meta                IDs and the names at creation
     ├── raft.state.0, raft.state.1    term, vote, commit index; two alternating checksummed copies
-    ├── 00000000000000000000.log      4 KiB segment header, then record batches (Raft log entries ARE the record batches)
+    ├── 00000000000000000000.log      4 KiB segment header, then record batches (Raft log entries ARE the record batches), then a seal trailer once sealed
     ├── 00000000000000000000.idx      sparse offset index (relative offset u32 → file position u32)
     ├── 00000000000000000000.tix      sparse time index (max timestamp → relative offset)
     ├── 00000000000004194304.log      next segment, named by base offset
