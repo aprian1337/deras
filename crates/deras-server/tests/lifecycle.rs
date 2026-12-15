@@ -98,6 +98,14 @@ impl Server {
         }
     }
 
+    /// Collects the log lines that arrived so far.
+    #[cfg(target_os = "linux")]
+    fn drain_log(&mut self) {
+        while let Ok(line) = self.lines.try_recv() {
+            self.log.push(line);
+        }
+    }
+
     fn sigterm(&self) {
         let status = Command::new("kill")
             .args(["-TERM", &self.child.id().to_string()])
@@ -404,21 +412,57 @@ impl Drop for NotifySocket {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn systemd_hears_ready_and_stopping() {
+fn systemd_hears_ready_watchdog_pings_and_stopping() {
     let notify = NotifySocket::bind("ready");
-    let (mut server, dir) = Server::start("notify", 2, &[("NOTIFY_SOCKET", notify.var())]);
+    let (mut server, dir) = Server::start(
+        "notify",
+        2,
+        // Checks every 250 ms and beats twice as often: a shard would have to
+        // be late by a whole check period to be reported stalled.
+        &[("NOTIFY_SOCKET", notify.var()), ("WATCHDOG_USEC", "500000")],
+    );
+    assert!(
+        server
+            .log
+            .iter()
+            .any(|l| l
+                .ends_with("systemd watchdog every 500 ms, fed while every shard makes progress")),
+        "{:#?}",
+        server.log
+    );
     // Sent before the "ready" line, so it is already waiting.
     assert_eq!(
         notify.next_within(Duration::from_millis(1)),
         Some(String::from("READY=1\nSTATUS=serving on 2 shards"))
     );
+    for _ in 0..3 {
+        assert_eq!(notify.next(), "WATCHDOG=1");
+    }
+    server.drain_log();
+    assert!(
+        !server
+            .log
+            .iter()
+            .any(|l| l.contains("made no progress") || l.contains("making progress again")),
+        "healthy shards were reported stalled or recovered: {:#?}",
+        server.log
+    );
 
     server.sigterm();
     let status = server.wait();
     assert!(status.success(), "{status}: {:#?}", server.log);
-    // STOPPING=1 asks for the 2 s drain timeout plus 5 s to exit.
+    // Pings may still arrive while the drain starts; then comes STOPPING=1,
+    // asking for the 2 s drain timeout plus 5 s to exit.
+    let stopping = loop {
+        let message = notify
+            .next_within(Duration::from_millis(500))
+            .unwrap_or_else(|| panic!("no STOPPING=1: {:#?}", server.log));
+        if message != "WATCHDOG=1" {
+            break message;
+        }
+    };
     assert_eq!(
-        notify.next(),
+        stopping,
         "STOPPING=1\nSTATUS=draining connections\nEXTEND_TIMEOUT_USEC=7000000"
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -426,17 +470,145 @@ fn systemd_hears_ready_and_stopping() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_unusable_notify_socket_is_logged_and_the_node_runs_anyway() {
-    let (mut server, dir) = Server::start("bad-notify", 1, &[("NOTIFY_SOCKET", "relative/notify")]);
-    let expected =
-        "[main] not notifying systemd: NOTIFY_SOCKET `relative/notify` is neither an absolute path";
+fn a_stuck_shard_stops_the_watchdog_pings() {
+    let notify = NotifySocket::bind("stall");
+    let (mut server, dir) = Server::start(
+        "stall",
+        2,
+        &[
+            ("NOTIFY_SOCKET", notify.var()),
+            ("WATCHDOG_USEC", "200000"),
+            ("DERAS_FAULT", "stall-after-ready"),
+        ],
+    );
+    assert_eq!(notify.next(), "READY=1\nSTATUS=serving on 2 shards");
+    server.wait_for("made no progress since the last check; withholding the systemd watchdog ping");
     assert!(
-        server.log.iter().any(|l| l.starts_with(expected)),
-        "missing `{expected}`: {:#?}",
+        server
+            .log
+            .iter()
+            .any(|l| l.contains("[main] shard 0 made no progress")),
+        "{:#?}",
         server.log
     );
+    // Shard 0 never beat, so no ping was ever sent, and none comes later:
+    // systemd would kill the node once its interval passes.
+    assert_eq!(notify.next_within(Duration::from_millis(600)), None);
+    // Said once, not at every check.
+    server.drain_log();
+    let said = server
+        .log
+        .iter()
+        .filter(|l| l.contains("made no progress"))
+        .count();
+    assert_eq!(said, 1, "{:#?}", server.log);
+
+    // A blocked shard cannot drain, so SIGTERM would hang; kill it instead.
+    server.child.kill().unwrap();
+    server.wait();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shard_that_finished_draining_does_not_stop_the_watchdog_pings() {
+    let notify = NotifySocket::bind("drained");
+    let (mut server, dir) = Server::start(
+        "drained",
+        2,
+        &[("NOTIFY_SOCKET", notify.var()), ("WATCHDOG_USEC", "200000")],
+    );
+    assert_eq!(notify.next(), "READY=1\nSTATUS=serving on 2 shards");
+    // Keep shard 1 draining until the 2 s deadline, as in
+    // `a_stuck_connection_is_closed_at_the_drain_deadline`; shard 0 has
+    // nothing to drain and stops at once.
+    let stream = connect(server.addrs[1]);
+    let mut writer = stream.try_clone().unwrap();
+    thread::spawn(move || {
+        let line = format!("{}\n", "x".repeat(2_000));
+        let lines = line.repeat(256);
+        while writer.write_all(lines.as_bytes()).is_ok() {}
+    });
+    thread::sleep(Duration::from_secs(1));
+
+    server.sigterm();
+    loop {
+        let message = notify
+            .next_within(Duration::from_millis(500))
+            .unwrap_or_else(|| panic!("no STOPPING=1: {:#?}", server.log));
+        if message.starts_with("STOPPING=1") {
+            break;
+        }
+    }
+    // The node is still draining shard 1 and every live shard beats, so
+    // systemd keeps hearing from it until it exits.
+    let mut pings = 0;
+    while let Some(message) = notify.next_within(Duration::from_millis(500)) {
+        assert_eq!(message, "WATCHDOG=1");
+        pings += 1;
+    }
+    let status = server.wait();
+    assert!(status.success(), "{status}: {:#?}", server.log);
+    assert!(
+        server
+            .log
+            .iter()
+            .any(|l| l.contains("drain deadline passed, closing 1 connections")),
+        "{:#?}",
+        server.log
+    );
+    assert!(
+        !server.log.iter().any(|l| l.contains("made no progress")),
+        "a stopped shard was reported stalled: {:#?}",
+        server.log
+    );
+    // About 1.5 s of drain at one check per 100 ms.
+    assert!(
+        pings >= 8,
+        "{pings} pings during the drain: {:#?}",
+        server.log
+    );
+    drop(stream);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unusable_notify_socket_is_logged_and_the_node_runs_anyway() {
+    let (mut server, dir) = Server::start(
+        "bad-notify",
+        1,
+        &[
+            ("NOTIFY_SOCKET", "relative/notify"),
+            ("WATCHDOG_USEC", "30s"),
+        ],
+    );
+    for expected in [
+        "[main] not notifying systemd: NOTIFY_SOCKET `relative/notify` is neither an absolute path",
+        "[main] not feeding the systemd watchdog: WATCHDOG_USEC `30s` is not a whole number",
+    ] {
+        assert!(
+            server.log.iter().any(|l| l.starts_with(expected)),
+            "missing `{expected}`: {:#?}",
+            server.log
+        );
+    }
     let mut stream = connect(server.addrs[0]);
     assert_eq!(request(&mut stream, "ping"), "pong");
+    server.sigterm();
+    assert!(server.wait().success(), "{:#?}", server.log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watchdog_without_a_notify_socket_is_not_fed() {
+    let (mut server, dir) = Server::start("no-socket", 1, &[("WATCHDOG_USEC", "200000")]);
+    assert!(
+        !server.log.iter().any(|l| l.contains("watchdog")),
+        "{:#?}",
+        server.log
+    );
     server.sigterm();
     assert!(server.wait().success(), "{:#?}", server.log);
     std::fs::remove_dir_all(dir).unwrap();

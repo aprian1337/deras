@@ -17,6 +17,7 @@ use crate::config::Node;
 use crate::counter::{self, Host, Mailbox};
 use crate::log;
 use crate::shutdown::{Either, Shutdown, first, poll_once};
+use crate::watchdog::Pulse;
 
 /// Longest request line a connection may send.
 const MAX_LINE: usize = 4096;
@@ -29,6 +30,8 @@ pub(crate) struct Config {
     pub(crate) listen: SocketAddr,
     pub(crate) driver: Driver,
     pub(crate) drain_timeout: Duration,
+    /// The heartbeat the watchdog reads, when systemd asked for a watchdog.
+    pub(crate) pulse: Option<Pulse>,
 }
 
 /// What a shard thread tells the main thread while it runs.
@@ -41,7 +44,7 @@ pub(crate) enum Event {
 }
 
 impl Config {
-    pub(crate) fn new(node: &Node, index: usize) -> Self {
+    pub(crate) fn new(node: &Node, index: usize, pulse: Option<Pulse>) -> Self {
         let mut listen = node.listen;
         if listen.port() != 0 {
             // Loading the configuration checked that the last shard's port fits.
@@ -54,6 +57,7 @@ impl Config {
             listen,
             driver: node.driver,
             drain_timeout: node.drain_timeout,
+            pulse,
         }
     }
 }
@@ -116,9 +120,15 @@ async fn serve(
         config.core
     ));
     let _ = ready.send(Ok(()));
+    if let Some(pulse) = &config.pulse {
+        spawn_heartbeat(pulse.clone());
+    }
     if config.index == 0 && crate::fault_requested("shard-error-after-ready") {
         log::line("shard 0 stopping with an error, as DERAS_FAULT asks");
         return Err(());
+    }
+    if config.index == 0 && crate::fault_requested("stall-after-ready") {
+        stall();
     }
     spawn_ticker(Rc::clone(host), shutdown.clone());
 
@@ -185,6 +195,28 @@ async fn watch_sigterm(
     })
     .detach();
     Ok(())
+}
+
+/// Beats `pulse` from this shard's event loop for as long as the loop runs,
+/// through the drain too: the beat proves the loop is not blocked, so it
+/// stops only when the loop does.
+fn spawn_heartbeat(pulse: Pulse) {
+    compio::runtime::spawn(async move {
+        loop {
+            pulse.beat();
+            compio::time::sleep(pulse.every()).await;
+        }
+    })
+    .detach();
+}
+
+/// Blocks this shard's thread for good, as a stuck event loop would, so the
+/// integration tests can check that the watchdog stops being fed.
+fn stall() -> ! {
+    log::line("shard 0 blocking its event loop, as DERAS_FAULT asks");
+    loop {
+        std::thread::park();
+    }
 }
 
 /// The signal that starts a drain: SIGTERM on Unix, Ctrl+C elsewhere.
