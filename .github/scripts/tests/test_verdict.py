@@ -196,6 +196,19 @@ class Parsers(unittest.TestCase):
         self.assertIn("broken link", found[0]["detail"])
         self.assertEqual(found[0]["fix"], "Run the site check.")
 
+    def test_a_failed_step_is_named_instead_of_its_script(self):
+        code, found, _ = collected("--check", "Release build", "--parser", "generic",
+                                   "--step", "Install with cargo binstall", "--fix", "Check the metadata.",
+                                   "--", sys.executable, "-c",
+                                   "print('noise'); print(\"thread 'main' (7) panicked at src/x.rs:1:2:\"); "
+                                   "print('error: boom'); raise SystemExit(1)")
+        self.assertEqual(code, 1)
+        self.assertEqual(found[0]["title"], "Release build failed at: Install with cargo binstall")
+        self.assertIsNone(found[0]["reproduce"])
+        # Rust names the thread's id in a panic line; it is still an error line.
+        self.assertIn("panicked at src/x.rs", found[0]["detail"])
+        self.assertNotIn("noise", found[0]["detail"])
+
     def test_a_tool_that_is_missing_blocks(self):
         code, found, _ = collected("--check", "Docs", "--parser", "cargo", "--", "deras-no-such-tool")
         self.assertEqual(code, 1)
