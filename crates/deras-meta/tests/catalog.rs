@@ -492,3 +492,36 @@ fn a_snapshot_a_catalog_never_writes_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_grow_must_add_partitions_after_the_last() {
+    let mut rng = SeededRng::new(13);
+    let mut catalog = Catalog::new(Limits::default());
+    let uid = create(&mut catalog, &mut rng, "a", &["a"]);
+    let mut request = AlterStream::new(uid, 1);
+    request.partitions = Some(3);
+    let Plan::Write(Change::Grow {
+        epoch,
+        settings,
+        added,
+        token,
+        ..
+    }) = catalog.plan_alter(&request, &mut rng).unwrap()
+    else {
+        panic!("a grow is written")
+    };
+    let before = catalog.snapshot();
+    let mut skipped = added.clone();
+    skipped.remove(0);
+    for bad in [Vec::new(), skipped] {
+        let change = Change::Grow {
+            uid,
+            epoch,
+            settings: settings.clone(),
+            added: bad.clone(),
+            token,
+        };
+        assert!(catalog.apply(&change).is_err(), "{bad:?}");
+        assert_eq!(catalog.snapshot(), before);
+    }
+}

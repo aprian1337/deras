@@ -561,9 +561,9 @@ mod tests {
 
     #[test]
     fn a_partition_needs_an_id_and_the_next_index() {
-        for (uid, index) in [(0, 0), (5, 1)] {
+        for (raw, index) in [(0, 0), (5, 1)] {
             let mut body = 1u32.to_le_bytes().to_vec();
-            partition(uid, index, &mut body);
+            partition(raw, index, &mut body);
             let (bytes, at) = reader(&body);
             let mut r = Reader::new(&bytes).unwrap();
             assert_eq!(
@@ -572,7 +572,7 @@ mod tests {
                     what: "partition",
                     at: at + 4
                 }),
-                "id {uid}, index {index}"
+                "raw id {raw}, index {index}"
             );
         }
     }
