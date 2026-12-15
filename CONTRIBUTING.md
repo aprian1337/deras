@@ -47,7 +47,7 @@ Every problem a check finds is a finding with one of three levels:
 
 The required check, **CI result**, fails only on a Critical or Must fix finding that the pull request itself introduced. A finding that is already on `main`, such as a new advisory against an existing dependency or a fuzz crash that the base branch has too, is listed under "Already failing on main" and does not block. A job that fails without saying why counts as Must fix, so a broken check can never pass quietly.
 
-Each finding says where it is, what is wrong, the command that reproduces it, and how to fix it. Blocking findings on changed lines also get an inline review comment. When a push fixes one, CI replies on its thread and resolves it; you never need to resolve those threads yourself.
+Each finding says where it is, what is wrong, the command that reproduces it, and how to fix it. Blocking findings on changed lines also get an inline review comment. When a push fixes one, CI resolves its thread and replies with the commit that fixed it; you never need to resolve those threads yourself. If GitHub refuses to resolve one, the CI review job fails with GitHub's reason, so the open thread never blocks the merge without a word.
 
 | Check | Critical | Must fix | Suggestion |
 | --- | --- | --- | --- |
