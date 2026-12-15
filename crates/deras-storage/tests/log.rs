@@ -25,7 +25,7 @@ use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends,
     Recovery, SEAL_LEN, SEAL_MAGIC, SealError, StorageError, TailCache, file_name,
 };
-use support::{PARTITION, produced, seal_trailer};
+use support::{PARTITION, partition_fs, produced, seal_trailer};
 
 const DIR: &str = "p";
 const T1: Term = Term::new(1);
@@ -93,7 +93,7 @@ fn log_path(base: u64, kind: FileKind) -> std::path::PathBuf {
 
 #[test]
 fn a_new_partition_needs_an_empty_directory_and_an_old_one_its_segments() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let err = open(&fs, small(), &mut cache).await.unwrap_err();
@@ -150,7 +150,7 @@ fn a_new_partition_needs_an_empty_directory_and_an_old_one_its_segments() {
 
 #[test]
 fn one_sync_commits_every_batch_appended_since_the_last() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -197,7 +197,7 @@ fn one_sync_commits_every_batch_appended_since_the_last() {
 
 #[test]
 fn group_commit_answers_each_waiter_once_its_batch_is_on_disk() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -225,7 +225,7 @@ fn group_commit_answers_each_waiter_once_its_batch_is_on_disk() {
 
 #[test]
 fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -281,7 +281,7 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
 
 #[test]
 fn segments_roll_by_size_and_by_age_and_reads_cross_them() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(4096);
     block_on(async {
         let mut config = small();
@@ -347,7 +347,7 @@ fn segments_roll_by_size_and_by_age_and_reads_cross_them() {
 
 #[test]
 fn a_log_whose_oldest_segments_are_gone_starts_at_the_next_and_rebuilds_lost_indexes() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(4096);
     block_on(async {
         let config = small();
@@ -395,7 +395,7 @@ fn a_log_whose_oldest_segments_are_gone_starts_at_the_next_and_rebuilds_lost_ind
 
 #[test]
 fn a_batch_that_would_overflow_relative_offsets_rolls_the_segment() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut config = small();
@@ -433,7 +433,7 @@ fn a_batch_that_would_overflow_relative_offsets_rolls_the_segment() {
 
 #[test]
 fn refused_batches_change_nothing_and_do_not_poison() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -469,7 +469,7 @@ fn refused_batches_change_nothing_and_do_not_poison() {
 
 #[test]
 fn a_failed_sync_poisons_the_log_until_it_is_opened_again() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -514,7 +514,7 @@ fn a_failed_sync_poisons_the_log_until_it_is_opened_again() {
 
 #[test]
 fn interval_and_none_count_batches_as_written_before_they_are_synced() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, with_policy(interval(50)), &mut cache).await;
@@ -544,7 +544,7 @@ fn interval_and_none_count_batches_as_written_before_they_are_synced() {
         assert_eq!(log.commit(at_ms(500)).await.unwrap(), Offset::new(2));
         assert_eq!(fs.stats().syncs, syncs + 1, "nothing new to sync");
 
-        let fs = MemFs::new();
+        let fs = partition_fs();
         let mut log = create(&fs, with_policy(FsyncPolicy::None), &mut cache).await;
         let syncs = fs.stats().syncs;
         for _ in 0..3 {
@@ -568,7 +568,7 @@ fn interval_and_none_count_batches_as_written_before_they_are_synced() {
 
 #[test]
 fn time_lookups_find_the_first_record_late_enough() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -633,7 +633,7 @@ fn refresh_body_crc(batch: &mut [u8]) {
 
 #[test]
 fn recovery_cuts_a_torn_tail_and_keeps_every_committed_batch() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -739,7 +739,7 @@ async fn stop_after_sealing(fs: &MemFs, cache: &mut TailCache) -> (u64, u64, Vec
 
 #[test]
 fn a_crash_between_sealing_and_the_next_segment_keeps_every_batch() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let (_, next, kept) = stop_after_sealing(&fs, &mut cache).await;
@@ -765,7 +765,7 @@ fn a_crash_between_sealing_and_the_next_segment_keeps_every_batch() {
 #[test]
 fn a_seal_trailer_that_disagrees_with_the_batches_is_a_torn_tail() {
     for (next_delta, link_delta) in [(1, 0), (0, 1)] {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         let mut cache = TailCache::new(1 << 16);
         block_on(async {
             let (sealed, next, kept) = stop_after_sealing(&fs, &mut cache).await;
@@ -801,7 +801,7 @@ fn recovery_takes_a_log_up_to_a_full_segment_and_its_trailer() {
     let longest =
         (u64::from(config.segment.max_segment_bytes) + SEAL_LEN as u64).next_multiple_of(block);
     for (len, opens) in [(longest, true), (longest + block, false)] {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         let mut cache = TailCache::new(1 << 16);
         block_on(async {
             let mut log = create(&fs, config, &mut cache).await;
@@ -832,7 +832,7 @@ fn recovery_takes_a_log_up_to_a_full_segment_and_its_trailer() {
 
 #[test]
 fn a_log_with_only_its_header_is_recovered_not_created_again() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         drop(create(&fs, small(), &mut cache).await);
@@ -845,7 +845,7 @@ fn a_log_with_only_its_header_is_recovered_not_created_again() {
 
 #[test]
 fn a_segment_recovered_after_a_crash_seals_with_a_trailer() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -873,7 +873,7 @@ fn a_segment_recovered_after_a_crash_seals_with_a_trailer() {
 
 #[test]
 fn a_sealed_segment_cut_back_to_a_batch_boundary_stops_the_log_opening() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
@@ -956,7 +956,7 @@ mod model {
         #[test]
         fn the_log_agrees_with_a_model(fsync in policy(), ops in prop::collection::vec(op(), 1..80)) {
             let config = with_policy(fsync);
-            let fs = MemFs::new();
+            let fs = partition_fs();
             let mut cache = TailCache::new(3000);
             block_on(async {
                 let mut log = create(&fs, config, &mut cache).await;

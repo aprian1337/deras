@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 use std::rc::Rc;
 
 use crate::{BufResult, File, Fs, OpenMode};
@@ -13,8 +13,11 @@ use crate::{BufResult, File, Fs, OpenMode};
 /// An in-memory file system that models what survives a crash.
 ///
 /// Every file keeps two copies of its contents: what reads see, and what was
-/// last made durable with [`File::sync_data`]. [`MemFs::crash`] throws away
-/// everything that was not synced, the way a power loss would.
+/// last made durable with [`File::sync_data`]. Every directory keeps two
+/// copies of its names in the same way: a file or directory created,
+/// removed, or renamed is durable only after [`Fs::sync_dir`] on the
+/// directory that holds it, as on ext4 and XFS (ADR 0006). [`MemFs::crash`]
+/// throws away everything that was not synced, the way a power loss would.
 ///
 /// Clones share the same files.
 ///
@@ -28,6 +31,8 @@ use crate::{BufResult, File, Fs, OpenMode};
 ///     let file = fs.open(Path::new("log"), OpenMode::Create).await.unwrap();
 ///     file.write_at(b"durable".to_vec(), 0).await.0.unwrap();
 ///     file.sync_data().await.unwrap();
+///     // Without this the file itself would not survive the crash.
+///     fs.sync_dir(Path::new("")).await.unwrap();
 ///     file.write_at(b"lost".to_vec(), 7).await.0.unwrap();
 ///     fs.crash();
 ///     assert_eq!(file.size().await.unwrap(), 7);
@@ -38,11 +43,136 @@ pub struct MemFs {
     inner: Rc<RefCell<Inner>>,
 }
 
-#[derive(Debug, Default)]
+/// An inode number. Handles refer to inodes, so a renamed file keeps working.
+type Ino = u64;
+
+/// The root directory, which always exists.
+const ROOT: Ino = 0;
+
+#[derive(Debug)]
 struct Inner {
-    files: BTreeMap<PathBuf, Contents>,
+    nodes: BTreeMap<Ino, Node>,
+    next_ino: Ino,
+    /// Changes to names not yet durable, oldest first.
+    pending: Vec<NameChange>,
     faults: Faults,
     stats: FsStats,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(ROOT, Node::Dir(Dir::default()));
+        Self {
+            nodes,
+            next_ino: ROOT + 1,
+            pending: Vec::new(),
+            faults: Faults::default(),
+            stats: FsStats::default(),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Node {
+    File(Contents),
+    Dir(Dir),
+}
+
+/// The names in one directory, as seen now and as they would survive a crash.
+#[derive(Clone, Debug, Default)]
+struct Dir {
+    current: BTreeMap<OsString, Ino>,
+    durable: BTreeMap<OsString, Ino>,
+}
+
+/// One change to the names of a directory, or of two for a rename.
+///
+/// A crash keeps the changes made durable by a directory sync and, when
+/// torn, a prefix of the others: file systems journal name changes in the
+/// order they were made, and a rename is one change, so a crash never keeps
+/// an entry under both names or under neither.
+#[derive(Clone, Debug)]
+enum NameChange {
+    Link {
+        dir: Ino,
+        name: OsString,
+        ino: Ino,
+    },
+    Unlink {
+        dir: Ino,
+        name: OsString,
+    },
+    Move {
+        from_dir: Ino,
+        from: OsString,
+        to_dir: Ino,
+        to: OsString,
+        ino: Ino,
+        /// Which of the two directories were synced since the move; it is
+        /// durable once both were, as the [`Fs::rename`] contract asks.
+        synced: (bool, bool),
+    },
+}
+
+impl NameChange {
+    /// Records that `dir` was synced, and returns whether the change is
+    /// durable now.
+    fn sync(&mut self, dir: Ino) -> bool {
+        match self {
+            Self::Link { dir: d, .. } | Self::Unlink { dir: d, .. } => *d == dir,
+            Self::Move {
+                from_dir,
+                to_dir,
+                synced,
+                ..
+            } => {
+                synced.0 |= *from_dir == dir;
+                synced.1 |= *to_dir == dir;
+                synced.0 && synced.1
+            }
+        }
+    }
+
+    /// Applies the change to the durable names.
+    fn persist(&self, nodes: &mut BTreeMap<Ino, Node>) {
+        fn durable(
+            nodes: &mut BTreeMap<Ino, Node>,
+            dir: Ino,
+        ) -> Option<&mut BTreeMap<OsString, Ino>> {
+            match nodes.get_mut(&dir) {
+                Some(Node::Dir(d)) => Some(&mut d.durable),
+                Some(Node::File(_)) | None => None,
+            }
+        }
+        match self {
+            Self::Link { dir, name, ino } => {
+                if let Some(names) = durable(nodes, *dir) {
+                    names.insert(name.clone(), *ino);
+                }
+            }
+            Self::Unlink { dir, name } => {
+                if let Some(names) = durable(nodes, *dir) {
+                    names.remove(name);
+                }
+            }
+            Self::Move {
+                from_dir,
+                from,
+                to_dir,
+                to,
+                ino,
+                synced: _,
+            } => {
+                if let Some(names) = durable(nodes, *from_dir) {
+                    names.remove(from);
+                }
+                if let Some(names) = durable(nodes, *to_dir) {
+                    names.insert(to.clone(), *ino);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -55,6 +185,9 @@ struct Contents {
     dirty: Option<(usize, usize)>,
     /// The shortest length since the last sync: durable bytes past it are stale.
     low_len: usize,
+    /// Whether a name refers to the file now. Handles of an unlinked file
+    /// fail, though a crash can bring the file back.
+    linked: bool,
 }
 
 impl Contents {
@@ -78,6 +211,35 @@ impl Contents {
             }
         }
         self.low_len = self.current.len();
+    }
+
+    /// Reverts to what survives a crash: the durable contents, with the
+    /// blocks and the new size `keep` picks.
+    fn crash(&mut self, block: usize, keep: &mut impl FnMut() -> bool) {
+        self.dirty = None;
+        self.low_len = self.current.len();
+        if self.current == self.durable {
+            return;
+        }
+        let Self {
+            current, durable, ..
+        } = self;
+        let len = if current.len() != durable.len() && keep() {
+            current.len()
+        } else {
+            durable.len()
+        };
+        let mut survived = vec![0; len];
+        for start in (0..len).step_by(block) {
+            let end = (start + block).min(len);
+            let old = durable.get(start..end.min(durable.len())).unwrap_or(&[]);
+            let new = current.get(start..end.min(current.len())).unwrap_or(&[]);
+            let chosen = if old != new && keep() { new } else { old };
+            survived[start..start + chosen.len()].copy_from_slice(chosen);
+        }
+        current.clone_from(&survived);
+        *durable = survived;
+        self.low_len = len;
     }
 }
 
@@ -131,6 +293,159 @@ pub struct FsStats {
     pub writes: u64,
     /// Calls of [`File::sync_data`] that succeeded.
     pub syncs: u64,
+    /// Calls of [`Fs::sync_dir`] that succeeded.
+    pub dir_syncs: u64,
+}
+
+/// Splits `path` into the names it walks through. The empty path is the root.
+fn names(path: &Path) -> io::Result<Vec<&OsStr>> {
+    path.components()
+        .map(|component| match component {
+            Component::Normal(name) => Ok(name),
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "in-memory paths are relative and plain",
+            )),
+        })
+        .collect()
+}
+
+impl Inner {
+    fn dir(&self, ino: Ino) -> io::Result<&Dir> {
+        match self.nodes.get(&ino) {
+            Some(Node::Dir(dir)) => Ok(dir),
+            Some(Node::File(_)) => Err(io::ErrorKind::NotADirectory.into()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn dir_mut(&mut self, ino: Ino) -> io::Result<&mut Dir> {
+        match self.nodes.get_mut(&ino) {
+            Some(Node::Dir(dir)) => Ok(dir),
+            Some(Node::File(_)) => Err(io::ErrorKind::NotADirectory.into()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    /// The inode `path` names now.
+    fn resolve(&self, path: &Path) -> io::Result<Ino> {
+        let mut ino = ROOT;
+        for name in names(path)? {
+            ino = *self
+                .dir(ino)?
+                .current
+                .get(name)
+                .ok_or(io::ErrorKind::NotFound)?;
+        }
+        Ok(ino)
+    }
+
+    /// The directory that holds `path`, and the name of `path` in it.
+    fn parent<'p>(&self, path: &'p Path) -> io::Result<(Ino, &'p OsStr)> {
+        let names = names(path)?;
+        let Some((name, dirs)) = names.split_last() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the root has no parent",
+            ));
+        };
+        let mut ino = ROOT;
+        for dir in dirs {
+            ino = *self
+                .dir(ino)?
+                .current
+                .get(*dir)
+                .ok_or(io::ErrorKind::NotFound)?;
+        }
+        self.dir(ino)?;
+        Ok((ino, name))
+    }
+
+    fn is_dir(&self, ino: Ino) -> bool {
+        matches!(self.nodes.get(&ino), Some(Node::Dir(_)))
+    }
+
+    fn set_linked(&mut self, ino: Ino, linked: bool) {
+        if let Some(Node::File(contents)) = self.nodes.get_mut(&ino) {
+            contents.linked = linked;
+        }
+    }
+
+    fn new_ino(&mut self) -> Ino {
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        ino
+    }
+
+    /// Adds a name to the current names of `dir` and remembers the change.
+    fn link(&mut self, dir: Ino, name: &OsStr, ino: Ino) -> io::Result<()> {
+        self.dir_mut(dir)?.current.insert(name.to_owned(), ino);
+        self.set_linked(ino, true);
+        self.pending.push(NameChange::Link {
+            dir,
+            name: name.to_owned(),
+            ino,
+        });
+        Ok(())
+    }
+
+    fn unlink(&mut self, dir: Ino, name: &OsStr) -> io::Result<Ino> {
+        let ino = self
+            .dir_mut(dir)?
+            .current
+            .remove(name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.set_linked(ino, false);
+        self.pending.push(NameChange::Unlink {
+            dir,
+            name: name.to_owned(),
+        });
+        Ok(ino)
+    }
+
+    /// Makes the pending changes `durable` picks durable, in order, and
+    /// keeps the rest pending.
+    fn persist(&mut self, mut durable: impl FnMut(&mut NameChange) -> bool) {
+        let pending = std::mem::take(&mut self.pending);
+        for mut change in pending {
+            if durable(&mut change) {
+                change.persist(&mut self.nodes);
+            } else {
+                self.pending.push(change);
+            }
+        }
+    }
+
+    /// After a crash: every directory holds its durable names, files no name
+    /// reaches are gone, and the others are linked again.
+    fn revert_names(&mut self) {
+        self.pending.clear();
+        let mut reached = BTreeSet::from([ROOT]);
+        let mut walk = vec![ROOT];
+        while let Some(ino) = walk.pop() {
+            let children: Vec<Ino> = match self.nodes.get_mut(&ino) {
+                Some(Node::Dir(dir)) => {
+                    dir.current.clone_from(&dir.durable);
+                    dir.durable.values().copied().collect()
+                }
+                Some(Node::File(_)) | None => Vec::new(),
+            };
+            for child in children {
+                if reached.insert(child) {
+                    walk.push(child);
+                }
+            }
+        }
+        self.nodes.retain(|ino, _| reached.contains(ino));
+        for node in self.nodes.values_mut() {
+            if let Node::File(contents) = node {
+                contents.linked = true;
+            }
+        }
+    }
 }
 
 impl MemFs {
@@ -148,21 +463,41 @@ impl MemFs {
         }
     }
 
-    /// Simulates a power loss: every file reverts to its last synced contents.
+    /// Simulates a power loss: every file reverts to its last synced
+    /// contents, and every directory to its last synced names.
     pub fn crash(&self) {
         self.crash_with(1, || false);
     }
 
-    /// Simulates a power loss after which some writes made since the last
+    /// Simulates a power loss after which every change to names made since
+    /// the last sync survives but no unsynced contents do, as when a
+    /// journaling file system commits its metadata ahead of the data: a file
+    /// created and never synced survives, empty or with zeros.
+    pub fn crash_keeping_names(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.halt_after = None;
+        for node in inner.nodes.values_mut() {
+            if let Node::File(contents) = node {
+                contents.crash(1, &mut || false);
+            }
+        }
+        inner.persist(|_| true);
+        inner.revert_names();
+    }
+
+    /// Simulates a power loss after which some changes made since the last
     /// sync survive, and ends a halt (see [`FsFaults::halt_after`]).
     ///
     /// Storage writes each `block` atomically, but keeps unsynced blocks in
     /// any order, so every block that differs from its synced contents
-    /// survives on its own: `keep` is asked once for each such block, in
-    /// order of path and position, and returns whether its new contents
-    /// survive. A file whose size changed is asked first whether the new size
-    /// survives; a block past the synced size that is not kept reads as zeros.
-    /// What survives becomes the synced contents.
+    /// survives on its own: `keep` is asked once for each such block, file by
+    /// file in the order they were created and by position, and returns
+    /// whether its new contents survive. A file whose size changed is asked
+    /// first whether the new size survives; a block past the synced size that
+    /// is not kept reads as zeros. Then `keep` is asked about each change to
+    /// names not yet synced, oldest first, until it answers no: the changes
+    /// before that survive, as from a journal cut short. What survives
+    /// becomes the synced state.
     ///
     /// # Panics
     ///
@@ -171,32 +506,17 @@ impl MemFs {
         assert!(block > 0, "blocks have at least one byte");
         let mut inner = self.inner.borrow_mut();
         inner.faults.halt_after = None;
-        for contents in inner.files.values_mut() {
-            contents.dirty = None;
-            contents.low_len = contents.current.len();
-            let Contents {
-                current, durable, ..
-            } = contents;
-            if current == durable {
-                continue;
+        for node in inner.nodes.values_mut() {
+            if let Node::File(contents) = node {
+                contents.crash(block, &mut keep);
             }
-            let len = if current.len() != durable.len() && keep() {
-                current.len()
-            } else {
-                durable.len()
-            };
-            let mut survived = vec![0; len];
-            for start in (0..len).step_by(block) {
-                let end = (start + block).min(len);
-                let old = durable.get(start..end.min(durable.len())).unwrap_or(&[]);
-                let new = current.get(start..end.min(current.len())).unwrap_or(&[]);
-                let chosen = if old != new && keep() { new } else { old };
-                survived[start..start + chosen.len()].copy_from_slice(chosen);
-            }
-            current.clone_from(&survived);
-            *durable = survived;
-            contents.low_len = len;
         }
+        let mut cut = false;
+        inner.persist(|_| {
+            cut = cut || !keep();
+            !cut
+        });
+        inner.revert_names();
     }
 
     /// Whether a halt set by [`FsFaults::halt_after`] has happened.
@@ -214,11 +534,11 @@ impl MemFs {
     /// Successful syncs of the file at `path`, or 0 if there is none.
     #[must_use]
     pub fn syncs_of(&self, path: &Path) -> u64 {
-        self.inner
-            .borrow()
-            .files
-            .get(path)
-            .map_or(0, |contents| contents.syncs)
+        let inner = self.inner.borrow();
+        match inner.resolve(path).map(|ino| inner.nodes.get(&ino)) {
+            Ok(Some(Node::File(contents))) => contents.syncs,
+            Ok(Some(Node::Dir(_)) | None) | Err(_) => 0,
+        }
     }
 }
 
@@ -235,7 +555,8 @@ impl FsFaults {
         self.inner.borrow_mut().faults.fail_next_write = Some(kind);
     }
 
-    /// Makes the next sync fail with `kind`, leaving unsynced data not durable.
+    /// Makes the next sync of a file or a directory fail with `kind`,
+    /// leaving what it would have made durable volatile.
     pub fn fail_next_sync(&self, kind: io::ErrorKind) {
         self.inner.borrow_mut().faults.fail_next_sync = Some(kind);
     }
@@ -251,9 +572,10 @@ impl FsFaults {
     }
 
     /// Halts the file system after `changes` more operations that change
-    /// files (creating, removing, writing, syncing, resizing). From then on
-    /// every operation fails and changes nothing, as if the machine had lost
-    /// power at that moment, until [`MemFs::crash_with`] or [`MemFs::crash`].
+    /// files or directories (creating, removing, renaming, writing, syncing,
+    /// resizing). From then on every operation fails and changes nothing, as
+    /// if the machine had lost power at that moment, until
+    /// [`MemFs::crash_with`] or [`MemFs::crash`].
     pub fn halt_after(&self, changes: u64) {
         self.inner.borrow_mut().faults.halt_after = Some(changes);
     }
@@ -265,51 +587,184 @@ impl Fs for MemFs {
     async fn open(&self, path: &Path, mode: OpenMode) -> io::Result<MemFile> {
         let mut inner = self.inner.borrow_mut();
         inner.faults.look()?;
-        let exists = inner.files.contains_key(path);
-        match (mode, exists) {
-            (OpenMode::Existing, false) => return Err(io::ErrorKind::NotFound.into()),
-            (OpenMode::CreateNew, true) => return Err(io::ErrorKind::AlreadyExists.into()),
-            (OpenMode::Create | OpenMode::CreateNew, false) => {
-                inner.faults.change()?;
-                inner.files.insert(path.to_path_buf(), Contents::default());
+        let (dir, name) = inner.parent(path)?;
+        let existing = inner.dir(dir)?.current.get(name).copied();
+        let ino = match (mode, existing) {
+            (OpenMode::Existing, None) => return Err(io::ErrorKind::NotFound.into()),
+            (OpenMode::CreateNew, Some(_)) => return Err(io::ErrorKind::AlreadyExists.into()),
+            (OpenMode::Existing | OpenMode::Create, Some(ino)) => {
+                if inner.is_dir(ino) {
+                    return Err(io::ErrorKind::IsADirectory.into());
+                }
+                ino
             }
-            (OpenMode::Existing | OpenMode::Create, true) => {}
-        }
+            (OpenMode::Create | OpenMode::CreateNew, None) => {
+                inner.faults.change()?;
+                let ino = inner.new_ino();
+                inner.nodes.insert(ino, Node::File(Contents::default()));
+                inner.link(dir, name, ino)?;
+                ino
+            }
+        };
         Ok(MemFile {
             inner: Rc::clone(&self.inner),
-            path: path.to_path_buf(),
+            ino,
         })
     }
 
     async fn remove(&self, path: &Path) -> io::Result<()> {
         let mut inner = self.inner.borrow_mut();
         inner.faults.look()?;
-        if !inner.files.contains_key(path) {
-            return Err(io::ErrorKind::NotFound.into());
+        let (dir, name) = inner.parent(path)?;
+        let ino = *inner
+            .dir(dir)?
+            .current
+            .get(name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if inner.is_dir(ino) {
+            return Err(io::ErrorKind::IsADirectory.into());
         }
         inner.faults.change()?;
-        inner.files.remove(path);
+        inner.unlink(dir, name)?;
         Ok(())
     }
 
     async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        self.entries(dir, false)
+    }
+
+    async fn list_dirs(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        self.entries(dir, true)
+    }
+
+    async fn create_dir(&self, path: &Path) -> io::Result<()> {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.look()?;
+        let (dir, name) = inner.parent(path)?;
+        if inner.dir(dir)?.current.contains_key(name) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        inner.faults.change()?;
+        let ino = inner.new_ino();
+        inner.nodes.insert(ino, Node::Dir(Dir::default()));
+        inner.link(dir, name, ino)
+    }
+
+    async fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.look()?;
+        let (dir, name) = inner.parent(path)?;
+        let ino = *inner
+            .dir(dir)?
+            .current
+            .get(name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if !inner.dir(ino)?.current.is_empty() {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        inner.faults.change()?;
+        inner.unlink(dir, name)?;
+        Ok(())
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.look()?;
+        let (from_dir, from_name) = inner.parent(from)?;
+        let (to_dir, to_name) = inner.parent(to)?;
+        let ino = *inner
+            .dir(from_dir)?
+            .current
+            .get(from_name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let replaced = inner.dir(to_dir)?.current.get(to_name).copied();
+        if replaced == Some(ino) {
+            return Ok(());
+        }
+        if let Some(replaced) = replaced {
+            // Only a file replaces a file; directories are never replaced.
+            if inner.is_dir(ino) || inner.is_dir(replaced) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
+        if inner.is_dir(ino) {
+            // A directory cannot move into itself or below itself.
+            let mut walk = vec![ino];
+            while let Some(dir) = walk.pop() {
+                if dir == to_dir {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a directory cannot move inside itself",
+                    ));
+                }
+                walk.extend(
+                    inner
+                        .dir(dir)?
+                        .current
+                        .values()
+                        .copied()
+                        .filter(|&child| inner.is_dir(child)),
+                );
+            }
+        }
+        inner.faults.change()?;
+        inner.dir_mut(from_dir)?.current.remove(from_name);
+        if let Some(replaced) = inner
+            .dir_mut(to_dir)?
+            .current
+            .insert(to_name.to_owned(), ino)
+        {
+            inner.set_linked(replaced, false);
+        }
+        inner.pending.push(NameChange::Move {
+            from_dir,
+            from: from_name.to_owned(),
+            to_dir,
+            to: to_name.to_owned(),
+            ino,
+            synced: (false, false),
+        });
+        Ok(())
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.look()?;
+        let ino = inner.resolve(dir)?;
+        inner.dir(ino)?;
+        inner.faults.change()?;
+        if let Some(kind) = inner.faults.fail_next_sync.take() {
+            return Err(kind.into());
+        }
+        inner.persist(|change| change.sync(ino));
+        inner.stats.dir_syncs += 1;
+        Ok(())
+    }
+}
+
+impl MemFs {
+    /// The names in `dir` of files, or of directories when `dirs`, sorted.
+    fn entries(&self, dir: &Path, dirs: bool) -> io::Result<Vec<OsString>> {
         let inner = self.inner.borrow();
         inner.faults.look()?;
-        // The map is sorted by path, so the names of one directory come sorted.
+        let ino = inner.resolve(dir)?;
+        // The names are kept sorted.
         Ok(inner
-            .files
-            .keys()
-            .filter(|path| path.parent() == Some(dir))
-            .filter_map(|path| path.file_name().map(OsString::from))
+            .dir(ino)?
+            .current
+            .iter()
+            .filter(|&(_, &child)| inner.is_dir(child) == dirs)
+            .map(|(name, _)| name.clone())
             .collect())
     }
 }
 
-/// A file in a [`MemFs`]. Operations on a removed file fail with `NotFound`.
+/// A file in a [`MemFs`]. Operations on a file that no name refers to any
+/// more fail with `NotFound`.
 #[derive(Debug)]
 pub struct MemFile {
     inner: Rc<RefCell<Inner>>,
-    path: PathBuf,
+    ino: Ino,
 }
 
 impl MemFile {
@@ -319,13 +774,16 @@ impl MemFile {
     ) -> io::Result<T> {
         let mut inner = self.inner.borrow_mut();
         let Inner {
-            files,
+            nodes,
             faults,
             stats,
+            ..
         } = &mut *inner;
         faults.look()?;
-        let contents = files.get_mut(&self.path).ok_or(io::ErrorKind::NotFound)?;
-        f(contents, faults, stats)
+        match nodes.get_mut(&self.ino) {
+            Some(Node::File(contents)) if contents.linked => f(contents, faults, stats),
+            Some(Node::File(_) | Node::Dir(_)) | None => Err(io::ErrorKind::NotFound.into()),
+        }
     }
 }
 
@@ -424,6 +882,7 @@ mod tests {
             let (mut current, mut durable) = (Vec::<u8>::new(), Vec::<u8>::new());
             block_on(async {
                 let file = fs.open(Path::new("f"), OpenMode::Create).await.unwrap();
+                fs.sync_dir(Path::new("")).await.unwrap();
                 for _ in 0..200 {
                     match rng.below(5) {
                         0 | 1 => {
@@ -461,6 +920,7 @@ mod tests {
         let fs = MemFs::new();
         block_on(async {
             let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             file.write_at(b"abc".to_vec(), 0).await.0.unwrap();
             file.sync_data().await.unwrap();
             file.write_at(b"XYZ".to_vec(), 1).await.0.unwrap();
@@ -476,6 +936,7 @@ mod tests {
         let fs = MemFs::new();
         block_on(async {
             let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             file.write_at(b"abc".to_vec(), 0).await.0.unwrap();
             fs.faults().fail_next_sync(io::ErrorKind::Other);
             assert!(file.sync_data().await.is_err());
@@ -518,19 +979,24 @@ mod tests {
     }
 
     #[test]
-    fn lists_files_of_one_directory_sorted() {
+    fn lists_files_and_directories_of_one_directory_sorted() {
         let fs = MemFs::new();
         block_on(async {
+            for dir in ["d", "d/sub", "e"] {
+                fs.create_dir(Path::new(dir)).await.unwrap();
+            }
             for name in ["d/b", "d/a", "d/sub/c", "e/x", "top"] {
                 fs.open(Path::new(name), OpenMode::Create).await.unwrap();
             }
             assert_eq!(fs.list(Path::new("d")).await.unwrap(), ["a", "b"]);
             assert_eq!(fs.list(Path::new("d/sub")).await.unwrap(), ["c"]);
             assert_eq!(fs.list(Path::new("")).await.unwrap(), ["top"]);
-            assert_eq!(
-                fs.list(Path::new("none")).await.unwrap(),
-                Vec::<OsString>::new()
-            );
+            assert_eq!(fs.list_dirs(Path::new("")).await.unwrap(), ["d", "e"]);
+            assert_eq!(fs.list_dirs(Path::new("d")).await.unwrap(), ["sub"]);
+            let missing = fs.list(Path::new("none")).await.unwrap_err();
+            assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+            let not_dir = fs.list(Path::new("top")).await.unwrap_err();
+            assert_eq!(not_dir.kind(), io::ErrorKind::NotADirectory);
         });
     }
 
@@ -554,6 +1020,7 @@ mod tests {
                     bytes_read: 3,
                     writes: 1,
                     syncs: 1,
+                    dir_syncs: 0,
                 }
             );
             assert_eq!(fs.syncs_of(path), 1);
@@ -566,6 +1033,7 @@ mod tests {
         let fs = MemFs::new();
         block_on(async {
             let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             fs.faults().halt_after(2);
             assert!(!fs.halted());
             file.write_at(b"ab".to_vec(), 0).await.0.unwrap();
@@ -581,6 +1049,8 @@ mod tests {
             assert!(fs.open(Path::new("b"), OpenMode::Create).await.is_err());
             assert!(fs.remove(Path::new("a")).await.is_err());
             assert!(fs.list(Path::new("")).await.is_err());
+            assert!(fs.create_dir(Path::new("d")).await.is_err());
+            assert!(fs.sync_dir(Path::new("")).await.is_err());
             fs.crash();
             assert!(!fs.halted());
             assert_eq!(file.size().await.unwrap(), 2);
@@ -592,8 +1062,9 @@ mod tests {
     fn halt_fails_the_change_that_would_exceed_the_count() {
         let fs = MemFs::new();
         block_on(async {
-            fs.faults().halt_after(1);
+            fs.faults().halt_after(2);
             fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             assert!(fs.open(Path::new("b"), OpenMode::Create).await.is_err());
             fs.crash();
             assert_eq!(fs.list(Path::new("")).await.unwrap(), ["a"]);
@@ -613,6 +1084,7 @@ mod tests {
         let fs = MemFs::new();
         block_on(async {
             let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             file.write_at(b"aaaabbbb".to_vec(), 0).await.0.unwrap();
             file.sync_data().await.unwrap();
             file.write_at(b"AAAAbbbbCCCCDD".to_vec(), 0)
@@ -637,6 +1109,7 @@ mod tests {
         let fs = MemFs::new();
         block_on(async {
             let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             file.write_at(b"aaaabb".to_vec(), 0).await.0.unwrap();
             file.sync_data().await.unwrap();
             file.write_at(b"AAAABBBBcc".to_vec(), 0).await.0.unwrap();
@@ -657,12 +1130,230 @@ mod tests {
         let fs = MemFs::new();
         block_on(async {
             let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
             file.write_at(b"aaaabbbb".to_vec(), 0).await.0.unwrap();
             file.sync_data().await.unwrap();
             file.set_len(2).await.unwrap();
             fs.crash_with(4, || true);
             let (_, buf) = file.read_at(Vec::with_capacity(16), 0).await;
             assert_eq!(buf, b"aa");
+        });
+    }
+
+    #[test]
+    fn a_new_name_needs_a_directory_sync_to_survive() {
+        let fs = MemFs::new();
+        block_on(async {
+            let kept = fs.open(Path::new("kept"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            let lost = fs.open(Path::new("lost"), OpenMode::Create).await.unwrap();
+            for file in [&kept, &lost] {
+                file.write_at(b"data".to_vec(), 0).await.0.unwrap();
+                file.sync_data().await.unwrap();
+            }
+            fs.crash();
+            assert_eq!(fs.list(Path::new("")).await.unwrap(), ["kept"]);
+            assert_eq!(kept.size().await.unwrap(), 4);
+            assert_eq!(
+                lost.size().await.unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            assert_eq!(fs.stats().dir_syncs, 1);
+        });
+    }
+
+    #[test]
+    fn a_removal_needs_a_directory_sync_to_survive() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(b"old".to_vec(), 0).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            file.write_at(b"new".to_vec(), 0).await.0.unwrap();
+            fs.remove(Path::new("a")).await.unwrap();
+            assert_eq!(
+                file.size().await.unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            fs.crash();
+            // The removal was not durable: the file is back, as last synced.
+            let (_, buf) = file.read_at(Vec::with_capacity(8), 0).await;
+            assert_eq!(buf, b"old");
+            fs.remove(Path::new("a")).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            fs.crash();
+            assert_eq!(
+                fs.list(Path::new("")).await.unwrap(),
+                Vec::<OsString>::new()
+            );
+        });
+    }
+
+    #[test]
+    fn a_directory_survives_only_once_its_parent_is_synced() {
+        let fs = MemFs::new();
+        block_on(async {
+            fs.create_dir(Path::new("d")).await.unwrap();
+            let file = fs.open(Path::new("d/f"), OpenMode::Create).await.unwrap();
+            file.sync_data().await.unwrap();
+            fs.sync_dir(Path::new("d")).await.unwrap();
+            fs.crash();
+            assert_eq!(
+                fs.list_dirs(Path::new("")).await.unwrap(),
+                Vec::<OsString>::new()
+            );
+
+            fs.create_dir(Path::new("d")).await.unwrap();
+            fs.open(Path::new("d/f"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("d")).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            fs.crash();
+            assert_eq!(fs.list(Path::new("d")).await.unwrap(), ["f"]);
+        });
+    }
+
+    #[test]
+    fn a_rename_is_atomic_and_durable_once_both_directories_are_synced() {
+        let fs = MemFs::new();
+        block_on(async {
+            for dir in ["a", "b"] {
+                fs.create_dir(Path::new(dir)).await.unwrap();
+            }
+            let file = fs.open(Path::new("a/f"), OpenMode::Create).await.unwrap();
+            file.write_at(b"x".to_vec(), 0).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            for dir in ["a", ""] {
+                fs.sync_dir(Path::new(dir)).await.unwrap();
+            }
+            let none = Vec::<OsString>::new();
+
+            fs.rename(Path::new("a/f"), Path::new("b/g")).await.unwrap();
+            assert_eq!(file.size().await.unwrap(), 1, "a handle follows the file");
+            fs.crash();
+            assert_eq!(fs.list(Path::new("a")).await.unwrap(), ["f"]);
+            assert_eq!(fs.list(Path::new("b")).await.unwrap(), none);
+
+            // One directory synced is not enough, whichever it is.
+            for dir in ["a", "b"] {
+                fs.rename(Path::new("a/f"), Path::new("b/g")).await.unwrap();
+                fs.sync_dir(Path::new(dir)).await.unwrap();
+                fs.crash();
+                assert_eq!(fs.list(Path::new("a")).await.unwrap(), ["f"], "{dir}");
+                assert_eq!(fs.list(Path::new("b")).await.unwrap(), none, "{dir}");
+            }
+
+            fs.rename(Path::new("a/f"), Path::new("b/g")).await.unwrap();
+            fs.sync_dir(Path::new("b")).await.unwrap();
+            fs.sync_dir(Path::new("a")).await.unwrap();
+            fs.crash();
+            assert_eq!(fs.list(Path::new("a")).await.unwrap(), none);
+            assert_eq!(fs.list(Path::new("b")).await.unwrap(), ["g"]);
+
+            // Within one directory, one sync covers both names.
+            fs.rename(Path::new("b/g"), Path::new("b/h")).await.unwrap();
+            fs.sync_dir(Path::new("b")).await.unwrap();
+            fs.crash();
+            assert_eq!(fs.list(Path::new("b")).await.unwrap(), ["h"]);
+        });
+    }
+
+    #[test]
+    fn a_crash_keeping_names_keeps_new_files_but_not_their_contents() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(b"abc".to_vec(), 0).await.0.unwrap();
+            fs.open(Path::new("b"), OpenMode::Create).await.unwrap();
+            fs.remove(Path::new("b")).await.unwrap();
+            fs.crash_keeping_names();
+            assert_eq!(fs.list(Path::new("")).await.unwrap(), ["a"]);
+            let file = fs.open(Path::new("a"), OpenMode::Existing).await.unwrap();
+            assert_eq!(file.size().await.unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn a_torn_crash_keeps_a_prefix_of_the_name_changes() {
+        let fs = MemFs::new();
+        block_on(async {
+            for name in ["a", "b", "c"] {
+                fs.open(Path::new(name), OpenMode::Create).await.unwrap();
+            }
+            let mut asked = 0;
+            fs.crash_with(1, || {
+                asked += 1;
+                asked == 1
+            });
+            assert_eq!(asked, 2, "no more is asked after the first no");
+            assert_eq!(fs.list(Path::new("")).await.unwrap(), ["a"]);
+        });
+    }
+
+    #[test]
+    fn refuses_what_a_file_system_refuses() {
+        let fs = MemFs::new();
+        block_on(async {
+            let kind = |result: io::Result<()>| result.unwrap_err().kind();
+            let open = fs.open(Path::new("none/f"), OpenMode::Create).await;
+            assert_eq!(open.unwrap_err().kind(), io::ErrorKind::NotFound);
+            fs.create_dir(Path::new("d")).await.unwrap();
+            fs.create_dir(Path::new("d/e")).await.unwrap();
+            fs.open(Path::new("d/f"), OpenMode::Create).await.unwrap();
+            assert_eq!(
+                kind(fs.create_dir(Path::new("d")).await),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(
+                kind(fs.remove_dir(Path::new("d")).await),
+                io::ErrorKind::DirectoryNotEmpty
+            );
+            assert_eq!(
+                kind(fs.remove(Path::new("d")).await),
+                io::ErrorKind::IsADirectory
+            );
+            assert_eq!(
+                kind(fs.remove_dir(Path::new("d/f")).await),
+                io::ErrorKind::NotADirectory
+            );
+            let open = fs.open(Path::new("d"), OpenMode::Create).await;
+            assert_eq!(open.unwrap_err().kind(), io::ErrorKind::IsADirectory);
+            assert_eq!(
+                kind(fs.rename(Path::new("d"), Path::new("d/e/x")).await),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                kind(fs.rename(Path::new("d/f"), Path::new("d/e")).await),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(
+                kind(fs.sync_dir(Path::new("d/f")).await),
+                io::ErrorKind::NotADirectory
+            );
+            assert_eq!(
+                kind(fs.sync_dir(Path::new("x")).await),
+                io::ErrorKind::NotFound
+            );
+            let parent = fs.open(Path::new("../x"), OpenMode::Create).await;
+            assert_eq!(parent.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            fs.remove_dir(Path::new("d/e")).await.unwrap();
+            fs.rename(Path::new("d"), Path::new("moved")).await.unwrap();
+            assert_eq!(fs.list(Path::new("moved")).await.unwrap(), ["f"]);
+        });
+    }
+
+    #[test]
+    fn a_failed_directory_sync_leaves_names_volatile() {
+        let fs = MemFs::new();
+        block_on(async {
+            fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.faults().fail_next_sync(io::ErrorKind::Other);
+            assert!(fs.sync_dir(Path::new("")).await.is_err());
+            fs.crash();
+            assert_eq!(
+                fs.list(Path::new("")).await.unwrap(),
+                Vec::<OsString>::new()
+            );
         });
     }
 }

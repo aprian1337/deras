@@ -166,6 +166,64 @@ impl Fs for CompioFs {
         .await
         .map_err(|e| io::Error::other(format!("listing a directory failed: {e:?}")))?
     }
+
+    async fn list_dirs(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        // As for `list`: only when partitions and streams open, never on the
+        // produce or fetch path.
+        let dir = self.root.join(dir);
+        compio::runtime::spawn_blocking(move || -> io::Result<Vec<OsString>> {
+            let mut names = Vec::new();
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    names.push(entry.file_name());
+                }
+            }
+            names.sort();
+            Ok(names)
+        })
+        .await
+        .map_err(|e| io::Error::other(format!("listing a directory failed: {e:?}")))?
+    }
+
+    async fn create_dir(&self, path: &Path) -> io::Result<()> {
+        compio::fs::create_dir(self.root.join(path)).await
+    }
+
+    async fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        compio::fs::remove_dir(self.root.join(path)).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        compio::fs::rename(self.root.join(from), self.root.join(to)).await
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        let dir = self.root.join(dir);
+        compio::runtime::spawn_blocking(move || sync_dir_blocking(&dir))
+            .await
+            .map_err(|e| io::Error::other(format!("syncing a directory failed: {e:?}")))?
+    }
+}
+
+/// Syncs a directory so the names in it are durable.
+///
+/// On Unix a directory is opened read-only and synced like a file. Windows
+/// cannot open a directory that way, and NTFS journals name changes itself,
+/// so there it only checks that the directory exists.
+fn sync_dir_blocking(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::metadata(dir)?.is_dir() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::NotADirectory.into())
+        }
+    }
 }
 
 /// An open file on a compio runtime.

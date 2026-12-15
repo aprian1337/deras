@@ -61,15 +61,15 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
     assert!(total.cold_reads > 1000, "{total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
     LogTally {
-        appends: 58357,
+        appends: 58354,
         rounds: 40718,
         round_fsyncs: 28339,
         largest_group: 64,
-        crashes: 615,
+        crashes: 619,
         tail_reads: 36919,
-        cold_reads: 15968,
+        cold_reads: 15966,
     }
-    digest b4735ef00c68b4dc
+    digest 1657486537235048
     ");
 }
 

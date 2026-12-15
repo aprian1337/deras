@@ -91,8 +91,8 @@ pub struct LogStats {
 /// ```
 /// use std::path::Path;
 ///
-/// use deras_io::Instant;
 /// use deras_io::mem::{MemFs, block_on};
+/// use deras_io::{Fs, Instant};
 /// use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 /// use deras_proto::{Offset, PartitionUid, Term};
 /// use deras_storage::{LogConfig, PartitionLog, StorageError, TailCache};
@@ -101,6 +101,9 @@ pub struct LogStats {
 /// let fs = MemFs::new();
 /// let mut cache = TailCache::new(1 << 20);
 /// block_on(async {
+///     // Whoever places partitions creates their directories, durably.
+///     fs.create_dir(Path::new("p7")).await.expect("a new directory");
+///     fs.sync_dir(Path::new("")).await.expect("a synced parent");
 ///     let config = LogConfig::default();
 ///     let mut log = PartitionLog::create(fs.clone(), "p7", partition, config, 0, &mut cache).await?;
 ///

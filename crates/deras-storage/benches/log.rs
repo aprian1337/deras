@@ -10,9 +10,10 @@
 
 use std::fmt::Debug;
 use std::hint::black_box;
+use std::path::Path;
 
-use deras_io::Instant;
 use deras_io::mem::{MemFs, block_on};
+use deras_io::{Fs, Instant};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{LogConfig, PartitionLog, TailCache};
@@ -62,8 +63,17 @@ fn produced(i: u64) -> Vec<u8> {
 
 type Run = (MemFs, PartitionLog<MemFs>, TailCache, Vec<Vec<u8>>);
 
+/// Drops what a benchmark returns after the count stops: tearing down the
+/// in-memory file system is no work of the log's.
+fn discard<T>(kept: T) {
+    drop(kept);
+}
+
 fn empty_log(count: u64) -> Run {
     let fs = MemFs::new();
+    // Whoever places partitions creates their directories, durably.
+    ok(block_on(fs.create_dir(Path::new(DIR))));
+    ok(block_on(fs.sync_dir(Path::new(""))));
     let mut cache = TailCache::new(CACHE);
     let log = ok(block_on(PartitionLog::create(
         fs.clone(),
@@ -113,23 +123,24 @@ fn crashed_log(count: u64) -> MemFs {
 
 // Group commit: the appends that arrived during one fsync, then one commit.
 #[library_benchmark]
-#[bench::group_64(args = (64), setup = empty_log)]
-fn append_commit_group((_fs, mut log, mut cache, batches): Run) -> Offset {
-    block_on(async {
+#[bench::group_64(args = (64), setup = empty_log, teardown = discard)]
+fn append_commit_group((fs, mut log, mut cache, batches): Run) -> (Offset, Run) {
+    let committed = block_on(async {
         for mut batch in batches {
             ok(log
                 .append(black_box(&mut batch), Term::new(1), 0, &mut cache)
                 .await);
         }
         black_box(ok(log.commit(Instant::ZERO).await))
-    })
+    });
+    (committed, (fs, log, cache, Vec::new()))
 }
 
 // No grouping: every append is committed and synced on its own.
 #[library_benchmark]
-#[bench::each_64(args = (64), setup = empty_log)]
-fn append_commit_each((_fs, mut log, mut cache, batches): Run) -> Offset {
-    block_on(async {
+#[bench::each_64(args = (64), setup = empty_log, teardown = discard)]
+fn append_commit_each((fs, mut log, mut cache, batches): Run) -> (Offset, Run) {
+    let committed = block_on(async {
         let mut committed = Offset::ZERO;
         for mut batch in batches {
             ok(log
@@ -138,21 +149,24 @@ fn append_commit_each((_fs, mut log, mut cache, batches): Run) -> Offset {
             committed = ok(log.commit(Instant::ZERO).await);
         }
         black_box(committed)
-    })
+    });
+    (committed, (fs, log, cache, Vec::new()))
 }
 
 // Consumers at the tail read each of the newest batches from memory.
 #[library_benchmark]
-#[bench::tail_64(args = (1024), setup = filled_log)]
-fn read_tail((_fs, mut log, mut cache, _): Run) -> usize {
-    read_batches(&mut log, &mut cache, 1024 - 64)
+#[bench::tail_64(args = (1024), setup = filled_log, teardown = discard)]
+fn read_tail((fs, mut log, mut cache, _): Run) -> (usize, Run) {
+    let read = read_batches(&mut log, &mut cache, 1024 - 64);
+    (read, (fs, log, cache, Vec::new()))
 }
 
 // Consumers behind the tail read the same batches from the files.
 #[library_benchmark]
-#[bench::cold_64(args = (1024), setup = reopened_log)]
-fn read_cold((_fs, mut log, mut cache, _): Run) -> usize {
-    read_batches(&mut log, &mut cache, 1024 - 64)
+#[bench::cold_64(args = (1024), setup = reopened_log, teardown = discard)]
+fn read_cold((fs, mut log, mut cache, _): Run) -> (usize, Run) {
+    let read = read_batches(&mut log, &mut cache, 1024 - 64);
+    (read, (fs, log, cache, Vec::new()))
 }
 
 fn read_batches(log: &mut PartitionLog<MemFs>, cache: &mut TailCache, first: u64) -> usize {
@@ -170,8 +184,8 @@ fn read_batches(log: &mut PartitionLog<MemFs>, cache: &mut TailCache, first: u64
 // Opening after a crash: the active segment of 2048 batches is scanned,
 // checked, and synced.
 #[library_benchmark]
-#[bench::batches_2048(args = (2048), setup = crashed_log)]
-fn recover(fs: MemFs) -> Offset {
+#[bench::batches_2048(args = (2048), setup = crashed_log, teardown = discard)]
+fn recover(fs: MemFs) -> (Offset, (PartitionLog<MemFs>, TailCache)) {
     let mut cache = TailCache::new(CACHE);
     let (log, _) = ok(block_on(PartitionLog::open(
         fs,
@@ -181,7 +195,7 @@ fn recover(fs: MemFs) -> Offset {
         0,
         &mut cache,
     )));
-    black_box(log.next_offset())
+    (black_box(log.next_offset()), (log, cache))
 }
 
 library_benchmark_group!(

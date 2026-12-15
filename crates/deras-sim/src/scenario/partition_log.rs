@@ -7,9 +7,10 @@
 
 use core::num::NonZeroU32;
 use core::time::Duration;
+use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
-use deras_io::{Instant, Rng, SeededRng};
+use deras_io::{Fs, Instant, Rng, SeededRng};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, EncodeError, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{FsyncPolicy, LogConfig, PartitionLog, PendingAppends, TailCache};
@@ -338,6 +339,15 @@ impl State {
     }
 
     async fn drive(&mut self, events: &[(Instant, Event)]) -> Result<(), Violation> {
+        // Whoever places partitions creates their directories, durably.
+        self.fs
+            .create_dir(Path::new(DIR))
+            .await
+            .map_err(|e| self.violation(format!("create directory failed: {e}")))?;
+        self.fs
+            .sync_dir(Path::new(""))
+            .await
+            .map_err(|e| self.violation(format!("sync directory failed: {e}")))?;
         let log = PartitionLog::create(
             self.fs.clone(),
             DIR,
