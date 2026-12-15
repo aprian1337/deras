@@ -10,7 +10,7 @@ use crate::{Offset, PartitionUid, RequestToken, StreamUid};
 wire_struct! {
     /// One configuration value to set.
     pub struct ConfigEntry<'a> {
-        /// The setting, such as `retention.ms`.
+        /// The setting, such as `retention_ms`.
         pub name: &'a str,
         /// Its value, as text.
         pub value: &'a str,

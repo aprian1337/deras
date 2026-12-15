@@ -9,7 +9,7 @@
 //!   requests and changes only by [`Change`]s, so replaying the log
 //!   rebuilds it exactly.
 //! - [`settings`] defines each stream setting once, for the checks, the
-//!   `DescribeStream` answer and the stream reference.
+//!   `DescribeStream` answer and the streams reference on the site.
 //! - [`ShardMap`] places partitions on the node's shards, evenly.
 //! - [`NodeStore`] ties the catalog to the files: it writes a change to the
 //!   metadata log before it touches a partition directory, and at startup
@@ -25,6 +25,8 @@ mod catalog;
 pub mod codec;
 mod name;
 mod partition_meta;
+#[cfg(test)]
+mod reference;
 pub mod settings;
 mod shards;
 mod store;
