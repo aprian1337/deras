@@ -190,12 +190,12 @@ impl ErrorCode {
     }
 
     const fn entry(self) -> Option<&'static Entry> {
-        let mut i = 0;
-        while i < TABLE.len() {
-            if TABLE[i].code.0 == self.0 {
-                return Some(&TABLE[i]);
+        let mut rest = TABLE;
+        while let [entry, tail @ ..] = rest {
+            if entry.code.0 == self.0 {
+                return Some(entry);
             }
-            i += 1;
+            rest = tail;
         }
         None
     }
