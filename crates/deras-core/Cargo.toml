@@ -25,5 +25,9 @@ proptest.workspace = true
 name = "counter"
 harness = false
 
+[[bench]]
+name = "subject"
+harness = false
+
 [lints]
 workspace = true
