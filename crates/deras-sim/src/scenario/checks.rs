@@ -7,14 +7,21 @@
 //! Each returns why the answer is wrong, for the scenario to report as a
 //! violation.
 
-/// A batch a scenario's model holds.
+/// A batch a scenario's model holds. The model holds batches one after
+/// another from offset 0, so a batch starts after the one before it ends.
 pub(super) trait Batch {
     /// The batch as written.
     fn bytes(&self) -> &[u8];
-    /// Its first offset.
-    fn base(&self) -> u64;
     /// Its last offset.
     fn last(&self) -> u64;
+}
+
+/// The offset after the first `count` batches.
+fn end_of<B: Batch>(held: &[B], count: usize) -> u64 {
+    count
+        .checked_sub(1)
+        .and_then(|i| held.get(i))
+        .map_or(0, |h| h.last() + 1)
 }
 
 /// What a read of the log returned, as the checks need it.
@@ -47,10 +54,7 @@ pub(super) fn read<B: Batch>(
     answer: Answer,
     out: &[u8],
 ) -> Result<(), String> {
-    let Some(first) = held
-        .iter()
-        .position(|h| h.base() <= from && from <= h.last())
-    else {
+    let Some(first) = held.iter().position(|h| from <= h.last()) else {
         return Err(format!("the model has no batch holding {from}"));
     };
     let returned = held.get(first..first + answer.count).unwrap_or(&[]);
@@ -101,11 +105,7 @@ pub(super) fn recovery<B: Batch>(
     acked_kept: bool,
 ) -> Result<usize, String> {
     let keep = held.iter().take_while(|h| h.last() < next).count();
-    let boundary = keep
-        .checked_sub(1)
-        .and_then(|i| held.get(i))
-        .map_or(0, |h| h.last() + 1);
-    if boundary != next {
+    if end_of(held, keep) != next {
         return Err(format!(
             "recovery ended at offset {next}, which is not where a batch ends"
         ));
@@ -127,9 +127,8 @@ pub(super) fn recovery<B: Batch>(
 /// a held batch starts, and none of the first `acked` batches is among
 /// them. Returns how many batches are left.
 pub(super) fn discard<B: Batch>(held: &[B], acked: usize, from: u64) -> Result<usize, String> {
-    let keep = held.iter().take_while(|h| h.base() < from).count();
-    let starts = held.get(keep).map(Batch::base);
-    if (starts, keep >= acked) != (Some(from), true) {
+    let keep = held.iter().take_while(|h| h.last() < from).count();
+    if (keep < held.len(), end_of(held, keep), keep >= acked) != (true, from, true) {
         return Err(format!(
             "the log discarded batches from offset {from}, which is not the start of a batch \
              nobody was told is written"
@@ -162,26 +161,23 @@ pub(super) fn resumed(available: u64, reserve: u64) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    struct Held(Vec<u8>, u64, u64);
+    struct Held(Vec<u8>, u64);
 
     impl Batch for Held {
         fn bytes(&self) -> &[u8] {
             &self.0
         }
-        fn base(&self) -> u64 {
-            self.1
-        }
         fn last(&self) -> u64 {
-            self.2
+            self.1
         }
     }
 
     /// Batches holding offsets 0 to 1, 2 to 4 and 5, of 10, 20 and 30 bytes.
     fn model() -> Vec<Held> {
         vec![
-            Held(vec![1; 10], 0, 1),
-            Held(vec![2; 20], 2, 4),
-            Held(vec![3; 30], 5, 5),
+            Held(vec![1; 10], 1),
+            Held(vec![2; 20], 4),
+            Held(vec![3; 30], 5),
         ]
     }
 

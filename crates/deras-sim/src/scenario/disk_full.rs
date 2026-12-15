@@ -127,16 +127,12 @@ pub fn disk_full_with(seed: u64, plant: DiskPlant) -> DiskOutcome {
 #[derive(Debug)]
 struct Held {
     bytes: Vec<u8>,
-    base: u64,
     last: u64,
 }
 
 impl checks::Batch for Held {
     fn bytes(&self) -> &[u8] {
         &self.bytes
-    }
-    fn base(&self) -> u64 {
-        self.base
     }
     fn last(&self) -> u64 {
         self.last
@@ -502,7 +498,7 @@ impl State {
                     )));
                 }
                 self.trace.write_debug(&appended);
-                self.held.push(Held { bytes, base, last });
+                self.held.push(Held { bytes, last });
                 self.tally.appends += 1;
                 self.settled += u64::from(settle);
                 let waiter = self.held.len() - 1;

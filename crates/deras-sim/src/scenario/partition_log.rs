@@ -138,9 +138,6 @@ impl checks::Batch for Held {
     fn bytes(&self) -> &[u8] {
         &self.bytes
     }
-    fn base(&self) -> u64 {
-        self.base
-    }
     fn last(&self) -> u64 {
         self.last
     }
