@@ -18,7 +18,7 @@ use compio::driver::{DriverType, ProactorBuilder};
 use compio::io::{AsyncRead, AsyncReadAt, AsyncWrite, AsyncWriteAt};
 use compio::runtime::{Runtime, RuntimeBuilder};
 
-use crate::{BufResult, File, Fs, Listener, Network, OpenMode, SeededRng, Stream};
+use crate::{BufResult, File, Fs, Listener, Network, OpenMode, SeededRng, Space, Stream};
 
 /// Which I/O backend a shard runtime uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +203,34 @@ impl Fs for CompioFs {
         compio::runtime::spawn_blocking(move || sync_dir_blocking(&dir))
             .await
             .map_err(|e| io::Error::other(format!("syncing a directory failed: {e:?}")))?
+    }
+
+    async fn space(&self, path: &Path) -> io::Result<Space> {
+        // One `statvfs` on the blocking pool, as for directory syncs: the
+        // node reads it about once a second, never once per write.
+        let path = self.root.join(path);
+        compio::runtime::spawn_blocking(move || space_blocking(&path))
+            .await
+            .map_err(|e| io::Error::other(format!("reading free space failed: {e:?}")))?
+    }
+}
+
+/// Reads the size and free space of the file system holding `path`.
+///
+/// Sizes are counted in fragments, `f_frsize`, as POSIX defines them; free
+/// space is `f_bavail`, what an unprivileged process can still write.
+fn space_blocking(path: &Path) -> io::Result<Space> {
+    #[cfg(unix)]
+    {
+        let stat = rustix::fs::statvfs(path)?;
+        let total = stat.f_blocks.saturating_mul(stat.f_frsize);
+        let available = stat.f_bavail.saturating_mul(stat.f_frsize);
+        Ok(Space::new(total, available))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

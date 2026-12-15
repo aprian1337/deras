@@ -39,7 +39,8 @@ async fn listing<F: Fs>(fs: &F) {
     fs.remove(Path::new("contract-other")).await.unwrap();
 }
 
-/// Creates, fills, renames, syncs and removes directories.
+/// Creates, fills, renames, syncs and removes directories, then reads the
+/// free space of the disk they were on.
 async fn directories<F: Fs>(fs: &F) {
     let kind = |result: io::Result<()>| result.unwrap_err().kind();
     let root = Path::new("");
@@ -116,6 +117,25 @@ async fn directories<F: Fs>(fs: &F) {
     );
     assert_eq!(kind(fs.remove_dir(moved).await), io::ErrorKind::NotFound);
     assert_eq!(kind(fs.sync_dir(moved).await), io::ErrorKind::NotFound);
+    space(fs).await;
+}
+
+/// Reads the free space of the disk holding the root and of a missing path.
+async fn space<F: Fs>(fs: &F) {
+    let space = fs.space(Path::new("")).await.unwrap();
+    assert!(space.total_bytes() > 0, "a disk has a size");
+    assert!(
+        space.available_bytes() <= space.total_bytes(),
+        "free space never passes the size"
+    );
+    assert_eq!(
+        fs.space(Path::new("contract-missing"))
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound,
+        "a missing path has no disk"
+    );
 }
 
 /// File system contract. Paths are relative to the root `fs` was created with.

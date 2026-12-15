@@ -26,5 +26,10 @@ compio = { version = "0.19.2", default-features = false, features = [
 ], optional = true }
 getrandom = { version = "0.4.3", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# Free space on the data disk (`statvfs`), for the disk-full reserve (#81).
+# Already in the tree through compio, and pure Rust on Linux.
+rustix = { workspace = true, optional = true }
+
 [features]
-compio = ["dep:compio", "dep:getrandom"]
+compio = ["dep:compio", "dep:getrandom", "dep:rustix"]
