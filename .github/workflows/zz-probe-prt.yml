@@ -1,0 +1,12 @@
+name: Probe pull_request_target syntax
+on:
+  push:
+    branches: [ci-probe/startup]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - run: echo ok
