@@ -127,6 +127,20 @@ pub enum ConfigError {
         /// The value given.
         found: u32,
     },
+    /// A partition's segments cannot hold its largest batch after the header.
+    #[error(
+        "max_segment_bytes is {found}, too small for the header and the largest batch; use at least {min}"
+    )]
+    SegmentBytes {
+        /// The value given.
+        found: u32,
+        /// The smallest value that holds the header and a batch of
+        /// `limits.max_batch_len` bytes.
+        min: u64,
+    },
+    /// A partition's `segment_ms` is zero.
+    #[error("segment_ms is 0; use at least 1 (the default is 604800000, 7 days)")]
+    SegmentMs,
 }
 
 #[cfg(test)]

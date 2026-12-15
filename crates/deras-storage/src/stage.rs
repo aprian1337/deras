@@ -51,6 +51,22 @@ impl Stage {
         }
     }
 
+    /// A stage that resumes appending after data already in the file, whose
+    /// last partial block, `tail`, ends at `end`. The next write rewrites that
+    /// block with `tail` unchanged in front of the new bytes.
+    pub(crate) fn resume(capacity: usize, block: usize, end: u64, tail: &[u8]) -> Self {
+        let file_pos = end - end % block as u64;
+        assert_eq!(
+            end - file_pos,
+            tail.len() as u64,
+            "the tail is the data of the last partial block"
+        );
+        let mut stage = Self::new(capacity, block, file_pos);
+        stage.push(tail);
+        stage.written = tail.len();
+        stage
+    }
+
     fn buf(&self) -> &Vec<u8> {
         self.buf.as_ref().unwrap_or_else(|| {
             unreachable!("the buffer is only away during a write, which borrows the stage")
@@ -160,6 +176,23 @@ mod tests {
         assert_eq!(write.buf, b"ijklmnopq\0\0\0\0\0\0\0");
         stage.restore(write);
         assert_eq!((stage.end(), stage.padded_end()), (25, 32));
+    }
+
+    #[test]
+    fn a_resumed_stage_rewrites_the_partial_block_it_resumed() {
+        let mut stage = Stage::resume(16, 8, 19, b"ijk");
+        assert!(!stage.is_dirty());
+        assert_eq!((stage.end(), stage.padded_end()), (19, 24));
+        assert_eq!(stage.push(b"lm"), 2);
+        assert!(stage.is_dirty());
+        let write = stage.take();
+        assert_eq!(write.pos, 16);
+        assert_eq!(write.data_len, 5);
+        assert_eq!(write.buf, b"ijklm\0\0\0");
+
+        let aligned = Stage::resume(16, 8, 24, b"");
+        assert!(!aligned.is_dirty());
+        assert_eq!((aligned.end(), aligned.padded_end()), (24, 24));
     }
 
     #[test]

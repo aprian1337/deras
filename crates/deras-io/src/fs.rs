@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -39,6 +40,12 @@ pub trait Fs {
 
     /// Removes the file at `path`.
     async fn remove(&self, path: &Path) -> io::Result<()>;
+
+    /// Returns the names of the files in the directory `dir`, sorted.
+    ///
+    /// Only regular files are listed, by name without the directory. A
+    /// partition finds its segments this way when it opens.
+    async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
 }
 
 /// An open file with positional reads and writes.

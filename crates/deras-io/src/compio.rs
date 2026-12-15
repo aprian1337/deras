@@ -7,6 +7,7 @@
 //! `io_uring` when the kernel allows it and polling otherwise. [`runtime`] can
 //! force either, which CI uses to run the contract tests on both.
 
+use std::ffi::OsString;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -144,6 +145,26 @@ impl Fs for CompioFs {
 
     async fn remove(&self, path: &Path) -> io::Result<()> {
         compio::fs::remove_file(self.root.join(path)).await
+    }
+
+    async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        // compio has no directory reads; it runs blocking metadata calls such
+        // as `set_len` on its blocking pool the same way. Listing happens when
+        // a partition opens, never on the produce or fetch path.
+        let dir = self.root.join(dir);
+        compio::runtime::spawn_blocking(move || -> io::Result<Vec<OsString>> {
+            let mut names = Vec::new();
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_file() {
+                    names.push(entry.file_name());
+                }
+            }
+            names.sort();
+            Ok(names)
+        })
+        .await
+        .map_err(|e| io::Error::other(format!("listing a directory failed: {e:?}")))?
     }
 }
 

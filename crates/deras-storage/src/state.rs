@@ -59,6 +59,21 @@ impl ActiveState {
         }
     }
 
+    /// The state of a segment whose batches were read back from disk.
+    pub(crate) const fn resume(
+        header: SegmentHeader,
+        config: SegmentConfig,
+        tail: Tail,
+        index: IndexBuilder,
+    ) -> Self {
+        Self {
+            header,
+            config,
+            tail,
+            index,
+        }
+    }
+
     pub(crate) const fn tail(&self) -> Tail {
         self.tail
     }

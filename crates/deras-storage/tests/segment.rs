@@ -1079,12 +1079,24 @@ fn unusable_settings_are_refused() {
 /// seal trailer that records no batch. Opening checks the batches first, so
 /// a bad batch is reported before the trailer disagrees.
 async fn write_log(fs: &MemFs, base: Offset, batches: &[&[u8]]) {
+    write_log_file(fs, base, batches, true).await;
+}
+
+/// Writes an active log by hand, as a crash leaves it: the segment header,
+/// then `batches`, with no seal trailer.
+async fn write_active_log(fs: &MemFs, base: Offset, batches: &[&[u8]]) {
+    write_log_file(fs, base, batches, false).await;
+}
+
+async fn write_log_file(fs: &MemFs, base: Offset, batches: &[&[u8]], sealed: bool) {
     let mut bytes = header(base).encode().to_vec();
     for batch in batches {
         bytes.extend_from_slice(batch);
     }
-    let end = u32::try_from(bytes.len()).unwrap();
-    bytes.extend_from_slice(&seal_trailer(base, end, base, Link::genesis(PARTITION)));
+    if sealed {
+        let end = u32::try_from(bytes.len()).unwrap();
+        bytes.extend_from_slice(&seal_trailer(base, end, base, Link::genesis(PARTITION)));
+    }
     let path = Path::new(DIR).join(file_name(base, FileKind::Log));
     let log = fs.open(&path, OpenMode::CreateNew).await.unwrap();
     log.write_at(bytes, 0).await.0.unwrap();
@@ -1201,6 +1213,83 @@ fn logs_past_the_offsets_a_segment_can_hold_are_refused() {
                 offset: Offset::new(u64::MAX),
             },
         );
+    });
+}
+
+#[test]
+fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
+    let genesis = Link::genesis(PARTITION);
+    let recover = |fs: MemFs, base: Offset| async move {
+        ActiveSegment::recover(&fs, Path::new(DIR), PARTITION, base, Some(genesis), small())
+            .await
+            .unwrap()
+            .1
+    };
+    let fs = MemFs::new();
+    block_on(async {
+        let (a, link) = raw_batch(Offset::ZERO, genesis, i32::MAX, 1);
+        let (b, link) = raw_batch(Offset::new(1 << 31), link, i32::MAX, 1);
+        let (c, _) = raw_batch(Offset::new(1 << 32), link, 0, 1);
+        write_active_log(&fs, Offset::ZERO, &[&a, &b, &c]).await;
+        let recovered = recover(fs.clone(), Offset::ZERO).await;
+        let at = u32::try_from(SEGMENT_HEADER_LEN + a.len() + b.len()).unwrap();
+        assert_eq!(recovered.end.get(), at);
+        assert_eq!(
+            recovered.torn,
+            Some(Corruption::OffsetRange {
+                offset: Offset::new(1 << 32),
+            })
+        );
+    });
+    let fs = MemFs::new();
+    block_on(async {
+        let base = Offset::new(u64::MAX - 1);
+        let (a, _) = raw_batch(base, genesis, 1, 1);
+        write_active_log(&fs, base, &[&a]).await;
+        let recovered = recover(fs.clone(), base).await;
+        assert_eq!(recovered.end.get(), 4096);
+        assert_eq!(
+            recovered.torn,
+            Some(Corruption::OffsetRange {
+                offset: Offset::new(u64::MAX),
+            })
+        );
+    });
+}
+
+#[test]
+fn recovery_reads_the_log_in_large_chunks() {
+    let fs = MemFs::new();
+    let mut config = small();
+    config.max_segment_bytes = 1 << 20;
+    block_on(async {
+        let mut link = Link::genesis(PARTITION);
+        let mut batches = Vec::new();
+        for i in 0..1500 {
+            let (batch, next) = raw_batch(Offset::new(i), link, 0, 1);
+            link = next;
+            batches.push(batch);
+        }
+        let refs: Vec<&[u8]> = batches.iter().map(Vec::as_slice).collect();
+        write_active_log(&fs, Offset::ZERO, &refs).await;
+        let len: usize = batches.iter().map(Vec::len).sum();
+        assert!(len > 2 * 65_536, "{len} bytes of batches");
+        let before = fs.stats().reads;
+        let (segment, recovered) = ActiveSegment::recover(
+            &fs,
+            Path::new(DIR),
+            PARTITION,
+            Offset::ZERO,
+            Some(Link::genesis(PARTITION)),
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(segment.next_offset(), Offset::new(1500));
+        assert_eq!(recovered.torn, None);
+        // 64 KiB at a time, not one index interval at a time.
+        let reads = fs.stats().reads - before;
+        assert!(reads <= 12, "{reads} reads");
     });
 }
 
@@ -1508,5 +1597,68 @@ fn index_files_too_large_for_their_log_are_not_read() {
                 check(&mut opened, Offset::ZERO, &model).await;
             }
         }
+    });
+}
+
+#[test]
+fn preallocation_never_grows_a_log_past_the_largest_end() {
+    let mut config = config(256, 512, 2, 64);
+    config.limits.max_batch_len = 4096;
+    config.max_segment_bytes = 8192;
+    let fs = MemFs::new();
+    block_on(async {
+        let active = create(&fs, Offset::ZERO, config).await;
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        assert_eq!(log.size().await.unwrap(), 8192, "capped at the largest end");
+        drop(active);
+        fs.crash();
+        let (recovered, _) = ActiveSegment::recover(
+            &fs,
+            Path::new(DIR),
+            PARTITION,
+            Offset::ZERO,
+            Some(Link::genesis(PARTITION)),
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recovered.next_offset(), Offset::ZERO);
+    });
+}
+
+#[test]
+fn recovery_reports_a_sealed_segment_whose_batches_fill_it() {
+    let fs = MemFs::new();
+    let mut link = Link::genesis(PARTITION);
+    let mut batches = Vec::new();
+    for i in 0..3 {
+        let (batch, next) = raw_batch(Offset::new(i), link, 0, 1);
+        link = next;
+        batches.push(batch);
+    }
+    let len: usize = batches.iter().map(Vec::len).sum();
+    let mut config = small();
+    // The batches end exactly where the segment must, and the trailer after.
+    config.max_segment_bytes = u32::try_from(SEGMENT_HEADER_LEN + len).unwrap();
+    block_on(async {
+        let mut segment = create(&fs, Offset::ZERO, config).await;
+        for batch in &batches {
+            segment.append(batch).await.unwrap();
+        }
+        drop(segment.seal().await.unwrap());
+        let (segment, recovered) = ActiveSegment::recover(
+            &fs,
+            Path::new(DIR),
+            PARTITION,
+            Offset::ZERO,
+            Some(Link::genesis(PARTITION)),
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(segment.next_offset(), Offset::new(3));
+        assert_eq!(recovered.end.get(), config.max_segment_bytes);
+        assert_eq!(recovered.cut_bytes, SEAL_LEN as u64);
+        assert_eq!((recovered.sealed, recovered.torn), (true, None));
     });
 }

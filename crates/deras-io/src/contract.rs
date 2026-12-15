@@ -24,6 +24,21 @@ async fn read_all_at<F: File>(file: &F, pos: u64, len: usize) -> Vec<u8> {
     }
 }
 
+/// Lists the root while it holds `contract-file` and one more file.
+async fn listing<F: Fs>(fs: &F) {
+    let other = fs
+        .open(Path::new("contract-other"), OpenMode::CreateNew)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs.list(Path::new("")).await.unwrap(),
+        ["contract-file", "contract-other"],
+        "list names the files, sorted"
+    );
+    drop(other);
+    fs.remove(Path::new("contract-other")).await.unwrap();
+}
+
 /// File system contract. Paths are relative to the root `fs` was created with.
 pub(crate) async fn fs<F: Fs>(fs: &F) {
     let path = Path::new("contract-file");
@@ -116,8 +131,15 @@ pub(crate) async fn fs<F: Fs>(fs: &F) {
         "Create keeps an existing file"
     );
 
+    listing(fs).await;
+
     drop((file, reopened, created));
     fs.remove(path).await.unwrap();
+    assert_eq!(
+        fs.list(Path::new("")).await.unwrap(),
+        Vec::<std::ffi::OsString>::new(),
+        "a removed file is not listed"
+    );
     let err = fs.open(path, OpenMode::Existing).await.err().unwrap();
     assert_eq!(
         err.kind(),

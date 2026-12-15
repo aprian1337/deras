@@ -196,6 +196,18 @@ pub enum StorageError {
         /// What is wrong.
         corruption: Corruption,
     },
+    /// A read or lookup asked for an offset the partition does not hold:
+    /// below its first offset, or past its committed offset.
+    #[error("offset {offset} is outside the partition's offsets, from {start} up to {end}")]
+    OffsetOutOfRange {
+        /// The offset asked for.
+        offset: Offset,
+        /// The partition's first offset.
+        start: Offset,
+        /// The partition's committed offset: the one after the last batch
+        /// that counts as written.
+        end: Offset,
+    },
     /// A read started at a position that is not inside the readable batches.
     #[error("{position} is not inside the readable batches, which end at {end}")]
     OutOfRange {

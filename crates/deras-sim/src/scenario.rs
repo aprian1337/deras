@@ -12,6 +12,10 @@ use deras_proto::NodeId;
 
 use crate::{NetFaults, Sim, SimNode, TraceHash};
 
+mod partition_log;
+
+pub use partition_log::{LogOutcome, LogTally, Plant, partition_log, partition_log_with};
+
 /// A broken invariant, with the virtual time it was detected at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {

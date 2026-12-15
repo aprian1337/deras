@@ -276,3 +276,41 @@ pub(crate) async fn check<L: Lookups>(segment: &mut L, base: Offset, model: &[Wr
     let read = segment.read(from, 1, &mut out).await.unwrap();
     assert_eq!(read.count, 0);
 }
+
+/// A batch as a producer sends it: no position, `records` records of
+/// `value_len` bytes, the first at `first_ms` and each next `step_ms` later.
+pub(crate) fn produced(records: usize, value_len: usize, first_ms: i64, step_ms: i64) -> Vec<u8> {
+    assert!(records > 0);
+    let value: Vec<u8> = (0..value_len)
+        .map(|i| u8::try_from((i * 7 + records) % 251).unwrap())
+        .collect();
+    let records_vec: Vec<Record<'_>> = (0..records)
+        .map(|i| Record {
+            attributes: 0,
+            timestamp_delta: step_ms * i64::try_from(i).unwrap(),
+            offset_delta: i32::try_from(i).unwrap(),
+            key: None,
+            value: Some(&value),
+            headers: &[],
+        })
+        .collect();
+    let last = step_ms * i64::try_from(records - 1).unwrap();
+    let info = BatchInfo {
+        base_offset: Offset::ZERO,
+        term: Term::ZERO,
+        prev_link: Link::new(0),
+        partition_uid: PARTITION,
+        attributes: Attributes::default(),
+        last_offset_delta: i32::try_from(records - 1).unwrap(),
+        base_timestamp: first_ms,
+        max_timestamp: first_ms + last.max(0),
+        producer_id: -1,
+        producer_epoch: -1,
+        base_sequence: -1,
+    };
+    let mut out = Vec::new();
+    BatchEncoder::new()
+        .encode(&info, &records_vec, &mut out)
+        .unwrap();
+    out
+}

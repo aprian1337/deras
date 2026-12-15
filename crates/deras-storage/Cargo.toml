@@ -28,5 +28,9 @@ proptest.workspace = true
 name = "segment"
 harness = false
 
+[[bench]]
+name = "log"
+harness = false
+
 [lints]
 workspace = true
