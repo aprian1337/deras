@@ -1,6 +1,6 @@
 # 0008. A seal trailer ends every sealed log
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 - Issue: #112
 - Supersedes: the end of a sealed log in [0006](0006-on-disk-format-v1.md) ("A sealed segment is truncated to its last batch")
