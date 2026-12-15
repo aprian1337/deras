@@ -1,0 +1,204 @@
+# M1 targets, practices, and gaps
+
+What milestone M1 (`0.0.2`, a single node) has to reach before it ships, how each number is measured so anyone can repeat it, what the closest comparable systems do in each area, and where Deras stands today. It was written on 2026-12-15 against `main` at `9f7b66d`.
+
+[PLAN.md 8.1](../../PLAN.md#81-targets) sets the targets for the stability track, most of them for three nodes. M1 ships one node and its exit criteria only ask for W1, W2, and W3 numbers to be recorded. This file sets the bar those numbers have to clear. Every row stays a target until a run from `deras-bench` (#94) replaces it with a result, published with its configuration and raw histograms ([CLAUDE.md, Benchmarks](../../CLAUDE.md#benchmarks)).
+
+## Targets
+
+One node with default settings: `fsync=per-batch`, `acks=leader` (on one node the same as `quorum`), compression off unless a row says otherwise. Workloads are the ones in [PLAN 9.3](../../PLAN.md#93-workloads).
+
+| Metric | M1 bar | Stability target (PLAN 8.1) | On `main` today | Measured by |
+|---|---|---|---|---|
+| Write throughput, W1 (1 KiB, 100 partitions, 16 producers, 16 consumers) | At least 80% of the disk's sequential write bandwidth (fio baseline below), with at most 8 shards, consumers keeping up | Saturates the disk with at most 8 cores | No produce path yet | #94 |
+| Small messages, W3 (100 B) | At least 2.5 million messages/s ingested | At least 5 million | No produce path yet | #94 |
+| Produce-to-ack latency, W2, at every rate up to 50% of W1 peak | p50 at most the disk's fio sync p50 plus 0.3 ms; p99 at most 3 ms; p99.9 at most 6 ms; p99.99 at most 20 ms | Three nodes: p99 at most 5 ms, p99.9 at most 10 ms | No produce path yet | #94 |
+| End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | No produce path yet | #94 |
+| Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery scans the whole active segment (PR #110) | #80 |
+| Restart after a clean stop, same data | Serving within 2 s | | | #80 |
+| Acknowledged writes lost in crash and power-loss runs | None | None | Simulator only | #79, #80, #121 |
+| Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.4 MiB with 4 shards, no storage loaded | #123 |
+| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #123 |
+| Time to ready, empty data directory | At most 200 ms from exec | | 7 ms | #123 |
+| Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | Not measured | #94 |
+| Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Not checked | #125 |
+| Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | Not measured | #94 |
+| Instruction counts of hot paths | No pull request raises one by more than 2% | Same | Enforced in CI | `bench` job |
+
+### Why these numbers
+
+- **Throughput is set against the disk, not in MB/s.** Absolute numbers depend on the device: in Confluent's 2020 OpenMessaging Benchmark run, the disks themselves topped out near 655 MB/s per node and Kafka peaked at 605 MB/s, without fsync. A bar relative to a fio baseline on the same machine is reproducible anywhere and still shows whether the broker wastes the disk. Apache Iggy, the closest architectural peer, reports about 1 GB/s per node with an fsync per batch.
+- **The latency floor is the disk's own sync time.** A broker that syncs before acknowledging cannot answer faster than `fdatasync` returns, so p50 is bounded by the measured sync latency plus a fixed software budget. Redpanda delays writes "a couple of milliseconds" to share one flush, and BookKeeper waits up to 2 ms by default to group journal writes. Deras groups whatever arrived during the previous flush and adds no wait (#79), which is why 0.3 ms of software time is enough.
+- **p99 at most 3 ms on one node** leaves the replication round trip room under the three-node target of 5 ms. Iggy's own numbers show what a missing bar hides: before its rewrite, with 16 producers at 1 GB/s, p99 was 3.01 ms but p99.99 was 86 ms, so the table bounds p99.99 too.
+- **W3 is half the stability target** because the performance pass against PLAN 8.1 is scheduled for M5. As a budget: 5 million 100-byte messages per second on 8 shards is 625,000 per shard, so everything a message costs end to end (network, decode, append, sync share, fetch) has to fit in 1.6 µs of one core.
+- **Memory.** Redpanda requires at least 2 GB of memory per core. Deras keeps its own caches with explicit limits (PLAN 5.4), so idle memory stays small and memory under load is the sum of configured limits.
+- **Recovery must not grow with data.** Kafka's KIP-831 notes that log recovery after an unclean shutdown "might take hours or days" on a broker with many logs. Deras validates only what can be torn (PLAN 5.4); the bar measures bytes read, so a regression shows as a number and not only as a slower start.
+- **Write amplification.** With `O_DIRECT`, the last partial block is rewritten on every sync (PLAN 5.4). At a low rate with small batches, a sync can rewrite a 4 KiB block to add 1 KiB of data, so amplification near 4 is expected at the lowest W2 rates. Under load, group commit should bring it close to 1; the bar applies at W1, and the low rates are reported.
+
+## How to measure
+
+Every published number follows [PLAN 9.2](../../PLAN.md#92-fairness-rules). For M1, which compares Deras with its own targets and not with other systems yet:
+
+1. **Machine.** The single-node reference from [PLAN 9.5](../../PLAN.md#95-environments): the documented bare-metal machine or one `i4i.4xlarge`-class instance with local NVMe. Record the CPU model, core count, memory, kernel, file system and mount options, disk model and firmware, the output of `deras tune` (#99) once it exists, and the I/O driver the node chose.
+2. **Disk baseline**, on the data directory's file system, before every run:
+
+   ```sh
+   # Sequential write ceiling
+   fio --name=seq --filename="$DATA_DIR/fio.test" --size=32G --rw=write --bs=1M \
+       --direct=1 --ioengine=io_uring --iodepth=32 --runtime=120 --time_based
+   # Sync latency: report the sync p50 and p99
+   fio --name=sync --filename="$DATA_DIR/fio.test" --size=4G --rw=write --bs=4k \
+       --direct=1 --ioengine=psync --fdatasync=1 --runtime=60 --time_based
+   ```
+
+3. **Load.** Open loop at fixed rates, latency measured from each message's intended send time so coordinated omission cannot hide a stall (wrk2 shows a 1.4 s server pause reported as a 6 ms p99 when it is not corrected). HDR histograms with 3 significant digits, plus a per-second time series. Clients run on a separate machine; the laptop profile pins them to separate cores and is never published as a comparison.
+4. **Run shape.** 5 minutes of warm-up, a 30-minute window, three repetitions, median reported with minimum and maximum. The laptop profile uses 30 s and 2 minutes.
+5. **Peak throughput** is the highest producer rate at which consumer lag stays bounded over the window. Closed-loop maximums are reported separately and labeled.
+6. **Memory** is read from `VmRSS` and `VmHWM` in `/proc/<pid>/status`. **Recovery** is the time from exec to the `ready` line and `read_bytes` from `/proc/<pid>/io`, after `SIGKILL` during W1 at 200 MB/s.
+7. **Report** everything in [PLAN 9.4](../../PLAN.md#94-metrics-reported) (throughput, every latency percentile up to max, CPU per node, RSS, write amplification, network bytes, errors), plus the two fio baselines, `deras config show --effective`, the commit, and the raw histogram logs.
+
+Runs start from one command, `cargo xtask bench run W1` (#94).
+
+## Practices by area
+
+Each practice names the system it comes from, and where Deras stands: **done**, an open issue, or a gap filed by this review.
+
+### Storage format and crash recovery
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Every batch carries a checksum and its own partition, offset, and term, so misdirected and stale writes are detected | TigerBeetle stores checksums apart from data and hash-chains them; protocol-aware recovery (FAST '18) | Done: ADR 0006, #77 |
+| A sealed segment records where it ends | A cut at a batch boundary is otherwise invisible | #112 (PR #113, ADR 0008) |
+| Recovery validates only what can be torn, so start time does not grow with data | Kafka KIP-831: recovery can take hours or days | #80; PR #110 scans the whole active segment until #80 adds the durable-offset record |
+| A new or renamed file is followed by a sync of its directory | ALICE (OSDI '14) found 60 crash vulnerabilities in 11 applications, many in exactly these steps | In ADR 0006; checked on a real file system by #121 |
+| Corruption is never read as the end of the log | Jepsen NATS 2.12.1: corrupted files made nodes delete a stream | #80 |
+
+### Durability and fsync
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Sync before acknowledging, by default | Redpanda can only run with `acks=all` and an fsync after every batch; BookKeeper defaults to `journalSyncData=true`. Kafka never flushes by default (`log.flush.interval.messages` is Long.MAX_VALUE) and relies on replication; NATS syncs every two minutes and lost 131,418 of 930,005 acknowledged messages in a simulated power failure | Done: `per-batch` default (#79) |
+| Group commit without an added wait | Redpanda debounces writes for a couple of milliseconds; BookKeeper waits up to 2 ms | Done: batches that arrive during a flush share the next one (#79) |
+| A failed fsync is fatal for the replica | PLAN 5.18 item 1 | Done: the log is poisoned until reopened (#79) |
+| Tested against power loss on a real file system | LazyFS (VLDB '24) found lost and torn writes in etcd, ZooKeeper, LevelDB, and Redis | Gap: #121 |
+
+### Subject matching
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Dot-separated tokens, `*` for one token and `>` for the rest, matched in a trie | NATS subjects and its sublist | Done: #84, with byte and token limits |
+| Matching cost measured, not guessed | | Done: checking 32 subjects costs 8,153 instructions (Gungraun). A match cache only if a profile asks for it |
+
+### Batching and compression
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Producers batch with a short linger by default | Kafka 4.0 changed `linger.ms` from 0 to 5 ms (KIP-1030), because a zero linger sends one message per batch under load | SDK defaults match: 5 ms, 1 MiB (PLAN 5.17), in #90 |
+| Compress on the producer, store as sent, never recompress on the broker | Kafka record batch v2 | Done: #77; LZ4 by default, Zstd opt-in |
+| Bound decompression before doing it | Decompression bombs | Done: ratio limit in #77 |
+
+### Protocol
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Requests reach the core that owns the partition, with no hop between threads | Redpanda and ScyllaDB shard-per-core | #88 |
+| Version negotiation at the handshake, a version table per API, fuzzed decoders | Kafka ApiVersions | #87 (the frame decoder is already fuzzed) |
+| Credit-based flow control, a deadline on every request, overload refused with a retryable error | PLAN 16.3 | #88, #91 |
+| Stored batches sent without decoding, zero-copy where the kernel allows | Kafka sendfile | #88 |
+
+### Command line and terminal output
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Results on stdout, everything else on stderr; `--output json` for scripts | Command Line Interface Guidelines (clig.dev) | #92 |
+| Color only on a terminal and never with `NO_COLOR`; errors say what happened and how to fix it; distinct exit codes; help leads with examples | clig.dev, no-color.org | `deras-server` configuration errors already do this; the written convention is a gap: #127 |
+
+### Configuration
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| One option table drives the file, environment, flags, validation, and reference docs | | Done: #89 |
+| Every problem listed with its fix; nothing touched on invalid configuration | | Done: exit 78 |
+| The parser is fuzzed | PLAN 10.1 | Gap: #126 |
+| The disk is measured once and the profile reused on identical hardware | Redpanda `rpk iotune`, ScyllaDB | #99 |
+
+### Packaging and releases
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Signed archives with provenance, an SBOM, checksums checked by the installer | SLSA, Sigstore | #95, #97 |
+| Signed package repositories, never `trusted=yes` | | #96 |
+| A hardened service unit with its exposure score checked | `systemd-analyze security` | Done: #98 |
+| Reproducible release builds | PLAN 12.3 | Gap: #128 (M5) |
+
+### Benchmarks
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Open-loop load, corrected for coordinated omission | wrk2, HdrHistogram | #94 |
+| Configurations, versions, hardware, and raw histograms published with every number; durability tiers labeled | Vendor benchmarks are hard to compare: Confluent's 2020 run did not sync, and Redpanda's 2023 run compared different node counts | PLAN 9.2, #94 |
+| Targets relative to the hardware's own baseline | | This file |
+
+### Testing
+
+| Practice | Evidence | Deras |
+|---|---|---|
+| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Simulator done, 256 seeds per pull request; nightly runs are a gap: #122 |
+| Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; long runs in #122 |
+| Mutation testing | | Done on each diff; weekly full run in #122 |
+| Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Gap: #121 |
+| The no-allocation rule is checked by a test | TigerBeetle static allocation | Gap: #125 |
+| Memory and start-up budgets are checked | | Gap: #123 |
+
+## Gaps
+
+| Gap | Why it matters | Where |
+|---|---|---|
+| Recovery reads the whole active segment | Restart time would grow with segment size and partition count, against the 10 s bar | #80 |
+| A sealed segment does not record its end | A cut log reads as whole | #112 |
+| No crash or power-loss test on a real file system | The simulator cannot see a missing sync system call | #121 |
+| No nightly long runs | Rare bugs in new storage code need millions of seeds and hours of fuzzing | #122 |
+| Memory and start-up time are not checked | Growth goes unnoticed until the benchmark report | #123 |
+| The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
+| The configuration parser is not fuzzed | A panic on a bad file is a crash at start | #126 |
+| No terminal output convention | Four commands are about to define their own | #127 |
+| Release archives are not reproducible | Nobody can check a binary against its source | #128 |
+| The benchmark report does not yet ask for the disk baseline, write amplification, or CPU per GB | The bars above cannot be checked without them | #94 |
+| The M1 exit criteria record numbers but set no bar | A slow release would still pass | #102 |
+| No reference machine for W1 to W3 yet | Results on shared CI runners vary by more than 30% (PLAN 9.7) | #94, a maintainer decision |
+
+## Order of the remaining M1 work
+
+Issues in the same step can run in parallel. The longest chain is #79 → #85 → #86 → #88 → #90 → #91 → #92 → #101 → #102, and #87 has to be ready before #88, so it should start now.
+
+| Step | Issues | Waiting on |
+|---|---|---|
+| 1, in progress | #112 (PR #113), then #79 (PR #110) and #95 (PR #111) | #112 before both merges |
+| 2, can start now | #87, #122, #123 (idle and start-up checks), #126, #127 | #76 and #77 for #87, both closed |
+| 3 | #80, #81, #82, #83, #85, #121 (storage-level runs), #125 (storage paths) | #79 |
+| 4 | #86 | #85 |
+| 4 | #96, #97 | #95; #98 for #96, closed |
+| 5 | #88 | #85, #86, #87 |
+| 6 | #90, #93 | #88 |
+| 7 | #91, #121 (server-level runs), #125 (server paths) | #90, #88 |
+| 8 | #92, #94 | #91, #127; #89 for #92, closed |
+| 8 | #100 | #95, #127 |
+| 9 | #99, #101 | #92, #127 for #99; #92 and #95 for #101 |
+| 10 | #102 | Everything above |
+
+#128 is in M5 and follows #95.
+
+## Sources
+
+- Confluent, [Benchmarking Apache Kafka, Apache Pulsar, and RabbitMQ](https://www.confluent.io/blog/kafka-fastest-messaging-system/) (2020): hardware, disk ceiling, 605 MB/s, p99 at 200 MB/s, OpenMessaging Benchmark method
+- Redpanda, [Kafka with KRaft vs Redpanda](https://www.redpanda.com/blog/kafka-kraft-vs-redpanda-performance-2023) (2023) and [Fast and safe](https://redpanda.com/blog/fast-and-safe): fsync after every batch, write debouncing
+- Redpanda, [Requirements and recommendations](https://docs.redpanda.com/current/deploy/redpanda/manual/production/requirements/): 2 GB of memory per core
+- Apache Iggy, [Migration to thread-per-core with io_uring](https://iggy.apache.org/blogs/2026/02/27/thread-per-core-io_uring/) (2026): throughput and percentiles before and after, fsync mode
+- Apache Kafka, [KIP-1030](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1030:+Change+constraints+and+default+values+for+various+configurations) (`linger.ms` default), [KIP-831](https://cwiki.apache.org/confluence/display/KAFKA/KIP-831:+Add+metric+for+log+recovery+progress) (recovery time), [broker configuration](https://kafka.apache.org/42/configuration/broker-configs/) (flush defaults)
+- Apache BookKeeper, [configuration reference](https://bookkeeper.apache.org/docs/reference/config): `journalSyncData`, `journalMaxGroupWaitMSec`
+- Jepsen, [NATS 2.12.1](https://jepsen.io/analyses/nats-2.12.1) (2025): two-minute fsync default, lost writes, deleted streams
+- Ramos et al., [LazyFS](https://www.vldb.org/pvldb/vol17/p3017-ramos.pdf) (VLDB 2024)
+- Pillai et al., [All File Systems Are Not Created Equal](https://www.usenix.org/conference/osdi14/technical-sessions/presentation/pillai) (OSDI 2014)
+- FoundationDB, [Simulation and testing](https://apple.github.io/foundationdb/testing.html)
+- Gil Tene, [wrk2](https://raw.githubusercontent.com/giltene/wrk2/master/README.md): coordinated omission
+- [Command Line Interface Guidelines](https://clig.dev/)

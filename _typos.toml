@@ -15,3 +15,5 @@ extend-exclude = [
 # "Deras" is Indonesian for torrential.
 deras = "deras"
 ratatui = "ratatui"
+# wrk and wrk2 are HTTP load generators.
+wrk = "wrk"
