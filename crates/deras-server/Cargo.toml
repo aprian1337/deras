@@ -21,7 +21,6 @@ compio = { version = "0.19.2", default-features = false, features = [
   "io-uring",
   "polling",
 ] }
-deras-core.workspace = true
 deras-term.workspace = true
 deras-io = { workspace = true, features = ["compio"] }
 deras-proto.workspace = true
@@ -29,9 +28,14 @@ serde_json = { workspace = true, optional = true }
 toml.workspace = true
 
 [dev-dependencies]
+gungraun.workspace = true
 insta.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "connection"
+harness = false
 
 [features]
 # Exposes the configuration checks to the `config` fuzz target in fuzz/. Never
