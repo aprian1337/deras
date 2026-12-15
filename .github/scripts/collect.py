@@ -577,7 +577,7 @@ def parse_bench(check, text, code, opts):
             title = f"{name}: instruction count over the {opts.limit:g}% limit" + (
                 " (accepted in the pull request description)" if opts.accepted else "")
             fix = ("Find what made this path slower, or, if the cost is worth it, add a line starting "
-                   "`Accepted regression:` and the reason to the pull request description, then push again.")
+                   "`Accepted regression:` and the reason to the pull request description, then re-run this check.")
         elif pct >= opts.notable:
             level, rule, title = "suggestion", "bench-up", f"{name}: instruction count up"
             fix = "Within the limit, so it does not block; worth a look if the change was not meant to touch this path."
