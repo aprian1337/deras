@@ -24,7 +24,7 @@ FIXTURES = HERE / "fixtures"
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
 
-import nightly as N  # noqa: E402
+import nightly as N
 
 RUN = "https://github.com/aprian1337/deras/actions/runs/{}"
 
@@ -122,7 +122,7 @@ class Plan(unittest.TestCase):
 
     def test_fuzz_targets_come_from_the_manifest(self):
         manifest = ROOT / "fuzz" / "Cargo.toml"
-        names = re.findall(r'^name = "([a-z0-9_-]+)"$', manifest.read_text(), re.M)
+        names = re.findall(r'^name = "([a-z0-9_-]+)"$', manifest.read_text(), re.MULTILINE)
         self.assertEqual(self.planned()["fuzz"], sorted(n for n in names if n != "deras-fuzz"))
 
     def test_mutants_run_weekly_unless_asked(self):
@@ -246,6 +246,7 @@ class Report(unittest.TestCase):
         self.assertEqual(issue["title"], "Nightly simulation: seeds break an invariant")
         self.assertIn("cargo xtask sim --seed 7", issue["body"])
         self.assertEqual(issue["labels"], ["bug", "area/simulation"])
+        self.assertIn("https://github.com/aprian1337/deras/blob/main/CONTRIBUTING.md#nightly-runs", issue["body"])
 
         # The same seed fails again (replayed) and a new one turns up: same issue, updated.
         night(gh, plan(date="2026-12-17"), [sim_result(1, [7, 107]), sim_result(2), fuzz_result()], run=2)
@@ -287,6 +288,7 @@ class Report(unittest.TestCase):
         title = gh.issues[101]["title"]
         self.assertEqual(title, "Nightly fuzzing: decode panics in fuzz/fuzz_targets/decode.rs")
         self.assertIn("base64 -d", gh.issues[101]["body"])
+        self.assertIn("CONTRIBUTING.md#nightly-runs", gh.issues[101]["body"])
 
     def test_mutant_issues_wait_for_the_weekly_run(self):
         gh = FakeGitHub()
@@ -328,7 +330,7 @@ class Report(unittest.TestCase):
 
 class Workflow(unittest.TestCase):
     def test_nightly_uses_the_same_nightly_toolchain_as_ci(self):
-        pin = re.compile(r"^\s*NIGHTLY: (\S+)$", re.M)
+        pin = re.compile(r"^\s*NIGHTLY: (\S+)$", re.MULTILINE)
         workflows = ROOT / ".github" / "workflows"
         ci = pin.search((workflows / "ci.yml").read_text())[1]
         self.assertEqual(pin.search((workflows / "nightly.yml").read_text())[1], ci)

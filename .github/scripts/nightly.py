@@ -64,7 +64,7 @@ MAX_MUTANTS = 100  # surviving mutants listed per crate
 MAX_BODY = 60_000
 
 KEY = re.compile(r"^(sim|fuzz/[a-z0-9_-]{1,64}/[0-9a-f]{12}|mutants/[a-z0-9-]{1,64}|broken/[a-z0-9_-]{1,80})$")
-STATE = re.compile(r"<!-- deras-nightly (\{.*?\}) -->", re.S)
+STATE = re.compile(r"<!-- deras-nightly (\{.*?\}) -->", re.DOTALL)
 SIM_FAILED = re.compile(r"^seed (?P<seed>\d+) FAILED (?P<what>.*)$")
 SIM_ONE_FAILED = re.compile(r"^FAILED (?P<what>.*)$")
 SIM_TOTAL = re.compile(r"^(?P<seeds>\d+) seeds, (?P<steps>\d+) steps, (?P<failed>\d+) failed$")
@@ -747,6 +747,7 @@ def title_for(key, items):
 def body_for(key, entry, history, run_url):
     items = entry["items"]
     nights = history["nights"]
+    guide = f"[Nightly runs]({run_url.split('/actions/')[0]}/blob/main/CONTRIBUTING.md#nightly-runs)"
     lines = []
     seen = f"First seen on {history['first_seen']}"
     if history.get("first_run"):
@@ -771,8 +772,8 @@ def body_for(key, entry, history, run_url):
             *[f"| {i['seed']} | `{cell(i.get('what'))}` |" for i in shown],
             "",
             "**To fix it:** replay the seed, find the cause, and fix it together with a regression test that runs "
-            "this seed in `crates/deras-sim/tests/` (CLAUDE.md, Testing requirements). This issue closes itself on "
-            "the first night every seed above passes.",
+            f"this seed in `crates/deras-sim/tests/` ({guide}). This issue closes itself on the first night every "
+            "seed above passes.",
         ]
     elif key.startswith("fuzz/"):
         target = key.split("/")[1]
@@ -801,7 +802,7 @@ def body_for(key, entry, history, run_url):
         lines += [
             "",
             f"**To fix it:** fix the bug, add a unit test with this input, and add the input to `fuzz/corpus/{target}/` "
-            "(CLAUDE.md, Testing requirements). This issue closes itself on the first night the kept inputs pass.",
+            f"({guide}). This issue closes itself on the first night the kept inputs pass.",
         ]
     elif key.startswith("mutants/"):
         crate = key.removeprefix("mutants/")
