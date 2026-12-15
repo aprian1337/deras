@@ -426,12 +426,32 @@ jobs:
         working-directory: site
         run: ./build.sh
 
+  systemd:
+    name: systemd unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build -p deras-server --locked
+      # The runner is a disposable VM with systemd as PID 1, so the unit runs under the real
+      # service manager with every sandbox directive in force. A container would need to be
+      # privileged to create the namespaces those directives ask for, which tests less.
+      - name: Score the unit, then run the node under it
+        run: sudo packaging/systemd/test-unit.sh target/debug/deras-server
+
   # The one check that branch rules require. Adding a job above
   # means adding it to `needs` here, not changing repository settings.
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, fuzz, miri, hygiene, site]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, fuzz, miri, hygiene, site, systemd]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

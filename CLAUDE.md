@@ -154,6 +154,7 @@ cargo xtask site          # build the documentation website (Zola + Pagefind)
 cargo xtask site serve    # serve it locally with live reload
 cargo mutants --in-diff <(git diff main)   # mutation testing on changed code
 reuse lint                # license headers
+sudo packaging/systemd/test-unit.sh target/debug/deras-server  # the systemd unit; disposable machines only
 zizmor .github/workflows  # workflow security audit
 ```
 

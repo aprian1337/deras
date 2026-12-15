@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The system user deras.service runs as. Installed as /usr/lib/sysusers.d/deras.conf.
+# A system user gets no login shell and no password.
+u deras - "Deras message broker" /var/lib/deras
