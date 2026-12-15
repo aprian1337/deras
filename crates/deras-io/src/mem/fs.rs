@@ -1062,7 +1062,10 @@ mod tests {
     #[test]
     fn files_never_take_more_than_the_limit() {
         use crate::{Rng, SeededRng};
-        for seed in 0..64 {
+        // Under Miri, which looks for memory errors rather than wrong
+        // answers, two seeds reach every path; 64 run past its time limit.
+        let seeds = if cfg!(miri) { 2 } else { 64 };
+        for seed in 0..seeds {
             let mut rng = SeededRng::new(seed);
             let fs = MemFs::new();
             let capacity = 64 + rng.below(256);
