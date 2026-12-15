@@ -34,6 +34,9 @@ fn ci_seeds() -> (RetentionTally, u64) {
         total.waited_for_retention += t.waited_for_retention;
         total.reads_below_start += t.reads_below_start;
         total.crashes += t.crashes;
+        total.segment_hits += t.segment_hits;
+        total.segment_misses += t.segment_misses;
+        total.segment_evictions += t.segment_evictions;
     }
     (total, digest)
 }
@@ -53,6 +56,8 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
     assert!(total.waited_for_retention > 100, "{total:?}");
     assert!(total.reads_below_start > 1000, "{total:?}");
     assert!(total.crashes > 100, "{total:?}");
+    assert!(total.segment_hits > 1000, "{total:?}");
+    assert!(total.segment_evictions > 100, "{total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
     RetentionTally {
         appends: 76500,
@@ -63,8 +68,11 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
         waited_for_retention: 873,
         reads_below_start: 3795,
         crashes: 194,
+        segment_hits: 10120,
+        segment_misses: 20504,
+        segment_evictions: 19078,
     }
-    digest 97b5d104f807e86b
+    digest cbcf17e5dc01d8ad
     ");
 }
 

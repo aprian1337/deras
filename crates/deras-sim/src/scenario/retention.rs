@@ -60,6 +60,12 @@ pub struct RetentionTally {
     pub reads_below_start: u64,
     /// Crashes.
     pub crashes: u64,
+    /// Blocks reads below the tail found in the segment cache.
+    pub segment_hits: u64,
+    /// Blocks the segment cache read from a file.
+    pub segment_misses: u64,
+    /// Blocks the segment cache evicted to make room.
+    pub segment_evictions: u64,
 }
 
 /// The result of one retention run.
@@ -228,6 +234,10 @@ async fn run(seed: u64, plant: RetentionPlant) -> RetentionOutcome {
     };
     state.trace.write_debug(&setup);
     let result = state.drive(&events).await;
+    let segments = state.segments.stats();
+    state.tally.segment_hits = segments.hits;
+    state.tally.segment_misses = segments.misses;
+    state.tally.segment_evictions = segments.evictions;
     RetentionOutcome {
         outcome: Outcome {
             seed,
