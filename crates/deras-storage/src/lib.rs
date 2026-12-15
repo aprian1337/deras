@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Segment files of a partition log: appending batches, sparse offset and
+//! time indexes, sealing, and opening sealed segments (ADR 0006).
+//!
+//! A segment is a log file of batches behind a 4 KiB header, with two sparse
+//! index files beside it. Files are named by the segment's base offset:
+//! `00000000000000000000.log`, `.idx` and `.tix`. Each segment's header
+//! carries the link of the batch before it, so segments chain like batches.
+//!
+//! The format, the index and the append checks are pure code. The segments
+//! themselves run on the positional file traits of [`deras_io`], so the
+//! simulator drives them on in-memory files and the server on `io_uring`
+//! (ADR 0002). Nothing here reads a clock: the caller passes creation times.
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use deras_io::mem::{MemFs, block_on};
+//! use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
+//! use deras_proto::{Offset, PartitionUid, Term};
+//! use deras_storage::{ActiveSegment, SegmentConfig, SegmentHeader, StorageError};
+//!
+//! let partition = PartitionUid::new(7);
+//! let fs = MemFs::new();
+//! block_on(async {
+//!     let header = SegmentHeader::new(partition, Offset::ZERO, Link::genesis(partition), 0);
+//!     let config = SegmentConfig::default();
+//!     let mut segment = ActiveSegment::create(&fs, Path::new(""), header, config).await?;
+//!
+//!     let info = BatchInfo {
+//!         base_offset: Offset::ZERO,
+//!         term: Term::ZERO,
+//!         prev_link: segment.last_link(),
+//!         partition_uid: partition,
+//!         attributes: Attributes::default(),
+//!         last_offset_delta: 0,
+//!         base_timestamp: 1_000,
+//!         max_timestamp: 1_000,
+//!         producer_id: -1,
+//!         producer_epoch: -1,
+//!         base_sequence: -1,
+//!     };
+//!     let record = Record {
+//!         attributes: 0,
+//!         timestamp_delta: 0,
+//!         offset_delta: 0,
+//!         key: None,
+//!         value: Some(b"hello"),
+//!         headers: &[],
+//!     };
+//!     let mut batch = Vec::new();
+//!     BatchEncoder::new()
+//!         .encode(&info, &[record], &mut batch)
+//!         .expect("a valid batch");
+//!
+//!     segment.append(&batch).await?;
+//!     segment.flush().await?;
+//!     let found = segment.find_offset(Offset::ZERO).await?;
+//!     assert_eq!(found.map(|batch| batch.base_offset), Some(Offset::ZERO));
+//!     Ok::<_, StorageError>(())
+//! })?;
+//! # Ok::<_, StorageError>(())
+//! ```
+
+mod config;
+mod error;
+mod header;
+mod index;
+mod io;
+mod scan;
+mod segment;
+mod stage;
+mod state;
+
+pub use config::{ConfigError, MAX_SEGMENT_END, SegmentConfig};
+pub use error::{AppendError, Corruption, Position, StorageError};
+pub use header::{
+    FORMAT_VERSION, FileKind, HeaderError, SEGMENT_HEADER_LEN, SEGMENT_MAGIC, SegmentHeader,
+    file_name, parse_file_name,
+};
+pub use index::{
+    OFFSET_ENTRY_LEN, OFFSET_INDEX_MAGIC, TIME_ENTRY_LEN, TIME_INDEX_MAGIC, TRAILER_LEN,
+};
+pub use scan::ReadBatches;
+pub use segment::{ActiveSegment, BatchLocation, SealedSegment};
+pub use state::Appended;

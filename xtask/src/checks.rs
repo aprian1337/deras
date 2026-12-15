@@ -147,8 +147,9 @@ pub(crate) fn pure_rust() -> Result<(), String> {
     ))
 }
 
-/// Crates that hold state machines, which must stay free of I/O (ADR 0002).
-const SANS_IO_CRATES: &[&str] = &["deras-core", "deras-proto"];
+/// Crates that hold state machines, or drive storage only through the
+/// `deras-io` traits, which must stay free of I/O (ADR 0002).
+const SANS_IO_CRATES: &[&str] = &["deras-core", "deras-proto", "deras-storage"];
 
 /// Crates a state machine must never reach: runtimes, drivers, the simulator.
 const IO_CRATES: &[&str] = &[

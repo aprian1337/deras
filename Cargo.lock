@@ -357,6 +357,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "deras-storage"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "deras-io",
+ "deras-proto",
+ "gungraun",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
