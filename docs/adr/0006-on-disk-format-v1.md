@@ -116,7 +116,23 @@ The segment header holds:
 - the creation time;
 - a CRC32C of the block.
 
-It chains segments the way `prev_link` chains batches, so a missing or swapped segment file is detected.
+It chains segments the way `prev_link` chains batches, so a missing or swapped segment file is detected. Its layout, fixed when the segment code was written (#78):
+
+```
+Segment header (4096 bytes, little-endian)
+offset  size  field
+     0     4  magic            "DRSG" (0x44 0x52 0x53 0x47)
+     4     1  format_version   1
+     5     3  reserved         zero
+     8     8  base_offset      offset of the segment's first batch; also its file name
+    16     8  prev_link        link of the last batch of the previous segment, or the genesis link
+    24     8  created_at       milliseconds since the Unix epoch
+    32    16  partition_uid
+    48  4044  padding          zero
+  4092     4  crc              CRC32C of bytes 0 to 4091
+```
+
+A reader refuses a header whose magic, version, CRC, `partition_uid`, or `base_offset` (against the file name) does not match, and any non-zero reserved or padding byte.
 
 - A segment holds at most 4 GiB, so positions fit in 32 bits. `segment_bytes` (default 1 GiB) may not exceed it.
 - Files grow in preallocated chunks (`fallocate`, 32 MiB by default) so most appends do not change file metadata, which keeps `fdatasync` cheap. A sealed segment is truncated to its last batch.
@@ -130,6 +146,30 @@ It chains segments the way `prev_link` chains batches, so a missing or swapped s
 - `.tix` entries are 12 bytes: the largest timestamp so far in the segment (`i64`) and a relative offset (`u32`), so a search for the first message at or after a time never goes backward.
 - Indexes are derived data. While a segment is active they are written without syncing. On seal they are synced and get a 64-byte trailer with the magic (`DRIX` or `DRTX`), the version, `partition_uid`, `base_offset`, the entry count, and a CRC32C of the entries.
 - An index without a valid trailer is rebuilt from its segment. Index files are never trusted over the log.
+
+The entries and the trailer, fixed when the segment code was written (#78):
+
+```
+.idx entry (8 bytes, little-endian)      .tix entry (12 bytes, little-endian)
+offset  size  field                      offset  size  field
+     0     4  relative offset                 0     8  largest timestamp so far
+     4     4  file position of the batch      8     4  relative offset of the batch
+
+Index trailer (64 bytes, little-endian), the last 64 bytes of a sealed index file
+offset  size  field
+     0     4  magic            "DRIX" for .idx, "DRTX" for .tix
+     4     1  format_version   1
+     5     3  reserved         zero
+     8     4  entry_count
+    12     4  entries_crc      CRC32C of the entries before the trailer
+    16     8  base_offset
+    24    16  partition_uid
+    40    20  padding          zero
+    60     4  crc              CRC32C of bytes 0 to 59
+```
+
+- Both indexes are sparse and point at batches, not records. An offset entry is added for the first batch, then for the first batch that starts at least `index_interval_bytes` after the last entry. A time entry is added beside an offset entry only when the largest timestamp has grown since the last time entry, so a time lookup finds the first batch whose `max_timestamp` is at or after the time asked for; finding the record within it is the partition log's work (#79).
+- A sealed index is used only if its trailer is valid, its entries rise strictly and point inside the log, its last entry points at a batch, and the batches after that entry reach the end of the log without one starting a whole interval past it. Anything else is rebuilt from the log and written again. Entries further apart than the interval elsewhere in the file still give right answers, only more slowly. The log's batch checksums are checked on every read, so a wrong but plausible entry can make a lookup fail, never return a wrong batch.
 
 ### Raft state (`raft.state.0`, `raft.state.1`)
 
