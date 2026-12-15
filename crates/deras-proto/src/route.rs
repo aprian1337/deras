@@ -92,12 +92,12 @@ impl fmt::Display for HashVersion {
 pub const fn even_start(index: u32, count: NonZeroU32) -> u64 {
     let count = count.get() as u128;
     let start = ((index as u128) << 64).div_ceil(count);
-    if start > u64::MAX as u128 {
-        u64::MAX
-    } else {
+    if start >> 64 == 0 {
         #[expect(clippy::cast_possible_truncation, reason = "checked to fit just above")]
         let start = start as u64;
         start
+    } else {
+        u64::MAX
     }
 }
 
@@ -258,12 +258,9 @@ impl Spread {
     /// count that changes, as when partitions are added, is taken as it
     /// comes.
     pub fn next(&mut self, partitions: NonZeroU32) -> u32 {
+        // At most the partition count, which the next call takes modulo.
         let partition = self.next % partitions;
-        self.next = if partition + 1 == partitions.get() {
-            0
-        } else {
-            partition + 1
-        };
+        self.next = partition + 1;
         partition
     }
 }
