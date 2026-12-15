@@ -3,55 +3,7 @@
 
 //! A full data disk as a normal condition (PLAN 5.18 item 5, issue #81).
 //!
-//! A [`SpaceGuard`] watches the free space of one data disk for one shard.
-//! While free space stays above a reserve, by default 5% of the disk,
-//! writes are admitted; below it, every write is refused with a
-//! [`DiskFull`] that names the disk, and the node keeps serving reads. A
-//! write the file system itself refuses for lack of space
-//! ([`deras_io::is_no_space`]) stops writes the same way, and the
-//! [`PartitionLog`](crate::PartitionLog) discards the batch it was writing,
-//! so the segment stays whole. Writes resume once free space is back above
-//! the reserve by one more percent of the disk, so a disk hovering at the
-//! line does not flip writes on and off with every batch.
-//!
-//! Nothing is deleted to make room: only retention frees space.
-//!
-//! The guard does no I/O and reads no clock. The shard asks it whether a
-//! measurement is due, reads [`Fs::space`] itself or through
-//! [`check`](SpaceGuard::check), and hands the result back. Measurements
-//! are due once a check interval has passed, once enough bytes were
-//! admitted to eat a share of the headroom left, and while the disk is
-//! full, so a fast writer cannot fill the disk between two readings and a
-//! full disk is seen to empty again.
-//!
-//! ```
-//! use core::time::Duration;
-//! use std::path::Path;
-//!
-//! use deras_io::{Instant, Space};
-//! use deras_storage::{SpaceConfig, SpaceEvent, SpaceGuard};
-//!
-//! let mut guard = SpaceGuard::new(Path::new("/var/lib/deras"), SpaceConfig::default())?;
-//! let now = Instant::ZERO;
-//! assert!(guard.measure_due(now), "nothing is known before the first reading");
-//!
-//! // 4 of 100 bytes free is under the 5% reserve: writes stop.
-//! let event = guard.measured(Space::new(100, 4), now);
-//! assert!(matches!(event, Some(SpaceEvent::Full(_))));
-//! let refused = guard.admit(10).unwrap_err();
-//! assert_eq!(
-//!     refused.to_string(),
-//!     "the disk holding /var/lib/deras is full: 4 bytes of 100 bytes free, under the 5% \
-//!      reserve; writes resume once 6 bytes are free"
-//! );
-//!
-//! // Retention freed space: writes resume.
-//! let later = now.saturating_add(Duration::from_secs(1));
-//! let event = guard.measured(Space::new(100, 50), later);
-//! assert!(matches!(event, Some(SpaceEvent::Resumed { .. })));
-//! assert!(guard.admit(10).is_ok());
-//! # Ok::<_, deras_storage::ConfigError>(())
-//! ```
+//! See [`SpaceGuard`].
 
 use core::fmt;
 use core::time::Duration;
@@ -243,8 +195,56 @@ pub struct SpaceStats {
     pub no_space_errors: u64,
 }
 
-/// Watches the free space of one data disk for one shard. See the
-/// [module docs](self).
+/// Watches the free space of one data disk for one shard.
+///
+/// While free space stays above a reserve, by default 5% of the disk,
+/// writes are admitted; below it, every write is refused with a
+/// [`DiskFull`] that names the disk, and the node keeps serving reads. A
+/// write the file system itself refuses for lack of space
+/// ([`deras_io::is_no_space`]) stops writes the same way, and the
+/// [`PartitionLog`](crate::PartitionLog) discards the batch it was writing,
+/// so the segment stays whole. Writes resume once free space is back above
+/// the reserve by one more percent of the disk, so a disk hovering at the
+/// line does not flip writes on and off with every batch.
+///
+/// Nothing is deleted to make room: only retention frees space.
+///
+/// The guard does no I/O and reads no clock. The shard asks it whether a
+/// measurement is due, reads [`Fs::space`] itself or through
+/// [`check`](SpaceGuard::check), and hands the result back. Measurements
+/// are due once a check interval has passed, once enough bytes were
+/// admitted to eat a share of the headroom left, and while the disk is
+/// full, so a fast writer cannot fill the disk between two readings and a
+/// full disk is seen to empty again.
+///
+/// ```
+/// use core::time::Duration;
+/// use std::path::Path;
+///
+/// use deras_io::{Instant, Space};
+/// use deras_storage::{SpaceConfig, SpaceEvent, SpaceGuard};
+///
+/// let mut guard = SpaceGuard::new(Path::new("/var/lib/deras"), SpaceConfig::default())?;
+/// let now = Instant::ZERO;
+/// assert!(guard.measure_due(now), "nothing is known before the first reading");
+///
+/// // 4 of 100 bytes free is under the 5% reserve: writes stop.
+/// let event = guard.measured(Space::new(100, 4), now);
+/// assert!(matches!(event, Some(SpaceEvent::Full(_))));
+/// let refused = guard.admit(10).unwrap_err();
+/// assert_eq!(
+///     refused.to_string(),
+///     "the disk holding /var/lib/deras is full: 4 bytes of 100 bytes free, under the 5% \
+///      reserve; writes resume once 6 bytes are free"
+/// );
+///
+/// // Retention freed space: writes resume.
+/// let later = now.saturating_add(Duration::from_secs(1));
+/// let event = guard.measured(Space::new(100, 50), later);
+/// assert!(matches!(event, Some(SpaceEvent::Resumed { .. })));
+/// assert!(guard.admit(10).is_ok());
+/// # Ok::<_, deras_storage::ConfigError>(())
+/// ```
 #[derive(Debug)]
 pub struct SpaceGuard {
     path: Arc<Path>,
@@ -440,7 +440,6 @@ pub(crate) struct Bytes(pub(crate) u64);
 
 impl fmt::Display for Bytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
         let bytes = self.0;
         if bytes < 1024 {
             return if bytes == 1 {
@@ -451,13 +450,17 @@ impl fmt::Display for Bytes {
         }
         // Tenths of the unit, rounded down so a value never reads as more
         // free space than there is.
-        let mut unit = 0;
+        // A u64 is under 16 EiB, so the units never run out.
         let mut scaled = u128::from(bytes) * 10 / 1024;
-        while scaled >= 10 * 1024 && unit + 1 < UNITS.len() {
+        let mut unit = "KiB";
+        for larger in ["MiB", "GiB", "TiB", "PiB", "EiB"] {
+            if scaled < 10 * 1024 {
+                break;
+            }
             scaled /= 1024;
-            unit += 1;
+            unit = larger;
         }
-        write!(f, "{}.{} {}", scaled / 10, scaled % 10, UNITS[unit])
+        write!(f, "{}.{} {unit}", scaled / 10, scaled % 10)
     }
 }
 
