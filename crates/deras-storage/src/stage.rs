@@ -67,6 +67,35 @@ impl Stage {
         stage
     }
 
+    /// Drops everything staged or written from `end` on and resumes after
+    /// data in the file that ends at `end`, as [`resume`](Self::resume)
+    /// does: `tail` is the data of its last partial block. `returned` is the
+    /// buffer back from a failed write, or `None` when the stage still holds
+    /// it. The buffer is reused.
+    pub(crate) fn rewind(&mut self, returned: Option<Vec<u8>>, end: u64, tail: &[u8]) {
+        let mut buf = match returned {
+            Some(buf) => {
+                assert!(self.buf.is_none(), "a returned buffer was taken");
+                buf
+            }
+            None => self
+                .buf
+                .take()
+                .unwrap_or_else(|| unreachable!("the stage holds a buffer it did not hand out")),
+        };
+        let file_pos = end - end % self.block as u64;
+        assert_eq!(
+            end - file_pos,
+            tail.len() as u64,
+            "the tail is the data of the last partial block"
+        );
+        buf.clear();
+        buf.extend_from_slice(tail);
+        self.file_pos = file_pos;
+        self.written = tail.len();
+        self.buf = Some(buf);
+    }
+
     fn buf(&self) -> &Vec<u8> {
         self.buf.as_ref().unwrap_or_else(|| {
             unreachable!("the buffer is only away during a write, which borrows the stage")
@@ -193,6 +222,29 @@ mod tests {
         let aligned = Stage::resume(16, 8, 24, b"");
         assert!(!aligned.is_dirty());
         assert_eq!((aligned.end(), aligned.padded_end()), (24, 24));
+    }
+
+    #[test]
+    fn a_rewound_stage_resumes_where_it_is_told() {
+        let mut stage = Stage::new(16, 8, 8);
+        stage.push(b"abcdefghijklmnop");
+        let write = stage.take();
+        // The write failed: go back to byte 11 of the file.
+        stage.rewind(Some(write.buf), 11, b"abc");
+        assert!(!stage.is_dirty());
+        assert_eq!((stage.end(), stage.padded_end()), (11, 16));
+        stage.push(b"de");
+        let write = stage.take();
+        assert_eq!((write.pos, write.data_len), (8, 5));
+        assert_eq!(write.buf, b"abcde\0\0\0");
+        stage.restore(write);
+
+        // A rewind with the buffer still staged, to a block boundary.
+        stage.push(b"xyz");
+        stage.rewind(None, 16, b"");
+        assert!(!stage.is_dirty());
+        assert_eq!((stage.end(), stage.padded_end()), (16, 16));
+        assert_eq!(stage.push(b"0123456789abcdefg"), 16);
     }
 
     #[test]

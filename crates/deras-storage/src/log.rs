@@ -15,8 +15,9 @@ use core::time::Duration;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use deras_io::{Fs, Instant};
+use deras_io::{Fs, Instant, is_no_space};
 use deras_proto::batch::{self, Decoded, HEADER_LEN, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 
@@ -26,6 +27,7 @@ use crate::header::{FileKind, SegmentHeader, parse_file_name};
 use crate::index::DATA_START;
 use crate::policy::{FsyncPolicy, LogConfig};
 use crate::segment::{self, ActiveSegment, Recovered, SealedSegment};
+use crate::space::{DiskFull, FullCause};
 use crate::state::Appended;
 
 /// What a read of a partition log returned.
@@ -80,9 +82,19 @@ pub struct LogStats {
 /// segment creation and age, and a monotonic [`Instant`] for the fsync
 /// interval. Nothing here reads a clock (ADR 0002).
 ///
-/// Any failed write or sync poisons the log: every later append, commit and
-/// read fails with [`StorageError::Poisoned`] until the log is opened again,
-/// which recovers it from disk. A failed sync is never retried.
+/// A full disk is a normal condition (PLAN 5.18): when the file system
+/// refuses a write for lack of space, the batches not yet flushed are
+/// discarded and the call fails with [`StorageError::DiskFull`]. The log
+/// stays usable: reads go on, and appends succeed again once space is freed.
+/// Nothing is deleted to make room. A [`SpaceGuard`](crate::SpaceGuard)
+/// refuses writes before the disk gets that far; the shard asks it before
+/// each append.
+///
+/// Any other failed write or sync poisons the log: every later append,
+/// commit and read fails with [`StorageError::Poisoned`] until the log is
+/// opened again, which recovers it from disk. A failed sync is never
+/// retried, even for lack of space: the kernel may have dropped the pages
+/// it could not write.
 ///
 /// A log keeps a place in the shard's [`TailCache`] until
 /// [`close`](Self::close); one dropped without closing, as after a crash
@@ -156,8 +168,12 @@ pub struct PartitionLog<S: Fs> {
     partition: PartitionUid,
     config: LogConfig,
     sealed: Vec<SealedSegment<S::File>>,
-    /// `None` only after a roll failed, which poisons the log.
+    /// `None` after a roll failed, which poisons the log, or while the next
+    /// segment waits to be created.
     active: Option<ActiveSegment<S::File>>,
+    /// The link the next segment follows, while a full disk kept it from
+    /// being created: the next append creates it, at the next offset.
+    unborn: Option<Link>,
     next_offset: Offset,
     /// The high watermark: batches below it count as written.
     committed: Offset,
@@ -180,8 +196,10 @@ impl<S: Fs> PartitionLog<S> {
     /// # Errors
     ///
     /// [`StorageError::Config`] for unusable settings, [`StorageError::Io`]
-    /// with [`io::ErrorKind::AlreadyExists`] if `dir` holds a segment, and
-    /// [`StorageError::Io`] if the files cannot be created.
+    /// with [`io::ErrorKind::AlreadyExists`] if `dir` holds a segment,
+    /// [`StorageError::DiskFull`] if the disk has no space for the first
+    /// segment, whose files are then removed, and [`StorageError::Io`] if
+    /// the files cannot be created.
     pub async fn create(
         fs: S,
         dir: impl Into<PathBuf>,
@@ -201,14 +219,14 @@ impl<S: Fs> PartitionLog<S> {
         }
         files.remove_orphans(&fs, &dir).await?;
         let header = SegmentHeader::new(partition, Offset::ZERO, Link::genesis(partition), wall_ms);
-        let active = ActiveSegment::create(&fs, &dir, header, config.segment).await?;
+        let active = create_segment(&fs, &dir, header, config).await?;
         Ok(Self::new(
             fs,
             dir,
             partition,
             config,
             Vec::new(),
-            active,
+            Newest::Active(active),
             cache,
         ))
     }
@@ -264,8 +282,8 @@ impl<S: Fs> PartitionLog<S> {
         let expected = follows(partition, newest, prev)?;
         let recovered =
             ActiveSegment::recover(&fs, &dir, partition, newest, expected, config.segment).await;
-        let (active, recovered) = match recovered {
-            Ok((active, recovered)) => (active, Some(recovered)),
+        let (newest, recovered) = match recovered {
+            Ok((active, recovered)) => (Newest::Active(active), Some(recovered)),
             Err(StorageError::Corrupt {
                 position,
                 corruption: corruption @ (Corruption::Header(_) | Corruption::FileSize { .. }),
@@ -280,17 +298,28 @@ impl<S: Fs> PartitionLog<S> {
                 })?;
                 segment::remove_files(&fs, &dir, newest).await?;
                 let header = SegmentHeader::new(partition, newest, prev_link, wall_ms);
-                let active = ActiveSegment::create(&fs, &dir, header, config.segment).await?;
-                (active, None)
+                match create_segment(&fs, &dir, header, config).await {
+                    Ok(active) => (Newest::Active(active), None),
+                    // The log opens without it and creates it at the next
+                    // append: reads go on while the disk is full.
+                    Err(StorageError::DiskFull { .. }) => (
+                        Newest::Unborn {
+                            base: newest,
+                            prev_link,
+                        },
+                        None,
+                    ),
+                    Err(e) => return Err(e),
+                }
             }
             Err(e) => return Err(e),
         };
+        let log = Self::new(fs, dir, partition, config, sealed, newest, cache);
         let recovery = Recovery {
-            segments: sealed.len() + 1,
+            segments: log.segment_count(),
             indexes_rebuilt,
             active: recovered,
         };
-        let log = Self::new(fs, dir, partition, config, sealed, active, cache);
         Ok((log, recovery))
     }
 
@@ -300,23 +329,32 @@ impl<S: Fs> PartitionLog<S> {
         partition: PartitionUid,
         config: LogConfig,
         sealed: Vec<SealedSegment<S::File>>,
-        active: ActiveSegment<S::File>,
+        newest: Newest<S::File>,
         cache: &mut TailCache,
     ) -> Self {
-        let next_offset = active.next_offset();
-        assert_eq!(
-            active.durable_end(),
-            active.end(),
-            "a log starts with every batch durable"
-        );
+        let (active, unborn, next_offset, end) = match newest {
+            Newest::Active(active) => {
+                assert_eq!(
+                    active.durable_end(),
+                    active.end(),
+                    "a log starts with every batch durable"
+                );
+                let (next, end) = (active.next_offset(), active.end());
+                (Some(active), None, next, end)
+            }
+            Newest::Unborn { base, prev_link } => {
+                (None, Some(prev_link), base, Position::new(DATA_START))
+            }
+        };
         Self {
             fs,
             dir,
             partition,
             config,
             sealed,
-            committed_end: active.end(),
-            active: Some(active),
+            committed_end: end,
+            active,
+            unborn,
             next_offset,
             committed: next_offset,
             durable: next_offset,
@@ -399,7 +437,10 @@ impl<S: Fs> PartitionLog<S> {
     /// opened again.
     #[must_use]
     pub fn is_poisoned(&self) -> bool {
-        self.active.as_ref().is_none_or(ActiveSegment::is_poisoned)
+        match &self.active {
+            Some(active) => active.is_poisoned(),
+            None => self.unborn.is_none(),
+        }
     }
 
     fn active_mut(&mut self) -> Result<&mut ActiveSegment<S::File>, StorageError> {
@@ -420,7 +461,9 @@ impl<S: Fs> PartitionLog<S> {
     ///
     /// # Errors
     ///
-    /// [`StorageError::Append`] if the batch is refused, and
+    /// [`StorageError::Append`] if the batch is refused,
+    /// [`StorageError::DiskFull`] if the disk has no space for it (see
+    /// [`commit`](Self::commit) for what that discards), and
     /// [`StorageError::Io`] or [`StorageError::Poisoned`] as for writes.
     pub async fn append(
         &mut self,
@@ -429,8 +472,26 @@ impl<S: Fs> PartitionLog<S> {
         wall_ms: i64,
         cache: &mut TailCache,
     ) -> Result<Appended, StorageError> {
+        let result = self.append_batch(batch, term, wall_ms, cache).await;
+        result.map_err(|e| self.discarded(e, Some(cache)))
+    }
+
+    async fn append_batch(
+        &mut self,
+        batch: &mut [u8],
+        term: Term,
+        wall_ms: i64,
+        cache: &mut TailCache,
+    ) -> Result<Appended, StorageError> {
         let next_offset = self.next_offset;
         let config = self.config;
+        if let Some(prev_link) = self.unborn {
+            let header = SegmentHeader::new(self.partition, next_offset, prev_link, wall_ms);
+            let next = create_segment(&self.fs, &self.dir, header, config).await?;
+            self.committed_end = next.end();
+            self.active = Some(next);
+            self.unborn = None;
+        }
         let active = self.active_mut()?;
         if active.is_poisoned() {
             return Err(StorageError::Poisoned);
@@ -481,25 +542,96 @@ impl<S: Fs> PartitionLog<S> {
 
     /// Seals the active segment and starts the next. Sealing syncs every
     /// batch appended so far, so they all count as written.
+    ///
+    /// On a full disk the segment stays active if it could not be sealed,
+    /// and the next segment waits to be created if it could not be.
     async fn roll(&mut self, wall_ms: i64) -> Result<(), StorageError> {
-        let active = self.active.take().ok_or(StorageError::Poisoned)?;
-        // On failure the segment is gone with its state: the log stays
-        // poisoned until it is opened again.
-        let (sealed, next) = active.roll(&self.fs, &self.dir, wall_ms).await?;
+        let active = self.active.as_mut().ok_or(StorageError::Poisoned)?;
+        if let Err(e) = active.write_seal().await {
+            if !matches!(e, StorageError::DiskFull { .. }) {
+                // The segment is gone with its state: the log stays poisoned
+                // until it is opened again.
+                self.active = None;
+            }
+            return Err(e);
+        }
+        let sealed = self
+            .active
+            .take()
+            .unwrap_or_else(|| unreachable!("the segment was just sealed"))
+            .into_sealed();
         assert_eq!(
             sealed.next_offset(),
             self.next_offset,
             "a sealed segment holds every appended batch"
         );
+        let header = SegmentHeader::new(
+            self.partition,
+            sealed.next_offset(),
+            sealed.last_link(),
+            wall_ms,
+        );
+        let prev_link = sealed.last_link();
         self.sealed.push(sealed);
-        self.committed_end = next.end();
-        self.active = Some(next);
         self.durable = self.next_offset;
         self.committed = self.next_offset;
         self.sync_due = None;
         self.stats.rolls += 1;
         self.stats.fsyncs += 1;
-        Ok(())
+        match create_segment(&self.fs, &self.dir, header, self.config).await {
+            Ok(next) => {
+                self.committed_end = next.end();
+                self.active = Some(next);
+                Ok(())
+            }
+            Err(e) => {
+                if matches!(e, StorageError::DiskFull { .. }) {
+                    self.unborn = Some(prev_link);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Brings the log in line after `error`: when a full disk discarded
+    /// batches, the next offset goes back to the first of them and the tail
+    /// cache drops them, and the batches left are on disk. Returns the
+    /// error, with `discarded_from` set only when batches that an append
+    /// had accepted were discarded.
+    fn discarded(&mut self, error: StorageError, cache: Option<&mut TailCache>) -> StorageError {
+        let StorageError::DiskFull {
+            full,
+            discarded_from,
+        } = error
+        else {
+            return error;
+        };
+        let Some(active) = &self.active else {
+            return StorageError::DiskFull {
+                full,
+                discarded_from: None,
+            };
+        };
+        let accepted = self.next_offset;
+        self.next_offset = active.next_offset();
+        assert!(
+            self.committed <= self.next_offset && self.next_offset <= accepted,
+            "a full disk discards only batches not yet committed"
+        );
+        if discarded_from.is_some() {
+            // The cut was synced: every batch left in the segment is on disk.
+            self.durable = self.next_offset;
+            self.sync_due = None;
+            self.stats.fsyncs += 1;
+        }
+        let discarded_from = (self.next_offset < accepted).then_some(self.next_offset);
+        if let (Some(from), Some(cache)) = (discarded_from, cache) {
+            cache.truncate(self.slot, from);
+        }
+        StorageError::DiskFull {
+            full,
+            discarded_from,
+        }
     }
 
     /// Applies the fsync policy to the batches appended so far and returns
@@ -522,6 +654,20 @@ impl<S: Fs> PartitionLog<S> {
     ///
     /// Only if the log's own accounting of offsets is broken: a bug.
     pub async fn commit(&mut self, now: Instant) -> Result<Offset, StorageError> {
+        // A roll synced every batch before the next segment could not be
+        // created: there is nothing to commit.
+        if self.active.is_none() && self.unborn.is_some() {
+            self.stats.commits += 1;
+            return Ok(self.committed);
+        }
+        let result = self.commit_active(now).await;
+        // The tail cache may still hold discarded batches: they lie at or
+        // past the committed offset, so no read is served from them, and the
+        // next batch appended at their offset replaces them.
+        result.map_err(|e| self.discarded(e, None))
+    }
+
+    async fn commit_active(&mut self, now: Instant) -> Result<Offset, StorageError> {
         let next = self.next_offset;
         let pending = self.durable < next;
         let policy = self.config.fsync;
@@ -668,8 +814,9 @@ impl<S: Fs> PartitionLog<S> {
                 break;
             }
         }
-        if found.is_none() {
-            let active = self.active_mut()?;
+        if found.is_none()
+            && let Some(active) = self.active.as_mut()
+        {
             found = active
                 .find_time(timestamp_ms)
                 .await?
@@ -727,6 +874,10 @@ impl<S: Fs> PartitionLog<S> {
     /// As for [`commit`](Self::commit); the log is closed either way.
     pub async fn close(mut self, cache: &mut TailCache) -> Result<(), StorageError> {
         cache.release(self.slot);
+        if self.active.is_none() && self.unborn.is_some() {
+            // The roll that left the next segment unborn synced everything.
+            return Ok(());
+        }
         self.active_mut()?.sync().await
     }
 
@@ -761,6 +912,47 @@ fn next_after(last: Offset) -> Offset {
 
 fn missing(offset: Offset) -> StorageError {
     StorageError::corrupt(u64::from(DATA_START), Corruption::OffsetMissing { offset })
+}
+
+/// The newest segment of a log being opened.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "built once per open and moved straight into the log, which holds the segment inline anyway"
+)]
+enum Newest<F> {
+    Active(ActiveSegment<F>),
+    /// A full disk kept it from being created.
+    Unborn {
+        base: Offset,
+        prev_link: Link,
+    },
+}
+
+/// Creates a segment in `dir`. When the disk has no space for it, its files
+/// are removed again, so creating it can be tried later, and the error is
+/// [`StorageError::DiskFull`].
+async fn create_segment<S: Fs>(
+    fs: &S,
+    dir: &Path,
+    header: SegmentHeader,
+    config: LogConfig,
+) -> Result<ActiveSegment<S::File>, StorageError> {
+    match ActiveSegment::create(fs, dir, header, config.segment).await {
+        Err(StorageError::Io { source, .. }) if is_no_space(&source) => {
+            // A crash before the removal is durable leaves a log file
+            // without a synced header, which opening the partition removes
+            // and creates again.
+            segment::remove_files(fs, dir, header.base_offset).await?;
+            Err(StorageError::DiskFull {
+                full: DiskFull {
+                    path: Arc::from(dir),
+                    cause: FullCause::NoSpace,
+                },
+                discarded_from: None,
+            })
+        }
+        other => other,
+    }
 }
 
 /// The link a segment starting at `base` must follow, after the segments

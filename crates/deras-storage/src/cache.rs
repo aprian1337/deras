@@ -168,6 +168,22 @@ impl TailCache {
         }
     }
 
+    /// Drops a partition's batches from offset `from` on, which the log
+    /// discarded; the batches before them stay.
+    pub(crate) fn truncate(&mut self, slot: CacheSlot, from: Offset) {
+        if let Some(partition) = self.partition_mut(slot) {
+            // Their bytes stay in the ring until eviction reaches them, which
+            // then finds them gone from the partition and skips them.
+            while partition
+                .entries
+                .back()
+                .is_some_and(|entry| entry.last >= from)
+            {
+                partition.entries.pop_back();
+            }
+        }
+    }
+
     fn partition_mut(&mut self, slot: CacheSlot) -> Option<&mut Partition> {
         self.partitions
             .get_mut(slot.index as usize)

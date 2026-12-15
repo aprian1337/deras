@@ -12,6 +12,7 @@ use deras_proto::{Offset, Term};
 use crate::config::ConfigError;
 use crate::header::HeaderError;
 use crate::seal::SealError;
+use crate::space::DiskFull;
 
 /// A byte position in a segment file. Segments hold at most 4 GiB (ADR 0006).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -208,6 +209,18 @@ pub enum StorageError {
         /// that counts as written.
         end: Offset,
     },
+    /// The disk is full: the batch was not written. Batches appended before
+    /// it and not yet committed may have been discarded with it, from
+    /// `discarded_from` on; they never count as written, and the next batch
+    /// takes the offset of the first one discarded. The log stays usable:
+    /// reads go on, and appends succeed again once space is freed.
+    #[error("{full}{}", Discarded(*.discarded_from))]
+    DiskFull {
+        /// The disk and why it is full.
+        full: DiskFull,
+        /// The first offset discarded, when appended batches were.
+        discarded_from: Option<Offset>,
+    },
     /// A read started at a position that is not inside the readable batches.
     #[error("{position} is not inside the readable batches, which end at {end}")]
     OutOfRange {
@@ -218,7 +231,26 @@ pub enum StorageError {
     },
 }
 
+/// The end of a disk-full message: which batches were discarded.
+struct Discarded(Option<Offset>);
+
+impl fmt::Display for Discarded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(from) => write!(f, "; batches from offset {from} on were discarded"),
+            None => Ok(()),
+        }
+    }
+}
+
 impl StorageError {
+    /// Whether the operation may succeed if retried later, with the log as
+    /// it is: only when the disk is full.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        matches!(self, Self::DiskFull { .. })
+    }
+
     pub(crate) fn io(op: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { op, source }
     }

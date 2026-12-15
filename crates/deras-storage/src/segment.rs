@@ -10,8 +10,9 @@
 
 use core::ops::ControlFlow;
 use std::path::Path;
+use std::sync::Arc;
 
-use deras_io::{File, Fs, OpenMode};
+use deras_io::{File, Fs, OpenMode, is_no_space};
 use deras_proto::batch::{HEADER_LEN, Link, MIN_BATCH_LEN};
 use deras_proto::{Offset, PartitionUid};
 
@@ -19,12 +20,13 @@ use crate::config::SegmentConfig;
 use crate::error::{Corruption, Position, StorageError};
 use crate::header::{FileKind, SEGMENT_HEADER_LEN, SegmentHeader, file_name};
 use crate::index::{
-    DATA_START, IndexBuilder, IndexKind, IndexOwner, SparseIndex, TRAILER_LEN, check_file,
-    decode_offsets, decode_times, encode_offsets, encode_times, trailer,
+    DATA_START, IndexBuilder, IndexKind, IndexMark, IndexOwner, SparseIndex, TRAILER_LEN,
+    check_file, decode_offsets, decode_times, encode_offsets, encode_times, trailer,
 };
 use crate::io::{read_exact_at, write_all_at};
 use crate::scan::{self, Bounds, Expect, Meta, ReadBatches, Walked};
 use crate::seal::{SEAL_LEN, SealError, SealTrailer};
+use crate::space::{DiskFull, FullCause};
 use crate::stage::{Stage, Write};
 use crate::state::{ActiveState, Appended, Tail};
 
@@ -481,17 +483,26 @@ pub(crate) async fn remove_files<S: Fs>(
 /// lookups and reads; [`sync`](Self::sync) also makes them durable. Readers
 /// never see part of a batch.
 ///
-/// Any failed or cancelled write or sync poisons the segment: what is on
-/// disk is then unknown, and every later operation fails with
-/// [`StorageError::Poisoned`] until the partition recovers it from disk.
+/// A write the file system refuses for lack of space
+/// ([`deras_io::is_no_space`]) discards every batch appended since the last
+/// flush: the log is cut back to the visible batches and synced, so none of
+/// the discarded batches can come back after a crash, and the segment stays
+/// usable with [`StorageError::DiskFull`] as the answer. Any other failed or
+/// cancelled write or sync poisons the segment: what is on disk is then
+/// unknown, and every later operation fails with [`StorageError::Poisoned`]
+/// until the partition recovers it from disk.
 #[derive(Debug)]
 pub struct ActiveSegment<F> {
     reader: Reader<F>,
     idx: F,
     tix: F,
+    /// The partition's directory, to name the disk when it is full.
+    dir: Arc<Path>,
     state: ActiveState,
     /// The batches lookups and reads see: those written by the last flush.
     visible: Tail,
+    /// Where the index stood at the last flush.
+    visible_index: IndexMark,
     /// End of the batches made durable by the last sync.
     durable_end: u32,
     stage: Stage,
@@ -559,6 +570,8 @@ impl<F: File> ActiveSegment<F> {
             },
             idx,
             tix,
+            dir: Arc::from(dir),
+            visible_index: state.index_mark(),
             state,
             visible,
             durable_end: DATA_START,
@@ -676,7 +689,9 @@ impl<F: File> ActiveSegment<F> {
             reader,
             idx,
             tix,
+            dir: Arc::from(dir),
             visible: tail,
+            visible_index: state.index_mark(),
             durable_end: end,
             stage: Stage::resume(
                 config.write_buffer_bytes as usize,
@@ -783,7 +798,9 @@ impl<F: File> ActiveSegment<F> {
     /// # Errors
     ///
     /// [`StorageError::Append`] if the batch is refused, and
-    /// [`StorageError::Io`] or [`StorageError::Poisoned`] as for writes.
+    /// [`StorageError::DiskFull`], [`StorageError::Io`] or
+    /// [`StorageError::Poisoned`] as for [`flush`](Self::flush). On a full
+    /// disk, `discarded_from` counts this batch too.
     ///
     /// # Panics
     ///
@@ -804,14 +821,18 @@ impl<F: File> ActiveSegment<F> {
     ///
     /// # Errors
     ///
-    /// [`StorageError::Io`] if a write fails, which poisons the segment, and
-    /// [`StorageError::Poisoned`] after an earlier failure.
+    /// [`StorageError::DiskFull`] if the file system has no space for a
+    /// write: every batch appended since the last flush is discarded, from
+    /// `discarded_from` on, and the segment stays usable.
+    /// [`StorageError::Io`] if a write fails otherwise, which poisons the
+    /// segment, and [`StorageError::Poisoned`] after an earlier failure.
     pub async fn flush(&mut self) -> Result<(), StorageError> {
         self.check()?;
         if self.stage.is_dirty() {
             self.write_stage().await?;
         }
         self.visible = self.state.tail();
+        self.visible_index = self.state.index_mark();
         self.write_index(IndexKind::Offsets, INDEX_WRITE_BYTES)
             .await?;
         self.write_index(IndexKind::Times, INDEX_WRITE_BYTES).await
@@ -865,20 +886,84 @@ impl<F: File> ActiveSegment<F> {
             let cap =
                 u64::from(config.max_segment_bytes).next_multiple_of(u64::from(config.block_bytes));
             let allocated = needed.next_multiple_of(chunk).min(cap).max(needed);
-            self.reader
-                .log
-                .set_len(allocated)
-                .await
-                .map_err(StorageError::io("preallocate log"))?;
-            self.allocated = allocated;
+            match self.reader.log.set_len(allocated).await {
+                Ok(()) => self.allocated = allocated,
+                Err(source) if is_no_space(&source) => return self.discard_unflushed(None).await,
+                Err(source) => {
+                    return Err(StorageError::Io {
+                        op: "preallocate log",
+                        source,
+                    });
+                }
+            }
         }
         let Write { buf, pos, data_len } = self.stage.take();
         let block = self.reader.config.block_bytes as usize;
         let (result, buf) = write_all_at(&self.reader.log, buf, pos, block).await;
-        result.map_err(StorageError::io("write log"))?;
-        self.stage.restore(Write { buf, pos, data_len });
+        match result {
+            Ok(()) => {
+                self.stage.restore(Write { buf, pos, data_len });
+                self.poisoned = false;
+                Ok(())
+            }
+            Err(source) if is_no_space(&source) => self.discard_unflushed(Some(buf)).await,
+            Err(source) => Err(StorageError::Io {
+                op: "write log",
+                source,
+            }),
+        }
+    }
+
+    /// After the file system refused a write for lack of space, discards
+    /// everything appended or staged since the last flush, and always
+    /// returns [`StorageError::DiskFull`] or the failure that kept it from
+    /// discarding.
+    ///
+    /// The log is cut back to the visible batches and synced: a batch that
+    /// was written whole before the refused write must not come back after a
+    /// crash, or a producer told to retry would find it stored twice. The
+    /// segment stays poisoned if the cut or the sync fails. `buf` is the
+    /// stage's buffer back from the refused write, if it was handed out.
+    async fn discard_unflushed(&mut self, buf: Option<Vec<u8>>) -> Result<(), StorageError> {
+        let end = self.visible.end;
+        let log = &self.reader.log;
+        log.set_len(u64::from(end))
+            .await
+            .map_err(StorageError::io("truncate log"))?;
+        log.sync_data()
+            .await
+            .map_err(StorageError::io("sync log"))?;
+        // The next write rewrites the last partial block, so its data is
+        // staged again from the file, as after a recovery.
+        let block = self.reader.config.block_bytes as usize;
+        let partial = end as usize % block;
+        let mut last_block = Vec::with_capacity(partial);
+        read_exact_at(
+            log,
+            &mut last_block,
+            u64::from(end) - partial as u64,
+            partial,
+        )
+        .await
+        .map_err(StorageError::io("read log"))?;
+        self.stage.rewind(buf, u64::from(end), &last_block);
+        let discarded = self.state.tail().next_offset > self.visible.next_offset;
+        self.state.rewind(self.visible, self.visible_index);
+        assert!(
+            self.idx_written <= self.visible_index.offsets()
+                && self.tix_written <= self.visible_index.times(),
+            "index files hold only entries of flushed batches"
+        );
+        self.allocated = u64::from(end);
+        self.durable_end = end;
         self.poisoned = false;
-        Ok(())
+        Err(StorageError::DiskFull {
+            full: DiskFull {
+                path: Arc::clone(&self.dir),
+                cause: FullCause::NoSpace,
+            },
+            discarded_from: discarded.then_some(self.visible.next_offset),
+        })
     }
 
     /// Writes pending entries of one index once at least `min_bytes` wait.
@@ -899,8 +984,22 @@ impl<F: File> ActiveSegment<F> {
         let pos = (written * kind.entry_len()) as u64;
         self.poisoned = true;
         let (result, _) = write_all_at(file, bytes, pos, 1).await;
-        result.map_err(StorageError::io("write index"))?;
-        self.poisoned = false;
+        match result {
+            Ok(()) => self.poisoned = false,
+            // The entries stay pending and are written again from the same
+            // place later; nothing reads an active index file before a
+            // crash, which rebuilds it from the log.
+            Err(source) if is_no_space(&source) => {
+                self.poisoned = false;
+                return Ok(());
+            }
+            Err(source) => {
+                return Err(StorageError::Io {
+                    op: "write index",
+                    source,
+                });
+            }
+        }
         match kind {
             IndexKind::Offsets => self.idx_written = total,
             IndexKind::Times => self.tix_written = total,
@@ -971,11 +1070,21 @@ impl<F: File> ActiveSegment<F> {
     ///
     /// As for [`sync`](Self::sync); the segment is consumed either way, and
     /// after a failure the partition recovers it from disk.
+    pub async fn seal(mut self) -> Result<SealedSegment<F>, StorageError> {
+        self.write_seal().await?;
+        Ok(self.into_sealed())
+    }
+
+    /// Does the writing of [`seal`](Self::seal), and keeps the segment: on
+    /// [`StorageError::DiskFull`] it stays active and usable, with the
+    /// trailer discarded, and batches too if the flush was refused. Index
+    /// files a full disk keeps from being written are rebuilt when the
+    /// segment is opened again.
     ///
     /// # Panics
     ///
     /// Only if the segment's own accounting of staged bytes is broken: a bug.
-    pub async fn seal(mut self) -> Result<SealedSegment<F>, StorageError> {
+    pub(crate) async fn write_seal(&mut self) -> Result<(), StorageError> {
         self.flush().await?;
         let tail = self.visible;
         let header = self.reader.header;
@@ -1014,12 +1123,19 @@ impl<F: File> ActiveSegment<F> {
         )
         .await?;
         seal_index(&self.tix, IndexKind::Times, owner, index, self.tix_written).await?;
-        Ok(SealedSegment {
+        // Sealed, the segment takes no more appends: only `into_sealed`.
+        self.durable_end = tail.end;
+        Ok(())
+    }
+
+    /// The segment as sealed, after [`write_seal`](Self::write_seal).
+    pub(crate) fn into_sealed(self) -> SealedSegment<F> {
+        SealedSegment {
             reader: self.reader,
-            tail,
+            tail: self.visible,
             index: self.state.into_index(),
             index_rebuilt: false,
-        })
+        }
     }
 
     /// Seals the segment and creates the next one in `dir`, which starts at
@@ -1051,6 +1167,9 @@ impl<F: File> ActiveSegment<F> {
 }
 
 /// Writes the rest of an index file and its trailer, cuts it, and syncs it.
+///
+/// A full disk leaves the file without its trailer and is no error: the
+/// indexes are in memory, and opening the segment again rebuilds the file.
 async fn seal_index<F: File>(
     file: &F,
     kind: IndexKind,
@@ -1073,7 +1192,16 @@ async fn seal_index<F: File>(
     rest.extend_from_slice(&tail);
     let len = (from + rest.len()) as u64;
     let (result, _) = write_all_at(file, rest, from as u64, 1).await;
-    result.map_err(StorageError::io("write index"))?;
+    match result {
+        Ok(()) => {}
+        Err(source) if is_no_space(&source) => return Ok(()),
+        Err(source) => {
+            return Err(StorageError::Io {
+                op: "write index",
+                source,
+            });
+        }
+    }
     file.set_len(len)
         .await
         .map_err(StorageError::io("truncate index"))?;
