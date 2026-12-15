@@ -95,8 +95,13 @@ fn main() -> ExitCode {
         Mode::One(seed) => {
             let counter = scenario::counter(seed);
             let log = scenario::partition_log(seed).outcome;
+            let retention = scenario::retention(seed).outcome;
             let mut failed = false;
-            for (name, outcome) in [("counter", counter), ("partition log", log)] {
+            for (name, outcome) in [
+                ("counter", counter),
+                ("partition log", log),
+                ("retention", retention),
+            ] {
                 println!(
                     "seed {seed}: {name}: {} steps, trace {}",
                     outcome.steps, outcome.trace
@@ -118,8 +123,13 @@ fn main() -> ExitCode {
             for seed in from..from.saturating_add(count) {
                 let counter = scenario::counter(seed);
                 let log = scenario::partition_log(seed).outcome;
+                let retention = scenario::retention(seed).outcome;
                 let mut failed = false;
-                for (name, outcome) in [("counter", counter), ("partition log", log)] {
+                for (name, outcome) in [
+                    ("counter", counter),
+                    ("partition log", log),
+                    ("retention", retention),
+                ] {
                     steps = steps.saturating_add(outcome.steps);
                     if let Err(violation) = outcome.result {
                         println!("seed {seed} FAILED {name} {violation}");

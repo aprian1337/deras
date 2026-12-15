@@ -14,6 +14,8 @@ A **stream** is a partitioned log. Each **partition** is ordered and append-only
 
 Messages are never dropped silently. A message is removed only for an explicit, counted reason, such as retention or every subscriber being done with it.
 
+Retention keeps a stream within a time limit, a size limit, or both. It removes whole segment files, oldest first: a segment goes once its newest message is older than the time limit, or once the partition is still at or over the size limit without it. The segment being written is never removed, so a partition can hold a little more than its limits until that segment fills up or rolls over. Removal runs only when the partition has no writes waiting and within a budget of disk operations, so a producer waits at most for the one removal already running when it arrives. A read before the earliest offset still kept fails with an "offset out of range" error that names that offset.
+
 ## Subjects
 
 Producers publish to a **subject**, a channel name such as `orders.eu.created`. Streams capture subject patterns, with `*` matching one segment and `>` matching the rest, and subscriptions can filter by subject. You get as many fine-grained channels as you need without creating thousands of streams.

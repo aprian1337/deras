@@ -22,9 +22,12 @@ use deras_proto::{Offset, PartitionUid, Term};
 
 use crate::cache::{CacheSlot, TailCache};
 use crate::error::{AppendError, Corruption, Position, StorageError};
-use crate::header::{FileKind, SegmentHeader, parse_file_name};
+use crate::header::{FileKind, SegmentHeader, file_name, parse_file_name};
 use crate::index::DATA_START;
 use crate::policy::{FsyncPolicy, LogConfig};
+use crate::retention::{
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
+};
 use crate::segment::{self, ActiveSegment, Recovered, SealedSegment};
 use crate::state::Appended;
 
@@ -72,6 +75,10 @@ pub struct LogStats {
     pub fsyncs: u64,
     /// Segments rolled.
     pub rolls: u64,
+    /// Sealed segments retention deleted.
+    pub removed_segments: u64,
+    /// Bytes of batches in the segments retention deleted.
+    pub removed_bytes: u64,
 }
 
 /// The log of one partition, on the files of `S`.
@@ -169,6 +176,9 @@ pub struct PartitionLog<S: Fs> {
     sync_due: Option<Instant>,
     slot: CacheSlot,
     stats: LogStats,
+    /// The base offset and largest timestamp of the oldest sealed segment,
+    /// once retention has read it.
+    oldest_timestamp: Option<(Offset, Option<i64>)>,
 }
 
 impl<S: Fs> PartitionLog<S> {
@@ -323,6 +333,7 @@ impl<S: Fs> PartitionLog<S> {
             sync_due: None,
             slot: cache.register(),
             stats: LogStats::default(),
+            oldest_timestamp: None,
         }
     }
 
@@ -374,6 +385,15 @@ impl<S: Fs> PartitionLog<S> {
     #[must_use]
     pub const fn durable_offset(&self) -> Offset {
         self.durable
+    }
+
+    /// Bytes of batches the log holds, in every segment, the active one
+    /// included: what retention by size counts. Segment headers, seal
+    /// trailers and index files are not counted.
+    #[must_use]
+    pub fn size_bytes(&self) -> u64 {
+        let sealed: u64 = self.sealed.iter().map(|s| batch_bytes(s.end())).sum();
+        sealed + self.active.as_ref().map_or(0, |a| batch_bytes(a.end()))
     }
 
     /// Segments the log holds, the active one included.
@@ -720,6 +740,117 @@ impl<S: Fs> PartitionLog<S> {
         Ok(Some(view.base_offset()))
     }
 
+    /// Runs one step of retention: deletes the oldest sealed segment if
+    /// `retention` says it is due at wall time `wall_ms`, and `budget` can
+    /// pay for it at `now` (see the [`retention`](crate::Retention) rules).
+    ///
+    /// A step deletes at most one segment, so a shard runs retention between
+    /// its foreground work and calls again while segments are removed. The
+    /// active segment is never deleted, nor any batch at or past the
+    /// committed offset. Reads below the new start offset fail with
+    /// [`StorageError::OffsetOutOfRange`], which names it.
+    ///
+    /// The segment's log file is removed first: from then on it is gone,
+    /// and a crash leaves at most its index files, which opening removes.
+    /// The partition's directory is then synced, so a deleted segment never
+    /// comes back.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Poisoned`] after a failed write or sync;
+    /// [`StorageError::Io`] if the timestamp read or a removal fails, which
+    /// leaves the log usable, or if the directory sync fails, which poisons
+    /// it; and [`StorageError::Corrupt`] if a batch read fails a check.
+    ///
+    /// # Panics
+    ///
+    /// Only if the log's own accounting of offsets is broken: a bug.
+    pub async fn retain(
+        &mut self,
+        retention: &Retention,
+        wall_ms: i64,
+        now: Instant,
+        budget: &mut IoBudget,
+    ) -> Result<Retained, StorageError> {
+        if self.is_poisoned() {
+            return Err(StorageError::Poisoned);
+        }
+        let total = self.size_bytes();
+        let committed = self.committed;
+        let Some(oldest) = self.sealed.first_mut() else {
+            return Ok(Retained::Done);
+        };
+        let base = oldest.header().base_offset;
+        let next = oldest.next_offset();
+        if next > committed {
+            return Ok(Retained::Done);
+        }
+        let bytes = batch_bytes(oldest.end());
+        let reason = if retention.over_size(total, bytes) {
+            RetentionReason::Size
+        } else if retention.ms.is_some() {
+            let max_timestamp = match self.oldest_timestamp {
+                Some((at, max_timestamp)) if at == base => max_timestamp,
+                Some(_) | None => {
+                    let max_timestamp = oldest.max_timestamp().await?;
+                    self.oldest_timestamp = Some((base, max_timestamp));
+                    max_timestamp
+                }
+            };
+            // A segment with no batch keeps no record.
+            if !max_timestamp.is_none_or(|ts| retention.expired(ts, wall_ms)) {
+                return Ok(Retained::Done);
+            }
+            RetentionReason::Time
+        } else {
+            return Ok(Retained::Done);
+        };
+        if let Err(ready_at) = budget.try_take(now, SEGMENT_DELETE_OPS) {
+            return Ok(Retained::Throttled { ready_at });
+        }
+        self.remove_oldest().await?;
+        assert_eq!(
+            self.start_offset(),
+            next,
+            "the log starts where the deleted segment ended"
+        );
+        self.stats.removed_segments += 1;
+        self.stats.removed_bytes += bytes;
+        Ok(Retained::Removed(RemovedSegment {
+            base_offset: base,
+            next_offset: next,
+            bytes,
+            reason,
+        }))
+    }
+
+    /// Deletes the oldest sealed segment's files and syncs the directory.
+    async fn remove_oldest(&mut self) -> Result<(), StorageError> {
+        assert!(!self.sealed.is_empty(), "a sealed segment to remove");
+        let base = self.sealed[0].header().base_offset;
+        // Removing the log file is the deletion: until then nothing changed.
+        let log = self.dir.join(file_name(base, FileKind::Log));
+        match self.fs.remove(&log).await {
+            Ok(()) => {}
+            // Gone already, by hand: carry on with the rest of its files.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(StorageError::io("remove segment file")(e)),
+        }
+        self.sealed.remove(0);
+        self.oldest_timestamp = None;
+        // Index files left by a failure here are removed when the log opens.
+        segment::remove_files(&self.fs, &self.dir, base).await?;
+        if let Err(e) = self.fs.sync_dir(&self.dir).await {
+            // What the directory holds after a crash is unknown, and a
+            // failed sync is never retried (CLAUDE.md, rule 7).
+            if let Some(active) = self.active.as_mut() {
+                active.poison();
+            }
+            return Err(StorageError::io("sync partition directory")(e));
+        }
+        Ok(())
+    }
+
     /// Syncs every appended batch and gives up the log's place in `cache`.
     ///
     /// # Errors
@@ -751,6 +882,11 @@ impl<S: Fs> PartitionLog<S> {
         let index = after.checked_sub(1)?;
         (offset < self.sealed[index].next_offset()).then_some(index)
     }
+}
+
+/// Bytes of batches in a segment whose batches end at `end`.
+fn batch_bytes(end: Position) -> u64 {
+    u64::from(end.get().saturating_sub(DATA_START))
 }
 
 /// The offset after `last`, which a stored batch never makes the largest.

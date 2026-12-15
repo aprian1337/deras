@@ -4,8 +4,8 @@
 //! The partition log and its segment files: appending batches, sparse
 //! offset and time indexes, sealing, and opening sealed segments (ADR 0006),
 //! and over them the [`PartitionLog`] with group commit, fsync policies,
-//! segment rolling, a per-shard [`TailCache`], and crash recovery
-//! (PLAN 5.4).
+//! segment rolling, a per-shard [`TailCache`], crash recovery, and
+//! [`Retention`] by time and size under an [`IoBudget`] (PLAN 4.1, 5.4).
 //!
 //! A segment is a log file of batches behind a 4 KiB header, with two sparse
 //! index files beside it. Sealing ends the log with a 64-byte trailer that
@@ -92,6 +92,7 @@ mod io;
 mod log;
 mod meta;
 mod policy;
+mod retention;
 mod scan;
 mod seal;
 mod segment;
@@ -116,6 +117,9 @@ pub use meta::{
     Replay,
 };
 pub use policy::{FsyncPolicy, LogConfig, ParsePolicyError};
+pub use retention::{
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
+};
 pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
 pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
