@@ -305,7 +305,7 @@ fn panic_writes_a_crash_record_that_the_next_start_reports() {
         "time_unix_ms: ",
         &format!("pid: {}\n", server.child.id()),
         "thread: main\n",
-        "location: crates/deras-server/src/main.rs:",
+        "location: crates/deras-server/src/lib.rs:",
         "message: fault injected by DERAS_FAULT=panic-after-ready\n",
         "backtrace:\n",
     ] {
@@ -317,7 +317,7 @@ fn panic_writes_a_crash_record_that_the_next_start_reports() {
     let (mut again, _) = Server::start_in(&dir, 1, &[]);
     let reported = path.with_extension("reported.txt");
     let expected = "previous run crashed: fault injected by DERAS_FAULT=panic-after-ready (at \
-         crates/deras-server/src/main.rs:";
+         crates/deras-server/src/lib.rs:";
     assert!(
         again.log.iter().any(|l| l.contains(expected)
             && l.ends_with(&format!(
