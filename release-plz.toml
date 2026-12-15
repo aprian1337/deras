@@ -13,6 +13,21 @@ git_release_enable = true
 pr_name = "chore: release v{{ version }}"
 pr_labels = ["release"]
 pr_draft = false
+# The release pull request lists the new version and the changelog, and nothing else.
+pr_body = """
+{% for release in releases -%}
+- `{{ release.package }}`: {% if release.previous_version and release.previous_version != release.next_version %}{{ release.previous_version }} to {% endif %}{{ release.next_version }}{% if release.semver_check == "incompatible" %}, with incompatible API changes{% endif %}
+{% endfor %}
+On the 0.0 line the next version is always the next patch, even after a breaking change (PLAN.md 12.1). Check the number, and that every breaking commit has upgrade notes, before merging. Merging publishes the crates, tags the release, and builds, signs, and attaches the binaries.
+{% for release in releases %}{% if release.breaking_changes %}
+### API changes in `{{ release.package }}`
+
+```text
+{{ release.breaking_changes }}
+```
+{% endif %}{% endfor %}{% for release in releases %}{% if release.changelog %}
+{{ release.changelog }}
+{% endif %}{% endfor %}"""
 
 # All published crates share one version and one tag (vX.Y.Z).
 # Pull requests land with a merge commit; the changelog lists the Conventional Commits
@@ -37,6 +52,24 @@ changelog_path = "CHANGELOG.md"
 changelog_include = ["deras-proto"]
 git_tag_name = "v{{ version }}"
 git_release_name = "v{{ version }}"
+# A draft until release-binaries.yml has attached the signed binaries and publishes it,
+# so nobody sees a release without them.
+git_release_draft = true
+git_release_body = """
+{{ changelog }}
+
+Deras is in development and not yet recommended for production data.
+
+## Install
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releases/download/v{{ version }}/deras-server-installer.sh | sh
+brew install aprian1337/tap/deras-server
+cargo binstall --git https://github.com/aprian1337/deras --tag v{{ version }} deras-server
+```
+
+Every file is signed with Sigstore and has a build provenance attestation. To check an archive before you run it, see https://deras.aprian1337.dev/docs/internals/releases/.
+"""
 
 [[package]]
 name = "deras-proto"

@@ -66,7 +66,7 @@ def tail(lines, count=MAX_DETAIL_LINES):
 
 
 ERROR_LINE = re.compile(
-    r"^(error(\[E\d+\])?:|\s*--> |thread '.*' panicked|test .* FAILED|##\[error\]|"
+    r"^(error(\[E\d+\])?:|\s*--> |thread '.*'( \(\d+\))? panicked|test .* FAILED|##\[error\]|"
     r"ERROR[: ]|FAIL[: ]|FAILED|\s*left:|\s*right:|fatal:|Error:)"
 )
 
@@ -518,10 +518,13 @@ def parse_mutants(check, text, code, opts):
                 else:
                     title = f"`{what}` made the tests hang (counted as caught)"
                     fix = "A test that hangs instead of failing is slow to diagnose; consider a timeout or an assertion that fails fast."
+                # Kept out of the f-string below: Python 3.10, the system Python on the
+                # ubuntu-22.04 release runners, refuses a backslash inside one.
+                pattern = REGEX_SPECIAL.sub(r"\\\1", what)
                 found.append(
                     F.make(check, level, title, rule=f"mutant-{kind}", path=path, line=line,
                            detail=short_diff(diff), fix=fix,
-                           reproduce=f"cargo mutants --file {shell_quote(path)} --re {shell_quote(REGEX_SPECIAL.sub(r'\\\1', what))}")
+                           reproduce=f"cargo mutants --file {shell_quote(path)} --re {shell_quote(pattern)}")
                 )
     # 2 means mutants survived and 3 that some timed out; either must come with the results to read.
     return Result(found, understood=code in (0, 4) or (code in (2, 3) and bool(found)))
@@ -985,6 +988,8 @@ def main(argv=None):
     parser.add_argument("--notable", type=float, default=0.5, help="benchmark change worth a suggestion, in percent")
     parser.add_argument("--accepted", action="store_true", help="the pull request accepts a benchmark regression")
     parser.add_argument("--fix", help="how to fix a failure that no parser understood")
+    parser.add_argument("--step", help="the step that ran, named in a failure that no parser understood "
+                                       "instead of the command, for a step run through its script file")
     parser.add_argument("--changed", help="a file listing the paths this pull request changes")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     opts = parser.parse_args(argv)
@@ -1004,10 +1009,14 @@ def main(argv=None):
     found = [f for result in results for f in result.found]
     improvements = [i for result in results for i in result.improvements]
     if code != 0 and not any(result.understood for result in results):
+        if opts.step:
+            title, reproduce = f"{opts.check} failed at: {opts.step}", None
+        else:
+            title = f"{opts.check} failed" + (f": `{opts.command_text[:120]}` exited {code}" if command else "")
+            reproduce = opts.command_text
         found.append(
-            F.make(opts.check, opts.level, f"{opts.check} failed" + (f": `{opts.command_text[:120]}` exited {code}" if command else ""),
-                   rule="check-failed", detail=error_lines(text) or tail(text.splitlines(), 25),
-                   reproduce=opts.command_text, fix=opts.fix)
+            F.make(opts.check, opts.level, title, rule="check-failed",
+                   detail=error_lines(text) or tail(text.splitlines(), 25), reproduce=reproduce, fix=opts.fix)
         )
     found = F.dedupe(found)
     annotate(found)

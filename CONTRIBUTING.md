@@ -62,7 +62,7 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
 | Miri | Undefined behavior, or a test that fails under Miri | | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
-| Documentation site, systemd unit | | The check fails | |
+| Documentation site, systemd unit, Release build | | The check fails; a Release build finding names the failed step | |
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
@@ -126,7 +126,7 @@ Fix a survivor by adding or sharpening a test. If a mutant truly cannot be caugh
 
 ## Releases
 
-Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request tags `vX.Y.Z`, creates the GitHub Release, and publishes the crates. Releases follow milestones: M1 ships as 0.0.2, each later milestone as the next 0.0.x, and fixes for security or data-loss bugs ship in between. See `PLAN.md` section 12.
+Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request publishes the crates, tags `vX.Y.Z`, and builds, signs, and attaches the binaries before the GitHub Release goes public. Releases follow milestones: M1 ships as 0.0.2, each later milestone as the next 0.0.x, and fixes for security or data-loss bugs ship in between. See `PLAN.md` section 12.
 
 ## License
 

@@ -12,7 +12,7 @@ There is no release yet. This page describes how deployment works from 0.0.2 on,
 
 | Path | When to use it | Arrives in |
 |---|---|---|
-| Install script, Homebrew, or `cargo binstall deras` | A laptop, a VM, a first look | M1 (0.0.2) |
+| Install script, Homebrew, or `cargo binstall` | A laptop, a VM, a first look | M1 (0.0.2) |
 | `.deb` or `.rpm` package from the signed apt or dnf repository | Servers you manage with a package manager; includes the systemd unit | M1 |
 | Container image | Containers on one host | M1 |
 | Compose file with three nodes | A local cluster | M4 |

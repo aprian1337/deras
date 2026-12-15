@@ -1,0 +1,269 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Builds everything a release ships with `dist` and installs it the three ways users will:
+# the shell installer, `cargo binstall`, and Homebrew, from a local web server laid out like
+# GitHub Releases. A tampered archive must be rejected by the installer. Nothing here signs,
+# publishes, or holds a credential beyond reading the repository.
+#
+# Called by release-binaries.yml, which signs, attests, and publishes what this builds, and by
+# ci.yml on pull requests that touch the release, so a broken release fails before it merges.
+# Each step reports through .github/scripts/collect.py, so a failure reaches the CI verdict
+# with a fix; the findings are only uploaded for that check, not for a release.
+name: Release build
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The `vX.Y.Z` tag being released; empty for a check.
+        type: string
+        default: ""
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The installers, the Homebrew formula, and the binstall metadata download from here.
+  RELEASE_HOST: https://github.com/
+
+jobs:
+  local:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu runners, so the binaries need the oldest glibc.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ runner.os == 'Linux' && !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No build cache: a release build starts clean so nothing from an earlier run ends up in it.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-dist@0.34.0
+      - name: Build the archive
+        env:
+          TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Build the archive" --fix "Run dist build --artifacts=local --target with the failing target and fix the first error. A tag must match the deras-server version." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          # dist refuses a tag that does not match the crate version.
+          dist build ${TAG:+--tag "$TAG"} --artifacts=local --target "$TARGET" \
+            --output-format=json > "$RUNNER_TEMP/$TARGET-dist-manifest.json"
+          # The global build reads the archive checksums from this manifest.
+          mv "$RUNNER_TEMP/$TARGET-dist-manifest.json" target/distrib/
+          cd target/distrib
+          # macOS has shasum but not always sha256sum.
+          shasum -a 256 -c ./*.tar.xz.sha256
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-build-${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-local-${{ matrix.target }}
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.tar.xz.sha256
+            target/distrib/*-dist-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  global:
+    name: Installers and checksums
+    needs: local
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-dist@0.34.0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dist-local-*
+          path: target/distrib
+          merge-multiple: true
+      - name: Build the installers, the Homebrew formula, and the checksum list
+        env:
+          TAG: ${{ inputs.tag }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Build the installers, the Homebrew formula, and the checksum list" --fix "Run dist build --artifacts=global after the local builds. Every archive must be listed in sha256.sum." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          dist build ${TAG:+--tag "$TAG"} --artifacts=global
+          cd target/distrib
+          # Every archive must be in the checksum list the installers were built from.
+          for archive in ./*.tar.xz; do
+            grep -q " \*${archive#./}\$" sha256.sum || {
+              echo "::error::${archive#./} is missing from sha256.sum"
+              exit 1
+            }
+          done
+          sha256sum -c sha256.sum
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-installers
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-global
+          path: |
+            target/distrib/deras-server-installer.sh
+            target/distrib/deras-server.rb
+            target/distrib/sha256.sum
+            target/distrib/source.tar.gz
+            target/distrib/source.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    name: Install (${{ matrix.runner }})
+    needs: global
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm, macos-15]
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ runner.os == 'Linux' && !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-binstall
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: dist-*
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
+      - name: Serve the release like GitHub Releases does
+        env:
+          REPOSITORY: ${{ github.repository }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Serve the release like GitHub Releases does" --fix "The local release server for the install tests did not start. Re-run the job once, and open an issue if it fails again." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "deras-server") | .version')"
+          tag="v${version}"
+          mirror="${RUNNER_TEMP}/mirror"
+          release="${mirror}/${REPOSITORY}/releases/download/${tag}"
+          mkdir -p "$release"
+          cp "${RUNNER_TEMP}"/dist/*.tar.xz "${RUNNER_TEMP}"/dist/*.sha256 "${RUNNER_TEMP}"/dist/sha256.sum "$release/"
+          # A second copy whose host archive is corrupted, to prove the installer checks it.
+          tampered="${RUNNER_TEMP}/tampered/${REPOSITORY}/releases/download/${tag}"
+          mkdir -p "$tampered"
+          cp "$release"/* "$tampered/"
+          printf 'x' >> "$tampered/deras-server-$(rustc -vV | sed -n 's/^host: //p').tar.xz"
+          nohup python3 -m http.server --bind 127.0.0.1 --directory "$mirror" 8765 > "${RUNNER_TEMP}/mirror.log" 2>&1 &
+          nohup python3 -m http.server --bind 127.0.0.1 --directory "${RUNNER_TEMP}/tampered" 8766 > "${RUNNER_TEMP}/tampered.log" 2>&1 &
+          for _ in $(seq 1 50); do
+            curl -sf -o /dev/null "http://127.0.0.1:8765/${REPOSITORY}/releases/download/${tag}/sha256.sum" \
+              && curl -sf -o /dev/null "http://127.0.0.1:8766/${REPOSITORY}/releases/download/${tag}/sha256.sum" \
+              && break
+            sleep 0.2
+          done
+          {
+            echo "VERSION=${version}"
+            echo "DOWNLOADS=http://127.0.0.1:8765/${REPOSITORY}/releases/download/${tag}"
+            echo "TAMPERED_DOWNLOADS=http://127.0.0.1:8766/${REPOSITORY}/releases/download/${tag}"
+          } >> "$GITHUB_ENV"
+      - name: Install with the shell installer
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install with the shell installer" --fix "The shell installer failed or installed the wrong version. Run it with INSTALLER_DOWNLOAD_URL pointing at a local copy of the release." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          # Only the tools a stock system has, so a missing checksum tool cannot go unnoticed.
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          export CARGO_HOME="${RUNNER_TEMP}/installer" XDG_CONFIG_HOME="${RUNNER_TEMP}/installer-config"
+          INSTALLER_DOWNLOAD_URL="$DOWNLOADS" DERAS_SERVER_NO_MODIFY_PATH=1 \
+            sh "${RUNNER_TEMP}/dist/deras-server-installer.sh"
+          test "$("${CARGO_HOME}/bin/deras-server" --version)" = "deras-server ${VERSION}"
+      - name: The shell installer rejects a tampered archive
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "The shell installer rejects a tampered archive" --fix "The shell installer must refuse an archive whose checksum does not match. Check that dist still embeds the archive checksums." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          export CARGO_HOME="${RUNNER_TEMP}/tampered-install" XDG_CONFIG_HOME="${RUNNER_TEMP}/tampered-config"
+          if INSTALLER_DOWNLOAD_URL="$TAMPERED_DOWNLOADS" DERAS_SERVER_NO_MODIFY_PATH=1 \
+            sh "${RUNNER_TEMP}/dist/deras-server-installer.sh" 2> "${RUNNER_TEMP}/tampered.err"; then
+            echo "::error::the installer accepted an archive that does not match its checksum"
+            exit 1
+          fi
+          cat "${RUNNER_TEMP}/tampered.err"
+          grep -q 'checksum mismatch' "${RUNNER_TEMP}/tampered.err"
+          test ! -e "${CARGO_HOME}/bin/deras-server"
+      # binstall builds the download URL from the crate's repository, so point the repository
+      # at the local server for this step. That runs the real pkg-url template on every binstall
+      # version, without the newer --mirror flag.
+      - name: Install with cargo binstall
+        env:
+          REPOSITORY: ${{ github.repository }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install with cargo binstall" --fix "cargo binstall could not install the release archive. Check package.metadata.binstall in crates/deras-server/Cargo.toml against the archive names and layout." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          sed -i.orig "s#^repository = \"${RELEASE_HOST}${REPOSITORY}\"\$#repository = \"http://127.0.0.1:8765/${REPOSITORY}\"#" Cargo.toml
+          if cmp -s Cargo.toml Cargo.toml.orig; then
+            echo "::error::Cargo.toml has no repository = \"${RELEASE_HOST}${REPOSITORY}\" line to rewrite"
+            exit 1
+          fi
+          cargo binstall -y --manifest-path crates/deras-server --disable-strategies compile \
+            --install-path "${RUNNER_TEMP}/binstall" --no-track --disable-telemetry \
+            --allow-insecure-http deras-server
+          mv Cargo.toml.orig Cargo.toml
+          test "$("${RUNNER_TEMP}/binstall/deras-server" --version)" = "deras-server ${VERSION}"
+      # The Linux arm64 runner image has no Homebrew; the formula's Linux part runs on x86_64.
+      - name: Install with Homebrew
+        if: runner.os == 'macOS' || matrix.runner == 'ubuntu-22.04'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install with Homebrew" --fix "brew install of the generated formula failed. Check the formula dist writes and the Homebrew settings in dist-workspace.toml." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          if ! command -v brew > /dev/null; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          brew tap-new --no-git deras/release-check
+          formula="$(brew --repository deras/release-check)/Formula/deras-server.rb"
+          sed "s#${RELEASE_HOST}#http://127.0.0.1:8765/#" "${RUNNER_TEMP}/dist/deras-server.rb" > "$formula"
+          grep -q 'http://127.0.0.1:8765/' "$formula"
+          brew install deras/release-check/deras-server
+          test "$("$(brew --prefix)/bin/deras-server" --version)" = "deras-server ${VERSION}"
+          brew uninstall deras/release-check/deras-server
+          brew untap deras/release-check
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-install-${{ matrix.runner }}
