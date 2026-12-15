@@ -8,8 +8,15 @@
 # would survive untested.
 all_features = true
 
-# Repository tooling is exercised by running it in CI, not by unit tests.
-exclude_globs = ["xtask/**"]
+# Repository tooling is exercised by running it in CI, not by unit tests. The fuzz checks in
+# deras-server are test code: a mutant there changes which inputs are tried or weakens a check,
+# and only a test of the tests could catch it. The configuration code they check is mutated
+# as usual.
+exclude_globs = [
+  "xtask/**",
+  "crates/deras-server/src/fuzzing.rs",
+  "crates/deras-server/src/fuzzing/**",
+]
 
 # Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
 # regex over the mutant's name as cargo-mutants prints it, with a comment saying why it is
