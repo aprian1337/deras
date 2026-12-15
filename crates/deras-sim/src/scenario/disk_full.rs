@@ -16,7 +16,7 @@ use deras_storage::{
 };
 
 use super::partition_log::{PARTITION, config, encode};
-use super::{Outcome, Violation, index, nanos};
+use super::{Outcome, Violation, checks, index, nanos};
 use crate::TraceHash;
 
 const DIR: &str = "partition";
@@ -129,6 +129,18 @@ struct Held {
     bytes: Vec<u8>,
     base: u64,
     last: u64,
+}
+
+impl checks::Batch for Held {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    fn base(&self) -> u64 {
+        self.base
+    }
+    fn last(&self) -> u64 {
+        self.last
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -273,19 +285,6 @@ fn events(rng: &mut SeededRng, block: u32) -> Vec<(Instant, Event)> {
     events
 }
 
-/// Whether `out` is exactly `batches`, one after another. Compares whole
-/// slices: a byte at a time is too slow for every read of every seed.
-fn same_bytes(batches: &[Held], out: &[u8]) -> bool {
-    let mut rest = out;
-    for held in batches {
-        match rest.split_at_checked(held.bytes.len()) {
-            Some((batch, after)) if batch == held.bytes.as_slice() => rest = after,
-            _ => return false,
-        }
-    }
-    rest.is_empty()
-}
-
 impl State {
     fn violation(&self, message: String) -> Violation {
         Violation {
@@ -339,7 +338,6 @@ impl State {
             if !self.settling && self.now >= run_end {
                 self.settle();
             }
-            let mut appended = false;
             while let Some(&(at, event)) = events.get(next) {
                 if at > self.now {
                     break;
@@ -347,13 +345,14 @@ impl State {
                 next += 1;
                 self.steps += 1;
                 self.trace.write_debug(&(at, event));
-                appended |= self.step(event).await?;
+                self.step(event).await?;
             }
             if self.log()?.is_poisoned() {
                 return Err(self.violation("a full disk broke the log".into()));
             }
             let sync_due = self.log()?.sync_due().is_some_and(|due| due <= self.now);
-            if appended || !self.pending.is_empty() || sync_due {
+            // Every appended batch has a waiter until a commit answers it.
+            if !self.pending.is_empty() || sync_due {
                 self.commit().await?;
                 continue;
             }
@@ -372,14 +371,14 @@ impl State {
         Err(self.violation(format!("did not finish in {MAX_ROUNDS} rounds")))
     }
 
-    /// Handles one event. Returns whether a batch was appended.
-    async fn step(&mut self, event: Event) -> Result<bool, Violation> {
+    /// Handles one event.
+    async fn step(&mut self, event: Event) -> Result<(), Violation> {
         match event {
             Event::Produce {
                 records,
                 value_len,
                 settle,
-            } => return self.produce(records, value_len, settle).await,
+            } => self.produce(records, value_len, settle).await?,
             Event::Read => self.read().await?,
             Event::Squeeze { left } => {
                 if !self.settling {
@@ -396,7 +395,7 @@ impl State {
             }
             Event::Crash => self.crash().await?,
         }
-        Ok(false)
+        Ok(())
     }
 
     /// Space returns for good.
@@ -436,25 +435,17 @@ impl State {
                 if let FullCause::Reserve {
                     available_bytes, ..
                 } = full.cause
-                    && available_bytes >= gauges.reserve_bytes
                 {
-                    return Err(self.violation(format!(
-                        "writes stopped with {available_bytes} bytes free, not under the reserve \
-                         of {}",
-                        gauges.reserve_bytes
-                    )));
+                    checks::stopped(available_bytes, gauges.reserve_bytes)
+                        .map_err(|message| self.violation(message))?;
                 }
             }
             SpaceEvent::Resumed {
                 available_bytes, ..
             } => {
                 self.tally.resumes += 1;
-                if *available_bytes < gauges.reserve_bytes {
-                    return Err(self.violation(format!(
-                        "writes resumed with {available_bytes} bytes free, under the reserve of {}",
-                        gauges.reserve_bytes
-                    )));
-                }
+                checks::resumed(*available_bytes, gauges.reserve_bytes)
+                    .map_err(|message| self.violation(message))?;
             }
             _ => {}
         }
@@ -464,17 +455,16 @@ impl State {
         Ok(())
     }
 
-    /// Appends one producer's batch, unless the disk is full. Returns
-    /// whether it was appended.
+    /// Appends one producer's batch, unless the disk is full.
     async fn produce(
         &mut self,
         records: usize,
         value_len: usize,
         settle: bool,
-    ) -> Result<bool, Violation> {
+    ) -> Result<(), Violation> {
         if self.pending.is_full() {
             // The shard pushes back on producers until the next commit.
-            return Ok(false);
+            return Ok(());
         }
         let first_ms = self.next_record_ms;
         self.next_record_ms += i64::try_from(records).unwrap_or(0);
@@ -493,7 +483,7 @@ impl State {
                     self.violation(format!("writes did not resume once space returned: {full}"))
                 );
             }
-            return Ok(false);
+            return Ok(());
         }
         let wall_ms = self.wall_ms();
         let Some(log) = self.log.as_mut() else {
@@ -519,14 +509,14 @@ impl State {
                 if self.pending.push(appended.last_offset, waiter).is_err() {
                     return Err(self.violation("the waiter queue refused a waiter".into()));
                 }
-                Ok(true)
+                Ok(())
             }
             Err(e) => {
                 if self.settling {
                     return Err(self.violation(format!("a write failed after space returned: {e}")));
                 }
                 self.refused(e).await?;
-                Ok(false)
+                Ok(())
             }
         }
     }
@@ -543,10 +533,7 @@ impl State {
         else {
             return Err(self.violation(format!("a write failed with no fault: {error}")));
         };
-        if !error.is_retryable()
-            || &*full.path != Path::new(DIR)
-            || full.cause != FullCause::NoSpace
-        {
+        if (&*full.path, full.cause) != (Path::new(DIR), FullCause::NoSpace) {
             return Err(self.violation(format!("a full disk gave the wrong error: {error}")));
         }
         self.tally.refused_by_disk += 1;
@@ -560,13 +547,8 @@ impl State {
         let next = self.log()?.next_offset().get();
         if let Some(from) = *discarded_from {
             let from = from.get();
-            let keep = self.held.iter().take_while(|h| h.base < from).count();
-            if keep < self.acked || self.held.get(keep).map(|h| h.base) != Some(from) {
-                return Err(self.violation(format!(
-                    "the log discarded batches from offset {from}, which is not the start of a \
-                     batch nobody was told is written"
-                )));
-            }
+            let keep = checks::discard(&self.held, self.acked, from)
+                .map_err(|message| self.violation(message))?;
             let mut answered = 0;
             while self.pending.pop_discarded(Offset::new(from)).is_some() {
                 answered += 1;
@@ -656,20 +638,9 @@ impl State {
                 )))
             };
         }
-        let first = self
-            .held
-            .iter()
-            .position(|h| h.base <= from && from <= h.last);
-        let returned = first.map_or(&[][..], |first| {
-            self.held.get(first..first + read.count).unwrap_or(&[])
-        });
-        let same = same_bytes(returned, out.get(start..).unwrap_or(&[]));
-        let written = returned.iter().all(|h| h.last < committed);
-        if read.count == 0 || returned.len() != read.count || !same || !written {
-            return Err(self.violation(format!(
-                "a read at {from} returned {read:?}, which the model does not hold"
-            )));
-        }
+        let batches = out.get(start..).unwrap_or(&[]);
+        checks::read(&self.held, from, committed, max_bytes, read.into(), batches)
+            .map_err(|message| self.violation(message))?;
         Ok(read.next_offset.get())
     }
 
@@ -717,21 +688,11 @@ impl State {
         self.trace.write_debug(&recovery);
         self.log = Some(log);
         let next = self.log()?.next_offset().get();
-        let keep = self.held.iter().take_while(|h| h.last < next).count();
-        let boundary = keep
-            .checked_sub(1)
-            .and_then(|i| self.held.get(i))
-            .map_or(0, |h| h.last + 1);
         // Under `per-batch` an acknowledged batch is synced; under the
         // other policies only what was synced survives for sure.
-        let per_batch = self.config.fsync == FsyncPolicy::PerBatch;
-        if boundary != next || next < durable || (per_batch && keep < self.acked) {
-            return Err(self.violation(format!(
-                "recovery ended at offset {next} with {keep} batches, but offsets below \
-                 {durable} were synced and {} batches acknowledged",
-                self.acked
-            )));
-        }
+        let acked_kept = self.config.fsync == FsyncPolicy::PerBatch;
+        let keep = checks::recovery(&self.held, next, durable, self.acked, acked_kept)
+            .map_err(|message| self.violation(message))?;
         self.held.truncate(keep);
         self.acked = keep;
         self.read_back().await

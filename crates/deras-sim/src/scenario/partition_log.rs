@@ -15,7 +15,7 @@ use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, EncodeError, Link,
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{FsyncPolicy, LogConfig, PartitionLog, PendingAppends, TailCache};
 
-use super::{Outcome, Violation, index, nanos};
+use super::{Outcome, Violation, checks, index, nanos};
 use crate::TraceHash;
 
 pub(super) const PARTITION: PartitionUid =
@@ -132,6 +132,18 @@ struct Held {
     last: u64,
     /// Timestamp of its first record; each next record is 1 ms later.
     first_ms: i64,
+}
+
+impl checks::Batch for Held {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    fn base(&self) -> u64 {
+        self.base
+    }
+    fn last(&self) -> u64 {
+        self.last
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -643,28 +655,8 @@ impl State {
         // A batch is written once its last record is below the committed
         // offset. Planted: the newest committed record counts as not written.
         let written_end = committed - u64::from(self.planted(Plant::ReadPastCommitted));
-        let Some(first) = self
-            .held
-            .iter()
-            .position(|h| h.base <= from && from <= h.last)
-        else {
-            return Err(self.violation(format!("the model has no batch holding {from}")));
-        };
-        let returned = self.held.get(first..first + read.count).unwrap_or(&[]);
-        let bytes: usize = returned.iter().map(|h| h.bytes.len()).sum();
-        let next = returned.last().map(|h| Offset::new(h.last + 1));
-        // Whole batches, at least one, none past the committed offset, and
-        // more than one only within `max_bytes`.
-        let fits = read.count == 1 || bytes <= max_bytes;
-        let written = returned.iter().all(|h| h.last < written_end);
-        let same = returned.iter().flat_map(|h| h.bytes.iter()).eq(out.iter());
-        if (returned.len(), next, read.bytes, fits, written, same)
-            != (read.count, Some(read.next_offset), bytes, true, true, true)
-        {
-            return Err(self.violation(format!(
-                "a read at {from} of {max_bytes} bytes returned {read:?}, which the model does not hold"
-            )));
-        }
+        checks::read(&self.held, from, written_end, max_bytes, read.into(), out)
+            .map_err(|message| self.violation(message))?;
         Ok(Some(read))
     }
 
@@ -769,28 +761,9 @@ impl State {
         };
         self.trace.write_debug(&recovery);
         let next = log.next_offset().get();
-        let keep = self.held.iter().take_while(|h| h.last < next).count();
-        let boundary = keep
-            .checked_sub(1)
-            .and_then(|i| self.held.get(i))
-            .map_or(0, |h| h.last + 1);
-        if boundary != next {
-            return Err(Some(self.violation(format!(
-                "recovery ended at offset {next}, which is not where a batch ends"
-            ))));
-        }
-        if next < self.durable {
-            return Err(Some(self.violation(format!(
-                "recovery kept offsets below {next}, but offsets below {} were synced",
-                self.durable
-            ))));
-        }
-        if self.config.fsync == FsyncPolicy::PerBatch && keep < self.acked {
-            return Err(Some(self.violation(format!(
-                "recovery kept {keep} batches, but {} were acknowledged",
-                self.acked
-            ))));
-        }
+        let acked_kept = self.config.fsync == FsyncPolicy::PerBatch;
+        let keep = checks::recovery(&self.held, next, self.durable, self.acked, acked_kept)
+            .map_err(|message| Some(self.violation(message)))?;
         if (log.committed_offset().get(), log.durable_offset().get()) != (next, next) {
             return Err(Some(self.violation(format!(
                 "after recovery the committed offset is {} and the durable one {}, not {next}",

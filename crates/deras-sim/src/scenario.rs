@@ -12,6 +12,7 @@ use deras_proto::NodeId;
 
 use crate::{NetFaults, Sim, SimNode, TraceHash};
 
+mod checks;
 mod disk_full;
 mod partition_log;
 

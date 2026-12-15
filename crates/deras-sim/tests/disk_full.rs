@@ -75,7 +75,7 @@ fn planted_bugs_are_caught() {
         (
             DiskPlant::AnswerDiscarded,
             "was acknowledged before batch",
-            &["batches acknowledged", "nobody was told is written"],
+            &["were acknowledged", "nobody was told is written"],
         ),
         (
             DiskPlant::NeverResume,
