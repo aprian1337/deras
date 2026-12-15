@@ -888,7 +888,10 @@ impl<F: File> ActiveSegment<F> {
             let allocated = needed.next_multiple_of(chunk).min(cap).max(needed);
             match self.reader.log.set_len(allocated).await {
                 Ok(()) => self.allocated = allocated,
-                Err(source) if is_no_space(&source) => return self.discard_unflushed(None).await,
+                // Boxed, so the rare discard does not grow every write's future.
+                Err(source) if is_no_space(&source) => {
+                    return Box::pin(self.discard_unflushed(None)).await;
+                }
                 Err(source) => {
                     return Err(StorageError::Io {
                         op: "preallocate log",
@@ -906,7 +909,9 @@ impl<F: File> ActiveSegment<F> {
                 self.poisoned = false;
                 Ok(())
             }
-            Err(source) if is_no_space(&source) => self.discard_unflushed(Some(buf)).await,
+            Err(source) if is_no_space(&source) => {
+                Box::pin(self.discard_unflushed(Some(buf))).await
+            }
             Err(source) => Err(StorageError::Io {
                 op: "write log",
                 source,

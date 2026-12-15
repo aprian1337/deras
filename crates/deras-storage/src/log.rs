@@ -472,17 +472,6 @@ impl<S: Fs> PartitionLog<S> {
         wall_ms: i64,
         cache: &mut TailCache,
     ) -> Result<Appended, StorageError> {
-        let result = self.append_batch(batch, term, wall_ms, cache).await;
-        result.map_err(|e| self.discarded(e, Some(cache)))
-    }
-
-    async fn append_batch(
-        &mut self,
-        batch: &mut [u8],
-        term: Term,
-        wall_ms: i64,
-        cache: &mut TailCache,
-    ) -> Result<Appended, StorageError> {
         let next_offset = self.next_offset;
         let config = self.config;
         if let Some(prev_link) = self.unborn {
@@ -512,9 +501,11 @@ impl<S: Fs> PartitionLog<S> {
             .and_then(|age| u64::try_from(age).ok())
             .is_some_and(|age| age >= config.segment_ms);
         if !empty && too_old {
-            self.roll(wall_ms).await?;
+            let rolled = self.roll(wall_ms).await;
+            rolled.map_err(|e| self.discarded(e, Some(cache)))?;
         }
-        let appended = match self.active_mut()?.append(batch).await {
+        let appended = self.active_mut()?.append(batch).await;
+        let appended = match appended {
             // The batch would take the segment past `segment_bytes`, or its
             // offsets would not fit in 32 bits after the segment's base: a
             // new segment holds it.
@@ -525,10 +516,12 @@ impl<S: Fs> PartitionLog<S> {
                 if self.active_mut()?.end().get() == DATA_START {
                     return Err(AppendError::SegmentFull { end, max }.into());
                 }
-                self.roll(wall_ms).await?;
-                self.active_mut()?.append(batch).await?
+                let rolled = self.roll(wall_ms).await;
+                rolled.map_err(|e| self.discarded(e, Some(cache)))?;
+                let appended = self.active_mut()?.append(batch).await;
+                appended.map_err(|e| self.discarded(e, Some(cache)))?
             }
-            other => other?,
+            other => other.map_err(|e| self.discarded(e, Some(cache)))?,
         };
         self.next_offset = appended
             .last_offset
@@ -598,6 +591,7 @@ impl<S: Fs> PartitionLog<S> {
     /// cache drops them, and the batches left are on disk. Returns the
     /// error, with `discarded_from` set only when batches that an append
     /// had accepted were discarded.
+    #[cold]
     fn discarded(&mut self, error: StorageError, cache: Option<&mut TailCache>) -> StorageError {
         let StorageError::DiskFull {
             full,
@@ -660,14 +654,6 @@ impl<S: Fs> PartitionLog<S> {
             self.stats.commits += 1;
             return Ok(self.committed);
         }
-        let result = self.commit_active(now).await;
-        // The tail cache may still hold discarded batches: they lie at or
-        // past the committed offset, so no read is served from them, and the
-        // next batch appended at their offset replaces them.
-        result.map_err(|e| self.discarded(e, None))
-    }
-
-    async fn commit_active(&mut self, now: Instant) -> Result<Offset, StorageError> {
         let next = self.next_offset;
         let pending = self.durable < next;
         let policy = self.config.fsync;
@@ -676,29 +662,28 @@ impl<S: Fs> PartitionLog<S> {
         if active.is_poisoned() {
             return Err(StorageError::Poisoned);
         }
-        let (synced, sync_due) = match policy {
-            FsyncPolicy::PerBatch => {
-                if pending {
-                    active.sync().await?;
+        let written = match policy {
+            FsyncPolicy::PerBatch if pending => active.sync().await.map(|()| (true, None)),
+            FsyncPolicy::PerBatch => Ok((false, None)),
+            FsyncPolicy::Interval { interval_ms } => match active.flush().await {
+                Ok(()) => {
+                    let interval = Duration::from_millis(u64::from(interval_ms.get()));
+                    let due = due.unwrap_or_else(|| now.saturating_add(interval));
+                    if pending && now >= due {
+                        active.sync().await.map(|()| (true, None))
+                    } else {
+                        Ok((false, pending.then_some(due)))
+                    }
                 }
-                (pending, None)
-            }
-            FsyncPolicy::Interval { interval_ms } => {
-                active.flush().await?;
-                let interval = Duration::from_millis(u64::from(interval_ms.get()));
-                let due = due.unwrap_or_else(|| now.saturating_add(interval));
-                if pending && now >= due {
-                    active.sync().await?;
-                    (true, None)
-                } else {
-                    (false, pending.then_some(due))
-                }
-            }
-            FsyncPolicy::None => {
-                active.flush().await?;
-                (false, None)
-            }
+                Err(e) => Err(e),
+            },
+            FsyncPolicy::None => active.flush().await.map(|()| (false, None)),
         };
+        // On a full disk the tail cache may still hold discarded batches:
+        // they lie at or past the committed offset, so no read is served
+        // from them, and the next batch appended at their offset replaces
+        // them.
+        let (synced, sync_due) = written.map_err(|e| self.discarded(e, None))?;
         self.sync_due = sync_due;
         let active = self.active_mut()?;
         assert_eq!(
