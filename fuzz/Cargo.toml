@@ -15,6 +15,7 @@ cargo-fuzz = true
 
 [dependencies]
 deras-io = { path = "../crates/deras-io" }
+deras-meta = { path = "../crates/deras-meta" }
 deras-proto = { path = "../crates/deras-proto" }
 deras-server = { path = "../crates/deras-server", features = ["fuzzing"] }
 deras-storage = { path = "../crates/deras-storage" }
@@ -85,6 +86,13 @@ bench = false
 [[bin]]
 name = "meta"
 path = "fuzz_targets/meta.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "catalog"
+path = "fuzz_targets/catalog.rs"
 test = false
 doc = false
 bench = false

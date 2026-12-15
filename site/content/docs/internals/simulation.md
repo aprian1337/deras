@@ -30,32 +30,21 @@ cargo xtask sim --seed 7
 seed 7: counter: 2064 steps, trace ec0b91b18817083a
 seed 7: partition log: 350 steps, trace efec4380fc9b1606
 seed 7: disk full: 665 steps, trace aff1f79ea8f74f10
+seed 7: stream catalog: 238 steps, trace 7d0d982ebcaad2cc
 all invariants held
 ```
 
 The trace is a hash of every event processed. The same seed gives the same hash on every machine, which is how a failure found in CI replays exactly on your laptop.
 
-## What the scenarios check
+## What a scenario checks
 
-Each seed runs every scenario. A scenario that breaks an invariant names it and the virtual time it happened.
+Each seed runs every scenario.
 
-**Counter.** A toy replicated counter that proves the network machinery. For three seconds of virtual time, the network delays, drops, duplicates, and reorders messages, and partitions come and go while clients increment random nodes. Then the network heals for two seconds.
+- **Counter:** a toy replicated counter that proves the machinery before the real consensus code arrives. For three seconds of virtual time, the network delays, drops, duplicates, and reorders messages, and partitions come and go while clients increment random nodes, then the network heals for two seconds. After every event, no node believes another counted more than it did; at the end, every node agrees on every count.
+- **Partition log:** producers append to one partition and consumers read it, while the node crashes now and then, sometimes tearing writes, and sometimes crashes again while it recovers. After every recovery the log holds a prefix of what was appended, never less than was synced, and every read returns what a model of the log holds.
+- **Disk full:** the same log on a disk that fills up. Producers arrive faster than the disk has room for, something else on the disk now and then takes all but a few blocks, retention frees space, and the node crashes on a full disk, until space returns for good. A write on a full disk fails with a retryable error that names the disk, only batches nobody was told are written are ever discarded, every read succeeds while the disk is full, no discarded batch comes back after a crash, and once space returns every new write gets in.
+- **Stream catalog:** requests create, change, and delete streams, with bad settings and stale epochs among them, while the disk halts partway through a change and the node crashes, sometimes again while it recovers. After each restart the streams are as before the interrupted request or as after it, a retry with the request's token acts at most once, the directories on disk match the streams, and a directory the node never made is moved aside with what it holds, never deleted.
 
-- **Safety, after every event:** no node believes another node counted more than that node did.
-- **Liveness, at the end:** every node agrees on every count.
+Each scenario also runs with bugs planted on purpose, and a test checks that the scenario catches every one, so a check that stops checking shows up as a failing test.
 
-**Partition log.** One partition's log on a simulated disk, driven by a group-commit loop: producers arrive while fsyncs run, consumers read by offset and by time, and the process crashes at random points, sometimes tearing writes and sometimes crashing again during recovery.
-
-- After every recovery the log holds a prefix of what was appended, ending on a batch boundary, and never less than what was synced.
-- Every read returns exactly the batches the model holds, never past the committed offset.
-- After a clean close and a crash, every batch is there.
-
-**Disk full.** The same log on a disk that fills up. Producers arrive faster than the disk has room for, something else on the disk now and then takes all but a few blocks, retention frees space, and the process crashes on a full disk. At the end, space returns for good.
-
-- A write on a full disk fails with a retryable error that names the disk, and the log keeps working.
-- Only batches nobody was told are written are ever discarded.
-- Every read succeeds while the disk is full.
-- After a crash, no discarded batch comes back.
-- Once space returns, every new write gets in.
-
-Each scenario also runs with known bugs planted, such as a read that flips a byte or a full disk that never lets writes resume, to show that its checks catch them. The totals and a digest of 256 fixed seeds are pinned as snapshots, so a change that alters any run shows up in review.
+Traces for a few fixed seeds are pinned as snapshots, so a change that alters the simulator's behavior shows up in review.

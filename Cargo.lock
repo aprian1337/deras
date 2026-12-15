@@ -324,6 +324,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "deras-meta"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "deras-core",
+ "deras-io",
+ "deras-proto",
+ "deras-storage",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "deras-proto"
 version = "0.0.1"
 dependencies = [
@@ -357,6 +370,7 @@ version = "0.0.1"
 dependencies = [
  "deras-core",
  "deras-io",
+ "deras-meta",
  "deras-proto",
  "deras-storage",
  "deras-term",
