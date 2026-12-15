@@ -526,6 +526,27 @@ fn escapes_count_toward_the_cut() {
     assert_eq!(quote_back("a\nb", 2), "a...");
 }
 
+/// #136, found by the `config` fuzz target: a quoted key with a dot is one
+/// key, so it is not the option, and a file cannot set an option twice.
+#[test]
+fn a_quoted_key_with_a_dot_is_not_an_option() {
+    let toml = file("\"runtime.shards\" = 3\n[runtime]\nshards = 2\n");
+    insta::assert_snapshot!(problems(run(Some(&toml), &[], &[])), @r#"
+    runtime.shards (deras.toml:1): a quoted key with a dot names no option
+      fix: remove the quotes, as in `runtime.shards`, or write `shards` under `[runtime]`
+    "#);
+    let toml = file("\"data_dir.x\" = \"d\"\n\"data_dir\" = \"d\"\n");
+    insta::assert_snapshot!(problems(run(Some(&toml), &[], &[])), @r#"
+    data_dir.x (deras.toml:1): a quoted key with a dot names no option
+      fix: remove it; `deras-server config reference` lists every option
+    "#);
+    // Quoting each part is the same as writing it bare.
+    let toml = file("\"runtime\".\"shards\" = 2\n\"data_dir\" = \"d\"\n");
+    let loaded = run(Some(&toml), &[], &[]).unwrap();
+    assert_eq!(loaded.node.shards, 2);
+    assert_eq!(loaded.node.data_dir, PathBuf::from("d"));
+}
+
 /// #137, found by the `config` fuzz target: names and paths from outside
 /// are escaped and cut, so every problem stays on one short line.
 #[test]
