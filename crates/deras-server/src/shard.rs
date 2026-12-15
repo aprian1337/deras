@@ -13,7 +13,7 @@ use std::time::Duration;
 use deras_io::compio::{ActiveDriver, CompioNetwork, Driver, active_driver, pinned_runtime};
 use deras_io::{Listener, Network, Stream, write_all};
 
-use crate::args::Args;
+use crate::config::Node;
 use crate::counter::{self, Host, Mailbox};
 use crate::log;
 use crate::shutdown::{Either, Shutdown, first, poll_once};
@@ -21,7 +21,7 @@ use crate::shutdown::{Either, Shutdown, first, poll_once};
 /// Longest request line a connection may send.
 const MAX_LINE: usize = 4096;
 
-/// What one shard needs from the command line.
+/// What one shard needs from the node configuration.
 #[derive(Clone, Debug)]
 pub(crate) struct Config {
     pub(crate) index: usize,
@@ -32,20 +32,19 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    pub(crate) fn new(args: &Args, index: usize) -> Self {
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let mut listen = args.listen;
+    pub(crate) fn new(node: &Node, index: usize) -> Self {
+        let mut listen = node.listen;
         if listen.port() != 0 {
-            // Args::parse has checked that the last shard's port fits.
+            // Loading the configuration checked that the last shard's port fits.
             let offset = u16::try_from(index).unwrap_or(u16::MAX);
             listen.set_port(listen.port().saturating_add(offset));
         }
         Self {
             index,
-            core: index % cores,
+            core: index % node.cores,
             listen,
-            driver: args.driver,
-            drain_timeout: args.drain_timeout,
+            driver: node.driver,
+            drain_timeout: node.drain_timeout,
         }
     }
 }

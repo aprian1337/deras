@@ -25,7 +25,7 @@ Every archive is checked against the release's SHA-256 checksums by the install 
 
 - **Linux, kernel 6.1 or newer, x86_64 or aarch64.** Kernels 5.15 to 6.0 work with fewer `io_uring` features. Where `io_uring` is blocked, as under Docker's default seccomp profile, Deras falls back to a polling driver and says so in its log and metrics. macOS and Windows are for development only.
 - **A local SSD or NVMe disk for data,** formatted XFS (recommended) or ext4. Replication protects the data, so a node does not need RAID or network storage.
-- **Whole CPU cores.** Deras runs one shard per core and sizes itself from the cores it is allowed to use, including container CPU limits.
+- **Whole CPU cores.** Deras runs one shard per core and sizes itself from the cores it is allowed to use, including container CPU limits. [Configuration](@/docs/reference/configuration.md) explains how the count is chosen and how to set it.
 - **Synchronized clocks** (chrony or systemd-timesyncd).
 - **Open ports** for clients, for the admin API and console, and between nodes. The install guide lists them when M1 ships.
 

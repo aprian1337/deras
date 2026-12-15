@@ -1,0 +1,452 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Every node option, defined once. The parser, `config show`, the usage
+//! text, and the configuration reference on the site all read this table, so
+//! documentation cannot drift from the code.
+
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use deras_io::compio::Driver;
+
+use super::{Config, Shards, Source};
+
+/// Most shards a node runs, whatever the machine or the configuration says.
+pub(crate) const MAX_SHARDS: usize = 1024;
+/// Most CPUs `runtime.control_plane_cores` may keep away from the shards.
+pub(crate) const MAX_CONTROL_PLANE_CORES: usize = 64;
+/// Longest drain a SIGTERM may wait for.
+pub(crate) const MAX_DRAIN_TIMEOUT_MS: u64 = 600_000;
+/// Up to this many CPUs, shards and the control plane share every core (PLAN 5.20).
+pub(crate) const SHARED_CORES_UP_TO: usize = 4;
+
+/// The key of `runtime.shards`, which `config show --effective` explains.
+pub(crate) const SHARDS: &str = "runtime.shards";
+
+/// The TOML type an option takes in the configuration file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    String,
+    Integer,
+    /// A whole number, or the string `"auto"`.
+    IntegerOrAuto,
+}
+
+impl Kind {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Integer => "integer",
+            Self::IntegerOrAuto => "integer or \"auto\"",
+        }
+    }
+}
+
+/// A value that an option does not accept. What it does accept is in
+/// [`Spec::expected`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Rejected;
+
+/// One option of the node configuration.
+#[derive(Debug)]
+pub(crate) struct Spec {
+    /// Dotted path in the TOML file, for example `runtime.shards`.
+    pub(crate) key: &'static str,
+    /// The environment variable that sets it: `DERAS_` and the key in upper
+    /// case, with `_` for `.`.
+    pub(crate) env: &'static str,
+    /// The command-line flag that sets it, if it has one.
+    pub(crate) flag: Option<&'static str>,
+    /// Placeholder for the flag's value in the usage text.
+    pub(crate) metavar: &'static str,
+    pub(crate) kind: Kind,
+    /// The default, written as a TOML value.
+    pub(crate) default: &'static str,
+    /// The values it accepts, completing "set it to ...".
+    pub(crate) expected: &'static str,
+    /// What it does, in Markdown, for the reference page.
+    pub(crate) doc: &'static str,
+    /// Parses a value given as text and stores it with its source.
+    pub(crate) set: fn(&mut Config, &str, Source) -> Result<(), Rejected>,
+    /// The current value, written as a TOML value, and where it came from.
+    pub(crate) get: fn(&Config) -> (String, &Source),
+}
+
+impl Spec {
+    /// The table the key sits in, or `None` for a top-level key.
+    pub(crate) fn section(&self) -> Option<&'static str> {
+        self.key.rsplit_once('.').map(|(section, _)| section)
+    }
+
+    /// The key inside its table.
+    pub(crate) fn name(&self) -> &'static str {
+        self.key.rsplit_once('.').map_or(self.key, |(_, name)| name)
+    }
+}
+
+/// Every option, top-level keys first, then each table's keys together, in the
+/// order the reference and `config show` list them.
+pub(crate) static OPTIONS: [Spec; 6] = [
+    Spec {
+        key: "data_dir",
+        env: "DERAS_DATA_DIR",
+        flag: Some("--data-dir"),
+        metavar: "PATH",
+        kind: Kind::String,
+        default: "\"deras-data\"",
+        expected: "the path of a directory",
+        doc: "Directory that holds the node's data and its crash records. The node \
+              creates it at start if it does not exist, after the whole configuration \
+              has been checked. A relative path is resolved against the working \
+              directory of the process.",
+        set: |config, text, source| {
+            // No path can hold a NUL byte; catch it here rather than at start.
+            if text.is_empty() || text.contains('\0') {
+                return Err(Rejected);
+            }
+            config.data_dir.set(PathBuf::from(text), source);
+            Ok(())
+        },
+        get: |config| {
+            let path = config.data_dir.value.to_string_lossy();
+            (quote(&path), &config.data_dir.source)
+        },
+    },
+    Spec {
+        key: "listen.native",
+        env: "DERAS_LISTEN_NATIVE",
+        flag: Some("--listen"),
+        metavar: "ADDR",
+        kind: Kind::String,
+        default: "\"127.0.0.1:7400\"",
+        expected: "an IP address and port, such as \"0.0.0.0:7400\" or \"[::]:7400\"",
+        doc: "Address of the native protocol listener of shard 0. Shard *i* listens on \
+              this port plus *i*, so every port up to this one plus the shard count \
+              minus one must fit in 65535. Port 0 gives each shard a free port chosen \
+              by the operating system. The default keeps the node reachable from this \
+              machine only.",
+        set: |config, text, source| {
+            let addr: SocketAddr = text.parse().map_err(|_| Rejected)?;
+            config.listen.set(addr, source);
+            Ok(())
+        },
+        get: |config| {
+            (
+                quote(&config.listen.value.to_string()),
+                &config.listen.source,
+            )
+        },
+    },
+    Spec {
+        key: SHARDS,
+        env: "DERAS_RUNTIME_SHARDS",
+        flag: Some("--shards"),
+        metavar: "N",
+        kind: Kind::IntegerOrAuto,
+        default: "\"auto\"",
+        expected: "\"auto\" or a whole number from 1 to 1024",
+        doc: "Number of shards: data-plane threads, each pinned to one CPU core. \
+              `\"auto\"` counts the CPUs the process may use, which respects cgroup \
+              quotas and cpusets, and keeps `runtime.control_plane_cores` of them for \
+              the control plane; on machines with 4 CPUs or fewer, shards and the \
+              control plane share every core instead. The count is read once, before \
+              any thread is pinned, and is never more than 1024.",
+        set: |config, text, source| {
+            let shards = if text == "auto" {
+                Shards::Auto
+            } else {
+                let count: NonZeroUsize = text.parse().map_err(|_| Rejected)?;
+                if count.get() > MAX_SHARDS {
+                    return Err(Rejected);
+                }
+                Shards::Count(count)
+            };
+            config.shards.set(shards, source);
+            Ok(())
+        },
+        get: |config| {
+            let value = match config.shards.value {
+                Shards::Auto => quote("auto"),
+                Shards::Count(count) => count.to_string(),
+            };
+            (value, &config.shards.source)
+        },
+    },
+    Spec {
+        key: "runtime.control_plane_cores",
+        env: "DERAS_RUNTIME_CONTROL_PLANE_CORES",
+        flag: None,
+        metavar: "N",
+        kind: Kind::Integer,
+        default: "2",
+        expected: "a whole number from 0 to 64",
+        doc: "CPUs kept for the control plane (HTTP, console, background jobs) when \
+              `runtime.shards` is `\"auto\"` on a machine with more than 4 CPUs. The \
+              node always runs at least one shard. Has no effect when \
+              `runtime.shards` is a number.",
+        set: |config, text, source| {
+            let cores: usize = text.parse().map_err(|_| Rejected)?;
+            if cores > MAX_CONTROL_PLANE_CORES {
+                return Err(Rejected);
+            }
+            config.control_plane_cores.set(cores, source);
+            Ok(())
+        },
+        get: |config| {
+            let cores = &config.control_plane_cores;
+            (cores.value.to_string(), &cores.source)
+        },
+    },
+    Spec {
+        key: "runtime.driver",
+        env: "DERAS_RUNTIME_DRIVER",
+        flag: Some("--driver"),
+        metavar: "NAME",
+        kind: Kind::String,
+        default: "\"auto\"",
+        expected: "\"auto\", \"io_uring\", or \"polling\"",
+        doc: "I/O driver of the shards. `\"auto\"` uses io_uring where the kernel and \
+              the seccomp profile allow it and the polling driver otherwise, and logs \
+              which one it picked. `\"io_uring\"` refuses to start without io_uring. \
+              `\"polling\"` always uses the polling driver.",
+        set: |config, text, source| {
+            let driver = match text {
+                "auto" => Driver::Auto,
+                "io_uring" => Driver::IoUring,
+                "polling" => Driver::Polling,
+                _ => return Err(Rejected),
+            };
+            config.driver.set(driver, source);
+            Ok(())
+        },
+        get: |config| {
+            let name = match config.driver.value {
+                Driver::Auto => "auto",
+                Driver::IoUring => "io_uring",
+                Driver::Polling => "polling",
+            };
+            (quote(name), &config.driver.source)
+        },
+    },
+    Spec {
+        key: "runtime.drain_timeout_ms",
+        env: "DERAS_RUNTIME_DRAIN_TIMEOUT_MS",
+        flag: Some("--drain-timeout"),
+        metavar: "MS",
+        kind: Kind::Integer,
+        default: "5000",
+        expected: "a whole number of milliseconds from 0 to 600000",
+        doc: "How long SIGTERM waits for open connections to finish before the node \
+              exits anyway. Correctness never depends on the drain finishing: the next \
+              start recovers from disk either way.",
+        set: |config, text, source| {
+            let ms: u64 = text.parse().map_err(|_| Rejected)?;
+            if ms > MAX_DRAIN_TIMEOUT_MS {
+                return Err(Rejected);
+            }
+            config.drain_timeout.set(Duration::from_millis(ms), source);
+            Ok(())
+        },
+        get: |config| {
+            let timeout = &config.drain_timeout;
+            (timeout.value.as_millis().to_string(), &timeout.source)
+        },
+    },
+];
+
+/// The option with this key.
+pub(crate) fn by_key(key: &str) -> Option<&'static Spec> {
+    OPTIONS.iter().find(|spec| spec.key == key)
+}
+
+/// The option set by this environment variable.
+pub(crate) fn by_env(name: &str) -> Option<&'static Spec> {
+    OPTIONS.iter().find(|spec| spec.env == name)
+}
+
+/// The option set by this command-line flag.
+pub(crate) fn by_flag(flag: &str) -> Option<&'static Spec> {
+    OPTIONS.iter().find(|spec| spec.flag == Some(flag))
+}
+
+/// Writes `text` as a TOML basic string.
+pub(crate) fn quote(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(quoted, "\\u{:04X}", u32::from(c));
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text an option's TOML default stands for, as the parser sees it.
+    fn unquote(literal: &str) -> &str {
+        literal.trim_matches('"')
+    }
+
+    #[test]
+    fn documented_defaults_are_the_real_defaults() {
+        let defaults = Config::default();
+        for spec in &OPTIONS {
+            let (value, source) = (spec.get)(&defaults);
+            assert_eq!(value, spec.default, "{}", spec.key);
+            assert_eq!(*source, Source::Default, "{}", spec.key);
+
+            let mut parsed = Config::default();
+            (spec.set)(&mut parsed, unquote(spec.default), Source::Env(spec.env)).unwrap();
+            let (value, source) = (spec.get)(&parsed);
+            assert_eq!(value, spec.default, "{}", spec.key);
+            assert_eq!(*source, Source::Env(spec.env), "{}", spec.key);
+        }
+    }
+
+    #[test]
+    fn names_follow_the_key() {
+        for spec in &OPTIONS {
+            let env = format!("DERAS_{}", spec.key.replace('.', "_").to_uppercase());
+            assert_eq!(spec.env, env);
+            if let Some(flag) = spec.flag {
+                assert!(flag.starts_with("--"), "{flag}");
+            }
+            assert!(
+                !spec.doc.contains("  "),
+                "{} doc has a double space",
+                spec.key
+            );
+            assert_eq!(by_key(spec.key).map(|s| s.env), Some(spec.env));
+            assert_eq!(by_env(spec.env).map(|s| s.key), Some(spec.key));
+            if let Some(flag) = spec.flag {
+                assert_eq!(by_flag(flag).map(|s| s.key), Some(spec.key));
+            }
+        }
+        assert!(by_key("runtime").is_none());
+        assert!(by_env("DERAS_CONFIG").is_none());
+        assert!(by_flag("--config").is_none());
+    }
+
+    #[test]
+    fn top_level_keys_come_before_tables_and_tables_stay_together() {
+        let mut seen: Vec<Option<&str>> = Vec::new();
+        for spec in &OPTIONS {
+            let section = spec.section();
+            if seen.last() != Some(&section) {
+                assert!(
+                    !seen.contains(&section),
+                    "{} is apart from its table",
+                    spec.key
+                );
+                seen.push(section);
+            }
+        }
+        assert_eq!(seen.first(), Some(&None));
+    }
+
+    #[test]
+    fn sections_and_names() {
+        let shards = by_key(SHARDS).unwrap();
+        assert_eq!(shards.section(), Some("runtime"));
+        assert_eq!(shards.name(), "shards");
+        let data_dir = by_key("data_dir").unwrap();
+        assert_eq!(data_dir.section(), None);
+        assert_eq!(data_dir.name(), "data_dir");
+    }
+
+    fn accepts(key: &str, text: &str) -> Result<String, Rejected> {
+        let spec = by_key(key).unwrap();
+        let mut config = Config::default();
+        (spec.set)(&mut config, text, Source::Flag("--x"))?;
+        let (value, source) = (spec.get)(&config);
+        assert_eq!(*source, Source::Flag("--x"));
+        Ok(value)
+    }
+
+    #[test]
+    fn each_option_checks_its_values() {
+        assert_eq!(
+            accepts("data_dir", "/var/lib/deras"),
+            Ok("\"/var/lib/deras\"".into())
+        );
+        assert_eq!(accepts("data_dir", ""), Err(Rejected));
+        assert_eq!(accepts("data_dir", "data\0"), Err(Rejected));
+
+        assert_eq!(
+            accepts("listen.native", "[::1]:9"),
+            Ok("\"[::1]:9\"".into())
+        );
+        assert_eq!(accepts("listen.native", "localhost:7400"), Err(Rejected));
+        assert_eq!(accepts("listen.native", "127.0.0.1"), Err(Rejected));
+
+        assert_eq!(accepts(SHARDS, "auto"), Ok("\"auto\"".into()));
+        assert_eq!(accepts(SHARDS, "1"), Ok("1".into()));
+        assert_eq!(accepts(SHARDS, "1024"), Ok("1024".into()));
+        assert_eq!(accepts(SHARDS, "1025"), Err(Rejected));
+        assert_eq!(accepts(SHARDS, "0"), Err(Rejected));
+        assert_eq!(accepts(SHARDS, "-1"), Err(Rejected));
+        assert_eq!(accepts(SHARDS, "Auto"), Err(Rejected));
+
+        let cores = "runtime.control_plane_cores";
+        assert_eq!(accepts(cores, "0"), Ok("0".into()));
+        assert_eq!(accepts(cores, "64"), Ok("64".into()));
+        assert_eq!(accepts(cores, "65"), Err(Rejected));
+        assert_eq!(accepts(cores, "two"), Err(Rejected));
+
+        let driver = "runtime.driver";
+        assert_eq!(accepts(driver, "auto"), Ok("\"auto\"".into()));
+        assert_eq!(accepts(driver, "io_uring"), Ok("\"io_uring\"".into()));
+        assert_eq!(accepts(driver, "polling"), Ok("\"polling\"".into()));
+        assert_eq!(accepts(driver, "epoll"), Err(Rejected));
+
+        let drain = "runtime.drain_timeout_ms";
+        assert_eq!(accepts(drain, "0"), Ok("0".into()));
+        assert_eq!(accepts(drain, "600000"), Ok("600000".into()));
+        assert_eq!(accepts(drain, "600001"), Err(Rejected));
+        assert_eq!(accepts(drain, "1.5"), Err(Rejected));
+    }
+
+    #[test]
+    fn rejected_values_leave_the_previous_value() {
+        let spec = by_key(SHARDS).unwrap();
+        let mut config = Config::default();
+        (spec.set)(&mut config, "3", Source::Env(spec.env)).unwrap();
+        assert_eq!(
+            (spec.set)(&mut config, "0", Source::Flag("--shards")),
+            Err(Rejected)
+        );
+        assert_eq!((spec.get)(&config), ("3".into(), &Source::Env(spec.env)));
+    }
+
+    #[test]
+    fn quote_escapes_what_toml_needs() {
+        assert_eq!(quote("plain"), "\"plain\"");
+        assert_eq!(quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(quote("\n\t\r"), "\"\\n\\t\\r\"");
+        assert_eq!(quote("\u{1}\u{7f}"), "\"\\u0001\\u007F\"");
+        assert_eq!(quote("café"), "\"café\"");
+    }
+
+    #[test]
+    fn kind_names() {
+        assert_eq!(Kind::String.name(), "string");
+        assert_eq!(Kind::Integer.name(), "integer");
+        assert_eq!(Kind::IntegerOrAuto.name(), "integer or \"auto\"");
+    }
+}

@@ -1,0 +1,119 @@
++++
+title = "Configuration"
+description = "Every option of the node configuration: what it does, its default, and how to set it."
+weight = 1
++++
+
+<!-- Generated from crates/deras-server/src/config/options.rs by `cargo run -p deras-server -- config reference`. Do not edit by hand. -->
+
+A node reads its static configuration once, at start. Cluster and stream settings live in the metadata log instead and change without a restart.
+
+## How a value is chosen
+
+Every option has a default, so a node starts with no configuration at all. Each of these overrides the one before it:
+
+1. The TOML file given with `--config PATH` or the `DERAS_CONFIG` environment variable. There is no default path: without either, no file is read.
+2. The option's environment variable: `DERAS_` followed by the key in upper case, with `_` in place of `.`. `runtime.shards` is `DERAS_RUNTIME_SHARDS`.
+3. The option's command-line flag, for the options that have one.
+
+The node checks the whole configuration before it touches the data directory. If anything is wrong, it lists every problem, each with the option, where the bad value came from, and how to fix it, then exits with status 78 without creating or writing a file. Unknown keys in the file are errors. An unknown `DERAS_*` variable only gets a warning, since other tools may share the prefix.
+
+```sh
+# Check the file, without starting the node.
+deras-server config validate --config deras.toml
+# Print every value and where it came from.
+deras-server config show --effective --config deras.toml
+```
+
+## Example
+
+Every option at its default:
+
+```toml
+data_dir = "deras-data"
+
+[listen]
+native = "127.0.0.1:7400"
+
+[runtime]
+shards = "auto"
+control_plane_cores = 2
+driver = "auto"
+drain_timeout_ms = 5000
+```
+
+## `data_dir`
+
+Directory that holds the node's data and its crash records. The node creates it at start if it does not exist, after the whole configuration has been checked. A relative path is resolved against the working directory of the process.
+
+| | |
+|---|---|
+| Type | string |
+| Default | `"deras-data"` |
+| Accepts | the path of a directory |
+| Environment | `DERAS_DATA_DIR` |
+| Flag | `--data-dir PATH` |
+
+## `listen.native`
+
+Address of the native protocol listener of shard 0. Shard *i* listens on this port plus *i*, so every port up to this one plus the shard count minus one must fit in 65535. Port 0 gives each shard a free port chosen by the operating system. The default keeps the node reachable from this machine only.
+
+| | |
+|---|---|
+| Type | string |
+| Default | `"127.0.0.1:7400"` |
+| Accepts | an IP address and port, such as "0.0.0.0:7400" or "[::]:7400" |
+| Environment | `DERAS_LISTEN_NATIVE` |
+| Flag | `--listen ADDR` |
+
+## `runtime.shards`
+
+Number of shards: data-plane threads, each pinned to one CPU core. `"auto"` counts the CPUs the process may use, which respects cgroup quotas and cpusets, and keeps `runtime.control_plane_cores` of them for the control plane; on machines with 4 CPUs or fewer, shards and the control plane share every core instead. The count is read once, before any thread is pinned, and is never more than 1024.
+
+| | |
+|---|---|
+| Type | integer or "auto" |
+| Default | `"auto"` |
+| Accepts | "auto" or a whole number from 1 to 1024 |
+| Environment | `DERAS_RUNTIME_SHARDS` |
+| Flag | `--shards N` |
+
+## `runtime.control_plane_cores`
+
+CPUs kept for the control plane (HTTP, console, background jobs) when `runtime.shards` is `"auto"` on a machine with more than 4 CPUs. The node always runs at least one shard. Has no effect when `runtime.shards` is a number.
+
+| | |
+|---|---|
+| Type | integer |
+| Default | `2` |
+| Accepts | a whole number from 0 to 64 |
+| Environment | `DERAS_RUNTIME_CONTROL_PLANE_CORES` |
+| Flag | none |
+
+## `runtime.driver`
+
+I/O driver of the shards. `"auto"` uses io_uring where the kernel and the seccomp profile allow it and the polling driver otherwise, and logs which one it picked. `"io_uring"` refuses to start without io_uring. `"polling"` always uses the polling driver.
+
+| | |
+|---|---|
+| Type | string |
+| Default | `"auto"` |
+| Accepts | "auto", "io_uring", or "polling" |
+| Environment | `DERAS_RUNTIME_DRIVER` |
+| Flag | `--driver NAME` |
+
+## `runtime.drain_timeout_ms`
+
+How long SIGTERM waits for open connections to finish before the node exits anyway. Correctness never depends on the drain finishing: the next start recovers from disk either way.
+
+| | |
+|---|---|
+| Type | integer |
+| Default | `5000` |
+| Accepts | a whole number of milliseconds from 0 to 600000 |
+| Environment | `DERAS_RUNTIME_DRAIN_TIMEOUT_MS` |
+| Flag | `--drain-timeout MS` |
+
+## Limits
+
+At most 1024 shards, 64 control-plane cores, and a drain of 600000 ms. Up to 4 CPUs, shards and the control plane share every core. A configuration file may be at most 1048576 bytes.

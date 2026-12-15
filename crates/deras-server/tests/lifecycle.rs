@@ -31,20 +31,25 @@ struct Server {
 }
 
 impl Server {
+    /// Starts a node with `shards` shards in a fresh data directory.
     fn start(name: &str, shards: usize, env: &[(&str, &str)]) -> (Self, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("deras-server-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = temp_dir(name);
+        Self::start_in(&dir, shards, env)
+    }
+
+    /// Starts a node with `shards` shards in `dir`, as it is.
+    fn start_in(dir: &Path, shards: usize, env: &[(&str, &str)]) -> (Self, PathBuf) {
+        let server = Self::launch(dir, &["--shards", &shards.to_string()], env);
+        (server, dir.to_owned())
+    }
+
+    /// Starts a node in `dir` with `args` and waits until it is ready.
+    fn launch(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_deras-server"))
-            .args([
-                "--listen",
-                "127.0.0.1:0",
-                "--shards",
-                &shards.to_string(),
-                "--drain-timeout",
-                "2000",
-            ])
+            .args(["--listen", "127.0.0.1:0", "--drain-timeout", "2000"])
+            .args(args)
             .arg("--data-dir")
-            .arg(&dir)
+            .arg(dir)
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -65,7 +70,7 @@ impl Server {
             addrs: Vec::new(),
         };
         server.wait_for("ready");
-        (server, dir)
+        server
     }
 
     /// Reads log lines until one ends with `suffix`, collecting shard addresses.
@@ -277,31 +282,89 @@ fn counter_converges_across_shards() {
 }
 
 #[test]
-fn panic_writes_a_crash_record() {
+fn panic_writes_a_crash_record_that_the_next_start_reports() {
     let (mut server, dir) = Server::start("crash", 1, &[("DERAS_FAULT", "panic-after-ready")]);
     let status = server.wait();
     assert!(!status.success());
-    let record = crash_record(&dir);
+    let (path, record) = crash_record(&dir);
     for field in [
-        "version: ",
-        "thread: main",
-        "location: ",
-        "message: fault injected",
+        "deras-server crash record\nformat: 1\n",
+        &format!("version: {}\n", env!("CARGO_PKG_VERSION")),
+        "time_unix_ms: ",
+        &format!("pid: {}\n", server.child.id()),
+        "thread: main\n",
+        "location: crates/deras-server/src/main.rs:",
+        "message: fault injected by DERAS_FAULT=panic-after-ready\n",
+        "backtrace:\n",
     ] {
         assert!(record.contains(field), "missing `{field}` in:\n{record}");
     }
+    // The panic happened on the main thread, which serves no shard.
+    assert!(!record.contains("shard: "), "{record}");
+
+    let (mut again, _) = Server::start_in(&dir, 1, &[]);
+    let reported = path.with_extension("reported.txt");
+    let expected = "previous run crashed: fault injected by DERAS_FAULT=panic-after-ready (at \
+         crates/deras-server/src/main.rs:";
+    assert!(
+        again.log.iter().any(|l| l.contains(expected)
+            && l.ends_with(&format!(
+                "thread main, version {}); record {}",
+                env!("CARGO_PKG_VERSION"),
+                path.display()
+            ))),
+        "{:#?}",
+        again.log
+    );
+    assert!(!path.exists());
+    assert!(reported.exists());
+    again.sigterm();
+    assert!(again.wait().success(), "{:#?}", again.log);
+    // Reported once: a third start says nothing about it.
+    let (mut third, _) = Server::start_in(&dir, 1, &[]);
+    assert!(
+        !third.log.iter().any(|l| l.contains("previous run crashed")),
+        "{:#?}",
+        third.log
+    );
+    third.sigterm();
+    assert!(third.wait().success());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn crash_record(dir: &Path) -> String {
-    let entry = std::fs::read_dir(dir)
+#[test]
+fn auto_shards_explains_its_count() {
+    let dir = temp_dir("auto");
+    let mut server = Server::launch(&dir, &[], &[]);
+    let starting = server
+        .log
+        .iter()
+        .find(|l| l.contains(" starting "))
+        .unwrap();
+    assert!(starting.contains(" shards (auto: "), "{starting}");
+    server.sigterm();
+    assert!(server.wait().success(), "{:#?}", server.log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A fresh, empty path for a data directory.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("deras-server-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// The newest crash record in `dir` that has not been reported.
+fn crash_record(dir: &Path) -> (PathBuf, String) {
+    let entry = std::fs::read_dir(dir.join("crashes"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .find(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("crash-"))
+                .is_some_and(|n| n.starts_with("crash-") && !n.ends_with(".reported.txt"))
         })
         .expect("no crash record");
-    std::fs::read_to_string(entry).unwrap()
+    let record = std::fs::read_to_string(&entry).unwrap();
+    (entry, record)
 }
