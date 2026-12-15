@@ -477,6 +477,68 @@ impl<'a> Field<'a> for Status<'a> {
     }
 }
 
+/// The response to a request the server could not decode, such as one for
+/// an API or version it does not serve, or one with a field out of range.
+///
+/// The server cannot build that API's own response without the request, so
+/// the `meta` carries only the [`Status`], followed by its tagged fields. A
+/// client reads it when the API's own decoder fails on a response whose code
+/// is not [`ErrorCode::NONE`].
+///
+/// ```
+/// use deras_proto::api::{ErrorResponse, Status};
+/// use deras_proto::error::ErrorCode;
+///
+/// let response = ErrorResponse::new(Status::error(
+///     ErrorCode::UNSUPPORTED_API,
+///     "api 99 is not served",
+/// ));
+/// let mut meta = Vec::new();
+/// response.encode(&mut meta);
+/// assert_eq!(ErrorResponse::decode(&meta), Ok(response));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ErrorResponse<'a> {
+    /// The error. Never [`ErrorCode::NONE`].
+    pub status: Status<'a>,
+}
+
+impl<'a> ErrorResponse<'a> {
+    /// An error response with this status.
+    #[must_use]
+    pub const fn new(status: Status<'a>) -> Self {
+        Self { status }
+    }
+
+    /// Decodes a whole `meta` section.
+    ///
+    /// # Errors
+    ///
+    /// [`MessageError`] if the bytes are malformed, more bytes follow the
+    /// tagged fields, or the code is [`ErrorCode::NONE`], which this form
+    /// never carries.
+    pub fn decode(meta: &'a [u8]) -> Result<Self, MessageError> {
+        let mut r = Reader::new(meta);
+        let mut status = Status::read(&mut r, "ErrorResponse.status")?;
+        if status.is_ok() {
+            return Err(MessageError::OutOfRange {
+                field: "ErrorResponse.status.code",
+                value: 0,
+            });
+        }
+        read_tags(&mut r, |tag, value| status.read_tag(tag, value))?;
+        r.finish("message")?;
+        Ok(Self { status })
+    }
+
+    /// Appends the encoded response to `out`.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        self.status.write(out);
+        self.status.write_tags(out);
+    }
+}
+
 /// Reads the tagged fields that end a message. `known` reads the value of a
 /// tag it knows and returns `true`, or returns `false` to skip it.
 fn read_tags<'a>(

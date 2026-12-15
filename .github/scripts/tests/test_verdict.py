@@ -153,6 +153,15 @@ class Parsers(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([f["level"] for f in found if f["rule"] == "bench-over-limit"], ["suggestion"])
 
+    def test_bench_allocating_on_the_hot_path_blocks_even_when_accepted(self):
+        for accepted in ([], ["--accepted"]):
+            code, found, _ = collected("--check", "Instruction counts", "--parser", "bench", *accepted,
+                                       "--input", fixture("bench-allocates.log"))
+            self.assertEqual(code, 1)
+            self.assertEqual([(f["rule"], f["level"]) for f in found], [("bench-allocates", "must-fix")])
+            self.assertIn("answer_read ping", found[0]["title"])
+            self.assertEqual(found[0]["detail"], "1 heap allocation where the limit is 0")
+
     def test_fuzz_crash_is_critical_with_a_reproducer(self):
         with tempfile.TemporaryDirectory() as logs:
             Path(logs, "segment.log").write_text(Path(fixture("fuzz/segment.log")).read_text())

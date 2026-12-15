@@ -93,7 +93,7 @@ impl Network for MemNetwork {
             .cloned()
             .ok_or(io::ErrorKind::ConnectionRefused)?;
         let local = inner.ephemeral(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
-        let (client, server) = MemStream::pair();
+        let (client, server) = MemStream::pair(local, addr);
         let mut backlog = backlog.borrow_mut();
         backlog.pending.push_back((server, local));
         if let Some(waker) = backlog.waker.take() {
@@ -172,19 +172,23 @@ impl Pipe {
 pub struct MemStream {
     incoming: Rc<RefCell<Pipe>>,
     outgoing: Rc<RefCell<Pipe>>,
+    local: SocketAddr,
 }
 
 impl MemStream {
-    fn pair() -> (Self, Self) {
+    /// A connected pair: the first end at `a`, the second at `b`.
+    fn pair(a: SocketAddr, b: SocketAddr) -> (Self, Self) {
         let a_to_b = Rc::new(RefCell::new(Pipe::default()));
         let b_to_a = Rc::new(RefCell::new(Pipe::default()));
         let a = Self {
             incoming: Rc::clone(&b_to_a),
             outgoing: Rc::clone(&a_to_b),
+            local: a,
         };
         let b = Self {
             incoming: a_to_b,
             outgoing: b_to_a,
+            local: b,
         };
         (a, b)
     }
@@ -242,6 +246,10 @@ impl Stream for MemStream {
         pipe.writer_closed = true;
         pipe.wake_reader();
         Ok(())
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.local)
     }
 }
 

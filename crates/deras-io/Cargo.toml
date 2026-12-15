@@ -25,6 +25,7 @@ compio = { version = "0.19.2", default-features = false, features = [
   "polling",
 ], optional = true }
 getrandom = { version = "0.4.3", optional = true }
+socket2 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # Free space on the data disk (`statvfs`), for the disk-full reserve (#81).
@@ -32,4 +33,4 @@ getrandom = { version = "0.4.3", optional = true }
 rustix = { workspace = true, optional = true }
 
 [features]
-compio = ["dep:compio", "dep:getrandom", "dep:rustix"]
+compio = ["dep:compio", "dep:getrandom", "dep:rustix", "dep:socket2"]

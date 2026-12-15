@@ -6,7 +6,9 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::api::{CreditRequest, Credits, PingRequest, PingResponse, Status, SubscribePush};
+use crate::api::{
+    CreditRequest, Credits, ErrorResponse, PingRequest, PingResponse, Status, SubscribePush,
+};
 use crate::{Offset, PartitionUid};
 
 const MAX: u32 = DEFAULT_MAX_FRAME_BYTES;
@@ -524,6 +526,55 @@ fn a_frame_that_cannot_be_encoded_leaves_the_output_as_it_was() {
     );
     assert!(matches!(error, Err(EncodeError::FrameTooLarge { .. })));
     assert_eq!(out, b"kept");
+}
+
+#[test]
+fn an_error_frame_ends_the_request_it_answers() {
+    let mut out = vec![9];
+    let status = Status::error(ErrorCode::UNSUPPORTED_API, "api 99 is not served");
+    encode_error(
+        &mut out,
+        ApiKey::new(99),
+        4,
+        RequestId::new(7),
+        &ErrorResponse::new(status),
+    )
+    .unwrap();
+    let (frame, used) = decoded(&out[1..]);
+    assert_eq!(used, out.len() - 1);
+    assert_eq!(
+        frame.header,
+        Header::new(
+            Kind::Response,
+            Flags::END,
+            ApiKey::new(99),
+            4,
+            RequestId::new(7),
+            0
+        )
+    );
+    assert_eq!(ErrorResponse::decode(frame.meta).unwrap().status, status);
+    assert_eq!(frame.data, b"");
+}
+
+#[test]
+fn an_error_frame_over_the_limit_leaves_the_output_as_it_was() {
+    let message = "x".repeat(usize::try_from(MAX_META_LEN).unwrap());
+    let status = Status::error(ErrorCode::INVALID_REQUEST, &message);
+    let mut out = vec![1, 2, 3];
+    let error = encode_error(
+        &mut out,
+        ApiKey::PING,
+        0,
+        RequestId::new(1),
+        &ErrorResponse::new(status),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, EncodeError::MetaTooLarge { .. }),
+        "{error:?}"
+    );
+    assert_eq!(out, [1, 2, 3]);
 }
 
 #[test]
