@@ -1,6 +1,6 @@
 # 0006. On-disk format v1
 
-- Status: Accepted
+- Status: Accepted; how a sealed log ends is superseded by [0008](0008-seal-trailer.md)
 - Date: 2026-12-06
 - Issue: #75
 
