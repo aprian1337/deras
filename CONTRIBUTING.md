@@ -62,7 +62,7 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
 | Miri | Undefined behavior, or a test that fails under Miri | | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
-| Documentation site, systemd unit | | The check fails | |
+| Documentation site, systemd unit, Release build | | The check fails; a Release build finding names the failed step | |
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 

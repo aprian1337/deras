@@ -8,6 +8,8 @@
 #
 # Called by release-binaries.yml, which signs, attests, and publishes what this builds, and by
 # ci.yml on pull requests that touch the release, so a broken release fails before it merges.
+# Each step reports through .github/scripts/collect.py, so a failure reaches the CI verdict
+# with a fix; the findings are only uploaded for that check, not for a release.
 name: Release build
 
 on:
@@ -61,6 +63,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           TARGET: ${{ matrix.target }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Build the archive" --fix "Run dist build --artifacts=local --target with the failing target and fix the first error. A tag must match the deras-server version." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           # dist refuses a tag that does not match the crate version.
           dist build ${TAG:+--tag "$TAG"} --artifacts=local --target "$TARGET" \
@@ -70,6 +73,11 @@ jobs:
           cd target/distrib
           # macOS has shasum but not always sha256sum.
           shasum -a 256 -c ./*.tar.xz.sha256
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-build-${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-local-${{ matrix.target }}
@@ -107,6 +115,7 @@ jobs:
       - name: Build the installers, the Homebrew formula, and the checksum list
         env:
           TAG: ${{ inputs.tag }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Build the installers, the Homebrew formula, and the checksum list" --fix "Run dist build --artifacts=global after the local builds. Every archive must be listed in sha256.sum." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           dist build ${TAG:+--tag "$TAG"} --artifacts=global
           cd target/distrib
@@ -118,6 +127,11 @@ jobs:
             }
           done
           sha256sum -c sha256.sum
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-installers
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-global
@@ -161,6 +175,7 @@ jobs:
       - name: Serve the release like GitHub Releases does
         env:
           REPOSITORY: ${{ github.repository }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Serve the release like GitHub Releases does" --fix "The local release server for the install tests did not start. Re-run the job once, and open an issue if it fails again." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           version="$(cargo metadata --no-deps --format-version 1 --locked \
             | jq -r '.packages[] | select(.name == "deras-server") | .version')"
@@ -188,6 +203,7 @@ jobs:
             echo "TAMPERED_DOWNLOADS=http://127.0.0.1:8766/${REPOSITORY}/releases/download/${tag}"
           } >> "$GITHUB_ENV"
       - name: Install with the shell installer
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install with the shell installer" --fix "The shell installer failed or installed the wrong version. Run it with INSTALLER_DOWNLOAD_URL pointing at a local copy of the release." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           # Only the tools a stock system has, so a missing checksum tool cannot go unnoticed.
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -196,6 +212,7 @@ jobs:
             sh "${RUNNER_TEMP}/dist/deras-server-installer.sh"
           test "$("${CARGO_HOME}/bin/deras-server" --version)" = "deras-server ${VERSION}"
       - name: The shell installer rejects a tampered archive
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "The shell installer rejects a tampered archive" --fix "The shell installer must refuse an archive whose checksum does not match. Check that dist still embeds the archive checksums." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
           export CARGO_HOME="${RUNNER_TEMP}/tampered-install" XDG_CONFIG_HOME="${RUNNER_TEMP}/tampered-config"
@@ -213,6 +230,7 @@ jobs:
       - name: Install with cargo binstall
         env:
           REPOSITORY: ${{ github.repository }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install with cargo binstall" --fix "cargo binstall could not install the release archive. Check package.metadata.binstall in crates/deras-server/Cargo.toml against the archive names and layout." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           sed -i.orig "s#^repository = \"${RELEASE_HOST}${REPOSITORY}\"\$#repository = \"http://127.0.0.1:8765/${REPOSITORY}\"#" Cargo.toml
           if cmp -s Cargo.toml Cargo.toml.orig; then
@@ -231,6 +249,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_ANALYTICS: "1"
           HOMEBREW_NO_ENV_HINTS: "1"
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install with Homebrew" --fix "brew install of the generated formula failed. Check the formula dist writes and the Homebrew settings in dist-workspace.toml." -- bash --noprofile --norc -eo pipefail {0}'
         run: |
           if ! command -v brew > /dev/null; then
             eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
@@ -243,3 +262,8 @@ jobs:
           test "$("$(brew --prefix)/bin/deras-server" --version)" = "deras-server ${VERSION}"
           brew uninstall deras/release-check/deras-server
           brew untap deras/release-check
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-install-${{ matrix.runner }}
