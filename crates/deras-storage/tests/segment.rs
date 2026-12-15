@@ -20,12 +20,13 @@ use deras_io::{File, Fs, OpenMode};
 use deras_proto::batch::{BatchError, Link, MIN_BATCH_LEN};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    ActiveSegment, AppendError, Corruption, FileKind, HeaderError, Position, SEGMENT_HEADER_LEN,
-    SealedSegment, SegmentConfig, SegmentHeader, StorageError, file_name,
+    ActiveSegment, AppendError, Corruption, FileKind, HeaderError, Position, SEAL_LEN,
+    SEGMENT_HEADER_LEN, SealError, SealedSegment, SegmentConfig, SegmentHeader, StorageError,
+    file_name,
 };
 use proptest::prelude::*;
 use support::faulty::{Faulty, Op};
-use support::{Chain, PARTITION, Spec, Written, check, raw_batch, reseal_index};
+use support::{Chain, PARTITION, Spec, Written, check, raw_batch, reseal_index, seal_trailer};
 
 const DIR: &str = "p";
 
@@ -238,7 +239,7 @@ fn appended_batches_stay_hidden_until_a_flush_and_never_show_in_part() {
 }
 
 #[test]
-fn reads_of_a_sealed_log_cut_inside_a_batch_fail() {
+fn a_sealed_log_cut_inside_a_batch_fails_even_behind_a_seal_trailer() {
     let fs = MemFs::new();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
@@ -246,16 +247,197 @@ fn reads_of_a_sealed_log_cut_inside_a_batch_fail() {
         let model = fill(&mut segment, &mut chain, &[(spec(2, 300, 1), false); 8]).await;
         drop(segment.seal().await.unwrap());
         let log = file(&fs, Offset::ZERO, FileKind::Log).await;
-        let end = log.size().await.unwrap();
-        log.set_len(end - 7).await.unwrap();
-        let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
         let last = model.last().unwrap();
+        // A trailer put right after the cut, as if the cut had been sealed.
+        let cut = last.position + 100;
+        log.set_len(u64::from(cut)).await.unwrap();
+        let trailer = seal_trailer(Offset::ZERO, cut, chain.next, chain.link);
+        log.write_at(trailer.to_vec(), u64::from(cut))
+            .await
+            .0
+            .unwrap();
+        let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
         assert!(
             matches!(
                 err,
                 StorageError::Corrupt { position, corruption: Corruption::Truncated { .. } }
                     if position == Position::new(last.position)
             ),
+            "{err}"
+        );
+    });
+}
+
+/// Seals `batches` batches and returns the model, the chain after them, and
+/// the position of each batch boundary: the header's end, then each batch's.
+async fn sealed(fs: &MemFs, batches: usize) -> (Vec<Written>, Chain, Vec<u32>) {
+    let mut segment = create(fs, Offset::ZERO, small()).await;
+    let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+    let specs: Vec<_> = (0..batches)
+        .map(|i| {
+            (
+                spec(1 + i % 3, 60 + i * 13, i64::try_from(i).unwrap()),
+                false,
+            )
+        })
+        .collect();
+    let model = fill(&mut segment, &mut chain, &specs).await;
+    drop(segment.seal().await.unwrap());
+    let boundaries = std::iter::once(u32::try_from(SEGMENT_HEADER_LEN).unwrap())
+        .chain(
+            model
+                .iter()
+                .map(|w| w.position + u32::try_from(w.bytes.len()).unwrap()),
+        )
+        .collect();
+    (model, chain, boundaries)
+}
+
+/// What can happen to the index files besides the log being cut.
+#[derive(Clone, Copy, Debug)]
+enum IndexDamage {
+    None,
+    Byte(FileKind),
+    Removed,
+}
+
+async fn damage_index(fs: &MemFs, damage: IndexDamage) {
+    match damage {
+        IndexDamage::None => {}
+        IndexDamage::Byte(kind) => {
+            let index = file(fs, Offset::ZERO, kind).await;
+            let byte = index.read_at(Vec::with_capacity(1), 0).await.1;
+            index.write_at(vec![byte[0] ^ 0x10], 0).await.0.unwrap();
+        }
+        IndexDamage::Removed => {
+            for kind in [FileKind::OffsetIndex, FileKind::TimeIndex] {
+                fs.remove(&Path::new(DIR).join(file_name(Offset::ZERO, kind)))
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+}
+
+const DAMAGES: [IndexDamage; 4] = [
+    IndexDamage::None,
+    IndexDamage::Byte(FileKind::OffsetIndex),
+    IndexDamage::Byte(FileKind::TimeIndex),
+    IndexDamage::Removed,
+];
+
+#[test]
+fn a_sealed_log_cut_back_to_a_batch_boundary_is_refused() {
+    // Before seal trailers, such a log opened as a shorter segment that
+    // answered "not here" for batches it had held (found by fuzzing).
+    let (_, _, boundaries) = block_on(sealed(&MemFs::new(), 12));
+    // Every boundary but the last, which the trailer follows.
+    for &cut in &boundaries[..boundaries.len() - 1] {
+        for damage in DAMAGES {
+            let fs = MemFs::new();
+            block_on(async {
+                sealed(&fs, 12).await;
+                damage_index(&fs, damage).await;
+                let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+                log.set_len(u64::from(cut)).await.unwrap();
+                let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
+                let seal_at = cut - u32::try_from(SEAL_LEN).unwrap();
+                if seal_at >= u32::try_from(SEGMENT_HEADER_LEN).unwrap() {
+                    assert_corrupt(&err, seal_at, Corruption::Seal(SealError::Missing));
+                } else {
+                    let len = u64::from(cut);
+                    assert_corrupt(&err, 0, Corruption::FileSize { len });
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn a_seal_trailer_must_agree_with_the_batches() {
+    for damage in DAMAGES {
+        let fs = MemFs::new();
+        block_on(async {
+            let (model, chain, boundaries) = sealed(&fs, 12).await;
+            damage_index(&fs, damage).await;
+            let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+            let end = *boundaries.last().unwrap();
+            let original = log
+                .read_at(Vec::with_capacity(end as usize + SEAL_LEN), 0)
+                .await
+                .1;
+            // The log as sealed up to `at`, then `trailer`.
+            let rewrite = |trailer: [u8; SEAL_LEN], at: u32| {
+                let mut bytes = original[..at as usize].to_vec();
+                bytes.extend_from_slice(&trailer);
+                let log = &log;
+                async move {
+                    log.set_len(0).await.unwrap();
+                    log.write_at(bytes, 0).await.0.unwrap();
+                }
+            };
+            // A trailer recording more batches than the log holds.
+            let cut = boundaries[7];
+            rewrite(seal_trailer(Offset::ZERO, cut, chain.next, chain.link), cut).await;
+            let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
+            let found = Offset::new(model[6].last.get() + 1);
+            let sealed = chain.next;
+            assert_corrupt(
+                &err,
+                cut,
+                Corruption::Seal(SealError::NextOffset { sealed, found }),
+            );
+            // The whole log behind a trailer naming another last batch.
+            let other = Link::new(chain.link.get() ^ 1);
+            rewrite(seal_trailer(Offset::ZERO, end, chain.next, other), end).await;
+            let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
+            assert_corrupt(
+                &err,
+                end,
+                Corruption::Seal(SealError::LastLink {
+                    sealed: other,
+                    found: chain.link,
+                }),
+            );
+            // The sealed trailer moved back over the end of an earlier batch.
+            let trailer = seal_trailer(Offset::ZERO, end, chain.next, chain.link);
+            assert_eq!(
+                trailer[..],
+                original[end as usize..],
+                "the trailer seal wrote"
+            );
+            rewrite(trailer, cut).await;
+            let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
+            assert_corrupt(
+                &err,
+                cut,
+                Corruption::Seal(SealError::WrongEnd {
+                    expected: Position::new(cut),
+                    found: Position::new(end),
+                }),
+            );
+            // Put back as it was, the segment opens with every batch.
+            rewrite(trailer, end).await;
+            let mut opened = open(&fs, Offset::ZERO, small()).await.unwrap();
+            check(&mut opened, Offset::ZERO, &model).await;
+        });
+    }
+}
+
+#[test]
+fn a_damaged_seal_trailer_is_refused() {
+    let fs = MemFs::new();
+    block_on(async {
+        let (_, _, boundaries) = sealed(&fs, 5).await;
+        let end = *boundaries.last().unwrap();
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        let at = u64::from(end) + 30;
+        let byte = log.read_at(Vec::with_capacity(1), at).await.1;
+        log.write_at(vec![byte[0] ^ 1], at).await.0.unwrap();
+        let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
+        assert!(
+            matches!(err, StorageError::Corrupt { position, corruption: Corruption::Seal(SealError::Checksum { .. }) }
+                if position == Position::new(end)),
             "{err}"
         );
     });
@@ -893,12 +1075,16 @@ fn unusable_settings_are_refused() {
     });
 }
 
-/// Writes a sealed log by hand: the segment header, then `batches`.
+/// Writes a sealed log by hand: the segment header, then `batches`, then a
+/// seal trailer that records no batch. Opening checks the batches first, so
+/// a bad batch is reported before the trailer disagrees.
 async fn write_log(fs: &MemFs, base: Offset, batches: &[&[u8]]) {
     let mut bytes = header(base).encode().to_vec();
     for batch in batches {
         bytes.extend_from_slice(batch);
     }
+    let end = u32::try_from(bytes.len()).unwrap();
+    bytes.extend_from_slice(&seal_trailer(base, end, base, Link::genesis(PARTITION)));
     let path = Path::new(DIR).join(file_name(base, FileKind::Log));
     let log = fs.open(&path, OpenMode::CreateNew).await.unwrap();
     log.write_at(bytes, 0).await.0.unwrap();
@@ -1039,7 +1225,15 @@ fn a_trusted_index_does_not_let_a_log_run_past_its_offsets() {
         // within the interval of the last index entry.
         let (c, _) = raw_batch(Offset::new(1 << 32), link, 0, 1);
         let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        let sealed_end = u64::from(end) + u64::try_from(c.len()).unwrap();
         log.write_at(c, u64::from(end)).await.0.unwrap();
+        let trailer = seal_trailer(
+            Offset::ZERO,
+            u32::try_from(sealed_end).unwrap(),
+            Offset::ZERO,
+            link,
+        );
+        log.write_at(trailer.to_vec(), sealed_end).await.0.unwrap();
         let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
         assert_corrupt(
             &err,
@@ -1247,7 +1441,8 @@ fn scans_read_in_large_chunks() {
         let end = segment.end().get();
         drop(segment.seal().await.unwrap());
 
-        // A rebuild reads the log 64 KiB at a time, after its header.
+        // A rebuild reads the log 64 KiB at a time, after its header and
+        // its seal trailer.
         fs.remove(&Path::new(DIR).join(file_name(Offset::ZERO, FileKind::OffsetIndex)))
             .await
             .unwrap();
@@ -1258,7 +1453,7 @@ fn scans_read_in_large_chunks() {
         assert!(opened.index_rebuilt());
         let chunks = (end as usize - SEGMENT_HEADER_LEN).div_ceil(64 * 1024);
         let reads = fs.reads("log");
-        assert!(reads.calls <= chunks + 1, "{reads:?} for {chunks} chunks");
+        assert!(reads.calls <= chunks + 2, "{reads:?} for {chunks} chunks");
 
         // A lookup reads once from its index entry: the interval and the
         // batch that ends past it, 8 KiB at most.
