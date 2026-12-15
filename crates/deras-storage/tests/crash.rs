@@ -547,3 +547,70 @@ fn segments_that_do_not_chain_are_refused() {
     }
     assert!(matches!(open(&fs), Err(StorageError::Corrupt { .. })));
 }
+
+#[test]
+fn recovery_tells_a_torn_write_from_unwritten_space() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(4096);
+    block_on(async {
+        // A segment that never got a batch is its header alone, and opens
+        // as it is rather than being created again.
+        let mut config = small(FsyncPolicy::PerBatch);
+        config.segment.preallocate_bytes = 512;
+        let log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        drop(log);
+        fs.crash();
+        let log_file = fs
+            .open(&path(0, FileKind::Log), OpenMode::Existing)
+            .await
+            .unwrap();
+        assert_eq!(log_file.size().await.unwrap(), 4096);
+        let (mut log, recovery) =
+            PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+                .await
+                .unwrap();
+        let recovered = recovery.active.unwrap();
+        assert_eq!((recovered.end.get(), recovered.cut_bytes), (4096, 0));
+        assert_eq!(recovered.torn, None);
+
+        // Preallocated zeros after the last batch are unwritten space.
+        let mut batch = produced(2, 100, 0, 0);
+        log.append(&mut batch, Term::new(1), 0, &mut cache)
+            .await
+            .unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        drop(log);
+        fs.crash();
+        let end = 4096 + u64::try_from(batch.len()).unwrap();
+        log_file.set_len(end + 3000).await.unwrap();
+        log_file.sync_data().await.unwrap();
+        let (log, recovery) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let recovered = recovery.active.unwrap();
+        assert_eq!(u64::from(recovered.end.get()), end);
+        assert_eq!((recovered.cut_bytes, recovered.torn), (3000, None));
+        assert_eq!(log_file.size().await.unwrap(), end, "the zeros are cut");
+
+        // Bytes other than zeros there, even a few into a batch header, are a
+        // torn write.
+        drop(log);
+        log_file
+            .write_at(vec![0, 0, 0, 0xff, 0], end)
+            .await
+            .0
+            .unwrap();
+        log_file.sync_data().await.unwrap();
+        let (_log, recovery) =
+            PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+                .await
+                .unwrap();
+        let recovered = recovery.active.unwrap();
+        assert_eq!(u64::from(recovered.end.get()), end);
+        assert_eq!(recovered.cut_bytes, 5);
+        assert!(recovered.torn.is_some(), "{recovered:?}");
+        assert_eq!(log_file.size().await.unwrap(), end);
+    });
+}

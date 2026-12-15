@@ -419,6 +419,7 @@ mod tests {
     #[test]
     fn a_gap_or_an_oversized_batch_empties_the_partition() {
         let mut cache = TailCache::new(40);
+        assert_eq!(cache.capacity(), 40);
         let slot = cache.register();
         let other = cache.register();
         cache.insert(other, o(7), o(7), &bytes(9, 5));
@@ -438,6 +439,19 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_as_large_as_the_cache_fits() {
+        let mut cache = TailCache::new(40);
+        let slot = cache.register();
+        cache.insert(slot, o(0), o(0), &bytes(1, 10));
+        cache.insert(slot, o(1), o(1), &bytes(2, 40));
+        let mut out = Vec::new();
+        let read = cache.read(slot, o(1), o(2), 100, &mut out).unwrap();
+        assert_eq!((read.count, out), (1, bytes(2, 40)));
+        assert_eq!(cache.stats().oversized, 0);
+        assert_eq!(cache.used(), 40);
+    }
+
+    #[test]
     fn released_slots_forget_their_batches_and_are_reused() {
         let mut cache = TailCache::new(100);
         let old = cache.register();
@@ -448,9 +462,13 @@ mod tests {
         assert_ne!(old, new);
         let mut out = Vec::new();
         assert_eq!(cache.read(new, o(0), o(1), 100, &mut out), None);
-        // The old slot is dead: inserts and reads through it do nothing.
+        // The old slot is dead: inserts and reads through it do nothing, even
+        // though the new slot lives in its place.
         cache.insert(old, o(0), o(0), &bytes(1, 10));
-        assert_eq!(cache.read(old, o(0), o(1), 100, &mut out), None);
+        assert_eq!(cache.read(new, o(0), o(1), 100, &mut out), None);
+        cache.insert(new, o(1), o(1), &bytes(5, 10));
+        assert_eq!(cache.read(old, o(1), o(2), 100, &mut out), None);
+        assert!(cache.read(new, o(1), o(2), 100, &mut out).is_some());
         cache.insert(new, o(3), o(3), &bytes(2, 10));
         cache.clear(new);
         assert_eq!(cache.read(new, o(3), o(4), 100, &mut out), None);
