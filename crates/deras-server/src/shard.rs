@@ -17,6 +17,7 @@ use crate::config::Node;
 use crate::counter::{self, Host, Mailbox};
 use crate::log;
 use crate::shutdown::{Either, Shutdown, first, poll_once};
+use crate::watchdog::Pulse;
 
 /// Longest request line a connection may send.
 const MAX_LINE: usize = 4096;
@@ -29,10 +30,21 @@ pub(crate) struct Config {
     pub(crate) listen: SocketAddr,
     pub(crate) driver: Driver,
     pub(crate) drain_timeout: Duration,
+    /// The heartbeat the watchdog reads, when systemd asked for a watchdog.
+    pub(crate) pulse: Option<Pulse>,
+}
+
+/// What a shard thread tells the main thread while it runs.
+#[derive(Debug)]
+pub(crate) enum Event {
+    /// SIGTERM arrived and the shard started draining.
+    Stopping,
+    /// The shard thread ended, cleanly or not.
+    Exited { index: usize, clean: bool },
 }
 
 impl Config {
-    pub(crate) fn new(node: &Node, index: usize) -> Self {
+    pub(crate) fn new(node: &Node, index: usize, pulse: Option<Pulse>) -> Self {
         let mut listen = node.listen;
         if listen.port() != 0 {
             // Loading the configuration checked that the last shard's port fits.
@@ -45,16 +57,19 @@ impl Config {
             listen,
             driver: node.driver,
             drain_timeout: node.drain_timeout,
+            pulse,
         }
     }
 }
 
 /// Runs the shard until SIGTERM and a drain. Sends `Ok(())` on `ready` once it
-/// listens and handles SIGTERM, or `Err` with a message if it cannot start.
+/// listens and handles SIGTERM, or `Err` with a message if it cannot start,
+/// and [`Event::Stopping`] on `events` when SIGTERM arrives.
 pub(crate) fn run(
     config: &Config,
     mailbox: Mailbox,
     ready: &mpsc::Sender<Result<(), String>>,
+    events: &mpsc::Sender<Event>,
 ) -> Result<(), ()> {
     let runtime = match pinned_runtime(config.driver, config.core) {
         Ok(runtime) => runtime,
@@ -68,7 +83,7 @@ pub(crate) fn run(
     };
     let driver = active_driver(&runtime);
     let host = Rc::new(Host::new(config.index, mailbox));
-    runtime.block_on(serve(config, driver, &host, ready))
+    runtime.block_on(serve(config, driver, &host, ready, events))
 }
 
 async fn serve(
@@ -76,6 +91,7 @@ async fn serve(
     driver: ActiveDriver,
     host: &Rc<Host>,
     ready: &mpsc::Sender<Result<(), String>>,
+    events: &mpsc::Sender<Event>,
 ) -> Result<(), ()> {
     let fail = |message: String| {
         let _ = ready.send(Err(format!("shard {}: {message}", config.index)));
@@ -91,7 +107,11 @@ async fn serve(
     };
 
     let shutdown = Shutdown::default();
-    if let Err(e) = watch_sigterm(&shutdown).await {
+    let events = events.clone();
+    let stopping = move || {
+        let _ = events.send(Event::Stopping);
+    };
+    if let Err(e) = watch_sigterm(&shutdown, stopping).await {
         return fail(format!("cannot handle SIGTERM: {e}"));
     }
     log::line(&format!(
@@ -100,9 +120,15 @@ async fn serve(
         config.core
     ));
     let _ = ready.send(Ok(()));
+    if let Some(pulse) = &config.pulse {
+        spawn_heartbeat(pulse.clone());
+    }
     if config.index == 0 && crate::fault_requested("shard-error-after-ready") {
         log::line("shard 0 stopping with an error, as DERAS_FAULT asks");
         return Err(());
+    }
+    if config.index == 0 && crate::fault_requested("stall-after-ready") {
+        stall();
     }
     spawn_ticker(Rc::clone(host), shutdown.clone());
 
@@ -147,11 +173,15 @@ async fn serve(
 }
 
 /// Registers for SIGTERM now, so a signal sent right after "ready" is not
-/// lost, and triggers `shutdown` when it arrives.
-async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
+/// lost, and calls `stopping` and triggers `shutdown` when it arrives.
+async fn watch_sigterm(
+    shutdown: &Shutdown,
+    stopping: impl FnOnce() + 'static,
+) -> std::io::Result<()> {
     let mut signal = Box::pin(termination_signal());
     if let Some(result) = poll_once(&mut signal).await {
         result?;
+        stopping();
         shutdown.trigger();
         return Ok(());
     }
@@ -159,11 +189,34 @@ async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
     compio::runtime::spawn(async move {
         if signal.await.is_ok() {
             log::line("SIGTERM received");
+            stopping();
             shutdown.trigger();
         }
     })
     .detach();
     Ok(())
+}
+
+/// Beats `pulse` from this shard's event loop for as long as the loop runs,
+/// through the drain too: the beat proves the loop is not blocked, so it
+/// stops only when the loop does.
+fn spawn_heartbeat(pulse: Pulse) {
+    compio::runtime::spawn(async move {
+        loop {
+            pulse.beat();
+            compio::time::sleep(pulse.every()).await;
+        }
+    })
+    .detach();
+}
+
+/// Blocks this shard's thread for good, as a stuck event loop would, so the
+/// integration tests can check that the watchdog stops being fed.
+fn stall() -> ! {
+    log::line("shard 0 blocking its event loop, as DERAS_FAULT asks");
+    loop {
+        std::thread::park();
+    }
 }
 
 /// The signal that starts a drain: SIGTERM on Unix, Ctrl+C elsewhere.

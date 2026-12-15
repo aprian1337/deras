@@ -71,6 +71,15 @@ rustup toolchain install nightly --component miri,rust-src
 MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8 cargo +nightly miri test -p deras-proto -p deras-io
 ```
 
+### The systemd unit
+
+`packaging/systemd/deras.service` must score 2.0 or lower on `systemd-analyze security`, and CI runs a node under it on a real systemd: readiness, the sandbox, a restart after a crash, the watchdog, and a clean stop. The check installs a user, files, and a service, so run it only on a disposable machine or VM:
+
+```sh
+systemd-analyze security --offline=true packaging/systemd/deras.service   # the score alone, safe anywhere
+cargo build -p deras-server && sudo packaging/systemd/test-unit.sh target/debug/deras-server
+```
+
 ### Mutation testing
 
 CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, so everyone reading the pull request sees it. Run the same check locally with:

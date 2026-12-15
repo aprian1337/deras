@@ -12,29 +12,40 @@
 //! The configuration is checked in full before anything else happens
 //! (PLAN 5.15). Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0;
 //! a panic writes a crash record and aborts, and the next start reports it.
+//!
+//! Under systemd the node reports readiness, feeds the watchdog while every
+//! shard makes progress, and announces a drain (PLAN 5.16).
 
 mod args;
 mod config;
 mod counter;
 mod crash;
 mod log;
+mod notify;
 mod shard;
 mod shutdown;
+mod watchdog;
 
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use args::{Args, Command};
 use config::{Inputs, Loaded, Node};
+use notify::Notifier;
+use shard::Event;
+use watchdog::{Heartbeats, Watchdog};
 
 /// Exit status for an invalid configuration (`EX_CONFIG` in sysexits.h), so
 /// a supervisor can tell it from a crash and stop restarting.
 const EXIT_CONFIG: u8 = 78;
 /// Exit status for a command line that cannot be parsed.
 const EXIT_USAGE: u8 = 2;
+/// Time asked of systemd for exiting after the drain deadline passed.
+const EXIT_MARGIN: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     // `env::args` would panic on an argument that is not UTF-8.
@@ -159,26 +170,93 @@ fn run(node: &Node, loaded: &Loaded) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
-    start_shards(node)
+    let supervisor = Supervisor::from_env(node);
+    start_shards(node, &supervisor)
 }
 
-fn start_shards(node: &Node) -> ExitCode {
+/// The service manager this node reports to, if any.
+#[derive(Debug)]
+struct Supervisor {
+    notifier: Option<Notifier>,
+    /// Only set together with `notifier`: pings need somewhere to go.
+    watchdog: Option<Watchdog>,
+    drain_timeout: Duration,
+}
+
+impl Supervisor {
+    /// Reads `NOTIFY_SOCKET` and the watchdog variables. A value that cannot
+    /// be used is logged and ignored: the node runs the same without systemd.
+    fn from_env(node: &Node) -> Self {
+        let notifier = Notifier::from_env(std::env::var_os(notify::SOCKET_VAR).as_deref())
+            .unwrap_or_else(|message| {
+                log::line(&format!("not notifying systemd: {message}"));
+                None
+            });
+        let watchdog = Watchdog::from_env(
+            std::env::var_os(watchdog::USEC_VAR).as_deref(),
+            std::env::var_os(watchdog::PID_VAR).as_deref(),
+            std::process::id(),
+        )
+        .unwrap_or_else(|message| {
+            log::line(&format!("not feeding the systemd watchdog: {message}"));
+            None
+        })
+        .filter(|_| notifier.is_some());
+        if let Some(watchdog) = watchdog {
+            log::line(&format!(
+                "systemd watchdog every {} ms, fed while every shard makes progress",
+                watchdog.interval().as_millis()
+            ));
+        }
+        Self {
+            notifier,
+            watchdog,
+            drain_timeout: node.drain_timeout,
+        }
+    }
+
+    /// Sends `message` if systemd listens, logging a failure: the node runs
+    /// on either way, and systemd acts on what it did not hear.
+    fn notify(&self, message: &str) {
+        if let Some(notifier) = &self.notifier
+            && let Err(e) = notifier.send(message)
+        {
+            let first = message.lines().next().unwrap_or(message);
+            log::line(&format!("cannot send {first} to systemd: {e}"));
+        }
+    }
+
+    fn stopping(&self) {
+        let extend = self.drain_timeout.saturating_add(EXIT_MARGIN);
+        self.notify(&format!(
+            "STOPPING=1\nSTATUS=draining connections\nEXTEND_TIMEOUT_USEC={}",
+            extend.as_micros()
+        ));
+    }
+}
+
+fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
+    let heartbeats = Heartbeats::new(node.shards);
     let (bound_tx, bound_rx) = mpsc::channel();
-    let (exited_tx, exited_rx) = mpsc::channel();
+    let (events_tx, events_rx) = mpsc::channel();
     for (index, mailbox) in counter::mailboxes(node.shards).into_iter().enumerate() {
-        let config = shard::Config::new(node, index);
+        let pulse = supervisor
+            .watchdog
+            .map(|watchdog| heartbeats.pulse(index, watchdog.beat_every()));
+        let config = shard::Config::new(node, index, pulse);
         let bound = bound_tx.clone();
+        let events = events_tx.clone();
         let exit = ExitNotice {
             index,
             clean: false,
-            exited: exited_tx.clone(),
+            events: events_tx.clone(),
         };
         let spawned = thread::Builder::new()
             .name(format!("shard-{index}"))
             .spawn(move || {
                 // Bind the whole notice, so it moves into the thread and drops there.
                 let mut exit = exit;
-                exit.clean = shard::run(&config, mailbox, &bound).is_ok();
+                exit.clean = shard::run(&config, mailbox, &bound, &events).is_ok();
             });
         if let Err(e) = spawned {
             log::line(&format!("cannot start shard {index}: {e}"));
@@ -186,7 +264,7 @@ fn start_shards(node: &Node) -> ExitCode {
         }
     }
     drop(bound_tx);
-    drop(exited_tx);
+    drop(events_tx);
 
     let mut ready = 0;
     while ready < node.shards {
@@ -200,18 +278,86 @@ fn start_shards(node: &Node) -> ExitCode {
         }
     }
     if ready == node.shards {
+        // Before the log line, so whoever waits for "ready" finds systemd told.
+        supervisor.notify(&format!(
+            "READY=1\nSTATUS=serving on {} shards",
+            node.shards
+        ));
         log::line("ready");
         inject_fault();
     }
+    supervise(&events_rx, supervisor, &heartbeats, node.shards)
+}
 
-    // Shards stop together on SIGTERM. One that stops on its own has failed,
-    // and the node stops with it rather than run with a shard missing
-    // (crash-only, PLAN 16.2). Returning from main ends the other shards.
-    // A shard that never became ready has also reported itself as failed.
-    for (index, clean) in exited_rx {
-        if !clean {
-            log::line(&format!("shard {index} failed, stopping the node"));
-            return ExitCode::FAILURE;
+/// Waits for the shards to stop, feeding the watchdog meanwhile.
+///
+/// Shards stop together on SIGTERM. One that stops on its own has failed,
+/// and the node stops with it rather than run with a shard missing
+/// (crash-only, PLAN 16.2). Returning from main ends the other shards.
+/// A shard that never became ready has also reported itself as failed.
+fn supervise(
+    events: &mpsc::Receiver<Event>,
+    supervisor: &Supervisor,
+    heartbeats: &Heartbeats,
+    shards: usize,
+) -> ExitCode {
+    let mut next_check = supervisor
+        .watchdog
+        .map(|watchdog| watchdog.next_check(Instant::now()));
+    // `None` once a shard has stopped cleanly while draining: it no longer
+    // beats, and the shards still draining keep the watchdog fed.
+    let mut seen = vec![Some(0); shards];
+    let mut stalled = false;
+    let mut stopping = false;
+    loop {
+        let event = match next_check {
+            Some(at) => events.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => events
+                .recv()
+                .map_err(|mpsc::RecvError| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match event {
+            Ok(Event::Stopping) => {
+                if !stopping {
+                    stopping = true;
+                    supervisor.stopping();
+                }
+            }
+            Ok(Event::Exited { index, clean }) => {
+                if !clean {
+                    log::line(&format!("shard {index} failed, stopping the node"));
+                    return ExitCode::FAILURE;
+                }
+                if let Some(seen) = seen.get_mut(index) {
+                    *seen = None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // A deadline, moved only here, so a busy channel cannot
+                // postpone a check.
+                if let (Some(at), Some(watchdog)) = (next_check.as_mut(), supervisor.watchdog) {
+                    *at = watchdog.next_check(Instant::now());
+                }
+                match heartbeats.stalled(&mut seen) {
+                    None => {
+                        if stalled {
+                            stalled = false;
+                            log::line("every shard is making progress again");
+                        }
+                        supervisor.notify("WATCHDOG=1");
+                    }
+                    Some(index) => {
+                        if !stalled {
+                            stalled = true;
+                            log::line(&format!(
+                                "shard {index} made no progress since the last check; \
+                                 withholding the systemd watchdog ping"
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     log::line("stopped");
@@ -223,12 +369,15 @@ fn start_shards(node: &Node) -> ExitCode {
 struct ExitNotice {
     index: usize,
     clean: bool,
-    exited: mpsc::Sender<(usize, bool)>,
+    events: mpsc::Sender<Event>,
 }
 
 impl Drop for ExitNotice {
     fn drop(&mut self) {
-        let _ = self.exited.send((self.index, self.clean));
+        let _ = self.events.send(Event::Exited {
+            index: self.index,
+            clean: self.clean,
+        });
     }
 }
 
