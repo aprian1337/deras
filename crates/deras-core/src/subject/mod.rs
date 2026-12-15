@@ -11,7 +11,11 @@
 //! - [`SubjectIndex`] maps the patterns each stream captures to the stream,
 //!   refuses a pattern that overlaps another stream's, and finds the one stream
 //!   that captures a subject, or none, without allocating.
+//! - [`SubjectFilter`] decides which records of a stored batch a subscription
+//!   with a subject filter receives.
 
+mod filter;
 mod index;
 
+pub use filter::{FilterError, Filtered, MAX_FILTER_PATTERNS, SubjectFilter, SubjectFilterError};
 pub use index::{Overlap, SubjectIndex};
