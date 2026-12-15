@@ -145,11 +145,12 @@ cargo xtask budgets       # release node's time to ready and idle memory against
 cargo nextest run         # tests
 cargo insta review        # accept or reject changed snapshots
 cargo mutants --in-diff pr.diff  # mutation testing on a diff, as CI runs it (CONTRIBUTING.md)
-cargo +nightly fuzz run decode -- -max_total_time=60  # fuzz the frame decoder
+cargo +nightly fuzz run decode -- -max_total_time=60  # fuzz the frame decoder (`message`: every API's messages)
 cargo +nightly miri test -p deras-proto -p deras-io   # Miri (MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8)
 cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
 cargo xtask sim --seed 42       # replay one seed
 cargo bench -p deras-core --bench counter  # Gungraun instruction counts (needs valgrind and gungraun-runner)
+cargo bench -p deras-proto --bench protocol -- --tools=dhat  # protocol hot paths, with allocation counts
 cargo xtask bench run W1  # macro benchmark workload, see PLAN.md section 9
 cargo xtask site          # build the documentation website (Zola + Pagefind)
 cargo xtask site serve    # serve it locally with live reload

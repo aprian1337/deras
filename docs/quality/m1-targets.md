@@ -21,7 +21,7 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 | Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #134 |
 | Time to ready, empty data directory | At most 200 ms from exec | | About 3 ms; checked on every pull request by Resource budgets | #123 |
 | Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | Not measured | #94 |
-| Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Not checked | #125 |
+| Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Protocol codec: zero, by DHAT in `deras-proto`'s `protocol` benchmark; the whole path is not checked | #125 |
 | Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | Not measured | #94 |
 | Instruction counts of hot paths | No pull request raises one by more than 2% | Same | Enforced in CI | Instruction counts check |
 
@@ -102,7 +102,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Practice | Evidence | Deras |
 |---|---|---|
 | Requests reach the core that owns the partition, with no hop between threads | Redpanda and ScyllaDB shard-per-core | #88 |
-| Version negotiation at the handshake, a version table per API, fuzzed decoders | Kafka ApiVersions | #87 (the frame decoder is already fuzzed) |
+| Version negotiation at the handshake, a version table per API, fuzzed decoders | Kafka ApiVersions | #87: `Hello` negotiates versions, the [protocol reference](../../site/content/docs/reference/protocol.md) lists each API's versions, and the `decode` and `message` fuzz targets cover frames and every message |
 | Credit-based flow control, a deadline on every request, overload refused with a retryable error | PLAN 16.3 | #88, #91 |
 | Stored batches sent without decoding, zero-copy where the kernel allows | Kafka sendfile | #88 |
 

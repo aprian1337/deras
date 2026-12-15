@@ -28,5 +28,9 @@ proptest.workspace = true
 name = "batch"
 harness = false
 
+[[bench]]
+name = "protocol"
+harness = false
+
 [lints]
 workspace = true
