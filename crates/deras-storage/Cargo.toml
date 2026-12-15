@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-storage"
+description = "Sans-I/O segment files and sparse indexes for Deras partitions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+crc32c.workspace = true
+deras-io.workspace = true
+deras-proto.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The compio driver runs the same tests as the in-memory file system (issue #78).
+deras-io = { workspace = true, features = ["compio"] }
+gungraun.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "segment"
+harness = false
+
+[lints]
+workspace = true

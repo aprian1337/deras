@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5ff5051adecc9163085b99d5645bd26bbae2873dad0f60d9af65625cac69dad7 # shrinks to config = SegmentConfig { index_interval_bytes: 1, block_bytes: 512, write_buffer_bytes: 512, preallocate_bytes: 512, max_segment_bytes: 4294967295, limits: Limits { max_batch_len: 68157440, max_records_len: 68157440, max_compression_ratio: 1024, ratio_free_len: 1048576 } }, batches = []
