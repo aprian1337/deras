@@ -173,6 +173,16 @@ pub(crate) async fn network<N: Network>(net: &N) {
     let mut client = net.connect(addr).await.unwrap();
     let (mut server, peer) = listener.accept().await.unwrap();
     assert!(peer.ip().is_loopback());
+    assert_eq!(
+        server.local_addr().unwrap(),
+        addr,
+        "the server end is where the client connected"
+    );
+    assert_eq!(
+        client.local_addr().unwrap(),
+        peer,
+        "the client end is the peer the server sees"
+    );
 
     write_all(&mut client, b"ping".to_vec()).await.0.unwrap();
     assert_eq!(read_exact(&mut server, 4).await, b"ping");

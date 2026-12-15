@@ -319,6 +319,7 @@ version = "0.0.1"
 dependencies = [
  "compio",
  "getrandom",
+ "socket2",
 ]
 
 [[package]]
