@@ -64,6 +64,10 @@ jobs:
           allow-licenses: >-
             Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, CC0-1.0,
             MPL-2.0, BSL-1.0, OpenSSL
+          # Actions only run on CI runners and are never shipped with Deras, so their
+          # license does not bind the project. rust-cache (LGPL-3.0) is already used by
+          # ci.yml; without this, every new workflow that uses it fails here.
+          allow-dependencies-licenses: pkg:githubactions/Swatinem/rust-cache
 
   scorecard:
     name: OpenSSF Scorecard
