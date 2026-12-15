@@ -369,6 +369,7 @@ version = "0.0.1"
 dependencies = [
  "deras-core",
  "deras-io",
+ "deras-meta",
  "deras-proto",
  "deras-storage",
  "deras-term",
