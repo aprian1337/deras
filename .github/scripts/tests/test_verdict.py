@@ -297,6 +297,17 @@ class Parsers(unittest.TestCase):
         self.assertTrue(any(f["level"] == "critical" for f in found))
         self.assertTrue(all(f["path"].endswith("bad.yml") for f in found))
 
+    def test_zizmor_findings_are_read_after_its_coloured_log(self):
+        # zizmor logs to stderr, which collect.py reads with stdout, and colours its log even
+        # without a terminal: the escape codes hold "[" before the JSON starts.
+        log = "\x1b[32m INFO\x1b[0m \x1b[2mzizmor\x1b[0m: completed .github/workflows/ci.yml\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "zizmor.out"
+            path.write_text(log + Path(fixture("zizmor.json")).read_text())
+            _, found, _ = collected("--check", "Workflows", "--parser", "zizmor", "--input", str(path))
+        self.assertEqual(len(found), 8)
+        self.assertTrue(all(f["rule"].startswith("zizmor/") for f in found))
+
     def test_a_failure_no_parser_understands_still_blocks(self):
         code, found, _ = collected("--check", "Documentation site", "--parser", "generic",
                                    "--fix", "Run the site check.", "--", sys.executable, "-c",

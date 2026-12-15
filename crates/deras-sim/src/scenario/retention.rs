@@ -17,7 +17,8 @@ use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, EncodeError, Link,
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog, RemovedSegment, Retained, Retention,
-    RetentionReason, SEGMENT_DELETE_OPS, StorageError, TailCache, parse_file_name,
+    RetentionReason, SEGMENT_DELETE_OPS, SegmentCache, SegmentCacheConfig, StorageError, TailCache,
+    parse_file_name,
 };
 
 use super::{Outcome, Violation, index, nanos};
@@ -174,6 +175,9 @@ struct State {
     rng: SeededRng,
     fs: MemFs,
     cache: TailCache,
+    /// A small segment cache, so reads below the tail hit blocks of
+    /// segments that retention deletes.
+    segments: SegmentCache,
     setup: Setup,
     budget: IoBudget,
     /// The budget as the scenario sees it, to check deletions against.
@@ -205,6 +209,7 @@ async fn run(seed: u64, plant: RetentionPlant) -> RetentionOutcome {
         rng,
         fs: MemFs::new(),
         cache: TailCache::new(64 * 1024),
+        segments: segment_cache(seed),
         setup,
         budget: IoBudget::new(setup.rate, setup.burst),
         allowance: IoBudget::new(setup.rate, setup.burst),
@@ -268,6 +273,19 @@ fn setup(rng: &mut SeededRng) -> Setup {
         delete_cost: Duration::from_micros(100 + rng.below(3_000)),
         check_every: Duration::from_millis(5 + rng.below(100)),
     }
+}
+
+/// A small segment cache, with settings from a generator of their own so
+/// the rest of the run stays as the seed made it.
+fn segment_cache(seed: u64) -> SegmentCache {
+    let mut rng = SeededRng::new(seed ^ 0x5e9c_ac4e_0000_0083);
+    let block = 4096 << rng.below(3);
+    let mut config = SegmentCacheConfig::DEFAULT;
+    config.capacity_bytes = block * index(rng.below(24));
+    config.block_bytes = block;
+    config.read_bytes = block * (1 + index(rng.below(8)));
+    config.read_ahead_bytes = block * index(rng.below(3));
+    SegmentCache::new(config).unwrap_or_else(|e| unreachable!("valid settings: {e}"))
 }
 
 fn events(rng: &mut SeededRng, fsync_latency: Duration) -> Vec<(Instant, Event)> {
@@ -675,7 +693,13 @@ impl State {
             return Err(self.violation("the log is not open".into()));
         };
         let result = log
-            .read(Offset::new(from), 16 * 1024, &mut out, &mut self.cache)
+            .read(
+                Offset::new(from),
+                16 * 1024,
+                &mut out,
+                &mut self.cache,
+                &mut self.segments,
+            )
             .await;
         let below = from < start;
         match (result, below) {
@@ -785,7 +809,13 @@ impl State {
                 break;
             }
             let read = log
-                .read(Offset::new(from), READ_BACK, &mut out, &mut self.cache)
+                .read(
+                    Offset::new(from),
+                    READ_BACK,
+                    &mut out,
+                    &mut self.cache,
+                    &mut self.segments,
+                )
                 .await
                 .map_err(|e| self.violation(format!("reading back after a crash: {e}")))?;
             from = read.next_offset.get();

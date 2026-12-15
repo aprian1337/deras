@@ -19,8 +19,8 @@ use deras_io::compio::{CompioFs, Driver, runtime};
 use deras_proto::batch::Link;
 use deras_proto::{Offset, Term};
 use deras_storage::{
-    ActiveSegment, LogConfig, PartitionLog, SEAL_LEN, SEAL_MAGIC, SealedSegment, SegmentConfig,
-    SegmentHeader, TailCache,
+    ActiveSegment, LogConfig, PartitionLog, SEAL_LEN, SEAL_MAGIC, SealedSegment, SegmentCache,
+    SegmentCacheConfig, SegmentConfig, SegmentHeader, TailCache,
 };
 use support::{Chain, PARTITION, Spec, check, produced};
 
@@ -176,16 +176,33 @@ fn log_round_trip(driver: Driver, name: &str) {
         // The preallocated zeros after the last batch go too.
         assert!(recovery.active.unwrap().cut_bytes >= 300);
         assert_eq!(log.next_offset(), next);
-        let mut out = Vec::new();
-        let mut from = Offset::ZERO;
-        while from < next {
-            from = log
-                .read(from, 64 * 1024, &mut out, &mut cache)
-                .await
-                .unwrap()
-                .next_offset;
+        // Read everything twice through a segment cache large enough for
+        // the whole log: the first pass reads the files, the second only
+        // memory. The log was reopened, so the tail cache holds nothing.
+        let mut segments = SegmentCache::new(SegmentCacheConfig::default()).unwrap();
+        for pass in 0..2 {
+            let before = segments.stats();
+            let mut out = Vec::new();
+            let mut from = Offset::ZERO;
+            while from < next {
+                from = log
+                    .read(from, 64 * 1024, &mut out, &mut cache, &mut segments)
+                    .await
+                    .unwrap()
+                    .next_offset;
+            }
+            assert_eq!(out, batches.concat(), "pass {pass}");
+            let after = segments.stats();
+            if pass == 0 {
+                assert!(after.reads > 0, "the first pass reads the files");
+            } else {
+                assert_eq!(
+                    after.reads, before.reads,
+                    "the second pass reads memory only"
+                );
+                assert!(after.hits > before.hits);
+            }
         }
-        assert_eq!(out, batches.concat());
         assert_eq!(
             log.offset_for_time(1_005).await.unwrap(),
             Some(Offset::new(1))

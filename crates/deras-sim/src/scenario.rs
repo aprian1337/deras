@@ -12,10 +12,12 @@ use deras_proto::NodeId;
 
 use crate::{NetFaults, Sim, SimNode, TraceHash};
 
+mod cold_reads;
 mod partition_log;
 mod retention;
 mod stream_catalog;
 
+pub use cold_reads::{ReplayOutcome, ReplayPlant, ReplayTally, cold_reads, cold_reads_with};
 pub use partition_log::{LogOutcome, LogTally, Plant, partition_log, partition_log_with};
 pub use retention::{RetentionOutcome, RetentionPlant, RetentionTally, retention, retention_with};
 pub use stream_catalog::{

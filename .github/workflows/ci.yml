@@ -404,6 +404,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      pull-requests: read # the description as it is now, for an accepted regression line
     env:
       # Both runs share one Gungraun home, so the second compares against the first.
       GUNGRAUN_HOME: ${{ github.workspace }}/../gungraun
@@ -434,15 +435,19 @@ jobs:
           cargo bench --workspace --exclude xtask
       # Over the limit is Must fix. A pull request can accept it on purpose with a line starting
       # "Accepted regression:" and the reason in its description, which makes it a Suggestion
-      # for the reviewer to judge.
+      # for the reviewer to judge. The description is read when the step runs, not taken from
+      # the event that started the run, so adding the line and re-running this job is enough.
       - name: Compare with the baseline
         env:
           GUNGRAUN_BASELINE: main
           GUNGRAUN_CALLGRIND_LIMITS: ir=2%
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
+          body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""')" || body="${PR_BODY}"
           accepted=()
-          if printf '%s\n' "${PR_BODY}" | grep -qi '^accepted regression:'; then
+          if printf '%s\n' "${body}" | grep -qi '^accepted regression:'; then
             accepted=(--accepted)
           fi
           python3 .github/scripts/collect.py --check "Instruction counts" --parser bench "${accepted[@]}" -- \

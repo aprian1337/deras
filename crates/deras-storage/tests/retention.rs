@@ -22,7 +22,8 @@ use deras_io::{Fs, Instant};
 use deras_proto::{Offset, Term};
 use deras_storage::{
     FileKind, IoBudget, LogConfig, PartitionLog, RemovedSegment, Retained, Retention,
-    RetentionReason, SEGMENT_DELETE_OPS, StorageError, TailCache, parse_file_name,
+    RetentionReason, SEGMENT_DELETE_OPS, SegmentCache, SegmentCacheConfig, StorageError, TailCache,
+    parse_file_name,
 };
 use proptest::prelude::*;
 use support::faulty::{Faulty, Op};
@@ -67,7 +68,12 @@ struct Held {
 struct Fixture<S: Fs> {
     log: PartitionLog<S>,
     cache: TailCache,
+    segments: SegmentCache,
     held: Vec<Held>,
+}
+
+fn segment_cache() -> SegmentCache {
+    SegmentCache::new(SegmentCacheConfig::DEFAULT).unwrap()
 }
 
 impl<S: Fs> Fixture<S> {
@@ -79,6 +85,7 @@ impl<S: Fs> Fixture<S> {
         Self {
             log,
             cache,
+            segments: segment_cache(),
             held: Vec::new(),
         }
     }
@@ -129,7 +136,7 @@ impl<S: Fs> Fixture<S> {
         for _ in 0..10_000 {
             let read = self
                 .log
-                .read(next, 1 << 20, &mut out, &mut self.cache)
+                .read(next, 1 << 20, &mut out, &mut self.cache, &mut self.segments)
                 .await
                 .unwrap();
             if read.count == 0 {
@@ -247,7 +254,13 @@ fn size_retention_keeps_at_least_the_limit_and_deletes_whole_segments() {
         let mut out = Vec::new();
         let err = f
             .log
-            .read(Offset::ZERO, 1 << 20, &mut out, &mut f.cache)
+            .read(
+                Offset::ZERO,
+                1 << 20,
+                &mut out,
+                &mut f.cache,
+                &mut f.segments,
+            )
             .await
             .unwrap_err();
         assert!(
@@ -504,6 +517,7 @@ fn a_reopened_log_starts_after_the_deleted_segments() {
         let mut f = Fixture {
             log,
             cache,
+            segments: segment_cache(),
             held: f.held,
         };
         assert_eq!(f.read_from(start).await, f.held_from(start.get()));
@@ -561,6 +575,7 @@ fn a_crash_at_any_point_of_a_deletion_leaves_a_log_that_opens() {
                 let mut f = Fixture {
                     log,
                     cache,
+                    segments: segment_cache(),
                     held: f.held,
                 };
                 assert_eq!(
@@ -598,7 +613,13 @@ fn a_failed_directory_sync_poisons_the_log() {
         let mut out = Vec::new();
         let read = f
             .log
-            .read(f.log.start_offset(), 1, &mut out, &mut f.cache)
+            .read(
+                f.log.start_offset(),
+                1,
+                &mut out,
+                &mut f.cache,
+                &mut f.segments,
+            )
             .await;
         assert!(matches!(read, Err(StorageError::Poisoned)), "{read:?}");
         let again = f
@@ -623,6 +644,7 @@ fn a_failed_directory_sync_poisons_the_log() {
         let mut f = Fixture {
             log,
             cache,
+            segments: segment_cache(),
             held: f.held,
         };
         assert_eq!(f.read_from(start).await, f.held_from(start.get()));

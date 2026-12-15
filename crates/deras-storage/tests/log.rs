@@ -25,7 +25,7 @@ use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends,
     Recovery, SEAL_LEN, SEAL_MAGIC, SealError, StorageError, TailCache, file_name,
 };
-use support::{PARTITION, partition_fs, produced, seal_trailer};
+use support::{PARTITION, partition_fs, produced, seal_trailer, segment_cache};
 
 const DIR: &str = "p";
 const T1: Term = Term::new(1);
@@ -76,8 +76,12 @@ async fn open(
 async fn read_all(log: &mut PartitionLog<MemFs>, from: Offset, cache: &mut TailCache) -> Vec<u8> {
     let mut out = Vec::new();
     let mut next = from;
+    let mut segments = segment_cache(8);
     for _ in 0..10_000 {
-        let read = log.read(next, 1 << 20, &mut out, cache).await.unwrap();
+        let read = log
+            .read(next, 1 << 20, &mut out, cache, &mut segments)
+            .await
+            .unwrap();
         if read.count == 0 {
             assert_eq!(next, log.committed_offset());
             return out;
@@ -152,6 +156,7 @@ fn a_new_partition_needs_an_empty_directory_and_an_old_one_its_segments() {
 fn one_sync_commits_every_batch_appended_since_the_last() {
     let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
+    let mut segments = segment_cache(8);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
         let syncs = fs.stats().syncs;
@@ -170,7 +175,7 @@ fn one_sync_commits_every_batch_appended_since_the_last() {
         assert_eq!(log.committed_offset(), Offset::ZERO);
         let mut out = Vec::new();
         assert!(matches!(
-            log.read(Offset::new(1), 100, &mut out, &mut cache).await,
+            log.read(Offset::new(1), 100, &mut out, &mut cache, &mut segments).await,
             Err(StorageError::OffsetOutOfRange { offset, start, end })
                 if offset == Offset::new(1) && start == Offset::ZERO && end == Offset::ZERO
         ));
@@ -249,10 +254,11 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
         // A new process starts with an empty cache: the same bytes come from disk.
         drop(log);
         let mut cold = TailCache::new(1 << 16);
+        let mut segments = segment_cache(8);
         let (mut log, _) = open(&fs, small(), &mut cold).await.unwrap();
         let mut out = Vec::new();
         let read = log
-            .read(Offset::ZERO, 1, &mut out, &mut cold)
+            .read(Offset::ZERO, 1, &mut out, &mut cold, &mut segments)
             .await
             .unwrap();
         assert!(!read.cached);
@@ -263,19 +269,60 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
         // The batch holding an offset comes back whole, from its start.
         out.clear();
         let read = log
-            .read(Offset::new(2), 1, &mut out, &mut cold)
+            .read(Offset::new(2), 1, &mut out, &mut cold, &mut segments)
             .await
             .unwrap();
         assert_eq!((read.count, read.next_offset), (1, Offset::new(3)));
         assert_eq!(out, batches[1]);
         // Past the committed offset is out of range; at it, nothing is read.
         let end = log.committed_offset();
-        let read = log.read(end, 1 << 20, &mut out, &mut cold).await.unwrap();
+        let read = log
+            .read(end, 1 << 20, &mut out, &mut cold, &mut segments)
+            .await
+            .unwrap();
         assert_eq!((read.count, read.bytes, read.next_offset), (0, 0, end));
         assert!(matches!(
-            log.read(end.next().unwrap(), 1, &mut out, &mut cold).await,
+            log.read(end.next().unwrap(), 1, &mut out, &mut cold, &mut segments)
+                .await,
             Err(StorageError::OffsetOutOfRange { .. })
         ));
+    });
+}
+
+/// A segment opens its file for direct reads the first time a read needs
+/// it, and keeps the handle.
+#[test]
+fn each_segment_opens_for_direct_reads_once() {
+    let fs = partition_fs();
+    let mut tail = TailCache::new(0);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut tail).await;
+        let batches = fill(&mut log, 60, &mut tail).await;
+        let bases = segment_bases(&fs).await;
+        assert!(bases.len() >= 3, "{bases:?}");
+        assert_eq!(fs.stats().direct_opens, 0, "no read has needed one yet");
+        let mut segments = segment_cache(8);
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            log.read(Offset::ZERO, 1, &mut out, &mut tail, &mut segments)
+                .await
+                .unwrap();
+        }
+        assert_eq!(fs.stats().direct_opens, 1, "the oldest segment, once");
+        let last = Offset::new(log.committed_offset().get() - 1);
+        for _ in 0..2 {
+            log.read(last, 1, &mut out, &mut tail, &mut segments)
+                .await
+                .unwrap();
+        }
+        assert_eq!(fs.stats().direct_opens, 2, "the active segment, once");
+        let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
+        assert_eq!(all, batches.concat());
+        assert_eq!(
+            fs.stats().direct_opens,
+            bases.len() as u64,
+            "every segment, once"
+        );
     });
 }
 
@@ -471,6 +518,7 @@ fn refused_batches_change_nothing_and_do_not_poison() {
 fn a_failed_sync_poisons_the_log_until_it_is_opened_again() {
     let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
+    let mut segments = segment_cache(8);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
         let mut acked = produced(1, 10, 0, 0);
@@ -496,7 +544,7 @@ fn a_failed_sync_poisons_the_log_until_it_is_opened_again() {
                 .await
                 .map(|_| ()),
             // Even what was committed before, though it is in the cache.
-            log.read(Offset::ZERO, 100, &mut out, &mut cache)
+            log.read(Offset::ZERO, 100, &mut out, &mut cache, &mut segments)
                 .await
                 .map(|_| ()),
             log.offset_for_time(0).await.map(|_| ()),
@@ -951,13 +999,19 @@ mod model {
 
         /// Every operation agrees with a model: reads return exactly the
         /// model's batches from the one holding the offset, never past the
-        /// committed offset; a clean close keeps everything and a crash
-        /// keeps a prefix with at least the batches on disk.
+        /// committed offset, through a segment cache of any size; a clean
+        /// close keeps everything and a crash keeps a prefix with at least
+        /// the batches on disk.
         #[test]
-        fn the_log_agrees_with_a_model(fsync in policy(), ops in prop::collection::vec(op(), 1..80)) {
+        fn the_log_agrees_with_a_model(
+            fsync in policy(),
+            blocks in 0..12_usize,
+            ops in prop::collection::vec(op(), 1..80),
+        ) {
             let config = with_policy(fsync);
             let fs = partition_fs();
             let mut cache = TailCache::new(3000);
+            let mut segments = segment_cache(blocks);
             block_on(async {
                 let mut log = create(&fs, config, &mut cache).await;
                 let mut held: Vec<Held> = Vec::new();
@@ -989,7 +1043,7 @@ mod model {
                             let committed = log.committed_offset().get();
                             let from = Offset::new(at);
                             let mut out = Vec::new();
-                            let result = log.read(from, max_bytes, &mut out, &mut cache).await;
+                            let result = log.read(from, max_bytes, &mut out, &mut cache, &mut segments).await;
                             if at > committed {
                                 assert!(matches!(result, Err(StorageError::OffsetOutOfRange { .. })));
                                 continue;

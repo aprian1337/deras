@@ -77,6 +77,17 @@ fn parse(args: &[String]) -> Result<Mode, Diagnostic> {
     Ok(one.map_or(Mode::Range { from, count }, Mode::One))
 }
 
+/// Every scenario's run for `seed`, by name.
+fn runs(seed: u64) -> [(&'static str, scenario::Outcome); 5] {
+    [
+        ("counter", scenario::counter(seed)),
+        ("partition log", scenario::partition_log(seed).outcome),
+        ("retention", scenario::retention(seed).outcome),
+        ("stream catalog", scenario::stream_catalog(seed).outcome),
+        ("cold reads", scenario::cold_reads(seed).outcome),
+    ]
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mode = match parse(&args) {
@@ -93,17 +104,8 @@ fn main() -> ExitCode {
     };
     match mode {
         Mode::One(seed) => {
-            let counter = scenario::counter(seed);
-            let log = scenario::partition_log(seed).outcome;
-            let retention = scenario::retention(seed).outcome;
-            let catalog = scenario::stream_catalog(seed).outcome;
             let mut failed = false;
-            for (name, outcome) in [
-                ("counter", counter),
-                ("partition log", log),
-                ("retention", retention),
-                ("stream catalog", catalog),
-            ] {
+            for (name, outcome) in runs(seed) {
                 println!(
                     "seed {seed}: {name}: {} steps, trace {}",
                     outcome.steps, outcome.trace
@@ -123,17 +125,8 @@ fn main() -> ExitCode {
             let mut failures = Vec::new();
             let mut steps = 0_u64;
             for seed in from..from.saturating_add(count) {
-                let counter = scenario::counter(seed);
-                let log = scenario::partition_log(seed).outcome;
-                let retention = scenario::retention(seed).outcome;
-                let catalog = scenario::stream_catalog(seed).outcome;
                 let mut failed = false;
-                for (name, outcome) in [
-                    ("counter", counter),
-                    ("partition log", log),
-                    ("retention", retention),
-                    ("stream catalog", catalog),
-                ] {
+                for (name, outcome) in runs(seed) {
                     steps = steps.saturating_add(outcome.steps);
                     if let Err(violation) = outcome.result {
                         println!("seed {seed} FAILED {name} {violation}");

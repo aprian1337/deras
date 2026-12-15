@@ -29,6 +29,7 @@ use crate::retention::{
     IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
 };
 use crate::segment::{self, ActiveSegment, Recovered, SealedSegment};
+use crate::segment_cache::SegmentCache;
 use crate::state::Appended;
 
 /// What a read of a partition log returned.
@@ -91,6 +92,9 @@ pub struct LogStats {
 /// read fails with [`StorageError::Poisoned`] until the log is opened again,
 /// which recovers it from disk. A failed sync is never retried.
 ///
+/// Reads use the shard's two caches: the [`TailCache`] for the newest
+/// batches and the [`SegmentCache`] for the rest.
+///
 /// A log keeps a place in the shard's [`TailCache`] until
 /// [`close`](Self::close); one dropped without closing, as after a crash
 /// in a test, leaves its cached batches to age out.
@@ -102,11 +106,14 @@ pub struct LogStats {
 /// use deras_io::{Fs, Instant};
 /// use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 /// use deras_proto::{Offset, PartitionUid, Term};
-/// use deras_storage::{LogConfig, PartitionLog, StorageError, TailCache};
+/// use deras_storage::{
+///     LogConfig, PartitionLog, SegmentCache, SegmentCacheConfig, StorageError, TailCache,
+/// };
 ///
 /// let partition = PartitionUid::new(7);
 /// let fs = MemFs::new();
 /// let mut cache = TailCache::new(1 << 20);
+/// let mut segments = SegmentCache::new(SegmentCacheConfig::default())?;
 /// block_on(async {
 ///     // Whoever places partitions creates their directories, durably.
 ///     fs.create_dir(Path::new("p7")).await.expect("a new directory");
@@ -148,7 +155,7 @@ pub struct LogStats {
 ///     assert_eq!(log.commit(Instant::ZERO).await?, Offset::new(1));
 ///
 ///     let mut out = Vec::new();
-///     let read = log.read(Offset::ZERO, 1 << 20, &mut out, &mut cache).await?;
+///     let read = log.read(Offset::ZERO, 1 << 20, &mut out, &mut cache, &mut segments).await?;
 ///     assert_eq!((read.count, read.next_offset), (1, Offset::new(1)));
 ///     assert!(read.cached, "the tail is read from memory");
 ///     assert_eq!(out, batch);
@@ -601,8 +608,10 @@ impl<S: Fs> PartitionLog<S> {
     ///
     /// The tail cache is tried first; a read it cannot serve goes to the
     /// segment that holds `from`, and returns batches of that segment only.
-    /// Reading at the committed offset returns nothing: the reader is at the
-    /// tail.
+    /// That read goes through `segments`, the shard's segment cache, which
+    /// reads the blocks it lacks from the file with direct I/O where the
+    /// platform has it. Reading at the committed offset returns nothing: the
+    /// reader is at the tail.
     ///
     /// # Errors
     ///
@@ -616,6 +625,7 @@ impl<S: Fs> PartitionLog<S> {
         max_bytes: usize,
         out: &mut Vec<u8>,
         cache: &mut TailCache,
+        segments: &mut SegmentCache,
     ) -> Result<LogRead, StorageError> {
         // After a failed sync the file's cached pages may no longer match
         // the disk, so nothing is served until the log is opened again.
@@ -642,15 +652,25 @@ impl<S: Fs> PartitionLog<S> {
         let committed_end = self.committed_end;
         let read = if let Some(index) = self.segment_of(from) {
             let segment = &mut self.sealed[index];
-            let found = segment.find_offset(from).await?;
+            if segment.wants_direct() {
+                let base = segment.header().base_offset;
+                segment.set_direct(open_direct(&self.fs, &self.dir, base).await?);
+            }
+            let found = segment.find_offset_cached(from, segments).await?;
             let location = found.ok_or_else(|| missing(from))?;
-            segment.read(location.position, max_bytes, out).await?
+            segment
+                .read_cached(location.position, max_bytes, out, segments)
+                .await?
         } else {
-            let active = self.active_mut()?;
-            let found = active.find_offset(from).await?;
+            let active = self.active.as_mut().ok_or(StorageError::Poisoned)?;
+            if active.wants_direct() {
+                let base = active.header().base_offset;
+                active.set_direct(open_direct(&self.fs, &self.dir, base).await?);
+            }
+            let found = active.find_offset_cached(from, segments).await?;
             let location = found.ok_or_else(|| missing(from))?;
             active
-                .read_to(committed_end, location.position, max_bytes, out)
+                .read_to_cached(committed_end, location.position, max_bytes, out, segments)
                 .await?
         };
         let last = read.last_offset.ok_or_else(|| missing(from))?;
@@ -886,6 +906,14 @@ impl<S: Fs> PartitionLog<S> {
 /// Bytes of batches in a segment whose batches end at `end`.
 fn batch_bytes(end: Position) -> u64 {
     u64::from(end.get().saturating_sub(DATA_START))
+}
+
+/// Opens the log of the segment at `base` in `dir` for direct reads.
+async fn open_direct<S: Fs>(fs: &S, dir: &Path, base: Offset) -> Result<S::File, StorageError> {
+    let path = dir.join(file_name(base, FileKind::Log));
+    fs.open_direct(&path)
+        .await
+        .map_err(StorageError::io("open segment for direct reads"))
 }
 
 /// The offset after `last`, which a stored batch never makes the largest.
