@@ -7,9 +7,12 @@
 
 use core::fmt;
 
+pub mod api;
 pub mod batch;
+pub mod error;
 pub mod frame;
 pub mod subject;
+mod wire;
 
 /// Position of a message within one partition.
 ///
@@ -193,9 +196,133 @@ impl fmt::Display for PartitionUid {
     }
 }
 
+/// Identity of one shard: one core's event loop on a node (PLAN 5.2).
+///
+/// Shards are numbered from 0 on each node. A connection belongs to the
+/// shard that accepted it, and each shard listens on its own port.
+///
+/// ```
+/// use deras_proto::ShardId;
+///
+/// assert_eq!(ShardId::new(2).get(), 2);
+/// assert_eq!(ShardId::new(2).to_string(), "s2");
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ShardId(u16);
+
+impl ShardId {
+    /// Creates a shard id from its numeric value.
+    #[must_use]
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+
+    /// Returns the numeric value of this shard id.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl fmt::Display for ShardId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "s{}", self.0)
+    }
+}
+
+/// Defines a random 128-bit identity, stored as 16 little-endian bytes and
+/// printed as 32 lowercase hex digits.
+macro_rules! uid {
+    ($(#[doc = $doc:literal])* $name:ident, $example:literal) => {
+        $(#[doc = $doc])*
+        ///
+        /// ```
+        #[doc = concat!("use deras_proto::", stringify!($name), ";")]
+        ///
+        #[doc = concat!("let uid = ", stringify!($name), "::new(", $example, ");")]
+        #[doc = concat!("assert_eq!(", stringify!($name), "::from_le_bytes(uid.to_le_bytes()), uid);")]
+        #[doc = concat!("assert_eq!(uid.get(), ", $example, ");")]
+        /// assert_eq!(uid.to_string().len(), 32);
+        /// ```
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u128);
+
+        impl $name {
+            /// Creates the id from its numeric value.
+            #[must_use]
+            pub const fn new(value: u128) -> Self {
+                Self(value)
+            }
+
+            /// Returns the numeric value of the id.
+            #[must_use]
+            pub const fn get(self) -> u128 {
+                self.0
+            }
+
+            /// The id as stored and sent: 16 bytes, little-endian.
+            #[must_use]
+            pub const fn to_le_bytes(self) -> [u8; 16] {
+                self.0.to_le_bytes()
+            }
+
+            /// Reads an id stored as 16 little-endian bytes.
+            #[must_use]
+            pub const fn from_le_bytes(bytes: [u8; 16]) -> Self {
+                Self(u128::from_le_bytes(bytes))
+            }
+        }
+
+        /// Formats the id as 32 lowercase hex digits.
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:032x}", self.0)
+            }
+        }
+    };
+}
+
+uid! {
+    /// The random 128-bit identity of one stream.
+    ///
+    /// Requests name a stream by this id, so a request meant for a stream
+    /// that was deleted and created again under the same name fails instead
+    /// of reaching the new one.
+    StreamUid, "0x5eed"
+}
+
+uid! {
+    /// The random 128-bit identity of a cluster, chosen when it is created.
+    ClusterId, "0xc1"
+}
+
+uid! {
+    /// A random value a client picks for one admin change and sends again
+    /// with every retry of it, so a retry after a lost response does not act
+    /// twice (PLAN 16.4).
+    RequestToken, "0x7e57"
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Offset, PartitionUid};
+    use super::{ClusterId, Offset, PartitionUid, ShardId, StreamUid};
+
+    #[test]
+    fn uids_print_as_32_hex_digits() {
+        assert_eq!(
+            StreamUid::new(0xab).to_string(),
+            "000000000000000000000000000000ab"
+        );
+        assert_eq!(ClusterId::new(u128::MAX).to_string(), "f".repeat(32));
+        assert_eq!(StreamUid::new(0x0102).to_le_bytes()[..2], [2, 1]);
+        assert_eq!(ClusterId::new(7).to_le_bytes()[0], 7);
+    }
+
+    #[test]
+    fn a_shard_id_returns_its_value() {
+        assert_eq!(ShardId::new(9).get(), 9);
+        assert_eq!(ShardId::new(9).to_string(), "s9");
+    }
 
     #[test]
     fn a_partition_uid_returns_its_value() {
