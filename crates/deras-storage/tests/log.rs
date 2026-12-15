@@ -19,13 +19,13 @@ use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
 use deras_io::{File, Fs, Instant, OpenMode};
-use deras_proto::batch::Attributes;
+use deras_proto::batch::{Attributes, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    AppendError, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends, Recovery,
-    StorageError, TailCache, file_name,
+    AppendError, Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends,
+    Recovery, SEAL_LEN, SEAL_MAGIC, SealError, StorageError, TailCache, file_name,
 };
-use support::{PARTITION, produced};
+use support::{PARTITION, produced, seal_trailer};
 
 const DIR: &str = "p";
 const T1: Term = Term::new(1);
@@ -676,6 +676,230 @@ fn recovery_cuts_a_torn_tail_and_keeps_every_committed_batch() {
             "recovery syncs once"
         );
         assert_eq!(fs.stats().syncs, fs.stats().syncs);
+    });
+}
+
+/// Appends `count` batches of two 300-byte records and commits them, which
+/// rolls a `small` log every few batches. Returns the batches.
+async fn fill(log: &mut PartitionLog<MemFs>, count: i64, cache: &mut TailCache) -> Vec<Vec<u8>> {
+    let mut batches = Vec::new();
+    for i in 0..count {
+        let mut batch = produced(2, 300, i, 0);
+        log.append(&mut batch, T1, 0, cache).await.unwrap();
+        batches.push(batch);
+    }
+    log.commit(Instant::ZERO).await.unwrap();
+    batches
+}
+
+/// The bases of the segments in the directory, oldest first.
+async fn segment_bases(fs: &MemFs) -> Vec<u64> {
+    let mut bases: Vec<u64> = fs
+        .list(Path::new(DIR))
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.to_str()?.strip_suffix(".log")?.parse().ok())
+        .collect();
+    bases.sort_unstable();
+    bases
+}
+
+async fn log_bytes(fs: &MemFs, base: u64) -> Vec<u8> {
+    let file = fs
+        .open(&log_path(base, FileKind::Log), OpenMode::Existing)
+        .await
+        .unwrap();
+    let len = usize::try_from(file.size().await.unwrap()).unwrap();
+    let (read, buf) = file.read_at(Vec::with_capacity(len), 0).await;
+    assert_eq!(read.unwrap(), len);
+    buf
+}
+
+/// Fills a `small` log over several segments and removes the newest, as if
+/// the process stopped after sealing the one before it and before creating
+/// the newest. Returns that sealed segment's base, the base the removed one
+/// had, and the batches the log still holds.
+async fn stop_after_sealing(fs: &MemFs, cache: &mut TailCache) -> (u64, u64, Vec<u8>) {
+    let mut log = create(fs, small(), cache).await;
+    let batches = fill(&mut log, 40, cache).await;
+    drop(log);
+    let bases = segment_bases(fs).await;
+    assert!(bases.len() >= 3, "{bases:?}");
+    let [.., sealed, newest] = bases[..] else {
+        unreachable!()
+    };
+    for kind in [FileKind::Log, FileKind::OffsetIndex, FileKind::TimeIndex] {
+        fs.remove(&log_path(newest, kind)).await.unwrap();
+    }
+    // Every batch holds two records.
+    let kept = batches[..usize::try_from(newest).unwrap() / 2].concat();
+    (sealed, newest, kept)
+}
+
+#[test]
+fn a_crash_between_sealing_and_the_next_segment_keeps_every_batch() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let (_, next, kept) = stop_after_sealing(&fs, &mut cache).await;
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        let recovered = recovery.active.unwrap();
+        assert!(recovered.sealed, "{recovered:?}");
+        assert_eq!(recovered.torn, None);
+        assert!(recovered.cut_bytes >= SEAL_LEN as u64, "{recovered:?}");
+        assert_eq!(log.next_offset(), Offset::new(next));
+        assert_eq!(read_all(&mut log, Offset::ZERO, &mut cache).await, kept);
+        // The segment is active again: it takes appends and seals once more.
+        let more = fill(&mut log, 20, &mut cache).await;
+        drop(log);
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert!(!recovery.active.unwrap().sealed);
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            [kept, more.concat()].concat()
+        );
+    });
+}
+
+#[test]
+fn a_seal_trailer_that_disagrees_with_the_batches_is_a_torn_tail() {
+    for (next_delta, link_delta) in [(1, 0), (0, 1)] {
+        let fs = MemFs::new();
+        let mut cache = TailCache::new(1 << 16);
+        block_on(async {
+            let (sealed, next, kept) = stop_after_sealing(&fs, &mut cache).await;
+            let log = log_bytes(&fs, sealed).await;
+            let end = log.len() - SEAL_LEN;
+            let link = u64::from_le_bytes(log[end + 32..end + 40].try_into().unwrap());
+            let forged = seal_trailer(
+                Offset::new(sealed),
+                u32::try_from(end).unwrap(),
+                Offset::new(next + next_delta),
+                Link::new(link + link_delta),
+            );
+            let file = fs
+                .open(&log_path(sealed, FileKind::Log), OpenMode::Existing)
+                .await
+                .unwrap();
+            file.write_at(forged.to_vec(), end as u64).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            drop(file);
+            let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+            let recovered = recovery.active.unwrap();
+            assert!(!recovered.sealed, "{recovered:?}");
+            assert!(recovered.torn.is_some(), "{recovered:?}");
+            assert_eq!(read_all(&mut log, Offset::ZERO, &mut cache).await, kept);
+        });
+    }
+}
+
+#[test]
+fn recovery_takes_a_log_up_to_a_full_segment_and_its_trailer() {
+    let config = small();
+    let block = u64::from(config.segment.block_bytes);
+    let longest =
+        (u64::from(config.segment.max_segment_bytes) + SEAL_LEN as u64).next_multiple_of(block);
+    for (len, opens) in [(longest, true), (longest + block, false)] {
+        let fs = MemFs::new();
+        let mut cache = TailCache::new(1 << 16);
+        block_on(async {
+            let mut log = create(&fs, config, &mut cache).await;
+            let batches = fill(&mut log, 3, &mut cache).await;
+            drop(log);
+            // Zeros past the batches, as preallocation leaves them.
+            let file = fs
+                .open(&log_path(0, FileKind::Log), OpenMode::Existing)
+                .await
+                .unwrap();
+            file.set_len(len).await.unwrap();
+            file.sync_data().await.unwrap();
+            drop(file);
+            match open(&fs, config, &mut cache).await {
+                Ok((mut log, _)) if opens => assert_eq!(
+                    read_all(&mut log, Offset::ZERO, &mut cache).await,
+                    batches.concat()
+                ),
+                Err(StorageError::Corrupt {
+                    position,
+                    corruption: Corruption::FileSize { len: found },
+                }) if !opens => assert_eq!((position.get(), found), (0, len)),
+                other => panic!("{len} bytes: {:?}", other.map(|(_, r)| r)),
+            }
+        });
+    }
+}
+
+#[test]
+fn a_log_with_only_its_header_is_recovered_not_created_again() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        drop(create(&fs, small(), &mut cache).await);
+        assert_eq!(log_bytes(&fs, 0).await.len(), 4096);
+        let (_, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        let recovered = recovery.active.unwrap();
+        assert_eq!((recovered.end.get(), recovered.cut_bytes), (4096, 0));
+    });
+}
+
+#[test]
+fn a_segment_recovered_after_a_crash_seals_with_a_trailer() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut batches = fill(&mut log, 3, &mut cache).await;
+        drop(log);
+        fs.crash();
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert_eq!(recovery.segments, 1);
+        assert!(!recovery.active.unwrap().sealed);
+        // Enough appends after recovery to seal the recovered segment.
+        batches.extend(fill(&mut log, 20, &mut cache).await);
+        assert!(log.stats().rolls >= 1);
+        drop(log);
+        let log0 = log_bytes(&fs, 0).await;
+        assert_eq!(log0[log0.len() - SEAL_LEN..][..4], SEAL_MAGIC);
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert!(recovery.segments >= 2);
+        assert_eq!(recovery.indexes_rebuilt, 0);
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            batches.concat()
+        );
+    });
+}
+
+#[test]
+fn a_sealed_segment_cut_back_to_a_batch_boundary_stops_the_log_opening() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let batches = fill(&mut log, 40, &mut cache).await;
+        drop(log);
+        assert!(segment_bases(&fs).await.len() >= 3);
+        // The oldest segment loses its last batches, cut at a batch boundary.
+        let cut = 4096 + batches[0].len() + batches[1].len();
+        let file = fs
+            .open(&log_path(0, FileKind::Log), OpenMode::Existing)
+            .await
+            .unwrap();
+        file.set_len(cut as u64).await.unwrap();
+        file.sync_data().await.unwrap();
+        drop(file);
+        let err = open(&fs, small(), &mut cache).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                StorageError::Corrupt {
+                    position,
+                    corruption: Corruption::Seal(SealError::Missing),
+                } if position.get() as usize == cut - SEAL_LEN
+            ),
+            "{err}"
+        );
     });
 }
 

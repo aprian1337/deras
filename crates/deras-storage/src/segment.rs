@@ -71,8 +71,14 @@ pub struct Recovered {
     pub cut_bytes: u64,
     /// Why the log after `end` could not be read as a batch, when it held
     /// bytes other than zeros there: a write the crash tore. `None` when the
-    /// log ended cleanly at `end` or ran into unwritten space.
+    /// log ended cleanly at `end`, ran into unwritten space, or ended with a
+    /// seal trailer.
     pub torn: Option<Corruption>,
+    /// Whether the log ended with a seal trailer that agrees with its
+    /// batches: the process stopped after sealing the segment and before
+    /// the next one was created. The trailer is cut with the rest, and the
+    /// segment is active again with every batch it held.
+    pub sealed: bool,
 }
 
 /// What lookups and reads need, shared by active and sealed segments.
@@ -307,6 +313,31 @@ impl<F: File> Reader<F> {
         Ok((tail, builder, stopped))
     }
 
+    /// Whether the log holds, at `tail.end` and short of `len`, a seal
+    /// trailer that agrees with the batches before it.
+    async fn sealed_at(&mut self, tail: Tail, len: u64) -> Result<bool, StorageError> {
+        if u64::from(tail.end) + SEAL_LEN as u64 > len {
+            return Ok(false);
+        }
+        self.scratch.clear();
+        read_exact_at(&self.log, &mut self.scratch, u64::from(tail.end), SEAL_LEN)
+            .await
+            .map_err(StorageError::io("read log"))?;
+        let block: &[u8; SEAL_LEN] = self
+            .scratch
+            .as_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("exactly one trailer was read"));
+        let header = self.header;
+        Ok(SealTrailer::decode(
+            block,
+            header.partition_uid,
+            header.base_offset,
+            Position::new(tail.end),
+        )
+        .is_ok_and(|seal| seal.next_offset == tail.next_offset && seal.last_link == tail.last_link))
+    }
+
     /// Whether the log holds only zeros in the first batch header's worth of
     /// bytes at `pos`, short of `len`.
     async fn zeros_at(&mut self, pos: u32, len: u64) -> Result<bool, StorageError> {
@@ -358,6 +389,13 @@ async fn open_index<S: Fs>(
     Ok(file)
 }
 
+/// The longest a log file can be: batches up to `max_segment_bytes`, a seal
+/// trailer, and a stage write that ends on a block boundary.
+fn max_log_len(config: SegmentConfig) -> u64 {
+    (u64::from(config.max_segment_bytes) + SEAL_LEN as u64)
+        .next_multiple_of(u64::from(config.block_bytes))
+}
+
 /// Reads and checks the header of a log file `len` bytes long.
 async fn read_header<F: File>(
     log: &F,
@@ -366,9 +404,7 @@ async fn read_header<F: File>(
     base_offset: Offset,
     config: SegmentConfig,
 ) -> Result<SegmentHeader, StorageError> {
-    let max_len =
-        u64::from(config.max_segment_bytes).next_multiple_of(u64::from(config.block_bytes));
-    if len < u64::from(DATA_START) || len > max_len {
+    if len < u64::from(DATA_START) || len > max_log_len(config) {
         return Err(StorageError::corrupt(0, Corruption::FileSize { len }));
     }
     let mut scratch = Vec::with_capacity(SEGMENT_HEADER_LEN);
@@ -401,8 +437,7 @@ pub(crate) async fn is_unborn<S: Fs>(
         .size()
         .await
         .map_err(StorageError::io("read log size"))?;
-    let max_len =
-        u64::from(config.max_segment_bytes).next_multiple_of(u64::from(config.block_bytes));
+    let max_len = max_log_len(config);
     if len > max_len {
         return Ok(false);
     }
@@ -584,8 +619,8 @@ impl<F: File> ActiveSegment<F> {
                 },
             ));
         }
-        // Preallocation may pass max_segment_bytes up to the next block, but
-        // no batch ends past it.
+        // Preallocation may pass max_segment_bytes up to the next block, and
+        // a seal trailer may end past it, but no batch does.
         let scan_end = u32::try_from(len.min(u64::from(config.max_segment_bytes)))
             .unwrap_or_else(|_| unreachable!("max_segment_bytes is a u32"));
         let mut reader = Reader {
@@ -596,8 +631,13 @@ impl<F: File> ActiveSegment<F> {
         };
         let (tail, index, stopped) = reader.scan_all(scan_end).await?;
         let end = tail.end;
+        // Sealing writes the trailer before the next segment is created, so
+        // a crash in between leaves the newest segment sealed: whole, with
+        // nothing torn. The trailer may start past `scan_end` when the
+        // batches fill the segment, so the scan does not stop at it.
+        let sealed = reader.sealed_at(tail, len).await?;
         let torn = match stopped {
-            Some(corruption) if !reader.zeros_at(end, len).await? => Some(corruption),
+            Some(corruption) if !sealed && !reader.zeros_at(end, len).await? => Some(corruption),
             Some(_) | None => None,
         };
         let log = &reader.log;
@@ -647,6 +687,7 @@ impl<F: File> ActiveSegment<F> {
             end: Position::new(end),
             cut_bytes: len - u64::from(end),
             torn,
+            sealed,
         };
         Ok((segment, recovered))
     }

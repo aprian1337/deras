@@ -362,17 +362,22 @@ fn a_segment_the_crash_left_half_created_is_created_again() {
 }
 
 /// A newest log that is all zeros, of any length a segment may have, never
-/// held a batch and is created again; one with a byte set past the header
-/// is corruption.
+/// held a batch and is created again; one with a byte set past the header,
+/// or longer than a full segment and its seal trailer rounded up to a
+/// block, is corruption.
 #[test]
 fn an_unborn_log_of_any_length_is_created_again() {
     let config = small(FsyncPolicy::PerBatch);
     let mut cache = TailCache::new(1 << 16);
+    // 8 KiB of batches and the 64-byte trailer, rounded up to 512 bytes.
+    let longest = 8704;
     for (len, set) in [
         (3584, None),
         (4096, None),
         (4608, None),
         (8192, None),
+        (longest, None),
+        (longest + 1, None),
         (8192, Some(8191)),
         (4608, Some(4096)),
     ] {
@@ -409,16 +414,15 @@ fn an_unborn_log_of_any_length_is_created_again() {
             9,
             &mut cache,
         ));
-        match set {
-            None => {
-                let (log, recovery) = opened.unwrap();
-                assert_eq!(recovery.active, None, "length {len}");
-                assert_eq!(log.next_offset(), next, "length {len}");
-            }
-            Some(at) => assert!(
+        if set.is_none() && len <= longest {
+            let (log, recovery) = opened.unwrap();
+            assert_eq!(recovery.active, None, "length {len}");
+            assert_eq!(log.next_offset(), next, "length {len}");
+        } else {
+            assert!(
                 matches!(opened, Err(StorageError::Corrupt { .. })),
-                "a byte at {at} of {len}: {opened:?}"
-            ),
+                "a byte at {set:?} of {len}: {opened:?}"
+            );
         }
     }
 }
