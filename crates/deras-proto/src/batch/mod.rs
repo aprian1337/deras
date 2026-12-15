@@ -112,34 +112,39 @@ pub const FLAG_QUEUE_FIELDS: u8 = 0b1;
 /// `max_message_bytes`, plus 1 MiB for headers and record framing.
 pub const MAX_BATCH_LEN: u32 = 65 * 1024 * 1024;
 
-/// Bytes a compressed batch may inflate to whatever its compression ratio.
+/// Default bytes a compressed batch may inflate to whatever its compression ratio.
 const RATIO_FREE_LEN: u32 = 1024 * 1024;
 
-/// Limits a decoder enforces before it does the work they bound.
+/// Limits a decoder enforces before it does the work they bound, and an
+/// encoder enforces so it never writes a batch a reader would refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Largest `batch_len` accepted.
     pub max_batch_len: u32,
     /// Largest size of the records once decompressed.
     pub max_records_len: u32,
-    /// Largest ratio of decompressed to compressed records. Records that
-    /// inflate to at most 1 MiB are not held to it.
+    /// Largest ratio of decompressed to compressed records.
     pub max_compression_ratio: u32,
+    /// Size records may always inflate to, whatever their ratio, so small
+    /// batches of repetitive data are not refused.
+    pub ratio_free_len: u32,
 }
 
 impl Limits {
-    /// The defaults, which every batch [`BatchEncoder`] writes fits in.
+    /// The defaults: 65 MiB batches, records that inflate at most 1024 to 1,
+    /// and 1 MiB that may inflate at any ratio.
     pub const DEFAULT: Self = Self {
         max_batch_len: MAX_BATCH_LEN,
         max_records_len: MAX_BATCH_LEN,
         max_compression_ratio: 1024,
+        ratio_free_len: RATIO_FREE_LEN,
     };
 
     /// How large `compressed` bytes of records may become.
     pub(crate) fn inflated_limit(&self, compressed: usize) -> usize {
         let by_ratio = compressed
             .saturating_mul(usize::try_from(self.max_compression_ratio).unwrap_or(usize::MAX))
-            .max(usize::try_from(RATIO_FREE_LEN).unwrap_or(usize::MAX));
+            .max(usize::try_from(self.ratio_free_len).unwrap_or(usize::MAX));
         by_ratio.min(usize::try_from(self.max_records_len).unwrap_or(usize::MAX))
     }
 }
@@ -450,7 +455,7 @@ pub enum BatchError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EncodeError {
-    /// The batch is over [`Limits::DEFAULT`].
+    /// The batch is over the encoder's [`Limits`].
     #[error("the batch is {len} bytes, over the limit of {max}")]
     TooLong {
         /// Bytes the batch, or its records before compression, would take.
@@ -458,7 +463,7 @@ pub enum EncodeError {
         /// The limit it is over.
         max: usize,
     },
-    /// The records compress better than [`Limits::DEFAULT`] lets a reader accept.
+    /// The records compress better than the encoder's [`Limits`] let a reader accept.
     #[error("the records compress from {inflated} to {compressed} bytes, past the ratio limit")]
     CompressionRatio {
         /// Bytes before compression.
@@ -584,6 +589,12 @@ mod unit_tests {
             usize::try_from(MAX_BATCH_LEN).unwrap()
         );
         assert_eq!(Limits::default(), Limits::DEFAULT);
+        let strict = Limits {
+            max_compression_ratio: 4,
+            ratio_free_len: 0,
+            ..Limits::DEFAULT
+        };
+        assert_eq!(strict.inflated_limit(10), 40);
     }
 
     #[test]

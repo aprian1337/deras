@@ -418,15 +418,26 @@ fn record_count_must_match_the_records() {
 
 #[test]
 fn decompression_obeys_the_limits() {
-    let value = vec![0_u8; 3 * 1024 * 1024];
+    let value = vec![0_u8; 4096];
     let records = [Record {
         value: Some(&value),
         ..RECORDS[0]
     }];
-    // LZ4 cannot pass 255 to 1; Zstandard can.
+    let strict = Limits {
+        max_compression_ratio: 4,
+        ratio_free_len: 0,
+        ..Limits::DEFAULT
+    };
+    for codec in [Compression::Lz4, Compression::Zstd] {
+        assert!(matches!(
+            BatchEncoder::with_limits(strict).encode(&info(codec), &records, &mut Vec::new()),
+            Err(EncodeError::CompressionRatio { .. })
+        ));
+    }
+    let wire = encoded(&info(Compression::Zstd), &records);
     assert!(matches!(
-        BatchEncoder::new().encode(&info(Compression::Zstd), &records, &mut Vec::new()),
-        Err(EncodeError::CompressionRatio { .. })
+        decoded(&wire).records(&mut Vec::new(), &strict).err(),
+        Some(BatchError::DecompressedTooLong { .. })
     ));
     for codec in [Compression::Lz4, Compression::Zstd] {
         let wire = encoded(&info(codec), &RECORDS);
@@ -454,16 +465,30 @@ fn encode_errors_leave_the_output_alone() {
     );
     assert_eq!(out, b"kept");
 
-    let value = vec![0_u8; usize::try_from(MAX_BATCH_LEN).unwrap()];
-    let records = [Record {
-        value: Some(&value),
-        ..RECORDS[0]
-    }];
-    assert!(matches!(
-        BatchEncoder::new().encode(&info(Compression::None), &records, &mut out),
-        Err(EncodeError::TooLong { .. })
-    ));
+    let small = Limits {
+        max_batch_len: 120,
+        ..Limits::DEFAULT
+    };
+    assert_eq!(
+        BatchEncoder::with_limits(small).encode(&info(Compression::None), &RECORDS, &mut out),
+        Err(EncodeError::TooLong {
+            len: encoded(&info(Compression::None), &RECORDS).len(),
+            max: 120
+        })
+    );
     assert_eq!(out, b"kept");
+
+    let tight = Limits {
+        max_records_len: 8,
+        ..Limits::DEFAULT
+    };
+    for codec in Compression::ALL {
+        assert!(matches!(
+            BatchEncoder::with_limits(tight).encode(&info(codec), &RECORDS, &mut out),
+            Err(EncodeError::TooLong { max: 8, .. })
+        ));
+        assert_eq!(out, b"kept");
+    }
 }
 
 #[test]

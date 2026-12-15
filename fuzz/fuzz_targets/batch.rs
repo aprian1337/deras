@@ -24,6 +24,7 @@ const LIMITS: Limits = Limits {
     max_batch_len: 1 << 20,
     max_records_len: 1 << 20,
     max_compression_ratio: 1024,
+    ratio_free_len: 1 << 20,
 };
 
 fn fix_checksums(bytes: &mut [u8]) {

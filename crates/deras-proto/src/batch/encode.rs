@@ -14,14 +14,24 @@ use crate::{Offset, Term};
 #[derive(Debug, Default)]
 pub struct BatchEncoder {
     scratch: Vec<u8>,
+    limits: Limits,
 }
 
 impl BatchEncoder {
-    /// Creates an encoder with an empty buffer.
+    /// Creates an encoder with an empty buffer that keeps to
+    /// [`Limits::DEFAULT`].
     #[must_use]
     pub const fn new() -> Self {
+        Self::with_limits(Limits::DEFAULT)
+    }
+
+    /// Creates an encoder that refuses batches readers with `limits` would
+    /// refuse.
+    #[must_use]
+    pub const fn with_limits(limits: Limits) -> Self {
         Self {
             scratch: Vec::new(),
+            limits,
         }
     }
 
@@ -32,7 +42,7 @@ impl BatchEncoder {
     ///
     /// # Errors
     ///
-    /// [`EncodeError`] if the batch would break [`Limits::DEFAULT`], a count
+    /// [`EncodeError`] if the batch would break the encoder's [`Limits`], a count
     /// or length does not fit Kafka's 32-bit fields, or the codec is not
     /// supported. `out` is unchanged then.
     pub fn encode(
@@ -66,7 +76,7 @@ impl BatchEncoder {
 
         out.resize(start + HEADER_LEN, 0);
         write_body_fixed(out, info, count);
-        let limits = Limits::DEFAULT;
+        let limits = self.limits;
         let max_records = usize::try_from(limits.max_records_len).unwrap_or(usize::MAX);
         match codec {
             Compression::None => {
