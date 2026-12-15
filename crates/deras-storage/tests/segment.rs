@@ -1510,3 +1510,18 @@ fn index_files_too_large_for_their_log_are_not_read() {
         }
     });
 }
+
+#[test]
+fn preallocation_never_grows_a_log_past_the_largest_end() {
+    let mut config = config(256, 512, 2, 64);
+    config.limits.max_batch_len = 4096;
+    config.max_segment_bytes = 8192;
+    let fs = MemFs::new();
+    block_on(async {
+        let active = create(&fs, Offset::ZERO, config).await;
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        assert_eq!(log.size().await.unwrap(), 8192, "capped at the largest end");
+        let sealed = active.seal().await.unwrap();
+        assert_eq!(sealed.next_offset(), Offset::ZERO);
+    });
+}
