@@ -13,35 +13,65 @@ use std::env;
 use std::process::ExitCode;
 
 use deras_sim::scenario;
+use deras_term::{ColorChoice, ColorEnv, Diagnostic, Exit, Terminal, write_stderr};
 
-const USAGE: &str = "usage: deras-sim [--seeds N] [--from S] | --seed S
+const HELP: &str = "Runs the simulation scenarios over many seeds. Usually started through \
+`cargo xtask sim`.
 
+Usage:
+  deras-sim [--seeds N] [--from S]
+  deras-sim --seed S
+
+Options:
   --seeds N   run N seeds (default 1000)
   --from S    first seed of the range (default 0)
-  --seed S    run one seed and print its full outcome";
+  --seed S    run one seed and print its full outcome
+  -h, --help  print this text
 
+Exit status:
+  0   every seed held every invariant
+  1   a seed broke an invariant; the output names it
+  2   the command line is wrong; nothing was run
+";
+
+#[derive(Debug, PartialEq, Eq)]
 enum Mode {
     One(u64),
     Range { from: u64, count: u64 },
+    Help,
 }
 
-fn parse(args: &[String]) -> Result<Mode, String> {
+fn parse(args: &[String]) -> Result<Mode, Diagnostic> {
     let mut from = 0;
     let mut count = 1_000;
     let mut one = None;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || -> Result<u64, String> {
-            let raw = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
-            raw.parse()
-                .map_err(|_| format!("{flag}: `{raw}` is not a number"))
+        let mut value = || -> Result<u64, Diagnostic> {
+            let raw = it.next().ok_or_else(|| {
+                Diagnostic::error(
+                    format!("{flag} needs a value"),
+                    format!("write `{flag} N`, as in `deras-sim {flag} 42`"),
+                )
+            })?;
+            raw.parse().map_err(|_| {
+                Diagnostic::error(
+                    format!("{flag} `{raw}` is not accepted"),
+                    "give a whole number from 0 to 18446744073709551615",
+                )
+            })
         };
         match flag.as_str() {
             "--seed" => one = Some(value()?),
             "--seeds" => count = value()?,
             "--from" => from = value()?,
-            "-h" | "--help" => return Err(String::new()),
-            other => return Err(format!("unknown argument `{other}`")),
+            "-h" | "--help" => return Ok(Mode::Help),
+            other => {
+                return Err(Diagnostic::error(
+                    format!("unknown argument `{other}`"),
+                    "run `deras-sim --help` to see every option",
+                ));
+            }
         }
     }
     Ok(one.map_or(Mode::Range { from, count }, Mode::One))
@@ -50,13 +80,15 @@ fn parse(args: &[String]) -> Result<Mode, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mode = match parse(&args) {
+        Ok(Mode::Help) => {
+            print!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
         Ok(mode) => mode,
-        Err(message) => {
-            if !message.is_empty() {
-                eprintln!("{message}\n");
-            }
-            eprintln!("{USAGE}");
-            return ExitCode::FAILURE;
+        Err(problem) => {
+            let terminal = Terminal::detect(ColorChoice::Auto, &ColorEnv::from_process());
+            write_stderr(&problem.render(terminal.stderr));
+            return Exit::Usage.into();
         }
     };
     match mode {
@@ -95,5 +127,52 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Mode::Help => ExitCode::SUCCESS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use deras_term::Painter;
+
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Mode, String> {
+        let args: Vec<String> = args.iter().map(|&s| s.to_owned()).collect();
+        super::parse(&args).map_err(|problem| problem.render(Painter::PLAIN))
+    }
+
+    #[test]
+    fn parses_seeds() {
+        assert_eq!(
+            parse(&[]),
+            Ok(Mode::Range {
+                from: 0,
+                count: 1_000
+            })
+        );
+        assert_eq!(
+            parse(&["--seeds", "5", "--from", "7"]),
+            Ok(Mode::Range { from: 7, count: 5 })
+        );
+        assert_eq!(parse(&["--seed", "3"]), Ok(Mode::One(3)));
+        assert!(parse(&["--seeds", "x", "-h"]).is_err());
+        assert_eq!(parse(&["-h"]), Ok(Mode::Help));
+    }
+
+    #[test]
+    fn rejects_bad_command_lines_with_a_fix() {
+        insta::assert_snapshot!(parse(&["--seed"]).unwrap_err(), @"
+        error: --seed needs a value
+          fix: write `--seed N`, as in `deras-sim --seed 42`
+        ");
+        insta::assert_snapshot!(parse(&["--seeds", "many"]).unwrap_err(), @"
+        error: --seeds `many` is not accepted
+          fix: give a whole number from 0 to 18446744073709551615
+        ");
+        insta::assert_snapshot!(parse(&["run"]).unwrap_err(), @"
+        error: unknown argument `run`
+          fix: run `deras-sim --help` to see every option
+        ");
     }
 }

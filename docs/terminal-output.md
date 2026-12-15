@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Terminal output
 
-Every Deras binary that prints to a terminal follows these rules: `deras-server`, the `deras` CLI (#92), `deras-bench` (#94), `deras tune` (#99), and `deras upgrade` (#100). The crate `deras-term` implements them, so a command gets them by using it rather than by reimplementing them. Users read the same rules on the site's [command output reference](../site/content/docs/reference/command-output.md), which is generated from that crate.
+Every Deras binary that prints to a terminal follows these rules: `deras-server`, the `deras-sim` simulator, the `deras` CLI (#92), `deras-bench` (#94), `deras tune` (#99), and `deras upgrade` (#100). The crate `deras-term` implements them, so a command gets them by using it rather than by reimplementing them. Users read the same rules on the site's [command output reference](../site/content/docs/reference/command-output.md), which is generated from that crate.
 
 The rules follow the [Command Line Interface Guidelines](https://clig.dev/), [no-color.org](https://no-color.org/), and the `CLICOLOR` convention honored by cargo, ripgrep, and gh. Where they leave a choice open, this document makes it.
 
