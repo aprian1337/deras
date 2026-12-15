@@ -883,12 +883,15 @@ impl File for MemFile {
                 // Space runs out at this position in the file: past it,
                 // nothing fits.
                 let room = usize::try_from(room).unwrap_or(usize::MAX);
-                let limit = contents.allocated.saturating_add(room);
-                if n > 0 && start.saturating_add(n) > limit {
-                    n = limit.saturating_sub(start);
-                    if n == 0 {
+                let fits = contents
+                    .allocated
+                    .saturating_add(room)
+                    .saturating_sub(start);
+                if n > fits {
+                    if fits == 0 {
                         return Err(io::ErrorKind::StorageFull.into());
                     }
+                    n = fits;
                 }
             }
             let end = start.checked_add(n).ok_or(io::ErrorKind::InvalidInput)?;
