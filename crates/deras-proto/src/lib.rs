@@ -106,6 +106,91 @@ impl fmt::Display for NodeId {
     }
 }
 
+/// A Raft term: the election epoch a log entry was written in.
+///
+/// Terms only grow. On a single node (M1) every batch is written in term 0.
+///
+/// ```
+/// use deras_proto::Term;
+///
+/// assert_eq!(Term::new(4).get(), 4);
+/// assert_eq!(Term::ZERO.to_string(), "t0");
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Term(u64);
+
+impl Term {
+    /// The term before any election.
+    pub const ZERO: Self = Self(0);
+
+    /// Creates a term from its numeric value.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the numeric value of this term.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for Term {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "t{}", self.0)
+    }
+}
+
+/// The random 128-bit identity of one partition (ADR 0006).
+///
+/// It is recorded in the partition's metadata and in every batch, so a batch
+/// written to the wrong partition is detected. A partition of a stream that is
+/// deleted and created again gets a new id.
+///
+/// ```
+/// use deras_proto::PartitionUid;
+///
+/// let uid = PartitionUid::new(0xab);
+/// assert_eq!(uid.to_string(), "000000000000000000000000000000ab");
+/// assert_eq!(PartitionUid::from_le_bytes(uid.to_le_bytes()), uid);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartitionUid(u128);
+
+impl PartitionUid {
+    /// Creates a partition id from its numeric value.
+    #[must_use]
+    pub const fn new(value: u128) -> Self {
+        Self(value)
+    }
+
+    /// Returns the numeric value of this partition id.
+    #[must_use]
+    pub const fn get(self) -> u128 {
+        self.0
+    }
+
+    /// The id as stored on disk: 16 bytes, little-endian.
+    #[must_use]
+    pub const fn to_le_bytes(self) -> [u8; 16] {
+        self.0.to_le_bytes()
+    }
+
+    /// Reads an id stored as 16 little-endian bytes.
+    #[must_use]
+    pub const fn from_le_bytes(bytes: [u8; 16]) -> Self {
+        Self(u128::from_le_bytes(bytes))
+    }
+}
+
+/// Formats the id as 32 lowercase hex digits, the way directory names spell it.
+impl fmt::Display for PartitionUid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Offset;
