@@ -242,7 +242,7 @@ impl Connections {
             if self.active.get() < MAX_CONNECTIONS {
                 return Poll::Ready(());
             }
-            if !self.full.replace(true) {
+            if self.became_full() {
                 log::line(&format!(
                     "{MAX_CONNECTIONS} connections open, the most one shard serves; \
                      new clients wait until one closes"
@@ -256,6 +256,27 @@ impl Connections {
         })
         .await;
     }
+
+    /// Marks the shard full, and says whether it just became so: the log
+    /// says it once, not on every accept that waits.
+    fn became_full(&self) -> bool {
+        !self.full.replace(true)
+    }
+
+    fn open(&self) {
+        self.active.set(self.active.get() + 1);
+    }
+
+    /// One connection closed: wakes the accept loops if they waited for room.
+    fn close(&self) {
+        self.active.set(self.active.get() - 1);
+        if self.full.replace(false) {
+            log::line("accepting connections again");
+            for waker in self.waiting.borrow_mut().drain(..) {
+                waker.wake();
+            }
+        }
+    }
 }
 
 /// One open connection, counted until it drops.
@@ -263,22 +284,14 @@ struct Open(Rc<Shard>);
 
 impl Open {
     fn new(shard: Rc<Shard>) -> Self {
-        let active = &shard.connections.active;
-        active.set(active.get() + 1);
+        shard.connections.open();
         Self(shard)
     }
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        let connections = &self.0.connections;
-        connections.active.set(connections.active.get() - 1);
-        if connections.full.replace(false) {
-            log::line("accepting connections again");
-            for waker in connections.waiting.borrow_mut().drain(..) {
-                waker.wake();
-            }
-        }
+        self.0.connections.close();
     }
 }
 
@@ -297,9 +310,7 @@ async fn connection<S: Stream>(mut stream: S, host: &str, shard: &Shard) {
             Turn::Close => break,
             Turn::Drain(input, mut output) => {
                 session.drain(&input, &mut output);
-                if !output.is_empty() {
-                    let _ = write_all(&mut stream, output).await;
-                }
+                let _ = write_all(&mut stream, output).await;
                 break;
             }
         }
@@ -345,15 +356,7 @@ async fn turn<S: Stream>(
     if shard.shutdown.is_triggered() {
         return Turn::Drain(input, output);
     }
-    if input.is_empty() && input.capacity() > READ_BUFFER {
-        input.shrink_to(READ_BUFFER);
-    }
-    // Grow towards a large frame as its bytes arrive, not all at once on the
-    // word of its header.
-    let room = needed
-        .saturating_sub(input.len())
-        .min(input.len().max(READ_BUFFER));
-    input.reserve(room);
+    make_room(&mut input, needed);
     let read = pin!(stream.read(input));
     match guard(read, timer, session, clock, Some(&shard.shutdown)).await {
         Ok((Ok(n), filled)) if n > 0 => Turn::Continue(filled, output),
@@ -363,6 +366,19 @@ async fn turn<S: Stream>(
         // answered.
         Err(Interrupted::Shutdown) => Turn::Drain(Vec::new(), output),
     }
+}
+
+/// Makes room in `input` to read towards `needed` bytes. The buffer grows
+/// towards a large frame as its bytes arrive, at most doubling per read,
+/// not all at once on the word of a header; an empty one shrinks back.
+fn make_room(input: &mut Vec<u8>, needed: usize) {
+    if input.is_empty() {
+        input.shrink_to(READ_BUFFER);
+    }
+    let room = needed
+        .saturating_sub(input.len())
+        .min(input.len().max(READ_BUFFER));
+    input.reserve(room);
 }
 
 /// Why [`guard`] gave up on an operation.
@@ -503,3 +519,6 @@ fn termination_signal() -> impl Future<Output = std::io::Result<()>> {
 fn termination_signal() -> impl Future<Output = std::io::Result<()>> {
     compio::signal::ctrl_c()
 }
+
+#[cfg(test)]
+mod tests;

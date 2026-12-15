@@ -70,16 +70,18 @@ fn describe(shared: SocketAddr, balanced: bool, ports: &[u16]) -> String {
 /// Binds the shared port at `addr` and one port per shard. Port 0 picks a
 /// free shared port and a free port for each shard.
 pub(crate) fn bind(addr: SocketAddr, shards: usize) -> Result<Bound, String> {
-    let cannot = |addr: SocketAddr, e: io::Error| {
-        let hint = match e.kind() {
-            io::ErrorKind::AddrInUse => {
-                "; another process uses it: stop it or choose another port with --listen"
-            }
-            io::ErrorKind::PermissionDenied => "; ports below 1024 need privileges",
-            _ => "",
-        };
-        format!("cannot listen on {addr}: {e}{hint}")
-    };
+    bind_with(addr, shards, bind_std)
+}
+
+/// [`bind`] with the socket call given, so tests can play a platform that
+/// cannot share a port.
+fn bind_with(
+    addr: SocketAddr,
+    shards: usize,
+    bind_std: impl Fn(SocketAddr, bool) -> io::Result<TcpListener>,
+) -> Result<Bound, String> {
+    let cannot =
+        |addr: SocketAddr, e: io::Error| format!("cannot listen on {addr}: {e}{}", hint(e.kind()));
     let (first, balanced) = match bind_std(addr, true) {
         Ok(listener) => (listener, true),
         Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -111,6 +113,17 @@ pub(crate) fn bind(addr: SocketAddr, shards: usize) -> Result<Bound, String> {
         });
     }
     Ok(bound)
+}
+
+/// What to do about a listener that failed with `kind`, after the error.
+fn hint(kind: io::ErrorKind) -> &'static str {
+    match kind {
+        io::ErrorKind::AddrInUse => {
+            "; another process uses it: stop it or choose another port with --listen"
+        }
+        io::ErrorKind::PermissionDenied => "; ports below 1024 need privileges",
+        _ => "",
+    }
 }
 
 /// The address of shard `index`'s own port: the configured port plus one
@@ -196,5 +209,58 @@ mod tests {
             error.ends_with("choose another port with --listen"),
             "{error}"
         );
+    }
+
+    /// The socket call of a platform without `SO_REUSEPORT`.
+    fn unshared(addr: SocketAddr, shared: bool) -> io::Result<TcpListener> {
+        if shared {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        bind_std(addr, false)
+    }
+
+    #[test]
+    fn without_a_shared_port_only_shard_0_accepts_on_it() {
+        let bound = bind_with("127.0.0.1:0".parse().unwrap(), 3, unshared).unwrap();
+        assert!(!bound.balanced);
+        assert_ne!(bound.shared.port(), 0);
+        let shared: Vec<bool> = bound.shards.iter().map(|l| l.shared.is_some()).collect();
+        assert_eq!(shared, [true, false, false]);
+        assert_eq!(
+            bound.shards[0]
+                .shared
+                .as_ref()
+                .unwrap()
+                .local_addr()
+                .unwrap(),
+            bound.shared
+        );
+    }
+
+    #[test]
+    fn only_a_platform_that_cannot_share_falls_back() {
+        // A shared bind that fails for any other reason stops the node, even
+        // where an exclusive one would work.
+        let refused = |addr: SocketAddr, shared: bool| {
+            if shared {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            bind_std(addr, false)
+        };
+        let error = bind_with("127.0.0.1:0".parse().unwrap(), 1, refused).unwrap_err();
+        assert!(
+            error.ends_with("; ports below 1024 need privileges"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn errors_say_what_to_do() {
+        assert!(hint(io::ErrorKind::AddrInUse).contains("--listen"));
+        assert_eq!(
+            hint(io::ErrorKind::PermissionDenied),
+            "; ports below 1024 need privileges"
+        );
+        assert_eq!(hint(io::ErrorKind::Other), "");
     }
 }

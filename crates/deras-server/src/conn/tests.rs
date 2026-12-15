@@ -67,7 +67,10 @@ fn concat(parts: &[&[u8]]) -> Vec<u8> {
 /// A session past its handshake, with the handshake's answers dropped.
 fn ready() -> Session {
     let mut session = session();
-    let input = concat(&[&PREAMBLE, &hello()]);
+    assert!(!session.is_ready());
+    session.receive(at(0), &PREAMBLE, &mut Vec::new());
+    assert!(!session.is_ready(), "the preamble alone is not a handshake");
+    let input = hello();
     let progress = session.receive(at(0), &input, &mut Vec::new());
     assert_eq!(progress.consumed, input.len());
     assert!(session.is_ready());
@@ -649,8 +652,7 @@ fn a_frame_refused_before_hello_does_not_extend_the_handshake() {
         RequestId::new(1),
         0,
     );
-    let mut input = unknown.encode(0, 0).unwrap().to_vec();
-    input.extend_from_slice(&[]);
+    let input = unknown.encode(0, 0).unwrap();
     session.receive(at(5), &input, &mut Vec::new());
     assert_eq!(session.expires_at(), at(10));
 }
@@ -666,23 +668,26 @@ fn output_past_the_high_water_mark_asks_for_a_flush() {
     loop {
         let progress = session.receive(at(1), fed, &mut out);
         fed = &fed[progress.consumed..];
-        answered += answers(&out).len();
         match progress.step {
             Step::Flush => {
+                answered += answers(&out).len();
                 flushes += 1;
-                assert!(out.len() >= OUTPUT_HIGH_WATER);
+                // 256 KiB, as documented: well past a socket's first write,
+                // well short of a memory problem.
+                assert!(out.len() >= 256 * 1024, "{}", out.len());
                 assert!(out.len() < OUTPUT_HIGH_WATER + 64);
                 out.clear();
             }
             Step::Read { needed } => {
                 assert_eq!(needed, HEADER_LEN);
+                answered += answers(&out).len();
                 break;
             }
             Step::Close => panic!("closed"),
         }
     }
     assert_eq!(fed, b"");
-    assert_eq!(answered + answers(&out).len() - answers(&out).len(), 20_000);
+    assert_eq!(answered, 20_000);
     assert!(flushes >= 2, "{flushes}");
 }
 

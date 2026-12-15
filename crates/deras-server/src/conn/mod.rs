@@ -179,6 +179,7 @@ impl Session {
     pub fn receive(&mut self, now: Instant, input: &[u8], out: &mut Vec<u8>) -> Progress {
         let mut consumed = 0;
         loop {
+            let before = consumed;
             let rest = &input[consumed..];
             let step = match self.phase {
                 Phase::Closed => Some(Step::Close),
@@ -214,6 +215,8 @@ impl Session {
                 }
                 return Progress { consumed, step };
             }
+            // Every turn of the loop that does not stop handles some input.
+            debug_assert!(consumed > before, "the session made no progress");
         }
     }
 
