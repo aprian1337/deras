@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Resource budgets of a node, checked by `cargo xtask budgets` on every pull request
+# (CONTRIBUTING.md, "Resource budgets"). The node runs with default settings on an empty
+# data directory, once per I/O driver, `method.runs` times each, and the median is held
+# against the limit. A budget changes only in a pull request that says why.
+#
+# notable_* set the smallest change from the base branch worth a reviewer's look: the
+# median must move by at least the percentage and the minimum, and no run of one side may
+# overlap the range of the other. Within the budget, such a change is a Suggestion.
+
+[method]
+runs = 5
+# Idle memory is read this long after the node reports ready, so anything that grows in
+# the first seconds (tickers, lazy buffers) is counted.
+settle_ms = 5000
+
+[idle_memory]
+# Resident memory (VmRSS in /proc/<pid>/status) of an idle node. Peak memory (VmHWM) is
+# reported too and compared with the base branch by these notable_* values; it has no
+# limit of its own.
+limit_mib = 100
+reason = "PLAN 8.1: a node with defaults idles in at most 100 MiB. Caches and buffer pools have explicit limits (architecture rule 5), so an idle node holds almost nothing."
+notable_percent = 10
+notable_min_kib = 1024
+
+[time_to_ready]
+# From exec to the node telling the service manager READY=1, as systemd and orchestrators see it.
+limit_ms = 200
+reason = "docs/quality/m1-targets.md: an empty node is ready within 200 ms, so restarts and rolling upgrades are bound by recovery, not by start-up."
+notable_percent = 25
+notable_min_ms = 5
