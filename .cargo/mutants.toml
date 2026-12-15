@@ -38,4 +38,8 @@ exclude_re = [
   'replace > with >= in together',
   # The high half is shifted clear of the low half, so | and ^ give the same id.
   'replace \| with \^ in random_u128',
+  # The stream catalog scenario plants a stray only once `streams/` exists; the NotFound arm
+  # covers a first start whose crash lost that directory, which no CI seed reaches. Treating
+  # another error as NotFound would hide a planting failure, not a node bug.
+  'replace == with != in Run::plant_stray',
 ]

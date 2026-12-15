@@ -321,7 +321,11 @@ impl Run {
         }
         self.steps += 1;
         self.tally.requests += 1;
-        let made = ids ^ u64::from(self.plant == CatalogPlant::OtherIds);
+        let made = if self.plant == CatalogPlant::OtherIds {
+            !ids
+        } else {
+            ids
+        };
         let result = make(&mut store, request, token, made).await;
         self.trace.write_debug(&(request, token, &result));
         if self.fs.halted() {
@@ -418,7 +422,12 @@ impl Run {
             Err(StoreError::Refused(_)) => refused,
             _ => false,
         };
-        if !fine || store.catalog().snapshot() != after {
+        if !fine {
+            return Err(self.violation(format!(
+                "a retry of {request:?} was not answered as the first request was"
+            )));
+        }
+        if store.catalog().snapshot() != after {
             return Err(self.violation(format!("a retry of {request:?} acted again")));
         }
         if refused {
@@ -636,8 +645,11 @@ impl Run {
         }
         let mut cache = TailCache::new(0);
         for stream in store.catalog().streams() {
-            if !stream.is_live() || stream.hash_version != HashVersion::Xxh3 {
+            if !stream.is_live() {
                 return Err(self.violation(format!("{stream:?} is not settled after a start")));
+            }
+            if stream.hash_version != HashVersion::Xxh3 {
+                return Err(self.violation(format!("{stream:?} routes by an unknown hash")));
             }
             let mut parts: Vec<String> = (0..stream.partitions.len())
                 .map(|i| i.to_string())
