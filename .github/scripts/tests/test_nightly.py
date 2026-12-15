@@ -326,5 +326,17 @@ class Report(unittest.TestCase):
         self.assertIn("Nothing failed", text)
 
 
+class Workflow(unittest.TestCase):
+    def test_nightly_uses_the_same_nightly_toolchain_as_ci(self):
+        pin = re.compile(r"^\s*NIGHTLY: (\S+)$", re.M)
+        workflows = ROOT / ".github" / "workflows"
+        ci = pin.search((workflows / "ci.yml").read_text())[1]
+        self.assertEqual(pin.search((workflows / "nightly.yml").read_text())[1], ci)
+
+    def test_mutant_crates_match_the_workflow(self):
+        text = (ROOT / ".github" / "workflows" / "nightly.yml").read_text()
+        self.assertTrue(all(f"-p {crate}" in text for crate in N.MUTANT_CRATES))
+
+
 if __name__ == "__main__":
     unittest.main()
