@@ -593,11 +593,7 @@ impl<S: Fs> PartitionLog<S> {
     /// had accepted were discarded.
     #[cold]
     fn discarded(&mut self, error: StorageError, cache: Option<&mut TailCache>) -> StorageError {
-        let StorageError::DiskFull {
-            full,
-            discarded_from,
-        } = error
-        else {
+        let StorageError::DiskFull { full, .. } = error else {
             return error;
         };
         let Some(active) = &self.active else {
@@ -612,12 +608,12 @@ impl<S: Fs> PartitionLog<S> {
             self.committed <= self.next_offset && self.next_offset <= accepted,
             "a full disk discards only batches not yet committed"
         );
-        if discarded_from.is_some() {
-            // The cut was synced: every batch left in the segment is on disk.
-            self.durable = self.next_offset;
-            self.sync_due = None;
-            self.stats.fsyncs += 1;
-        }
+        // A full disk reaches the log from the active segment only through
+        // its cut, which was synced: every batch left in it is on disk,
+        // whether or not the cut took any.
+        self.durable = self.next_offset;
+        self.sync_due = None;
+        self.stats.fsyncs += 1;
         let discarded_from = (self.next_offset < accepted).then_some(self.next_offset);
         if let (Some(from), Some(cache)) = (discarded_from, cache) {
             cache.truncate(self.slot, from);

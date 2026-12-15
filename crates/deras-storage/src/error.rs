@@ -267,7 +267,11 @@ impl StorageError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
     use super::*;
+    use crate::space::FullCause;
 
     const CUT: Corruption = Corruption::Truncated {
         needed: 9,
@@ -283,6 +287,25 @@ mod tests {
                 .starts_with("the segment is corrupt at byte 4100: a batch needs 9 bytes"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn only_a_full_disk_is_worth_retrying() {
+        let full = StorageError::DiskFull {
+            full: DiskFull {
+                path: Arc::from(Path::new("/var/lib/deras")),
+                cause: FullCause::NoSpace,
+            },
+            discarded_from: None,
+        };
+        assert!(full.is_retryable());
+        for other in [
+            StorageError::Poisoned,
+            StorageError::corrupt(7, CUT),
+            StorageError::io("write log")(io::ErrorKind::StorageFull.into()),
+        ] {
+            assert!(!other.is_retryable(), "{other}");
+        }
     }
 
     #[test]

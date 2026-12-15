@@ -544,6 +544,31 @@ mod tests {
     }
 
     #[test]
+    fn a_rewind_forgets_the_batches_observed_after_the_mark() {
+        let mut builder = IndexBuilder::new(100);
+        builder.observe(0, 4096, 50);
+        builder.observe(5, 4196, 70);
+        let mark = builder.mark();
+        assert_eq!((mark.offsets(), mark.times()), (2, 2));
+        builder.observe(9, 4300, 90);
+        builder.observe(12, 4350, 95);
+        assert_eq!((builder.mark().offsets(), builder.mark().times()), (3, 3));
+        builder.rewind(mark);
+        assert_eq!(builder.mark(), mark);
+        // The builder goes on as if the later batches never came: the
+        // interval counts from the last kept entry, and the running largest
+        // timestamp from the kept batches.
+        builder.observe(7, 4250, 60);
+        builder.observe(8, 4296, 60);
+        let index = builder.into_index();
+        assert_eq!(
+            index.offsets(),
+            [entry(0, 4096), entry(5, 4196), entry(8, 4296)]
+        );
+        assert_eq!(index.times(), [time(50, 0), time(70, 5)]);
+    }
+
+    #[test]
     fn only_entries_below_the_visible_end_are_used() {
         let mut builder = IndexBuilder::new(1);
         builder.observe(0, 4096, 10);

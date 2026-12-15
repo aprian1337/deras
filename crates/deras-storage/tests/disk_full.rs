@@ -423,8 +423,10 @@ fn a_write_cut_short_leaves_the_file_ending_at_the_last_flushed_batch() {
         // Room for part of the next write only.
         fs.set_capacity(Some(fs.used_bytes() + 700));
         let mut big = produced(3, 900, 0, 0);
+        let fsyncs = log.stats().fsyncs;
         let error = log.append(&mut big, T1, 0, &mut cache).await.unwrap_err();
         assert_eq!(disk_full(error), None, "only the refused batch is lost");
+        assert_eq!(log.stats().fsyncs, fsyncs + 1, "the cut was synced");
         assert_eq!(deras_io::File::size(&file).await.unwrap(), end);
         let next = last_offset(&first).next().unwrap();
         assert_eq!(log.next_offset(), next);
@@ -438,6 +440,60 @@ fn a_write_cut_short_leaves_the_file_ending_at_the_last_flushed_batch() {
             &read_all(&mut log, &mut cache).await,
             &[first, again].concat(),
             "reads",
+        );
+    });
+}
+
+/// A roll that sealed its segment but found no room for the next one
+/// leaves every batch committed; commits and a close need no sync, and
+/// the next append creates the segment once there is room.
+#[test]
+fn a_segment_that_cannot_be_created_waits_for_the_next_append() {
+    let fs = partition_fs();
+    let config = small(FsyncPolicy::PerBatch);
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let mut first = batch_for(1);
+        log.append(&mut first, T1, 0, &mut cache).await.unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        let next = last_offset(&first).next().unwrap();
+        // Old enough to roll; the seal fits in the preallocated space, the
+        // next segment's header does not.
+        let later = i64::try_from(config.segment_ms).unwrap();
+        fs.set_capacity(Some(fs.used_bytes()));
+        let mut second = batch_for(2);
+        let error = log
+            .append(&mut second, T1, later, &mut cache)
+            .await
+            .unwrap_err();
+        assert_eq!(disk_full(error), None);
+        assert_eq!(log.stats().rolls, 1, "the segment was sealed");
+        assert!(!log.is_poisoned());
+        assert_eq!((log.next_offset(), log.committed_offset()), (next, next));
+        let stats = log.stats();
+        assert_eq!(log.commit(Instant::ZERO).await.unwrap(), next);
+        assert_eq!(log.stats().commits, stats.commits + 1);
+        assert_eq!(log.stats().fsyncs, stats.fsyncs, "nothing was left to sync");
+        same(&read_all(&mut log, &mut cache).await, &first, "reads");
+
+        fs.set_capacity(None);
+        let appended = log
+            .append(&mut second, T1, later, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(appended.base_offset, next);
+        log.commit(Instant::ZERO).await.unwrap();
+        log.close(&mut cache).await.unwrap();
+        let (mut log, _) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        same(
+            &read_all(&mut log, &mut cache).await,
+            &[first, second].concat(),
+            "reads after reopening",
         );
     });
 }

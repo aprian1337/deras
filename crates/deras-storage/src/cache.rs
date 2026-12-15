@@ -498,6 +498,29 @@ mod tests {
     }
 
     #[test]
+    fn a_truncate_drops_the_discarded_batches_only() {
+        let mut cache = TailCache::new(100);
+        let slot = cache.register();
+        let other = cache.register();
+        cache.insert(slot, o(0), o(1), &bytes(1, 10));
+        cache.insert(slot, o(2), o(4), &bytes(2, 10));
+        cache.insert(slot, o(5), o(5), &bytes(3, 10));
+        cache.insert(other, o(3), o(3), &bytes(4, 10));
+        cache.truncate(slot, o(3));
+        let mut out = Vec::new();
+        let read = cache.read(slot, o(0), o(6), 100, &mut out).unwrap();
+        assert_eq!((read.count, read.last_offset), (1, o(1)));
+        assert_eq!(cache.read(slot, o(2), o(6), 100, &mut out), None);
+        assert_eq!(cache.read(slot, o(5), o(6), 100, &mut out), None);
+        assert!(
+            cache.read(other, o(3), o(4), 100, &mut out).is_some(),
+            "other partitions keep their batches"
+        );
+        cache.truncate(slot, o(2));
+        assert!(cache.read(slot, o(0), o(2), 100, &mut out).is_some());
+    }
+
+    #[test]
     fn a_cache_of_no_bytes_holds_nothing() {
         let mut cache = TailCache::new(0);
         let slot = cache.register();
