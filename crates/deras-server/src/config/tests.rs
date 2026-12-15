@@ -477,7 +477,7 @@ fn distance_counts_edits_and_swaps() {
     assert_eq!(distance("abcd", "abxcd"), 1);
     assert_eq!(distance("Shards", "shards"), 0);
     assert_eq!(distance("shwo", "show"), 1);
-    assert_eq!(distance("ab", "ba"), 1);
+    assert_eq!(distance("xy", "yx"), 1);
     assert_eq!(distance("abc", "ca"), 3);
     assert_eq!(distance("shards", "shrads"), 1);
     assert_eq!(distance(&"a".repeat(65), "a"), usize::MAX);
