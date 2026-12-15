@@ -406,30 +406,21 @@ pub(crate) async fn is_unborn<S: Fs>(
     if len > max_len {
         return Ok(false);
     }
-    let mut pos = u64::from(DATA_START);
-    if pos >= len {
-        return Ok(true);
-    }
     let mut buf = Vec::with_capacity(scan::SEQUENTIAL_CHUNK);
-    // Each step reads one chunk of a file no larger than a segment.
-    let steps = max_len / scan::SEQUENTIAL_CHUNK as u64 + 1;
-    for _ in 0..steps {
-        let want = usize::try_from(len - pos)
+    // One step per chunk of a file no larger than a segment.
+    for start in (u64::from(DATA_START)..len).step_by(scan::SEQUENTIAL_CHUNK) {
+        let want = usize::try_from(len - start)
             .unwrap_or(usize::MAX)
             .min(scan::SEQUENTIAL_CHUNK);
         buf.clear();
-        read_exact_at(&log, &mut buf, pos, want)
+        read_exact_at(&log, &mut buf, start, want)
             .await
             .map_err(StorageError::io("read log"))?;
         if buf.iter().any(|&byte| byte != 0) {
             return Ok(false);
         }
-        pos += want as u64;
-        if pos >= len {
-            return Ok(true);
-        }
     }
-    unreachable!("a file of {len} bytes is read within {steps} chunks")
+    Ok(true)
 }
 
 /// Removes the three files of the segment starting at `base`, those that exist.
@@ -610,11 +601,11 @@ impl<F: File> ActiveSegment<F> {
             Some(_) | None => None,
         };
         let log = &reader.log;
-        if len > u64::from(end) {
-            log.set_len(u64::from(end))
-                .await
-                .map_err(StorageError::io("truncate log"))?;
-        }
+        // Cut whatever follows the last batch: a torn write or preallocated
+        // zeros. A file that ends there already is left as it is.
+        log.set_len(u64::from(end))
+            .await
+            .map_err(StorageError::io("truncate log"))?;
         // Batches a process crash left in the page cache are on no disk yet:
         // make them durable before they count as written.
         log.sync_data()

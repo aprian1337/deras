@@ -443,22 +443,24 @@ impl<S: Fs> PartitionLog<S> {
         let len = u64::try_from(batch.len()).unwrap_or(u64::MAX);
         let created = active.header().created_at_ms;
         let empty = active.end().get() == DATA_START;
-        let too_big =
-            u64::from(active.end().get()) + len > u64::from(config.segment.max_segment_bytes);
         let too_old = wall_ms
             .checked_sub(created)
             .and_then(|age| u64::try_from(age).ok())
             .is_some_and(|age| age >= config.segment_ms);
-        if !empty && (too_big || too_old) {
+        if !empty && too_old {
             self.roll(wall_ms).await?;
         }
-        let active = self.active_mut()?;
-        let appended = match active.append(batch).await {
-            // The batch's offsets do not fit in 32 bits after the segment's
-            // base: a new segment holds them.
-            Err(StorageError::Append(AppendError::SegmentFull { .. }))
-                if active.end().get() > DATA_START =>
-            {
+        let appended = match self.active_mut()?.append(batch).await {
+            // The batch would take the segment past `segment_bytes`, or its
+            // offsets would not fit in 32 bits after the segment's base: a
+            // new segment holds it.
+            Err(StorageError::Append(AppendError::SegmentFull { end, max })) => {
+                // Every batch fits in an empty segment (`LogConfig::validate`),
+                // so this cannot happen; refusing keeps an empty segment from
+                // being sealed under the base offset its successor would take.
+                if self.active_mut()?.end().get() == DATA_START {
+                    return Err(AppendError::SegmentFull { end, max }.into());
+                }
                 self.roll(wall_ms).await?;
                 self.active_mut()?.append(batch).await?
             }
