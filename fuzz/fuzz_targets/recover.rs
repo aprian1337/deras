@@ -10,7 +10,10 @@
 //! the files of up to three segments as they are. In odd modes the input
 //! describes appends, commits, and a crash that keeps some writes, tears
 //! others, and then changes some bytes; the log opened again must hold a
-//! prefix of what was appended, and every read must agree with it.
+//! prefix of what was appended, and every read must agree with it. Along
+//! the way the disk may fill up: a refused write must leave the log whole,
+//! discard only uncommitted batches, and the log must still open after the
+//! crash, on the full disk.
 
 #![no_main]
 
@@ -22,8 +25,8 @@ use deras_io::{File, Fs, Instant, OpenMode};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    FileKind, FsyncPolicy, LogConfig, PartitionLog, SegmentCache, SegmentCacheConfig, TailCache,
-    file_name,
+    FileKind, FsyncPolicy, LogConfig, PartitionLog, SegmentCache, SegmentCacheConfig, StorageError,
+    TailCache, file_name,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -183,6 +186,30 @@ async fn raw(fs: &MemFs, mut input: Input<'_>) {
     }
 }
 
+/// A full disk refused a write: the log is still whole, and the batches it
+/// discarded leave the model too.
+fn discard(log: &PartitionLog<MemFs>, err: StorageError, held: &mut Vec<Vec<u8>>, counts: &mut Vec<u64>) {
+    let StorageError::DiskFull { discarded_from, .. } = err else {
+        panic!("a retryable error is a full disk: {err}");
+    };
+    assert!(!log.is_poisoned(), "a full disk never poisons the log");
+    if let Some(from) = discarded_from {
+        assert!(from >= log.committed_offset(), "nothing committed is discarded");
+        let mut end = 0;
+        let keep = counts
+            .iter()
+            .take_while(|&&records| {
+                end += records;
+                end <= from.get()
+            })
+            .count();
+        held.truncate(keep);
+        counts.truncate(keep);
+        assert_eq!(counts.iter().sum::<u64>(), from.get(), "discarded at a batch boundary");
+    }
+    assert_eq!(log.next_offset().get(), counts.iter().sum::<u64>());
+}
+
 async fn written(fs: &MemFs, mut input: Input<'_>) {
     let config = config(&mut input);
     let mut cache = TailCache::new(usize::from(input.u16()));
@@ -195,20 +222,35 @@ async fn written(fs: &MemFs, mut input: Input<'_>) {
     let mut durable = 0;
     let mut wall_ms = 0_i64;
     let mut first_ms = 1_000;
+    let mut capacity = None;
     for _ in 0..input.byte() % 64 {
         let shape = input.byte();
         let records = 1 + usize::from(shape % 8);
         let mut bytes = batch(records, usize::from(input.u16()) % 1024, first_ms);
         first_ms += i64::try_from(records).unwrap();
         wall_ms += i64::from(input.byte());
-        if log.append(&mut bytes, Term::new(1), wall_ms, &mut cache).await.is_err() {
-            break;
+        // Something else on the disk takes all but a few bytes, or
+        // retention frees space (issue #81).
+        match shape & 0b0110_0000 {
+            0b0100_0000 => capacity = Some(fs.used_bytes() + u64::from(input.u16() % 4096)),
+            0b0010_0000 => capacity = None,
+            _ => {}
         }
-        held.push(bytes);
-        counts.push(u64::try_from(records).unwrap());
+        fs.set_capacity(capacity);
+        match log.append(&mut bytes, Term::new(1), wall_ms, &mut cache).await {
+            Ok(_) => {
+                held.push(bytes);
+                counts.push(u64::try_from(records).unwrap());
+            }
+            Err(err) if err.is_retryable() => discard(&log, err, &mut held, &mut counts),
+            Err(_) => break,
+        }
         if shape & 0x80 != 0 {
             let now = Instant::from_nanos(u64::try_from(wall_ms).unwrap() * 1_000_000);
-            log.commit(now).await.unwrap();
+            if let Err(err) = log.commit(now).await {
+                assert!(err.is_retryable(), "only a full disk fails a commit here: {err}");
+                discard(&log, err, &mut held, &mut counts);
+            }
         }
         durable = log.durable_offset().get();
     }
@@ -227,7 +269,9 @@ async fn written(fs: &MemFs, mut input: Input<'_>) {
         keep >> bits & 1 == 1
     });
 
-    // Then the disk may change some bytes of the newest segment's log.
+    // Then the disk may change some bytes of the newest segment's log,
+    // which takes no space.
+    fs.set_capacity(None);
     let mut flipped = false;
     let newest = fs.list(Path::new(DIR)).await.unwrap().into_iter().rev().find(|name| {
         name.to_str().is_some_and(|n| n.ends_with(".log"))
@@ -248,6 +292,8 @@ async fn written(fs: &MemFs, mut input: Input<'_>) {
         }
     }
 
+    // The log opens on a disk that is still full.
+    fs.set_capacity(capacity.map(|c| c.max(fs.used_bytes())));
     let Ok((mut log, _)) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, wall_ms, &mut cache).await
     else {
         assert!(flipped, "an undamaged log always opens after a crash");

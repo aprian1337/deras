@@ -9,7 +9,7 @@ use deras_proto::{Offset, Term};
 use crate::config::SegmentConfig;
 use crate::error::{AppendError, Position};
 use crate::header::SegmentHeader;
-use crate::index::{DATA_START, IndexBuilder, SparseIndex};
+use crate::index::{DATA_START, IndexBuilder, IndexMark, SparseIndex};
 
 /// A batch that was accepted by an active segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +80,22 @@ impl ActiveState {
 
     pub(crate) const fn index(&self) -> &SparseIndex {
         self.index.index()
+    }
+
+    /// Where the index stands now, to [`rewind`](Self::rewind) to.
+    pub(crate) fn index_mark(&self) -> IndexMark {
+        self.index.mark()
+    }
+
+    /// Forgets every batch after `tail`, where the batches stood when the
+    /// index was at `mark`.
+    pub(crate) fn rewind(&mut self, tail: Tail, mark: IndexMark) {
+        assert!(
+            tail.end <= self.tail.end && tail.next_offset <= self.tail.next_offset,
+            "a rewind goes back"
+        );
+        self.tail = tail;
+        self.index.rewind(mark);
     }
 
     pub(crate) fn into_index(self) -> SparseIndex {

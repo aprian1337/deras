@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 use std::rc::Rc;
 
 use crate::direct::{self, DirectBuf};
-use crate::{BufResult, File, Fs, OpenMode};
+use crate::{BufResult, File, Fs, OpenMode, Space};
 
 /// An in-memory file system that models what survives a crash.
 ///
@@ -58,6 +58,8 @@ struct Inner {
     pending: Vec<NameChange>,
     faults: Faults,
     stats: FsStats,
+    /// Bytes the files may take in all, or `None` for no limit.
+    capacity: Option<u64>,
 }
 
 impl Default for Inner {
@@ -70,6 +72,7 @@ impl Default for Inner {
             pending: Vec::new(),
             faults: Faults::default(),
             stats: FsStats::default(),
+            capacity: None,
         }
     }
 }
@@ -189,6 +192,10 @@ struct Contents {
     /// Whether a name refers to the file now. Handles of an unlinked file
     /// fail, though a crash can bring the file back.
     linked: bool,
+    /// Bytes of the file that take space: everything up to the end of the
+    /// furthest write. A file extended by [`File::set_len`] is sparse, as
+    /// on ext4 and XFS, so its new zeros take none until written.
+    allocated: usize,
 }
 
 impl Contents {
@@ -241,6 +248,7 @@ impl Contents {
         current.clone_from(&survived);
         *durable = survived;
         self.low_len = len;
+        self.allocated = self.allocated.min(len);
     }
 }
 
@@ -317,6 +325,23 @@ fn names(path: &Path) -> io::Result<Vec<&OsStr>> {
 }
 
 impl Inner {
+    /// Bytes the files that a name reaches take.
+    fn used(&self) -> u64 {
+        self.nodes
+            .values()
+            .map(|node| match node {
+                Node::File(contents) if contents.linked => contents.allocated as u64,
+                Node::File(_) | Node::Dir(_) => 0,
+            })
+            .sum()
+    }
+
+    /// Bytes new writes may still take, or `None` for no limit.
+    fn room(&self) -> Option<u64> {
+        self.capacity
+            .map(|capacity| capacity.saturating_sub(self.used()))
+    }
+
     fn dir(&self, ino: Ino) -> io::Result<&Dir> {
         match self.nodes.get(&ino) {
             Some(Node::Dir(dir)) => Ok(dir),
@@ -532,6 +557,27 @@ impl MemFs {
     #[must_use]
     pub fn stats(&self) -> FsStats {
         self.inner.borrow().stats
+    }
+
+    /// Limits the bytes all files may take to `bytes`, or lifts the limit
+    /// with `None`, as if the rest of the disk filled or emptied.
+    ///
+    /// A write that would take more fails with
+    /// [`io::ErrorKind::StorageFull`] once nothing fits, and is cut short
+    /// where only part of it fits, as `write(2)` does on a full disk.
+    /// Writes over bytes already written take no new space. A limit below
+    /// what the files take now leaves no room; [`Fs::space`] reports the
+    /// limit as the size of the file system. Without a limit the size is
+    /// `u64::MAX` bytes.
+    pub fn set_capacity(&self, bytes: Option<u64>) {
+        self.inner.borrow_mut().capacity = bytes;
+    }
+
+    /// Bytes the files take now: in each file, everything up to the end of
+    /// its furthest write.
+    #[must_use]
+    pub fn used_bytes(&self) -> u64 {
+        self.inner.borrow().used()
     }
 
     /// Successful syncs of the file at `path`, or 0 if there is none.
@@ -766,6 +812,16 @@ impl Fs for MemFs {
         inner.stats.dir_syncs += 1;
         Ok(())
     }
+
+    async fn space(&self, path: &Path) -> io::Result<Space> {
+        let inner = self.inner.borrow();
+        inner.faults.look()?;
+        inner.resolve(path)?;
+        Ok(match inner.capacity {
+            Some(total) => Space::new(total, total.saturating_sub(inner.used())),
+            None => Space::new(u64::MAX, u64::MAX),
+        })
+    }
 }
 
 impl MemFs {
@@ -842,6 +898,7 @@ impl File for MemFile {
         if self.direct {
             return (Err(read_only()), buf);
         }
+        let room = self.inner.borrow().room();
         let result = self.with(|contents, faults, stats| {
             faults.change()?;
             stats.writes += 1;
@@ -853,7 +910,28 @@ impl File for MemFile {
             if let Some(max) = faults.short_next_write.take() {
                 n = n.min(max);
             }
+            if let Some(room) = room {
+                // Space runs out at this position in the file: past it,
+                // nothing fits.
+                let room = usize::try_from(room).unwrap_or(usize::MAX);
+                let fits = contents
+                    .allocated
+                    .saturating_add(room)
+                    .saturating_sub(start);
+                if n > fits {
+                    if fits == 0 {
+                        return Err(io::ErrorKind::StorageFull.into());
+                    }
+                    n = fits;
+                }
+            }
             let end = start.checked_add(n).ok_or(io::ErrorKind::InvalidInput)?;
+            if n == 0 {
+                // As `pwrite(2)`: writing nothing leaves the file as it is,
+                // even past its end.
+                return Ok(0);
+            }
+            contents.allocated = contents.allocated.max(end);
             let len = contents.current.len().max(end);
             contents.current.resize(len, 0);
             contents.current[start..end].copy_from_slice(&buf[..n]);
@@ -889,6 +967,7 @@ impl File for MemFile {
             faults.change()?;
             contents.current.resize(len, 0);
             contents.low_len = contents.low_len.min(len);
+            contents.allocated = contents.allocated.min(len);
             Ok(())
         })
     }
@@ -1035,6 +1114,126 @@ mod tests {
                 fs.crash();
                 let (_, read) = file.read_at(Vec::with_capacity(400), 0).await;
                 assert_eq!(read, durable, "seed {seed}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_full_disk_cuts_writes_short_then_refuses_them() {
+        let fs = MemFs::new();
+        fs.set_capacity(Some(10));
+        block_on(async {
+            let root = Path::new("");
+            let space = fs.space(root).await.unwrap();
+            assert_eq!((space.total_bytes(), space.available_bytes()), (10, 10));
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            let (n, _) = file.write_at(vec![1; 6], 0).await;
+            assert_eq!(n.unwrap(), 6);
+            let (n, _) = file.write_at(vec![2; 6], 6).await;
+            assert_eq!(n.unwrap(), 4, "only what fits is written");
+            let (n, _) = file.write_at(vec![3; 1], 10).await;
+            assert_eq!(n.unwrap_err().kind(), io::ErrorKind::StorageFull);
+            let (n, _) = file.write_at(vec![4; 4], 2).await;
+            assert_eq!(n.unwrap(), 4, "rewriting written bytes takes no space");
+            let (n, _) = file.write_at(Vec::new(), 50).await;
+            assert_eq!(n.unwrap(), 0, "an empty write needs no space");
+            assert_eq!(fs.space(root).await.unwrap().available_bytes(), 0);
+            assert_eq!(fs.used_bytes(), 10);
+
+            file.set_len(4).await.unwrap();
+            assert_eq!(fs.used_bytes(), 4, "truncating frees space");
+            file.set_len(100).await.unwrap();
+            assert_eq!(fs.used_bytes(), 4, "extending makes a sparse file");
+            let (n, _) = file.write_at(vec![5; 8], 90).await;
+            assert_eq!(
+                n.unwrap_err().kind(),
+                io::ErrorKind::StorageFull,
+                "writing into the hole takes the space up to it"
+            );
+            fs.remove(Path::new("a")).await.unwrap();
+            assert_eq!(fs.used_bytes(), 0, "removing a file frees its space");
+            fs.set_capacity(None);
+            let space = fs.space(root).await.unwrap();
+            assert_eq!(space.available_bytes(), u64::MAX);
+            assert_eq!(
+                fs.space(Path::new("missing")).await.unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+        });
+    }
+
+    #[test]
+    fn a_crash_frees_the_space_of_lost_writes() {
+        let fs = MemFs::new();
+        fs.set_capacity(Some(8));
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            file.write_at(vec![1; 3], 0).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            file.write_at(vec![2; 5], 3).await.0.unwrap();
+            assert_eq!(fs.used_bytes(), 8);
+            fs.crash();
+            assert_eq!(fs.used_bytes(), 3, "the unsynced bytes are gone");
+            let (n, _) = file.write_at(vec![3; 5], 3).await;
+            assert_eq!(n.unwrap(), 5);
+        });
+    }
+
+    /// Random writes, resizes, removals and crashes never take more space
+    /// than the limit, and the space taken matches the files' lengths up to
+    /// their furthest writes.
+    #[test]
+    fn files_never_take_more_than_the_limit() {
+        use crate::{Rng, SeededRng};
+        // Under Miri, which looks for memory errors rather than wrong
+        // answers, two seeds reach every path; 64 run past its time limit.
+        let seeds = if cfg!(miri) { 2 } else { 64 };
+        for seed in 0..seeds {
+            let mut rng = SeededRng::new(seed);
+            let fs = MemFs::new();
+            let capacity = 64 + rng.below(256);
+            fs.set_capacity(Some(capacity));
+            block_on(async {
+                let names = [Path::new("a"), Path::new("b")];
+                for _ in 0..300 {
+                    let name = names[usize::try_from(rng.below(2)).unwrap()];
+                    match rng.below(6) {
+                        0..=2 => {
+                            let file = fs.open(name, OpenMode::Create).await.unwrap();
+                            let pos = rng.below(400);
+                            let len = usize::try_from(1 + rng.below(60)).unwrap();
+                            let before = fs.used_bytes();
+                            let (n, _) = file.write_at(vec![7; len], pos).await;
+                            match n {
+                                Ok(n) => assert!(n > 0 && n <= len, "seed {seed}"),
+                                Err(e) => {
+                                    assert_eq!(e.kind(), io::ErrorKind::StorageFull);
+                                    assert_eq!(fs.used_bytes(), before, "seed {seed}");
+                                }
+                            }
+                        }
+                        3 => {
+                            let file = fs.open(name, OpenMode::Create).await.unwrap();
+                            file.set_len(rng.below(500)).await.unwrap();
+                        }
+                        4 => {
+                            if fs.remove(name).await.is_ok() {
+                                fs.sync_dir(Path::new("")).await.unwrap();
+                            }
+                        }
+                        _ => {
+                            if let Ok(file) = fs.open(name, OpenMode::Existing).await {
+                                file.sync_data().await.unwrap();
+                            }
+                            fs.sync_dir(Path::new("")).await.unwrap();
+                            fs.crash();
+                        }
+                    }
+                    assert!(fs.used_bytes() <= capacity, "seed {seed}");
+                    let space = fs.space(Path::new("")).await.unwrap();
+                    assert_eq!(space.available_bytes(), capacity - fs.used_bytes());
+                }
             });
         }
     }

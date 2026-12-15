@@ -18,10 +18,11 @@ use deras_storage::{
     TailCache,
 };
 
-use super::{Outcome, Violation, index, nanos};
+use super::{Outcome, Violation, checks, index, nanos};
 use crate::TraceHash;
 
-const PARTITION: PartitionUid = PartitionUid::new(0x00de_7a50_0000_0000_0000_0000_5100_0079);
+pub(super) const PARTITION: PartitionUid =
+    PartitionUid::new(0x00de_7a50_0000_0000_0000_0000_5100_0079);
 const DIR: &str = "partition";
 const TERM: Term = Term::new(1);
 /// Producers and consumers arrive during the first three seconds.
@@ -141,6 +142,15 @@ struct Held {
     first_ms: i64,
 }
 
+impl checks::Batch for Held {
+    fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    fn last(&self) -> u64 {
+        self.last
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Event {
     Produce { records: usize, value_len: usize },
@@ -229,7 +239,7 @@ async fn run(seed: u64, plant: Plant) -> LogOutcome {
     }
 }
 
-fn config(rng: &mut SeededRng) -> LogConfig {
+pub(super) fn config(rng: &mut SeededRng) -> LogConfig {
     let mut config = LogConfig::default();
     let block = if rng.chance(1, 2) { 512 } else { 4096 };
     config.segment.block_bytes = block;
@@ -256,7 +266,7 @@ fn config(rng: &mut SeededRng) -> LogConfig {
 /// A small segment cache, so reads away from the tail both hit and evict.
 /// Its settings come from a generator of their own, so they leave the
 /// rest of the run as the seed always made it.
-fn segment_cache(seed: u64) -> SegmentCache {
+pub(super) fn segment_cache(seed: u64) -> SegmentCache {
     let mut rng = SeededRng::new(seed ^ 0x5e9c_ac4e_0000_0082);
     let block = 4096 << rng.below(3);
     let mut config = SegmentCacheConfig::DEFAULT;
@@ -299,7 +309,11 @@ fn events(rng: &mut SeededRng, fsync_latency: Duration) -> Vec<(Instant, Event)>
 
 /// A producer's batch of `records` records with values of `value_len` bytes,
 /// the first timestamped `first_ms` and each next 1 ms later, position not set.
-fn encode(records: usize, value_len: usize, first_ms: i64) -> Result<Vec<u8>, EncodeError> {
+pub(super) fn encode(
+    records: usize,
+    value_len: usize,
+    first_ms: i64,
+) -> Result<Vec<u8>, EncodeError> {
     let value: Vec<u8> = (0..value_len)
         .map(|i| u8::try_from((i * 31 + records) % 251).unwrap_or(0))
         .collect();
@@ -675,28 +689,8 @@ impl State {
         // A batch is written once its last record is below the committed
         // offset. Planted: the newest committed record counts as not written.
         let written_end = committed - u64::from(self.planted(Plant::ReadPastCommitted));
-        let Some(first) = self
-            .held
-            .iter()
-            .position(|h| h.base <= from && from <= h.last)
-        else {
-            return Err(self.violation(format!("the model has no batch holding {from}")));
-        };
-        let returned = self.held.get(first..first + read.count).unwrap_or(&[]);
-        let bytes: usize = returned.iter().map(|h| h.bytes.len()).sum();
-        let next = returned.last().map(|h| Offset::new(h.last + 1));
-        // Whole batches, at least one, none past the committed offset, and
-        // more than one only within `max_bytes`.
-        let fits = read.count == 1 || bytes <= max_bytes;
-        let written = returned.iter().all(|h| h.last < written_end);
-        let same = returned.iter().flat_map(|h| h.bytes.iter()).eq(out.iter());
-        if (returned.len(), next, read.bytes, fits, written, same)
-            != (read.count, Some(read.next_offset), bytes, true, true, true)
-        {
-            return Err(self.violation(format!(
-                "a read at {from} of {max_bytes} bytes returned {read:?}, which the model does not hold"
-            )));
-        }
+        checks::read(&self.held, from, written_end, max_bytes, read.into(), out)
+            .map_err(|message| self.violation(message))?;
         Ok(Some(read))
     }
 
@@ -801,28 +795,9 @@ impl State {
         };
         self.trace.write_debug(&recovery);
         let next = log.next_offset().get();
-        let keep = self.held.iter().take_while(|h| h.last < next).count();
-        let boundary = keep
-            .checked_sub(1)
-            .and_then(|i| self.held.get(i))
-            .map_or(0, |h| h.last + 1);
-        if boundary != next {
-            return Err(Some(self.violation(format!(
-                "recovery ended at offset {next}, which is not where a batch ends"
-            ))));
-        }
-        if next < self.durable {
-            return Err(Some(self.violation(format!(
-                "recovery kept offsets below {next}, but offsets below {} were synced",
-                self.durable
-            ))));
-        }
-        if self.config.fsync == FsyncPolicy::PerBatch && keep < self.acked {
-            return Err(Some(self.violation(format!(
-                "recovery kept {keep} batches, but {} were acknowledged",
-                self.acked
-            ))));
-        }
+        let acked_kept = self.config.fsync == FsyncPolicy::PerBatch;
+        let keep = checks::recovery(&self.held, next, self.durable, self.acked, acked_kept)
+            .map_err(|message| Some(self.violation(message)))?;
         if (log.committed_offset().get(), log.durable_offset().get()) != (next, next) {
             return Err(Some(self.violation(format!(
                 "after recovery the committed offset is {} and the durable one {}, not {next}",

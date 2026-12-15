@@ -16,7 +16,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use deras_io::mem::{MemFile, MemFs};
-use deras_io::{BufResult, File, Fs, OpenMode};
+use deras_io::{BufResult, File, Fs, OpenMode, Space};
 
 /// An operation a plan can fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +206,10 @@ impl Fs for Faulty {
             return Err(failure());
         }
         self.mem.sync_dir(dir).await
+    }
+
+    async fn space(&self, path: &Path) -> io::Result<Space> {
+        self.mem.space(path).await
     }
 }
 

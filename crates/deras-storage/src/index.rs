@@ -215,6 +215,28 @@ pub(crate) struct IndexBuilder {
     index: SparseIndex,
 }
 
+/// Where an [`IndexBuilder`] stood, to go back to when batches observed
+/// after it are discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexMark {
+    offsets: usize,
+    times: usize,
+    last_entry_position: u32,
+    max_timestamp_ms: i64,
+}
+
+impl IndexMark {
+    /// Entries of the offset index at the mark.
+    pub(crate) const fn offsets(self) -> usize {
+        self.offsets
+    }
+
+    /// Entries of the time index at the mark.
+    pub(crate) const fn times(self) -> usize {
+        self.times
+    }
+}
+
 impl IndexBuilder {
     pub(crate) fn new(interval: u32) -> Self {
         assert!(interval > 0, "the index interval is at least one byte");
@@ -232,6 +254,29 @@ impl IndexBuilder {
 
     pub(crate) fn into_index(self) -> SparseIndex {
         self.index
+    }
+
+    /// Where the builder stands now.
+    pub(crate) fn mark(&self) -> IndexMark {
+        IndexMark {
+            offsets: self.index.offsets.len(),
+            times: self.index.times.len(),
+            last_entry_position: self.last_entry_position,
+            max_timestamp_ms: self.max_timestamp_ms,
+        }
+    }
+
+    /// Forgets every batch observed after `mark`, an earlier mark of this
+    /// builder.
+    pub(crate) fn rewind(&mut self, mark: IndexMark) {
+        assert!(
+            mark.offsets <= self.index.offsets.len() && mark.times <= self.index.times.len(),
+            "a mark is never ahead of the builder"
+        );
+        self.index.offsets.truncate(mark.offsets);
+        self.index.times.truncate(mark.times);
+        self.last_entry_position = mark.last_entry_position;
+        self.max_timestamp_ms = mark.max_timestamp_ms;
     }
 
     /// Takes the next batch: it starts at `position` and relative offset `rel`.
@@ -496,6 +541,31 @@ mod tests {
         );
         // Running largest timestamps 50, 70, 70, 90: no entry while it stays.
         assert_eq!(index.times(), [time(50, 0), time(70, 5), time(90, 12)]);
+    }
+
+    #[test]
+    fn a_rewind_forgets_the_batches_observed_after_the_mark() {
+        let mut builder = IndexBuilder::new(100);
+        builder.observe(0, 4096, 50);
+        builder.observe(5, 4196, 70);
+        let mark = builder.mark();
+        assert_eq!((mark.offsets(), mark.times()), (2, 2));
+        builder.observe(9, 4300, 90);
+        builder.observe(12, 4350, 95);
+        assert_eq!((builder.mark().offsets(), builder.mark().times()), (3, 3));
+        builder.rewind(mark);
+        assert_eq!(builder.mark(), mark);
+        // The builder goes on as if the later batches never came: the
+        // interval counts from the last kept entry, and the running largest
+        // timestamp from the kept batches.
+        builder.observe(7, 4250, 60);
+        builder.observe(8, 4296, 60);
+        let index = builder.into_index();
+        assert_eq!(
+            index.offsets(),
+            [entry(0, 4096), entry(5, 4196), entry(8, 4296)]
+        );
+        assert_eq!(index.times(), [time(50, 0), time(70, 5)]);
     }
 
     #[test]

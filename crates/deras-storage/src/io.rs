@@ -87,7 +87,11 @@ pub(crate) async fn write_all_at<F: File>(
         Err(e) => return (Err(e), buf),
     };
     // A write that ends short of a whole block makes no aligned progress;
-    // allow a few, then give up rather than spin.
+    // allow a few, then give up rather than spin. A regular file takes fewer
+    // bytes than asked only when its disk, quota or size limit runs out, and
+    // the retry rewrites the bytes that did fit, so the file system never
+    // gets to say so: the stall itself reports the disk as full, which the
+    // log treats as such (issue #81) rather than as a broken disk.
     let mut stalls = 0;
     loop {
         let rest = buf.split_off(done);
@@ -105,7 +109,11 @@ pub(crate) async fn write_all_at<F: File>(
         if progress == 0 {
             stalls += 1;
             if stalls == 3 {
-                return (Err(io::ErrorKind::WriteZero.into()), buf);
+                let full = io::Error::new(
+                    io::ErrorKind::StorageFull,
+                    "the file took no more whole blocks: no space left",
+                );
+                return (Err(full), buf);
             }
         }
         done += progress;
@@ -210,10 +218,11 @@ mod tests {
     }
 
     #[test]
-    fn writes_that_never_cover_a_block_give_up() {
+    fn writes_that_never_cover_a_block_give_up_as_a_full_disk() {
         let file = Scripted::new([Ok(3), Ok(3), Ok(3), Ok(3), Ok(3)]);
         let (result, buf) = block_on(write_all_at(&file, b"abcdefgh".to_vec(), 0, 4));
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
+        let error = result.unwrap_err();
+        assert!(deras_io::is_no_space(&error), "{error}");
         assert_eq!(buf, b"abcdefgh");
         // The first attempt and three retries that each made no aligned progress.
         assert_eq!(file.writes.borrow().len(), 4);

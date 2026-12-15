@@ -29,7 +29,9 @@ cargo xtask sim --seed 7
 ```text
 seed 7: counter: 2064 steps, trace ec0b91b18817083a
 seed 7: partition log: 350 steps, trace efec4380fc9b1606
+seed 7: disk full: 665 steps, trace aff1f79ea8f74f10
 seed 7: stream catalog: 238 steps, trace 7d0d982ebcaad2cc
+seed 7: cold reads: 619 steps, trace 06b512cd2f8cbb85
 all invariants held
 ```
 
@@ -41,6 +43,7 @@ Each seed runs every scenario.
 
 - **Counter:** a toy replicated counter that proves the machinery before the real consensus code arrives. For three seconds of virtual time, the network delays, drops, duplicates, and reorders messages, and partitions come and go while clients increment random nodes, then the network heals for two seconds. After every event, no node believes another counted more than it did; at the end, every node agrees on every count.
 - **Partition log:** producers append to one partition and consumers read it, while the node crashes now and then, sometimes tearing writes, and sometimes crashes again while it recovers. After every recovery the log holds a prefix of what was appended, never less than was synced, and every read returns what a model of the log holds.
+- **Disk full:** the same log on a disk that fills up. Producers arrive faster than the disk has room for, something else on the disk now and then takes all but a few blocks, retention frees space, and the node crashes on a full disk, until space returns for good. A write on a full disk fails with a retryable error that names the disk, only batches nobody was told are written are ever discarded, every read succeeds while the disk is full, no discarded batch comes back after a crash, and once space returns every new write gets in.
 - **Stream catalog:** requests create, change, and delete streams, with bad settings and stale epochs among them, while the disk halts partway through a change and the node crashes, sometimes again while it recovers. After each restart the streams are as before the interrupted request or as after it, a retry with the request's token acts at most once, the directories on disk match the streams, and a directory the node never made is moved aside with what it holds, never deleted.
 
 Each scenario also runs with bugs planted on purpose, and a test checks that the scenario catches every one, so a check that stops checking shows up as a failing test.
