@@ -16,8 +16,8 @@ use deras_io::File;
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    ActiveSegment, BatchLocation, Position, ReadBatches, SEGMENT_HEADER_LEN, SealedSegment,
-    StorageError, TRAILER_LEN,
+    ActiveSegment, BatchLocation, Position, ReadBatches, SEAL_LEN, SEGMENT_HEADER_LEN, SealTrailer,
+    SealedSegment, StorageError, TRAILER_LEN,
 };
 
 pub(crate) const PARTITION: PartitionUid =
@@ -160,6 +160,12 @@ pub(crate) fn raw_batch(
         .encode(&info, &records, &mut out)
         .unwrap();
     (out, link)
+}
+
+/// A valid seal trailer of a `PARTITION` segment at `base` that records its
+/// batches ending at `end`, before `next`, with `link`.
+pub(crate) fn seal_trailer(base: Offset, end: u32, next: Offset, link: Link) -> [u8; SEAL_LEN] {
+    SealTrailer::new(PARTITION, base, Position::new(end), next, link).encode()
 }
 
 /// Rewrites both checksums of a sealed index file's trailer after its

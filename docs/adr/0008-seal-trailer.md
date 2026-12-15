@@ -58,5 +58,6 @@ offset  size  field
 
 - A sealed log cut anywhere, at a batch boundary or inside a batch, is refused when opened, with or without its index files. The fuzz inputs that found the bug are in the `segment` corpus, and the fuzz target now also cuts logs back to batch boundaries and forges trailers there.
 - Opening a sealed segment reads 64 more bytes, in one more read. Sealing writes one more block at most.
-- Recovering the newest segment after a crash during seal meets a trailer where it looks for a batch. Until the partition log recognises it, recovery treats it as a torn tail and cuts it, which drops no batch.
+- A crash after a segment is sealed and before the next one is created leaves the newest segment ending with a trailer. Recovery recognises a trailer that agrees with the batches before it, cuts it, and makes the segment active again with every batch; `Recovered::sealed` reports this, and nothing counts as torn. A trailer the crash tore is a torn tail like any other.
+- A log file may be as long as `max_segment_bytes` plus the trailer, rounded up to a block, so the length checks on open and recovery allow that much.
 - Changing this after 0.0.2 needs a new format version, a feature level, and a superseding ADR, as for the rest of ADR 0006.

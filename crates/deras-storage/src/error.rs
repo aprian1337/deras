@@ -11,6 +11,7 @@ use deras_proto::{Offset, Term};
 
 use crate::config::ConfigError;
 use crate::header::HeaderError;
+use crate::seal::SealError;
 
 /// A byte position in a segment file. Segments hold at most 4 GiB (ADR 0006).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,6 +108,10 @@ pub enum Corruption {
     /// The segment header failed a check.
     #[error("{0}")]
     Header(#[from] HeaderError),
+    /// A sealed log does not end with a valid seal trailer, or its batches do
+    /// not end the way the trailer records.
+    #[error("{0}")]
+    Seal(#[from] SealError),
     /// A batch runs past the end of the segment.
     #[error("a batch needs {needed} bytes but only {available} remain")]
     Truncated {

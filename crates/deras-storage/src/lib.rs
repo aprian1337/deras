@@ -8,7 +8,9 @@
 //! (PLAN 5.4).
 //!
 //! A segment is a log file of batches behind a 4 KiB header, with two sparse
-//! index files beside it. Files are named by the segment's base offset:
+//! index files beside it. Sealing ends the log with a 64-byte trailer that
+//! records where its batches end, so a sealed log cut short is detected.
+//! Files are named by the segment's base offset:
 //! `00000000000000000000.log`, `.idx` and `.tix`. Each segment's header
 //! carries the link of the batch before it, so segments chain like batches.
 //!
@@ -84,6 +86,7 @@ mod io;
 mod log;
 mod policy;
 mod scan;
+mod seal;
 mod segment;
 mod stage;
 mod state;
@@ -102,5 +105,6 @@ pub use index::{
 pub use log::{LogRead, LogStats, PartitionLog, Recovery};
 pub use policy::{FsyncPolicy, LogConfig, ParsePolicyError};
 pub use scan::ReadBatches;
+pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
 pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
 pub use state::Appended;

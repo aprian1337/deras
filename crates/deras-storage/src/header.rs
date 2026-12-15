@@ -6,7 +6,7 @@
 //! | Bytes      | Field                                        |
 //! |------------|----------------------------------------------|
 //! | 0..4       | magic `DRSG`                                 |
-//! | 4          | `format_version`, 1                          |
+//! | 4          | `format_version`, 2                          |
 //! | 5..8       | reserved, zero                               |
 //! | 8..16      | `base_offset`                                |
 //! | 16..24     | `prev_link`: last link of the segment before |
@@ -24,7 +24,10 @@ use deras_proto::{Offset, PartitionUid};
 pub const SEGMENT_MAGIC: [u8; 4] = *b"DRSG";
 
 /// The segment and index format version this build writes and reads.
-pub const FORMAT_VERSION: u8 = 1;
+///
+/// Version 2 ends every sealed log with a seal trailer (ADR 0008). Version 1
+/// had none and was never released, so it is not read.
+pub const FORMAT_VERSION: u8 = 2;
 
 /// Size of the segment header. Batches start right after it.
 pub const SEGMENT_HEADER_LEN: usize = 4096;
@@ -165,7 +168,7 @@ pub enum HeaderError {
     #[error("segment does not start with the magic DRSG")]
     BadMagic,
     /// The header is from a format this build cannot read.
-    #[error("segment format version {found} is not supported; this build reads version 1")]
+    #[error("segment format version {found} is not supported; this build reads version 2")]
     UnknownVersion {
         /// The version in the header.
         found: u8,
@@ -300,7 +303,7 @@ mod tests {
     fn the_layout_is_the_documented_one() {
         let block = header().encode();
         assert_eq!(&block[..4], b"DRSG");
-        assert_eq!(block[4], 1);
+        assert_eq!(block[4], 2);
         assert_eq!(block[5..8], [0; 3]);
         assert_eq!(block[8..16], (1_u64 << 40).to_le_bytes());
         assert_eq!(block[16..24], 0xfeed_u64.to_le_bytes());
@@ -322,12 +325,15 @@ mod tests {
         block[0] = b'X';
         assert_eq!(decode(&resealed(block)), Err(HeaderError::BadMagic));
 
-        let mut block = good;
-        block[4] = 2;
-        assert_eq!(
-            decode(&resealed(block)),
-            Err(HeaderError::UnknownVersion { found: 2 })
-        );
+        // Version 1 was never released and has no seal trailer.
+        for version in [1, 3] {
+            let mut block = good;
+            block[4] = version;
+            assert_eq!(
+                decode(&resealed(block)),
+                Err(HeaderError::UnknownVersion { found: version })
+            );
+        }
 
         let mut block = good;
         block[100] = 1;

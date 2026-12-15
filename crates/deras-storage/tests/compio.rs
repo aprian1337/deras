@@ -19,7 +19,8 @@ use deras_io::compio::{CompioFs, Driver, runtime};
 use deras_proto::batch::Link;
 use deras_proto::{Offset, Term};
 use deras_storage::{
-    ActiveSegment, LogConfig, PartitionLog, SealedSegment, SegmentConfig, SegmentHeader, TailCache,
+    ActiveSegment, LogConfig, PartitionLog, SEAL_LEN, SEAL_MAGIC, SealedSegment, SegmentConfig,
+    SegmentHeader, TailCache,
 };
 use support::{Chain, PARTITION, Spec, check, produced};
 
@@ -69,16 +70,20 @@ fn round_trip(driver: Driver, name: &str) {
         check(&mut sealed, base, &model).await;
         assert_eq!(next.header().base_offset, chain.next);
         drop((sealed, next));
-        let len = std::fs::metadata(
-            root.join(deras_storage::file_name(base, deras_storage::FileKind::Log)),
-        )
-        .unwrap()
-        .len();
+        let log =
+            std::fs::read(root.join(deras_storage::file_name(base, deras_storage::FileKind::Log)))
+                .unwrap();
         let last = model.last().unwrap();
+        let end = last.position as usize + last.bytes.len();
         assert_eq!(
-            len,
-            u64::from(last.position) + last.bytes.len() as u64,
-            "sealing cuts the preallocated tail"
+            log.len(),
+            end + SEAL_LEN,
+            "sealing cuts the preallocated tail after the seal trailer"
+        );
+        assert_eq!(
+            log[end..end + 4],
+            SEAL_MAGIC,
+            "the trailer follows the last batch"
         );
         let mut opened = SealedSegment::open(&fs, Path::new(""), PARTITION, base, config)
             .await

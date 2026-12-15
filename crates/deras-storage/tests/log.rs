@@ -22,8 +22,8 @@ use deras_io::{File, Fs, Instant, OpenMode};
 use deras_proto::batch::Attributes;
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    AppendError, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends, Recovery,
-    StorageError, TailCache, file_name,
+    AppendError, Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends,
+    Recovery, SEAL_LEN, SEAL_MAGIC, SealError, StorageError, TailCache, file_name,
 };
 use support::{PARTITION, produced};
 
@@ -676,6 +676,146 @@ fn recovery_cuts_a_torn_tail_and_keeps_every_committed_batch() {
             "recovery syncs once"
         );
         assert_eq!(fs.stats().syncs, fs.stats().syncs);
+    });
+}
+
+/// Appends `count` batches of two 300-byte records and commits them, which
+/// rolls a `small` log every few batches. Returns the batches.
+async fn fill(log: &mut PartitionLog<MemFs>, count: i64, cache: &mut TailCache) -> Vec<Vec<u8>> {
+    let mut batches = Vec::new();
+    for i in 0..count {
+        let mut batch = produced(2, 300, i, 0);
+        log.append(&mut batch, T1, 0, cache).await.unwrap();
+        batches.push(batch);
+    }
+    log.commit(Instant::ZERO).await.unwrap();
+    batches
+}
+
+/// The bases of the segments in the directory, oldest first.
+async fn segment_bases(fs: &MemFs) -> Vec<u64> {
+    let mut bases: Vec<u64> = fs
+        .list(Path::new(DIR))
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.to_str()?.strip_suffix(".log")?.parse().ok())
+        .collect();
+    bases.sort_unstable();
+    bases
+}
+
+async fn log_bytes(fs: &MemFs, base: u64) -> Vec<u8> {
+    let file = fs
+        .open(&log_path(base, FileKind::Log), OpenMode::Existing)
+        .await
+        .unwrap();
+    let len = usize::try_from(file.size().await.unwrap()).unwrap();
+    let (read, buf) = file.read_at(Vec::with_capacity(len), 0).await;
+    assert_eq!(read.unwrap(), len);
+    buf
+}
+
+#[test]
+fn a_crash_between_sealing_and_the_next_segment_keeps_every_batch() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let batches = fill(&mut log, 40, &mut cache).await;
+        drop(log);
+        let bases = segment_bases(&fs).await;
+        assert!(bases.len() >= 3, "{bases:?}");
+        // The process stopped after sealing the segment before the newest,
+        // and before the newest was created.
+        let newest = *bases.last().unwrap();
+        for kind in [FileKind::Log, FileKind::OffsetIndex, FileKind::TimeIndex] {
+            fs.remove(&log_path(newest, kind)).await.unwrap();
+        }
+        let kept: usize = batches
+            .iter()
+            .take(usize::try_from(newest).unwrap() / 2)
+            .map(Vec::len)
+            .sum();
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        let recovered = recovery.active.unwrap();
+        assert!(recovered.sealed, "{recovered:?}");
+        assert_eq!(recovered.torn, None);
+        assert!(recovered.cut_bytes >= SEAL_LEN as u64, "{recovered:?}");
+        assert_eq!(log.next_offset(), Offset::new(newest));
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            batches.concat()[..kept]
+        );
+        // The segment is active again: it takes appends and seals once more.
+        let more = fill(&mut log, 20, &mut cache).await;
+        drop(log);
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert!(!recovery.active.unwrap().sealed);
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            [&batches.concat()[..kept], &more.concat()].concat()
+        );
+    });
+}
+
+#[test]
+fn a_segment_recovered_after_a_crash_seals_with_a_trailer() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let mut batches = fill(&mut log, 3, &mut cache).await;
+        drop(log);
+        fs.crash();
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert_eq!(recovery.segments, 1);
+        assert!(!recovery.active.unwrap().sealed);
+        // Enough appends after recovery to seal the recovered segment.
+        batches.extend(fill(&mut log, 20, &mut cache).await);
+        assert!(log.stats().rolls >= 1);
+        drop(log);
+        let log0 = log_bytes(&fs, 0).await;
+        assert_eq!(log0[log0.len() - SEAL_LEN..][..4], SEAL_MAGIC);
+        let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
+        assert!(recovery.segments >= 2);
+        assert_eq!(recovery.indexes_rebuilt, 0);
+        assert_eq!(
+            read_all(&mut log, Offset::ZERO, &mut cache).await,
+            batches.concat()
+        );
+    });
+}
+
+#[test]
+fn a_sealed_segment_cut_back_to_a_batch_boundary_stops_the_log_opening() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        let batches = fill(&mut log, 40, &mut cache).await;
+        drop(log);
+        assert!(segment_bases(&fs).await.len() >= 3);
+        // The oldest segment loses its last batches, cut at a batch boundary.
+        let cut = 4096 + batches[0].len() + batches[1].len();
+        let file = fs
+            .open(&log_path(0, FileKind::Log), OpenMode::Existing)
+            .await
+            .unwrap();
+        file.set_len(cut as u64).await.unwrap();
+        file.sync_data().await.unwrap();
+        drop(file);
+        let err = open(&fs, small(), &mut cache).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                StorageError::Corrupt {
+                    position,
+                    corruption: Corruption::Seal(SealError::Missing),
+                } if position.get() as usize == cut - SEAL_LEN
+            ),
+            "{err}"
+        );
     });
 }
 
