@@ -6,6 +6,7 @@
 //! budget, while consumers read and the process crashes now and then
 //! (issue #83).
 
+use core::cmp::Ordering;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::time::Duration;
 use std::path::Path;
@@ -358,7 +359,10 @@ impl State {
     }
 
     fn wall_ms(&self) -> i64 {
-        WALL_START_MS + i64::try_from(self.now.as_nanos() / 1_000_000).unwrap_or(i64::MAX / 2)
+        // Virtual time stays far below the 292 years an i64 of milliseconds
+        // holds.
+        WALL_START_MS
+            .saturating_add(i64::try_from(self.now.as_nanos() / 1_000_000).unwrap_or(i64::MAX))
     }
 
     fn next_offset(&self) -> u64 {
@@ -408,12 +412,10 @@ impl State {
         for _ in 0..MAX_ROUNDS {
             // Planted: retention goes before a producer that arrives just
             // as it is due, or before those that arrived during a deletion.
-            let planted = match events.get(next) {
-                Some(&(at, _)) if at == self.now => self.planted(RetentionPlant::RetainFirst),
-                Some(&(at, _)) if at < self.now => {
-                    removed_last && self.planted(RetentionPlant::RetainOnce)
-                }
-                Some(_) | None => false,
+            let planted = match events.get(next).map(|&(at, _)| at.cmp(&self.now)) {
+                Some(Ordering::Equal) => self.planted(RetentionPlant::RetainFirst),
+                Some(Ordering::Less) => removed_last && self.planted(RetentionPlant::RetainOnce),
+                Some(Ordering::Greater) | None => false,
             };
             if planted {
                 self.retain_step().await?;
