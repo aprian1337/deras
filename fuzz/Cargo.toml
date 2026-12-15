@@ -68,5 +68,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "recover"
+path = "fuzz_targets/recover.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]
