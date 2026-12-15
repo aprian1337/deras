@@ -1,0 +1,40 @@
+test toy::tests::two_nodes_converge_through_gossip ... ignored
+test toy::tests::value_never_decreases ... ignored
+
+test result: ok. 0 passed; 0 failed; 33 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running benches/counter.rs (target/release/build/deras-core/4056911b863ae8f7/out/counter-4056911b863ae8f7)
+counter::apply_path::increments thousand:(increments_setup(1_000))
+  Baselines:                                              |main
+  Instructions:                                     102387|102387               (No change)
+  L1 Hits:                                          156881|156881               (No change)
+  LL Hits:                                             661|661                  (No change)
+  RAM Hits:                                             25|25                   (No change)
+  Total read+write:                                 157567|157567               (No change)
+  Estimated Cycles:                                 161061|161061               (No change)
+counter::apply_path::merge_gossip nodes_8:(gossip_setup(8, 100))
+  Baselines:                                              |main
+  Instructions:                                     121311|117776               (+3.00146%) [+1.03001x]
+  L1 Hits:                                          158617|158617               (No change)
+  LL Hits:                                              23|23                   (No change)
+  RAM Hits:                                             40|40                   (No change)
+  Total read+write:                                 158680|158680               (No change)
+  Estimated Cycles:                                 160132|160132               (No change)
+counter::apply_path::merge_gossip nodes_64:(gossip_setup(64, 100))
+  Baselines:                                              |main
+  Instructions:                                    1148230|1140813              (+0.65015%) [+1.00650x]
+  L1 Hits:                                         1471905|1471905              (No change)
+  LL Hits:                                            2511|2511                 (No change)
+  RAM Hits:                                             87|87                   (No change)
+  Total read+write:                                1474503|1474503              (No change)
+  Estimated Cycles:                                1487505|1487505              (No change)
+counter::apply_path::ticks peers_8:(ticks_setup(8, 1_000))
+  Baselines:                                              |main
+  Instructions:                                      44321|46754                (-5.20383%) [-1.05490x]
+  L1 Hits:                                           73336|73336                (No change)
+  LL Hits:                                             659|659                  (No change)
+  RAM Hits:                                             65|65                   (No change)
+  Total read+write:                                  74060|74060                (No change)
+  Estimated Cycles:                                  78906|78906                (No change)
+
+Gungraun result: Ok. 4 without regressions; 0 regressed; 0 filtered; 4 benchmarks finished in 1.20981s

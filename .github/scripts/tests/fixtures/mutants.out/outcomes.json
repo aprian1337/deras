@@ -1,0 +1,127 @@
+{
+ "outcomes": [
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "crates/deras-proto/src/frame.rs:119:9: replace Frame<'_>::has_no_payload -> bool with true",
+     "package": "deras-proto",
+     "file": "crates/deras-proto/src/frame.rs",
+     "function": {
+      "function_name": "Frame<'_>::has_no_payload",
+      "return_type": "-> bool",
+      "span": {
+       "start": {
+        "line": 116,
+        "column": 5
+       },
+       "end": {
+        "line": 120,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 119,
+       "column": 9
+      },
+      "end": {
+       "line": 119,
+       "column": 32
+      }
+     },
+     "replacement": "true",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "MissedMutant",
+   "log_path": "log/crates__deras-proto__src__frame.rs_line_119_col_9.log",
+   "diff_path": "diff/crates__deras-proto__src__frame.rs_line_119_col_9.diff"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "crates/deras-proto/src/frame.rs:119:9: replace Frame<'_>::has_no_payload -> bool with false",
+     "package": "deras-proto",
+     "file": "crates/deras-proto/src/frame.rs",
+     "function": {
+      "function_name": "Frame<'_>::has_no_payload",
+      "return_type": "-> bool",
+      "span": {
+       "start": {
+        "line": 116,
+        "column": 5
+       },
+       "end": {
+        "line": 120,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 119,
+       "column": 9
+      },
+      "end": {
+       "line": 119,
+       "column": 32
+      }
+     },
+     "replacement": "false",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "MissedMutant",
+   "log_path": "log/crates__deras-proto__src__frame.rs_line_119_col_9_001.log",
+   "diff_path": "diff/crates__deras-proto__src__frame.rs_line_119_col_9_001.diff"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "crates/deras-proto/src/frame.rs:127:15: replace += with *= in Frame<'_>::count_to",
+     "package": "deras-proto",
+     "file": "crates/deras-proto/src/frame.rs",
+     "function": {
+      "function_name": "Frame<'_>::count_to",
+      "return_type": "-> u32",
+      "span": {
+       "start": {
+        "line": 122,
+        "column": 5
+       },
+       "end": {
+        "line": 130,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 127,
+       "column": 15
+      },
+      "end": {
+       "line": 127,
+       "column": 17
+      }
+     },
+     "replacement": "*=",
+     "genre": "BinaryOperator"
+    }
+   },
+   "summary": "Timeout",
+   "log_path": "log/crates__deras-proto__src__frame.rs_line_127_col_15_001.log",
+   "diff_path": "diff/crates__deras-proto__src__frame.rs_line_127_col_15_001.diff"
+  }
+ ],
+ "total_mutants": 9,
+ "missed": 2,
+ "caught": 6,
+ "timeout": 1,
+ "unviable": 0,
+ "success": 0,
+ "start_time": "2026-12-15T10:20:35.510357715Z",
+ "end_time": "2026-12-15T10:21:14.876500699Z",
+ "cargo_mutants_version": "27.1.0"
+}

@@ -1,0 +1,21 @@
+--- crates/deras-proto/src/frame.rs
++++ replace Frame<'_>::has_no_payload -> bool with false
+@@ -111,17 +111,17 @@
+ }
+ 
+ impl core::error::Error for PayloadTooLong {}
+ 
+ impl Frame<'_> {
+     /// Whether the frame carries no payload.
+     #[must_use]
+     pub const fn has_no_payload(&self) -> bool {
+-        self.payload.is_empty()
++        false /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// Counts up to `n`, one step at a time.
+     #[must_use]
+     pub const fn count_to(n: u32) -> u32 {
+         let mut i = 0;
+         while i < n {
+             i += 1;

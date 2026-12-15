@@ -1,0 +1,2 @@
+crates/deras-proto/src/frame.rs:119:9: replace Frame<'_>::has_no_payload -> bool with true
+crates/deras-proto/src/frame.rs:119:9: replace Frame<'_>::has_no_payload -> bool with false
