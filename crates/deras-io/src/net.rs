@@ -58,6 +58,9 @@ pub trait Stream {
     ///
     /// Waits until at least one byte is available. Returns the number of bytes
     /// read; 0 means the peer shut down its side or `buf` has no spare capacity.
+    ///
+    /// Dropping the future before it completes may lose bytes that were
+    /// already read, so drop it only to give up on the stream.
     async fn read(&mut self, buf: Vec<u8>) -> BufResult<usize>;
 
     /// Writes a prefix of `buf` and returns its length, waiting while the peer
@@ -66,6 +69,13 @@ pub trait Stream {
 
     /// Shuts down the write side; the peer then reads end of stream.
     async fn shutdown(&mut self) -> io::Result<()>;
+
+    /// The local address of the connection: the address the peer reached.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system's error if the socket cannot be read.
+    fn local_addr(&self) -> io::Result<SocketAddr>;
 }
 
 /// Writes all of `buf`, retrying partial writes.

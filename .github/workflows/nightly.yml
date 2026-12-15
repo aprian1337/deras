@@ -1,0 +1,327 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The nightly long runs (PLAN.md 10.1 and 16.6): millions of simulation seeds, half an hour of
+# fuzzing per target, and, every Sunday, every mutant of the storage, core, and protocol
+# crates. Pull requests run short versions of the same checks (ci.yml); these find the rare
+# bugs a few minutes cannot.
+#
+# Nothing here blocks a pull request. Instead .github/scripts/nightly.py keeps one issue per
+# distinct failure: opened the first night it fails, updated every night it fails again, and
+# closed on the first night it is gone. The seeds and crash inputs of open issues are run
+# again before each night's new work, so an issue closes only when its own failure passes.
+# A check that does not finish gets an issue too. The job summary of each run says how many
+# seeds, fuzz inputs, and mutants ran. CONTRIBUTING.md, "Nightly runs", has the details.
+#
+# The real-process crash suite (#121) joins this workflow when it lands.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 1 * * *" # daily, 01:17 UTC; the full mutation run is on Sundays
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Simulation seeds, split across the simulation jobs
+        type: number
+        default: 4000000
+      from:
+        description: First seed (empty for tonight's range, which no other night runs)
+        type: string
+        default: ""
+      fuzz_minutes:
+        description: Minutes of fuzzing per target
+        type: number
+        default: 30
+      mutants:
+        description: Full mutation run (auto runs it on Sundays)
+        type: choice
+        options: [auto, always, never]
+        default: auto
+      report_issues:
+        description: Open and close issues even though this run is not on main
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The same pinned nightly as ci.yml, for libFuzzer; a test keeps the two equal.
+  NIGHTLY: nightly-2026-12-14
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read # the seeds and inputs of open nightly issues, to run them again
+    outputs:
+      sim: ${{ steps.plan.outputs.sim }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
+      fuzz_seconds: ${{ steps.plan.outputs.fuzz_seconds }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants
+      # Each night runs its own range of seeds, derived from the date, so the nights together
+      # cover ever more of them and any range can be run again from its first seed.
+      - name: Plan tonight's runs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEEDS: ${{ inputs.seeds || 4000000 }}
+          FROM: ${{ inputs.from }}
+          FUZZ_MINUTES: ${{ inputs.fuzz_minutes || 30 }}
+          MUTANTS: ${{ inputs.mutants || 'auto' }}
+        run: |
+          count="$(cargo mutants --list -p deras-storage -p deras-core -p deras-proto | grep -c . || true)"
+          from=()
+          if [ -n "${FROM}" ]; then
+            from=(--from "${FROM}")
+          fi
+          python3 .github/scripts/nightly.py plan --seeds "${SEEDS}" "${from[@]}" \
+            --fuzz-seconds "$(( FUZZ_MINUTES * 60 ))" --mutants "${MUTANTS}" --mutant-count "${count}" \
+            --out "${RUNNER_TEMP}/nightly/plan.json" --known "${RUNNER_TEMP}/nightly/known.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-plan
+          path: ${{ runner.temp }}/nightly/
+          if-no-files-found: error
+          retention-days: 30
+
+  # About 1,000 seeds a second per core on a hosted runner, so each job's million seeds take
+  # a few minutes over four processes. Job 1 also replays the seeds of an open issue.
+  sim:
+    name: Simulation (${{ matrix.shard }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.sim) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: nightly-sim
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-plan
+          path: ${{ runner.temp }}/nightly
+      - name: Build the simulator
+        run: cargo build --release --locked -p deras-sim --bin deras-sim
+      - name: Run seeds ${{ matrix.from }} and on (${{ matrix.count }} of them)
+        env:
+          SHARD: ${{ matrix.shard }}
+          FROM: ${{ matrix.from }}
+          COUNT: ${{ matrix.count }}
+        run: |
+          replay=()
+          if [ "${SHARD}" = 1 ]; then
+            replay=(--replay)
+          fi
+          python3 .github/scripts/nightly.py sim --binary target/release/deras-sim \
+            --from "${FROM}" --count "${COUNT}" --shard "${SHARD}" "${replay[@]}" \
+            --known "${RUNNER_TEMP}/nightly/known.json" --out "${RUNNER_TEMP}/results/sim-${SHARD}.json"
+      - name: Keep the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-result-sim-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # One job per fuzz target, using every core in libFuzzer's fork mode. The corpus grows from
+  # night to night through the cache (minimized at the end of each run, so it stays small),
+  # starting from the seeds in fuzz/corpus. Crash inputs, the corpus, and the log are kept as
+  # the nightly-fuzz-<target> artifact.
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.fuzz != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.fuzz) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly
+        run: rustup toolchain install "${NIGHTLY}" --profile minimal
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-plan
+          path: ${{ runner.temp }}/nightly
+      - name: Restore the corpus of earlier nights
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/corpus
+          key: nightly-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: nightly-corpus-${{ matrix.target }}-
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_TO_FUZZ: ${{ needs.plan.outputs.fuzz_seconds }}
+        run: |
+          python3 .github/scripts/nightly.py fuzz --target "${TARGET}" --seconds "${SECONDS_TO_FUZZ}" \
+            --toolchain "${NIGHTLY}" --corpus "${RUNNER_TEMP}/corpus" --known "${RUNNER_TEMP}/nightly/known.json" \
+            --log "${RUNNER_TEMP}/fuzz/${TARGET}.log" --out "${RUNNER_TEMP}/results/fuzz-${TARGET}.json"
+      # Only main's nights add to the corpus that later nights start from.
+      - name: Save the corpus for the next night
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/corpus
+          key: nightly-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - name: Keep the corpus, crash inputs, and log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-fuzz-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/corpus/
+            ${{ runner.temp }}/fuzz/
+            fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-result-fuzz-${{ matrix.target }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Every mutant of the three crates, split into shards of about 250. A mutant that makes a
+  # test hang counts as caught, as on pull requests; accepted survivors are listed in
+  # .cargo/mutants.toml.
+  mutants:
+    name: Mutation testing (${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.mutants != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.mutants) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: "false"
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants,cargo-nextest
+      - name: Every mutant of deras-storage, deras-core, and deras-proto
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          status=0
+          cargo mutants -p deras-storage -p deras-core -p deras-proto --shard "$(( SHARD - 1 ))/${SHARDS}" \
+            --test-tool nextest --no-shuffle --annotations=none --output "${RUNNER_TEMP}" || status=$?
+          python3 .github/scripts/nightly.py mutants-result --input "${RUNNER_TEMP}/mutants.out" \
+            --exit-code "${status}" --shard "${SHARD}" --out "${RUNNER_TEMP}/results/mutants-${SHARD}.json"
+          # 3 means only time-outs, which count as caught.
+          [ "${status}" = 3 ] || exit "${status}"
+      - name: Keep the mutants report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-mutants-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutants.out/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-result-mutants-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The only job that writes to issues. It runs whatever happened above, so a check that broke
+  # is reported as broken rather than missed. Runs that are not on main only show what they
+  # would do, unless asked, so a branch cannot close main's issues.
+  report:
+    name: Report
+    needs: [plan, sim, fuzz, mutants]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # open, update, or close one issue per nightly failure
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-plan
+          path: ${{ runner.temp }}/nightly
+        continue-on-error: true # a missing plan is itself reported below
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-result-*
+          path: ${{ runner.temp }}/results
+        continue-on-error: true # checks without a result are reported as not finished
+      - name: Open, update, or close the nightly issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WRITE: ${{ github.ref == 'refs/heads/main' || inputs.report_issues }}
+        run: |
+          dry_run=()
+          if [ "${WRITE}" != true ]; then
+            dry_run=(--dry-run --known "${RUNNER_TEMP}/nightly/known.json")
+            echo "::notice::Not on main: this run changes no issue; the summary shows what it would do."
+          fi
+          python3 .github/scripts/nightly.py report --plan "${RUNNER_TEMP}/nightly/plan.json" \
+            --results "${RUNNER_TEMP}/results" "${dry_run[@]}"

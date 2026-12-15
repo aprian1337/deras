@@ -637,8 +637,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The base branch's node is the baseline. Built into the same target directory first, so
-      # the pull request's build after it only recompiles what changed. If the base branch
-      # does not build, the numbers are held against the budgets alone.
+      # the pull request's build after it only recompiles what changed. Both trees give a crate
+      # the same build, and the checkout is older than the base's build, so the files the pull
+      # request changes are touched to make cargo rebuild them. If the base branch does not
+      # build, the numbers are held against the budgets alone.
       - name: Build the base branch's node
         if: github.event_name == 'pull_request'
         env:
@@ -652,6 +654,7 @@ jobs:
           else
             echo "::notice::The base branch does not build; comparing with the budgets only."
           fi
+          git diff -z --name-only --diff-filter=d "${BASE_SHA}" HEAD | xargs -0 -r touch --
       # Both nodes start in turns on this runner, five times per I/O driver, so they see the
       # same noise; medians are held against docs/quality/budgets.toml. Over a budget is Must
       # fix, a node that does not start is Critical, and a clear rise from the base branch is

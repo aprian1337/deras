@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Starts the real binary and checks its lifecycle: ready, serve, SIGTERM
-//! drain with exit 0, a crash record on panic, and the toy counter
-//! converging across shards.
+//! Starts the real binary and checks its lifecycle: ready, serving the
+//! native protocol on the shared port and each shard's own, SIGTERM drain
+//! with exit 0, and a crash record on panic.
 
 #![cfg(unix)]
 #![expect(
@@ -21,13 +21,21 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use deras_proto::api::{
+    ApiKey, ApiVersions, HelloRequest, List, Message, MetadataRequest, PingRequest, Response,
+};
+use deras_proto::frame::{self, Decoded, Flags, HEADER_LEN, PREAMBLE, PREAMBLE_LEN, RequestId};
+
 const DEADLINE: Duration = Duration::from_secs(20);
 
 struct Server {
     child: Child,
     lines: mpsc::Receiver<String>,
     log: Vec<String>,
+    /// Each shard's own address, in shard order.
     addrs: Vec<SocketAddr>,
+    /// The port every shard shares.
+    shared: Option<SocketAddr>,
 }
 
 impl Server {
@@ -72,6 +80,7 @@ impl Server {
             lines,
             log: Vec::new(),
             addrs: Vec::new(),
+            shared: None,
         };
         server.wait_for("ready");
         server
@@ -87,8 +96,20 @@ impl Server {
                 .recv_timeout(left)
                 .unwrap_or_else(|_| panic!("no `{suffix}` in {:#?}", self.log));
             if let Some(rest) = line.split("listening on ").nth(1) {
-                self.addrs
-                    .push(rest.split(',').next().unwrap().parse().unwrap());
+                // Shards start side by side, so their lines come in any order.
+                let shard: usize = line
+                    .strip_prefix("[shard-")
+                    .and_then(|l| l.split(']').next())
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("no shard in `{line}`"));
+                if self.addrs.len() <= shard {
+                    self.addrs
+                        .resize(shard + 1, SocketAddr::from(([0, 0, 0, 0], 0)));
+                }
+                self.addrs[shard] = address(rest);
+            }
+            if let Some(rest) = line.split("native protocol on ").nth(1) {
+                self.shared = Some(address(rest));
             }
             let done = line.ends_with(suffix);
             self.log.push(line);
@@ -129,15 +150,98 @@ impl Server {
     }
 }
 
-fn request(stream: &mut TcpStream, line: &str) -> String {
-    stream.write_all(format!("{line}\n").as_bytes()).unwrap();
-    let mut reply = Vec::new();
-    let mut byte = [0];
-    while reply.last() != Some(&b'\n') {
-        assert_eq!(stream.read(&mut byte).unwrap(), 1, "connection closed");
-        reply.push(byte[0]);
+/// A test that fails must not leave its node running.
+impl Drop for Server {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
-    String::from_utf8(reply).unwrap().trim_end().to_owned()
+}
+
+/// The address at the start of `text`.
+fn address(text: &str) -> SocketAddr {
+    text.split([' ', ',']).next().unwrap().parse().unwrap()
+}
+
+/// Sends a request and reads its answer.
+fn call<'m, M: Message<'m>>(stream: &mut TcpStream, id: u32, request: &M) -> Vec<u8> {
+    let mut out = Vec::new();
+    frame::encode(&mut out, RequestId::new(id), Flags::EMPTY, 0, request, 0).unwrap();
+    stream.write_all(&out).unwrap();
+    read_frame(stream)
+}
+
+/// Reads one whole frame.
+fn read_frame(stream: &mut TcpStream) -> Vec<u8> {
+    let mut frame = vec![0; HEADER_LEN];
+    stream.read_exact(&mut frame).expect("connection closed");
+    let len = u32::from_le_bytes(frame[..4].try_into().unwrap());
+    frame.resize(usize::try_from(len).unwrap(), 0);
+    stream.read_exact(&mut frame[HEADER_LEN..]).unwrap();
+    frame
+}
+
+/// The response in `frame`, which must answer request `id`.
+fn response(frame: &[u8], id: u32) -> Response<'_> {
+    let Ok(Decoded::Frame(frame, _)) = frame::decode(frame, u32::MAX) else {
+        panic!("not a frame: {frame:?}");
+    };
+    assert_eq!(frame.header.request_id, RequestId::new(id));
+    assert!(frame.header.flags.contains(Flags::END));
+    let response =
+        Response::decode(frame.header.api_key, frame.header.api_version, frame.meta).unwrap();
+    assert!(response.status().is_ok(), "{response:?}");
+    response
+}
+
+/// Connects and finishes the handshake.
+fn open(addr: SocketAddr) -> TcpStream {
+    let mut stream = connect(addr);
+    stream.write_all(&PREAMBLE).unwrap();
+    let mut preamble = [0; PREAMBLE_LEN];
+    stream.read_exact(&mut preamble).unwrap();
+    assert_eq!(preamble, PREAMBLE);
+    let apis = [ApiVersions::new(ApiKey::PING, 0, 0)];
+    let hello = HelloRequest::new("lifecycle", "0.0.0", "test", "test", List::new(&apis));
+    let answer = call(&mut stream, 1, &hello);
+    assert!(matches!(response(&answer, 1), Response::Hello(_)));
+    stream
+}
+
+/// Sends requests without reading the answers, until the node blocks writing
+/// to us and so cannot notice a shutdown by itself.
+fn flood(addr: SocketAddr) -> TcpStream {
+    let stream = open(addr);
+    let mut writer = stream.try_clone().unwrap();
+    thread::spawn(move || {
+        // Each Metadata answer is longer than its request, so the buffers
+        // back to us fill first.
+        let mut requests = Vec::new();
+        for id in 0..4_096 {
+            let metadata = MetadataRequest::new(List::new(&[]), 0, None);
+            frame::encode(
+                &mut requests,
+                RequestId::new(id),
+                Flags::EMPTY,
+                0,
+                &metadata,
+                0,
+            )
+            .unwrap();
+        }
+        while writer.write_all(&requests).is_ok() {}
+    });
+    stream
+}
+
+fn ping(stream: &mut TcpStream, echo: u64) {
+    let answer = call(stream, 2, &PingRequest::new(echo));
+    let Response::Ping(pong) = response(&answer, 2) else {
+        panic!("not a Ping answer");
+    };
+    assert_eq!(pong.echo, echo);
 }
 
 fn connect(addr: SocketAddr) -> TcpStream {
@@ -163,8 +267,8 @@ fn sigterm_drains_and_exits_zero() {
             .any(|l| l.contains("driver io_uring") || l.contains("driver polling"))
     );
 
-    let mut idle = connect(server.addrs[1]);
-    assert_eq!(request(&mut idle, "ping"), "pong");
+    let mut idle = open(server.addrs[1]);
+    ping(&mut idle, 7);
 
     server.sigterm();
     let status = server.wait();
@@ -204,14 +308,7 @@ fn a_stuck_connection_is_closed_at_the_drain_deadline() {
     let (mut server, dir) = Server::start("stuck", 1, &[]);
     // Send requests without reading replies until the server blocks writing
     // to us, so the connection cannot notice the shutdown by itself.
-    let stream = connect(server.addrs[0]);
-    let mut writer = stream.try_clone().unwrap();
-    thread::spawn(move || {
-        // Unknown requests are echoed back, so long lines fill the buffers fast.
-        let line = format!("{}\n", "x".repeat(2_000));
-        let lines = line.repeat(256);
-        while writer.write_all(lines.as_bytes()).is_ok() {}
-    });
+    let stream = flood(server.addrs[0]);
     thread::sleep(Duration::from_secs(2));
 
     let started = Instant::now();
@@ -248,8 +345,8 @@ fn a_stuck_connection_is_closed_at_the_drain_deadline() {
 #[test]
 fn idle_connections_drain_without_waiting_for_the_deadline() {
     let (mut server, dir) = Server::start("idle", 1, &[]);
-    let mut idle = connect(server.addrs[0]);
-    assert_eq!(request(&mut idle, "ping"), "pong");
+    let mut idle = open(server.addrs[0]);
+    ping(&mut idle, 7);
     let started = Instant::now();
     server.sigterm();
     assert!(server.wait().success(), "{:#?}", server.log);
@@ -267,29 +364,46 @@ fn idle_connections_drain_without_waiting_for_the_deadline() {
 }
 
 #[test]
-fn counter_converges_across_shards() {
-    let (mut server, dir) = Server::start("counter", 2, &[]);
-    let mut a = connect(server.addrs[0]);
-    let mut b = connect(server.addrs[1]);
-    assert_eq!(request(&mut a, "inc 3"), "ok 3");
-    assert_eq!(request(&mut b, "inc 4"), "ok 4");
-    assert_eq!(request(&mut a, "inc nope"), "error `nope` is not a count");
-
-    // Each shard learns the other's increments through gossip.
-    let end = Instant::now() + DEADLINE;
-    for stream in [&mut a, &mut b] {
-        while request(stream, "get") != "value 7" {
-            assert!(
-                Instant::now() < end,
-                "shards did not converge: {:#?}",
-                server.log
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+fn the_shared_port_and_each_shard_port_serve_the_native_protocol() {
+    let (mut server, dir) = Server::start("ports", 2, &[]);
+    let shared = server.shared.expect("no native protocol line");
+    let ports: Vec<u16> = server.addrs.iter().map(SocketAddr::port).collect();
+    assert_eq!(ports.len(), 2);
+    for addr in [shared, server.addrs[0], server.addrs[1]] {
+        let mut stream = open(addr);
+        ping(&mut stream, u64::from(addr.port()));
+        // Metadata tells a client where every shard listens, so it can
+        // reach each one directly.
+        let answer = call(
+            &mut stream,
+            3,
+            &MetadataRequest::new(List::new(&[]), 0, None),
+        );
+        let Response::Metadata(metadata) = response(&answer, 3) else {
+            panic!("not a Metadata answer");
+        };
+        let nodes: Vec<_> = metadata.nodes.iter().collect();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].host, "127.0.0.1");
+        assert_eq!(nodes[0].port, shared.port());
+        assert_eq!(nodes[0].shard_ports.iter().collect::<Vec<_>>(), ports);
     }
-
     server.sigterm();
-    assert!(server.wait().success());
+    assert!(server.wait().success(), "{:#?}", server.log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_client_that_does_not_speak_deras_is_closed_without_an_answer() {
+    let (mut server, dir) = Server::start("stranger", 1, &[]);
+    let mut stream = connect(server.addrs[0]);
+    stream.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+    let mut answer = Vec::new();
+    assert_eq!(stream.read_to_end(&mut answer).unwrap(), 0);
+    // The node still serves everyone else.
+    ping(&mut open(server.addrs[0]), 1);
+    server.sigterm();
+    assert!(server.wait().success(), "{:#?}", server.log);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -522,13 +636,7 @@ fn a_shard_that_finished_draining_does_not_stop_the_watchdog_pings() {
     // Keep shard 1 draining until the 2 s deadline, as in
     // `a_stuck_connection_is_closed_at_the_drain_deadline`; shard 0 has
     // nothing to drain and stops at once.
-    let stream = connect(server.addrs[1]);
-    let mut writer = stream.try_clone().unwrap();
-    thread::spawn(move || {
-        let line = format!("{}\n", "x".repeat(2_000));
-        let lines = line.repeat(256);
-        while writer.write_all(lines.as_bytes()).is_ok() {}
-    });
+    let stream = flood(server.addrs[1]);
     thread::sleep(Duration::from_secs(1));
 
     server.sigterm();
@@ -593,8 +701,7 @@ fn an_unusable_notify_socket_is_logged_and_the_node_runs_anyway() {
             server.log
         );
     }
-    let mut stream = connect(server.addrs[0]);
-    assert_eq!(request(&mut stream, "ping"), "pong");
+    ping(&mut open(server.addrs[0]), 1);
     server.sigterm();
     assert!(server.wait().success(), "{:#?}", server.log);
     std::fs::remove_dir_all(dir).unwrap();

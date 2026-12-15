@@ -529,16 +529,20 @@ def parse_mutants(check, text, code, opts):
 
 BENCH_NAME = re.compile(r"^(?P<name>[A-Za-z_][\w]*(?:::[\w]+)+)(?: (?P<id>[^:\s]+):.*)?$")
 BENCH_INSTR = re.compile(r"^\s*Instructions:\s+(?P<new>\d+)\|(?P<old>\d+|N/A)\s*\((?P<change>[^)]*)\)")
+# A DHAT hard limit on allocations, which a benchmark sets on a path that must not allocate.
+BENCH_ALLOCATES = re.compile(r"^\s*Performance has regressed: Total blocks \((?P<blocks>\d+)\) exceeds limit")
 
 
 def parse_bench(check, text, code, opts):
-    """Gungraun instruction counts against the base branch.
+    """Gungraun instruction counts against the base branch, and allocation limits.
 
     Instruction counts barely move between runs on the same machine, so there
     is no noise to model: over the limit (2%) is Must fix, unless the pull
     request description accepts it, which makes it a Suggestion. A rise of
     0.5% or more is a Suggestion. Drops of 2% or more are reported as
-    improvements in the verdict.
+    improvements in the verdict. A benchmark that DHAT finds allocating past
+    its hard limit, which marks a path that must not allocate, is Must fix,
+    whatever the description says.
     """
     found, name = [], None
     improvements = []
@@ -546,6 +550,18 @@ def parse_bench(check, text, code, opts):
         match = BENCH_NAME.match(raw.strip())
         if match and "Instructions" not in raw:
             name = match["name"] + (f" {match['id']}" if match["id"] else "")
+            continue
+        allocates = BENCH_ALLOCATES.match(raw)
+        if allocates and name:
+            # The hot path must not allocate (CLAUDE.md), so no description accepts this.
+            blocks = int(allocates["blocks"])
+            found.append(
+                F.make(check, "must-fix", f"{name}: allocates on a path that must not",
+                       rule="bench-allocates",
+                       detail=f"{blocks:,} heap allocation{'s' if blocks != 1 else ''} where the limit is 0",
+                       reproduce="cargo bench --workspace --exclude xtask  # DHAT's report is under target/gungraun",
+                       fix="Reuse a buffer the caller owns, or one the session keeps, instead of allocating "
+                           "per request; DHAT's report names where each block was allocated."))
             continue
         instr = BENCH_INSTR.match(raw)
         if not (instr and name):
@@ -574,7 +590,7 @@ def parse_bench(check, text, code, opts):
                    reproduce="cargo bench --workspace --exclude xtask  # compare with main: see CONTRIBUTING.md, Benchmarks",
                    fix=fix)
         )
-    over = any(f["rule"] == "bench-over-limit" for f in found)
+    over = any(f["rule"] in ("bench-over-limit", "bench-allocates") for f in found)
     return Result(found, understood=code == 0 or over, improvements=improvements)
 
 

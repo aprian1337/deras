@@ -22,4 +22,16 @@ That runs formatting, clippy, the tests, and the doc tests as CI does. The check
 | Miri | Undefined behavior and out-of-bounds access in `deras-proto` and `deras-io` |
 | Dependency and license checks | Advisories, banned licenses, and C or C++ code outside the crypto provider |
 
+## Every night
+
+Some bugs need far more runs than a pull request can wait for. Every night, `main` gets:
+
+| Check | How much |
+|---|---|
+| Deterministic simulation | 4 million seeds that no earlier night ran |
+| Fuzzing | 30 minutes per target on every core, with a corpus that grows from night to night |
+| Mutation testing | Every mutant of the storage, core, and protocol crates, once a week |
+
+Nightly results do not block pull requests. Each distinct failure opens one issue with the seed or input that reproduces it; the issue is updated while the failure keeps coming back and closes itself once it passes.
+
 [CONTRIBUTING.md](https://github.com/aprian1337/deras/blob/main/CONTRIBUTING.md) has the commands for running each one locally.
