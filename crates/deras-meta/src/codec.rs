@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! How catalog changes and snapshots are written in the metadata log.
+//! How catalog and producer changes and snapshots are written in the
+//! metadata log.
 //!
 //! Each payload starts with a format version and a tag. Integers are
 //! little-endian; a string is a `u16` length and UTF-8 bytes; an id is 16
@@ -9,12 +10,14 @@
 //! [`encode_snapshot`] would not write is refused, so every payload has one
 //! meaning, and a count can never claim more items than the bytes hold.
 
+use deras_proto::api::{ProducerEpoch, ProducerId, ProducerIdentity};
 use deras_proto::route::HashVersion;
 use deras_proto::subject::Pattern;
 use deras_proto::{PartitionUid, RequestToken, StreamUid};
 
 use crate::catalog::{Change, Done, Op, PartitionMeta, Pending, StreamMeta};
 use crate::name::{DEFAULT_NAMESPACE, StreamName};
+use crate::producers::{NamedProducer, ProducerChange, ProducerIdSnapshot, ProducerName};
 use crate::settings::{Explicit, SETTINGS};
 
 /// The version of the payload format.
@@ -28,6 +31,8 @@ mod tag {
     pub(super) const ALTER: u8 = 5;
     pub(super) const DELETE: u8 = 6;
     pub(super) const PURGE: u8 = 7;
+    pub(super) const RESERVE_PRODUCER_IDS: u8 = 8;
+    pub(super) const NAMED_PRODUCER: u8 = 9;
     pub(super) const SNAPSHOT: u8 = 0x53;
 }
 
@@ -59,7 +64,7 @@ pub enum DecodeError {
     },
 }
 
-/// Every stream and remembered token: what a snapshot holds.
+/// Every stream, remembered token and producer ID: what a snapshot holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Snapshot {
@@ -67,6 +72,46 @@ pub struct Snapshot {
     pub streams: Vec<StreamMeta>,
     /// Remembered request tokens, oldest first.
     pub tokens: Vec<Done>,
+    /// Producer IDs reserved and named producers.
+    pub producers: ProducerIdSnapshot,
+}
+
+/// One entry of the metadata log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Record {
+    /// A change to the streams.
+    Stream(Change),
+    /// A change to the producer IDs.
+    Producer(ProducerChange),
+}
+
+/// Writes `change` as a payload.
+pub fn encode_producer_change(change: &ProducerChange, out: &mut Vec<u8>) {
+    out.push(CODEC_VERSION);
+    match change {
+        ProducerChange::Reserve { end } => {
+            out.push(tag::RESERVE_PRODUCER_IDS);
+            out.extend_from_slice(&end.to_le_bytes());
+        }
+        ProducerChange::Named {
+            name,
+            producer,
+            previous,
+            at_ms,
+            forget,
+        } => {
+            out.push(tag::NAMED_PRODUCER);
+            put_named(name, *producer, *previous, *at_ms, out);
+            match forget {
+                None => out.push(0),
+                Some(forget) => {
+                    out.push(1);
+                    put_str(forget.as_str(), out);
+                }
+            }
+        }
+    }
 }
 
 /// Writes `change` as a payload.
@@ -128,8 +173,49 @@ pub fn encode_change(change: &Change, out: &mut Vec<u8>) {
 ///
 /// The payload is not one [`encode_change`] writes.
 pub fn decode_change(bytes: &[u8]) -> Result<Change, DecodeError> {
+    match decode_record(bytes)? {
+        Record::Stream(change) => Ok(change),
+        Record::Producer(_) => Err(DecodeError::Invalid {
+            what: "change tag",
+            at: 1,
+        }),
+    }
+}
+
+/// Reads a payload [`encode_change`] or [`encode_producer_change`] wrote.
+///
+/// # Errors
+///
+/// The payload is not one either writes.
+pub fn decode_record(bytes: &[u8]) -> Result<Record, DecodeError> {
     let mut r = Reader::new(bytes)?;
     let change = match r.u8()? {
+        tag::RESERVE_PRODUCER_IDS => {
+            let at = r.pos;
+            let end = r.u64()?;
+            if end > ProducerId::MAX.get() + 1 {
+                return Err(r.invalid("producer id", at));
+            }
+            r.finish()?;
+            return Ok(Record::Producer(ProducerChange::Reserve { end }));
+        }
+        tag::NAMED_PRODUCER => {
+            let named = r.named()?;
+            let at = r.pos;
+            let forget = match r.u8()? {
+                0 => None,
+                1 => Some(r.producer_name()?),
+                _ => return Err(r.invalid("forgotten name", at)),
+            };
+            r.finish()?;
+            return Ok(Record::Producer(ProducerChange::Named {
+                name: named.name,
+                producer: named.producer,
+                previous: named.previous,
+                at_ms: named.at_ms,
+                forget,
+            }));
+        }
         tag::CREATE => Change::Create {
             stream: r.stream()?,
         },
@@ -167,7 +253,7 @@ pub fn decode_change(bytes: &[u8]) -> Result<Change, DecodeError> {
         _ => return Err(r.invalid("change tag", 1)),
     };
     r.finish()?;
-    Ok(change)
+    Ok(Record::Stream(change))
 }
 
 /// Writes a snapshot of every stream and token.
@@ -187,6 +273,21 @@ pub fn encode_snapshot(snapshot: &Snapshot, out: &mut Vec<u8>) {
             Op::Delete => 2,
         });
         out.extend_from_slice(&done.stream.to_le_bytes());
+    }
+    // A node that never issued a producer ID writes no producer section,
+    // as before producer IDs (#86); an empty section is never written.
+    if snapshot.producers != ProducerIdSnapshot::default() {
+        out.extend_from_slice(&snapshot.producers.reserved_end.to_le_bytes());
+        put_len32(snapshot.producers.named.len(), out);
+        for named in &snapshot.producers.named {
+            put_named(
+                &named.name,
+                named.producer,
+                named.previous,
+                named.at_ms,
+                out,
+            );
+        }
     }
 }
 
@@ -228,8 +329,36 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, DecodeError> {
             stream: r.stream_uid()?,
         });
     }
+    // A snapshot of a node that never issued a producer ID ends here.
+    let producers = if r.pos == r.bytes.len() {
+        ProducerIdSnapshot::default()
+    } else {
+        let at = r.pos;
+        let reserved_end = r.u64()?;
+        if reserved_end == 0 || reserved_end > ProducerId::MAX.get() + 1 {
+            return Err(r.invalid("producer id", at));
+        }
+        let count = r.count32(2 + 1 + 8 + 2 + 1 + 8)?;
+        let mut named: Vec<NamedProducer> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let at = r.pos;
+            let next = r.named()?;
+            if named.last().is_some_and(|last| last.name >= next.name) {
+                return Err(r.invalid("producer name order", at));
+            }
+            named.push(next);
+        }
+        ProducerIdSnapshot {
+            reserved_end,
+            named,
+        }
+    };
     r.finish()?;
-    Ok(Snapshot { streams, tokens })
+    Ok(Snapshot {
+        streams,
+        tokens,
+        producers,
+    })
 }
 
 fn put_len32(len: usize, out: &mut Vec<u8>) {
@@ -243,6 +372,26 @@ fn put_str(s: &str, out: &mut Vec<u8>) {
     let len = u16::try_from(s.len()).unwrap_or(u16::MAX);
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(&s.as_bytes()[..usize::from(len)]);
+}
+
+fn put_named(
+    name: &ProducerName,
+    producer: ProducerIdentity,
+    previous: Option<ProducerEpoch>,
+    at_ms: i64,
+    out: &mut Vec<u8>,
+) {
+    put_str(name.as_str(), out);
+    out.extend_from_slice(&producer.id.get().to_le_bytes());
+    out.extend_from_slice(&producer.epoch.get().to_le_bytes());
+    match previous {
+        None => out.push(0),
+        Some(previous) => {
+            out.push(1);
+            out.extend_from_slice(&previous.get().to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&at_ms.to_le_bytes());
 }
 
 fn put_token(token: Option<RequestToken>, out: &mut Vec<u8>) {
@@ -391,6 +540,37 @@ impl<'a> Reader<'a> {
             return Err(DecodeError::Short(at));
         }
         Ok(count)
+    }
+
+    fn producer_name(&mut self) -> Result<ProducerName, DecodeError> {
+        let at = self.pos;
+        let text = self.str()?;
+        ProducerName::new(text).map_err(|_| self.invalid("producer name", at))
+    }
+
+    fn epoch(&mut self) -> Result<ProducerEpoch, DecodeError> {
+        let at = self.pos;
+        ProducerEpoch::new(self.u16()?).ok_or_else(|| self.invalid("producer epoch", at))
+    }
+
+    fn named(&mut self) -> Result<NamedProducer, DecodeError> {
+        let name = self.producer_name()?;
+        let at = self.pos;
+        let id = ProducerId::new(self.u64()?).ok_or_else(|| self.invalid("producer id", at))?;
+        let epoch = self.epoch()?;
+        let at = self.pos;
+        let previous = match self.u8()? {
+            0 => None,
+            1 => Some(self.epoch()?),
+            _ => return Err(self.invalid("previous epoch", at)),
+        };
+        let at_ms = i64::from_le_bytes(self.array()?);
+        Ok(NamedProducer::new(
+            name,
+            ProducerIdentity::new(id, epoch),
+            previous,
+            at_ms,
+        ))
     }
 
     fn settings(&mut self) -> Result<Explicit, DecodeError> {

@@ -27,6 +27,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use deras_io::{Fs, Rng};
+use deras_proto::api::ProducerIdentity;
 use deras_proto::{RequestToken, StreamUid};
 use deras_storage::{LogConfig, MetaError, MetaLog, PartitionLog, StorageError, TailCache};
 
@@ -34,8 +35,11 @@ use crate::catalog::{
     AlterStream, ApplyError, Catalog, CatalogError, Change, CreateStream, Limits, PartitionMeta,
     Pending, Plan, StreamMeta,
 };
-use crate::codec::{self, DecodeError};
+use crate::codec::{self, DecodeError, Record};
 use crate::partition_meta::{PartitionFile, PartitionFileError};
+use crate::producers::{
+    ProducerApplyError, ProducerChange, ProducerIdError, ProducerIdLimits, ProducerIds,
+};
 use crate::settings::StreamSettings;
 use crate::shards::ShardMap;
 
@@ -69,6 +73,9 @@ pub enum StoreError {
     /// The request is refused; nothing changed.
     #[error(transparent)]
     Refused(#[from] CatalogError),
+    /// An `InitProducerId` is refused; nothing changed.
+    #[error(transparent)]
+    Producer(#[from] ProducerIdError),
     /// The metadata log failed.
     #[error(transparent)]
     Meta(#[from] MetaError),
@@ -109,6 +116,9 @@ pub enum StoreError {
     /// The metadata log holds a change that does not fit the catalog.
     #[error("{0}; the node will not start on metadata it cannot make sense of")]
     Apply(#[from] ApplyError),
+    /// The metadata log holds a producer change that does not fit.
+    #[error("{0}; the node will not start on metadata it cannot make sense of")]
+    ProducerApply(#[from] ProducerApplyError),
     /// `streams/` holds data but there is no metadata log to say what it is.
     #[error(
         "{path} holds {count} stream directories but there is no metadata log; \
@@ -176,6 +186,8 @@ pub struct StoreOptions {
     /// The settings partition logs start from. Each stream's `fsync`
     /// replaces this one's.
     pub log: LogConfig,
+    /// Bounds on the named producers remembered.
+    pub producers: ProducerIdLimits,
 }
 
 impl StoreOptions {
@@ -186,6 +198,7 @@ impl StoreOptions {
             limits: Limits::DEFAULT,
             shards,
             log: LogConfig::DEFAULT,
+            producers: ProducerIdLimits::DEFAULT,
         }
     }
 }
@@ -218,6 +231,7 @@ pub struct NodeStore<S: Fs> {
     root: PathBuf,
     log: MetaLog<S>,
     catalog: Catalog,
+    producers: ProducerIds,
     shards: ShardMap,
     log_config: LogConfig,
     poisoned: bool,
@@ -241,6 +255,7 @@ impl<S: Fs + Clone> NodeStore<S> {
             limits,
             shards,
             log: log_config,
+            producers: producer_limits,
         } = options;
         let root = root.into();
         let meta = root.join(META);
@@ -260,22 +275,30 @@ impl<S: Fs + Clone> NodeStore<S> {
             None
         };
         let mut recovery = Recovery::default();
-        let (log, catalog) = if let Some((log, replay)) = opened {
+        let (log, catalog, producers) = if let Some((log, replay)) = opened {
             recovery.meta_repaired = replay.repaired;
-            let mut catalog = match replay.snapshot {
-                Some(bytes) => Catalog::restore(
-                    limits,
-                    codec::decode_snapshot(&bytes)
-                        .map_err(|source| StoreError::Decode { index: 0, source })?,
-                )?,
-                None => Catalog::new(limits),
+            let (mut catalog, mut producers) = match replay.snapshot {
+                Some(bytes) => {
+                    let mut snapshot = codec::decode_snapshot(&bytes)
+                        .map_err(|source| StoreError::Decode { index: 0, source })?;
+                    let producers = core::mem::take(&mut snapshot.producers);
+                    (
+                        Catalog::restore(limits, snapshot)?,
+                        ProducerIds::restore(producer_limits, producers)?,
+                    )
+                }
+                None => (Catalog::new(limits), ProducerIds::new(producer_limits)),
             };
             for (index, entry) in replay.entries.iter().enumerate() {
-                let change = codec::decode_change(entry)
-                    .map_err(|source| StoreError::Decode { index, source })?;
-                catalog.apply(&change)?;
+                match codec::decode_record(entry)
+                    .map_err(|source| StoreError::Decode { index, source })?
+                {
+                    Record::Stream(change) => catalog.apply(&change)?,
+                    Record::Producer(change) => producers.apply(&change)?,
+                }
             }
-            (log, catalog)
+            producers.finish_replay();
+            (log, catalog, producers)
         } else {
             if has(STREAMS) {
                 let count = fs
@@ -304,6 +327,7 @@ impl<S: Fs + Clone> NodeStore<S> {
             (
                 MetaLog::create(fs.clone(), &meta).await?,
                 Catalog::new(limits),
+                ProducerIds::new(producer_limits),
             )
         };
         let shard_count = shards;
@@ -313,6 +337,7 @@ impl<S: Fs + Clone> NodeStore<S> {
             root,
             log,
             catalog,
+            producers,
             shards,
             log_config,
             poisoned: false,
@@ -458,6 +483,44 @@ impl<S: Fs + Clone> NodeStore<S> {
         Ok(Outcome::Changed(uid))
     }
 
+    /// Answers an `InitProducerId`: a fresh producer ID for an unnamed
+    /// producer, or for a named one its ID with the epoch bumped, which
+    /// fences the instance before (see [`ProducerIds`]). What the answer
+    /// changes is in the metadata log before it is returned, so a restart
+    /// never issues an ID twice or takes an epoch back.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Producer`] when the request is refused, and as for
+    /// [`create`](Self::create) when a write fails.
+    pub async fn init_producer(
+        &mut self,
+        name: Option<&str>,
+        current: Option<ProducerIdentity>,
+        wall_ms: i64,
+    ) -> Result<ProducerIdentity, StoreError> {
+        self.check()?;
+        let plan = self.producers.plan_init(name, current, wall_ms)?;
+        let result = async {
+            for change in &plan.changes {
+                self.write_producer(change).await?;
+            }
+            Ok(())
+        }
+        .await;
+        self.poison_on(result)?;
+        if let Some(id) = plan.issued {
+            self.producers.issued(id);
+        }
+        Ok(plan.producer)
+    }
+
+    /// The producer IDs issued and the named producers.
+    #[must_use]
+    pub const fn producer_ids(&self) -> &ProducerIds {
+        &self.producers
+    }
+
     fn check(&self) -> Result<(), StoreError> {
         if self.poisoned {
             Err(StoreError::Poisoned)
@@ -489,9 +552,25 @@ impl<S: Fs + Clone> NodeStore<S> {
         self.log.append(&bytes).await?;
         // The catalog planned this change, so it fits.
         self.catalog.apply(change)?;
+        self.compact_if_due(bytes).await
+    }
+
+    /// As [`write`](Self::write), for a producer change.
+    async fn write_producer(&mut self, change: &ProducerChange) -> Result<(), StoreError> {
+        let mut bytes = Vec::new();
+        codec::encode_producer_change(change, &mut bytes);
+        self.log.append(&bytes).await?;
+        // The registry planned this change, so it fits.
+        self.producers.apply(change)?;
+        self.compact_if_due(bytes).await
+    }
+
+    async fn compact_if_due(&mut self, mut bytes: Vec<u8>) -> Result<(), StoreError> {
         if self.log.needs_compaction() {
             bytes.clear();
-            codec::encode_snapshot(&self.catalog.snapshot(), &mut bytes);
+            let mut snapshot = self.catalog.snapshot();
+            snapshot.producers = self.producers.snapshot();
+            codec::encode_snapshot(&snapshot, &mut bytes);
             self.log.compact(&bytes).await?;
         }
         Ok(())
