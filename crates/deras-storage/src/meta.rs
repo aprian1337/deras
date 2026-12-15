@@ -472,9 +472,17 @@ fn together(a: &Parsed, b: &Parsed) -> Result<Canonical, MetaError> {
         }
         .into());
     }
+    // The indexes run from the first a copy should hold to the last any
+    // copy holds, so the loop ends whatever the bytes say.
+    let last = [a, b]
+        .into_iter()
+        .flat_map(|copy| copy.records.iter().chain(&copy.beyond))
+        .map(|r| r.index)
+        .max();
+    let first = a.header.first_index;
     let mut records = Vec::new();
-    let mut index = a.header.first_index;
-    loop {
+    let mut stop = None;
+    for index in first..=last.unwrap_or(first) {
         // A record in one copy's unbroken run is taken unless the other
         // copy holds a different one there: the other copy may lack it
         // because damage took it, or because the crash came before it was
@@ -487,23 +495,28 @@ fn together(a: &Parsed, b: &Parsed) -> Result<Canonical, MetaError> {
             (None, Some(y)) => agrees(y, a.strays(index)).then_some(y),
             (None, None) => {
                 let mut all = a.strays(index).chain(b.strays(index));
-                let Some(first) = all.next() else { break };
+                let Some(one) = all.next() else {
+                    stop = Some(index);
+                    break;
+                };
                 a.strays(index)
                     .find(|x| b.strays(index).any(|y| y == *x))
-                    .or_else(|| all.all(|x| x == first).then_some(first))
+                    .or_else(|| all.all(|x| x == one).then_some(one))
             }
         };
         let Some(found) = found else {
             return Err(MetaCorruption::Disagree { index }.into());
         };
         records.push(found);
-        index += 1;
     }
-    // Each copy's unbroken run ends before `index`, so only a record past a
-    // break can lie beyond it.
-    let later = |copy: &Parsed| copy.beyond.iter().any(|r| r.index > index);
-    if later(a) || later(b) {
-        return Err(MetaCorruption::Gap { index }.into());
+    // Each copy's unbroken run ends before the first index neither copy
+    // holds, so only a record past a break can lie beyond it. Without such
+    // an index, every record the copies hold was taken.
+    if let Some(index) = stop {
+        let later = |copy: &Parsed| copy.beyond.iter().any(|r| r.index > index);
+        if later(a) || later(b) {
+            return Err(MetaCorruption::Gap { index }.into());
+        }
     }
     let header = a.header;
     let starts_well = header.generation == 0
@@ -1138,7 +1151,7 @@ mod tests {
         let fs = fs_with(&[b"record 0".as_slice(), &fake, b"record 2"]);
         let good = copy(&fs, 0);
         let mut bad = good.clone();
-        // Damage the record that carries the look-alike.
+        // Damage the record that carries the copy.
         bad[META_HEADER_LEN + META_RECORD_HEADER_LEN + 8 + 2] ^= 1;
         put(&fs, 0, &bad);
         let (_, replay) = open(&fs).unwrap();
@@ -1511,7 +1524,7 @@ mod tests {
     }
 
     #[test]
-    fn a_torn_record_that_holds_look_alikes_of_older_records_is_only_torn() {
+    fn a_torn_record_that_holds_copies_of_older_records_is_only_torn() {
         let fs = fs();
         filled(&fs, 2);
         // The last append carried what reads as an earlier entry and as a
