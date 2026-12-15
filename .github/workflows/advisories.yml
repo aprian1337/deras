@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Checks main's dependencies against the RustSec advisory database every day. A new advisory
+# can land at any time, against code that has not changed. On a pull request, CI shows such an
+# advisory as already failing on main and does not block the pull request for it, so it needs
+# a home of its own: this job keeps one issue up to date, opened or updated while main has
+# advisories and closed once it has none.
+name: Advisories
+
+on:
+  schedule:
+    - cron: "23 5 * * *" # daily, 05:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check main for advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # open, update, or close the advisories issue
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny
+      - name: Check the advisories
+        id: deny
+        run: |
+          status=0
+          cargo deny --locked check advisories 2> deny.txt || status=$?
+          cat deny.txt
+          echo "status=${status}" >> "${GITHUB_OUTPUT}"
+      - name: Open, update, or close the advisories issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          STATUS: ${{ steps.deny.outputs.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Security advisories in main's dependencies"
+          number=$(gh api "repos/$REPOSITORY/issues?state=open&labels=area/security&per_page=100" \
+            --jq ".[] | select(.title == \"$title\" and (.pull_request | not)) | .number" | head -n 1)
+          if [ "$STATUS" = 0 ]; then
+            if [ -n "$number" ]; then
+              gh api "repos/$REPOSITORY/issues/$number/comments" -f body="Main has no advisories again ([run]($RUN_URL)). Closing."
+              gh api -X PATCH "repos/$REPOSITORY/issues/$number" -f state=closed -f state_reason=completed
+            fi
+            echo "no advisories"
+            exit 0
+          fi
+          {
+            echo "The daily advisory check found advisories against main's dependencies ([run]($RUN_URL))."
+            echo "Update the crate (\`cargo update -p NAME\`) or, if it does not affect Deras, ignore the advisory in"
+            echo "deny.toml with the reason. Pull requests are not blocked for these; this issue closes itself on the"
+            echo "first run that finds none."
+            echo
+            echo '````text'
+            sed 's/\x1b\[[0-9;]*m//g' deny.txt | head -c 50000
+            echo '````'
+          } > body.md
+          if [ -n "$number" ]; then
+            gh api -X PATCH "repos/$REPOSITORY/issues/$number" -F body=@body.md > /dev/null
+            echo "updated #$number"
+          else
+            gh api "repos/$REPOSITORY/issues" -f title="$title" -F body=@body.md \
+              -f 'labels[]=area/security' -f 'labels[]=area/dependencies' -f 'labels[]=kind/maintenance' --jq '"opened #\(.number)"'
+          fi
