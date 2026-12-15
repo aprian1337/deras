@@ -48,7 +48,7 @@
 
 use core::fmt;
 
-use crate::api::{ApiKey, Message};
+use crate::api::{ApiKey, ErrorResponse, Message};
 use crate::batch;
 use crate::error::ErrorCode;
 
@@ -623,6 +623,43 @@ pub fn encode<'m, M: Message<'m>>(
     out.extend_from_slice(&[0; HEADER_LEN]);
     message.encode(out);
     match header.encode(out.len() - start - HEADER_LEN, data_len) {
+        Ok(bytes) => {
+            out[start..start + HEADER_LEN].copy_from_slice(&bytes);
+            Ok(())
+        }
+        Err(error) => {
+            out.truncate(start);
+            Err(error)
+        }
+    }
+}
+
+/// Appends a response frame for request `request_id` that carries only
+/// `response`'s status, ending the request. Use it to answer a request the
+/// server could not decode; [`ErrorResponse`] explains the form.
+///
+/// # Errors
+///
+/// [`EncodeError`] if the message is over its limit. `out` is unchanged then.
+pub fn encode_error(
+    out: &mut Vec<u8>,
+    api_key: ApiKey,
+    api_version: u16,
+    request_id: RequestId,
+    response: &ErrorResponse<'_>,
+) -> Result<(), EncodeError> {
+    let header = Header::new(
+        Kind::Response,
+        Flags::END,
+        api_key,
+        api_version,
+        request_id,
+        0,
+    );
+    let start = out.len();
+    out.extend_from_slice(&[0; HEADER_LEN]);
+    response.encode(out);
+    match header.encode(out.len() - start - HEADER_LEN, 0) {
         Ok(bytes) => {
             out[start..start + HEADER_LEN].copy_from_slice(&bytes);
             Ok(())

@@ -4,10 +4,10 @@
 //! The Deras node.
 //!
 //! Starts one shard per core, each a single-threaded compio runtime pinned to
-//! its core (ADR 0003). Until partitions arrive in M1, every shard hosts the
-//! toy counter from `deras-core` behind a line protocol, gossiping between
-//! shards, so the runtime, the driver, and the process lifecycle can be
-//! exercised end to end.
+//! its core (ADR 0003). Every shard serves the native protocol (ADR 0007) on
+//! a port all shards share and on a port of its own, for clients that route
+//! to the shard that owns a partition. Until streams arrive (#85), a shard
+//! answers the handshake, `Ping`, and `Metadata`.
 //!
 //! The configuration is checked in full before anything else happens
 //! (PLAN 5.15). Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0;
@@ -22,11 +22,13 @@
 
 mod args;
 mod config;
-mod counter;
+#[doc(hidden)]
+pub mod conn;
 mod crash;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzzing;
+mod listen;
 mod log;
 mod notify;
 mod shard;
@@ -288,15 +290,30 @@ impl Supervisor {
 }
 
 fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
+    let bound = match listen::bind(node.listen, node.shards) {
+        Ok(bound) => bound,
+        Err(message) => {
+            log::line(&message);
+            return ExitCode::FAILURE;
+        }
+    };
+    log::line(&bound.describe());
     let heartbeats = Heartbeats::new(node.shards);
     let (bound_tx, bound_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
-    for (index, mailbox) in counter::mailboxes(node.shards).into_iter().enumerate() {
+    for (index, listeners) in bound.shards.into_iter().enumerate() {
         let pulse = supervisor
             .watchdog
             .map(|watchdog| heartbeats.pulse(index, watchdog.beat_every()));
-        let config = shard::Config::new(node, index, pulse);
-        let bound = bound_tx.clone();
+        let config = shard::Config::new(
+            node,
+            index,
+            listeners,
+            bound.shared.port(),
+            bound.ports.clone(),
+            pulse,
+        );
+        let ready = bound_tx.clone();
         let events = events_tx.clone();
         let exit = ExitNotice {
             index,
@@ -308,7 +325,7 @@ fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
             .spawn(move || {
                 // Bind the whole notice, so it moves into the thread and drops there.
                 let mut exit = exit;
-                exit.clean = shard::run(&config, mailbox, &bound, &events).is_ok();
+                exit.clean = shard::run(config, &ready, &events).is_ok();
             });
         if let Err(e) = spawned {
             log::line(&format!("cannot start shard {index}: {e}"));

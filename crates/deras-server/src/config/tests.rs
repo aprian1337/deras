@@ -287,12 +287,13 @@ fn environment_values_must_be_utf8() {
 fn the_last_shard_must_have_a_port() {
     let flags =
         |port: &str, shards: &str| run(None, &[], &[("--listen", port), ("--shards", shards)]);
-    assert!(flags("127.0.0.1:65534", "2").is_ok());
-    assert!(flags("127.0.0.1:65535", "1").is_ok());
+    assert!(flags("127.0.0.1:65533", "2").is_ok());
+    assert!(flags("127.0.0.1:65534", "1").is_ok());
     assert!(flags("127.0.0.1:0", "1024").is_ok());
+    assert!(flags("127.0.0.1:65535", "1").is_err());
     insta::assert_snapshot!(problems(flags("127.0.0.1:65534", "3")), @"
-    listen.native (flag --listen): port 65534 plus 3 shards needs ports up to 65536, past the last port, 65535
-      fix: use a port of at most 65533, fewer shards, or port 0 for any free ports
+    listen.native (flag --listen): port 65534 and a port for each of 3 shards need ports up to 65537, past the last port, 65535
+      fix: use a port of at most 65532, fewer shards, or port 0 for any free ports
     ");
 }
 

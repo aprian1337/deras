@@ -73,14 +73,23 @@ run_logged() { journalctl --no-pager "_SYSTEMD_INVOCATION_ID=$1" -o cat | grep -
 is_state() { [[ $(prop ActiveState) == "$1" ]]; }
 restarted_from() { is_state active && [[ $(prop MainPID) != "$1" && $(prop MainPID) != 0 ]]; }
 
-# Sends `ping` to shard 0 and expects `pong`.
+# Opens a native protocol connection to the shared port, says Hello, and
+# expects the Ping that follows to come back with its value (ADR 0007).
 ping_node() {
+  local preamble='DRSP\x00\x00\x00\x00'
+  local hello='\x28\x00\x00\x00\x01\x00\x18\x00\x00\x00\x00\x00\x01\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x09test-unit\x01\x30\x00\x00\x00\x00'
+  local ping='\x21\x00\x00\x00\x01\x00\x18\x00\x02\x00\x00\x00\x02\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x00\xef\xcd\xab\x89\x67\x45\x23\x01\x00'
+  # The answer to request 2: a Ping response, status OK, the same value.
+  local pong=240000000202180002000000020000000c00000000000000000000efcdab896745230100
   local reply
-  exec 3<>"/dev/tcp/127.0.0.1/${port}"
-  printf 'ping\n' >&3
-  IFS= read -r -t 5 reply <&3
-  exec 3<&-
-  [[ ${reply} == pong ]] || fail "shard 0 answered '${reply}' instead of 'pong'"
+  reply=$(
+    exec 3<>"/dev/tcp/127.0.0.1/${port}"
+    printf '%b' "${preamble}${hello}${ping}" >&3
+    # The node keeps the connection open, so read what arrives in 2 s.
+    { timeout 2 cat <&3 || true; } | od -An -v -tx1 | tr -d ' \n'
+  )
+  [[ ${reply} == 4452535000000000* ]] || fail "port ${port} did not answer with the native protocol preamble: '${reply}'"
+  [[ ${reply} == *"${pong}" ]] || fail "port ${port} did not answer the Ping: '${reply}'"
 }
 
 dropin() {

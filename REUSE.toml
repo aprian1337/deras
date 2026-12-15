@@ -21,6 +21,7 @@ path = [
   "site/static/img/**",
   "site/static/favicon.svg",
   "fuzz/corpus/**",
+  "crates/*/proptest-regressions/**",
   "docs/**",
   ".github/**",
 ]

@@ -1,0 +1,22 @@
+     Running benches/connection.rs (target/release/build/deras-server/849119e4d463d1e9/out/connection-849119e4d463d1e9)
+connection::connection::answer_read ping:(pings())
+  ======= CALLGRIND ===================================================================================
+  Instructions:                                      29864|29724                (+0.47100%) [+1.00471x]
+  L1 Hits:                                           44617|44477                (+0.31477%) [+1.00315x]
+  ======= DHAT ========================================================================================
+  Total bytes:                                           1|0                    (+++inf+++) [+++inf+++]
+  Total blocks:                                          1|0                    (+++inf+++) [+++inf+++]
+Performance has regressed: Total blocks (1) exceeds limit by 1 (>0)
+connection::connection::answer_read metadata:(metadata())
+  ======= CALLGRIND ===================================================================================
+  Instructions:                                      57628|57628                (No change)
+  ======= DHAT ========================================================================================
+  Total bytes:                                           0|0                    (No change)
+  Total blocks:                                          0|0                    (No change)
+
+Regressions:
+
+  connection::connection::answer_read ping:(pings())
+    DHAT: Total blocks (1): 1 exceeds limit of 0 by 1
+
+Gungraun result: Regressed. 1 without regressions; 1 regressed; 0 filtered; 2 benchmarks finished in 1.81656s
