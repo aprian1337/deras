@@ -26,6 +26,19 @@ test = false
 doc = false
 bench = false
 
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message"
+path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
 [[bin]]
 name = "batch"
 path = "fuzz_targets/batch.rs"
