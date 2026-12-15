@@ -1,0 +1,296 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reading batches in place.
+
+use super::{
+    Attributes, BODY_FIXED_LEN, BatchError, Compression, FLAG_QUEUE_FIELDS, HEADER_LEN,
+    HEADER_VERSION, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at, compression, field,
+    header_crc, reserved::Reserved,
+};
+use crate::{Offset, PartitionUid, Term};
+
+/// The result of decoding from the start of a buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decoded<'a> {
+    /// A whole, checked batch, and how many bytes of the buffer it used.
+    Batch(BatchView<'a>, usize),
+    /// The buffer holds part of a batch; read until it has `needed` bytes.
+    Incomplete {
+        /// Total bytes the buffer must hold to decode the next step.
+        needed: usize,
+    },
+}
+
+/// Decodes the batch at the start of `buf`, which must belong to `partition`.
+///
+/// The header is checked before any length in it is used, and the body
+/// before it is returned: magic, version, `header_crc`, the header's own
+/// fields, `batch_len` against `limits`, `partition_uid`, then `body_crc`
+/// and the body's fixed fields. Records are checked as they are read; see
+/// [`BatchView::records`] and [`BatchView::validate`].
+///
+/// # Errors
+///
+/// [`BatchError`] for a batch that can never be valid. A short buffer is not
+/// an error: it returns [`Decoded::Incomplete`].
+pub fn decode<'a>(
+    buf: &'a [u8],
+    partition: PartitionUid,
+    limits: &Limits,
+) -> Result<Decoded<'a>, BatchError> {
+    let Some(header) = buf.first_chunk::<HEADER_LEN>() else {
+        return Ok(Decoded::Incomplete { needed: HEADER_LEN });
+    };
+    let batch_len = check_header(header, partition, limits)?;
+    let Some(batch) = buf.get(..batch_len) else {
+        return Ok(Decoded::Incomplete { needed: batch_len });
+    };
+    let Some((fixed, records)) = batch
+        .get(HEADER_LEN..)
+        .and_then(<[u8]>::split_first_chunk::<BODY_FIXED_LEN>)
+    else {
+        // check_header made sure batch_len covers the fixed fields.
+        return Err(BatchError::TooShort {
+            length: u32::try_from(batch_len).unwrap_or(u32::MAX),
+        });
+    };
+    let view = BatchView {
+        header,
+        fixed,
+        records,
+    };
+    let stored = view.body_crc();
+    let computed = crc32c::crc32c(&batch[HEADER_LEN..]);
+    if stored != computed {
+        return Err(BatchError::BodyChecksum { stored, computed });
+    }
+    let count = view.record_count();
+    if count < 0 {
+        return Err(BatchError::NegativeRecordCount { count });
+    }
+    view.attributes().compression()?;
+    Ok(Decoded::Batch(view, batch_len))
+}
+
+/// Checks the header alone and returns `batch_len`.
+fn check_header(
+    header: &[u8; HEADER_LEN],
+    partition: PartitionUid,
+    limits: &Limits,
+) -> Result<usize, BatchError> {
+    if header[..4] != MAGIC {
+        return Err(BatchError::BadMagic);
+    }
+    // A version this build does not know may lay out the rest differently,
+    // so it is reported as such rather than as a checksum failure, which
+    // recovery would treat as a torn write.
+    let version = header[at::VERSION];
+    if version != HEADER_VERSION {
+        return Err(BatchError::UnknownVersion { found: version });
+    }
+    let stored = u32::from_le_bytes(field(header, at::HEADER_CRC));
+    let computed = header_crc(header);
+    if stored != computed {
+        return Err(BatchError::HeaderChecksum { stored, computed });
+    }
+    let header_len = u16::from_le_bytes(field(header, at::HEADER_LEN));
+    if usize::from(header_len) != HEADER_LEN {
+        return Err(BatchError::HeaderLen { found: header_len });
+    }
+    let flags = header[at::FLAGS];
+    if flags & !FLAG_QUEUE_FIELDS != 0 {
+        return Err(BatchError::UnknownFlags { flags });
+    }
+    if field::<4, HEADER_LEN>(header, at::RESERVED) != [0; 4] {
+        return Err(BatchError::ReservedNotZero);
+    }
+    let length = u32::from_le_bytes(field(header, at::BATCH_LEN));
+    if usize::try_from(length).is_ok_and(|length| length < MIN_BATCH_LEN) {
+        return Err(BatchError::TooShort { length });
+    }
+    if length > limits.max_batch_len {
+        return Err(BatchError::TooLong {
+            length,
+            max: limits.max_batch_len,
+        });
+    }
+    let found = PartitionUid::from_le_bytes(field(header, at::PARTITION_UID));
+    if found != partition {
+        return Err(BatchError::WrongPartition {
+            expected: partition,
+            found,
+        });
+    }
+    usize::try_from(length).map_err(|_| BatchError::TooLong {
+        length,
+        max: limits.max_batch_len,
+    })
+}
+
+/// A batch whose header and body checksums are verified, read in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchView<'a> {
+    header: &'a [u8; HEADER_LEN],
+    fixed: &'a [u8; BODY_FIXED_LEN],
+    records: &'a [u8],
+}
+
+impl<'a> BatchView<'a> {
+    /// The 64 header bytes.
+    #[must_use]
+    pub const fn header(&self) -> &'a [u8; HEADER_LEN] {
+        self.header
+    }
+
+    /// The records as stored, compressed or not.
+    #[must_use]
+    pub const fn raw_records(&self) -> &'a [u8] {
+        self.records
+    }
+
+    /// The link of this batch: what the next batch stores as `prev_link`.
+    #[must_use]
+    pub fn link(&self) -> Link {
+        Link::of_header(self.header)
+    }
+
+    /// Whether flag bit 0 says some record carries a queue field.
+    #[must_use]
+    pub const fn has_queue_fields(&self) -> bool {
+        self.header[at::FLAGS] & FLAG_QUEUE_FIELDS != 0
+    }
+
+    /// Bytes the whole batch takes.
+    #[must_use]
+    pub fn batch_len(&self) -> u32 {
+        u32::from_le_bytes(field(self.header, at::BATCH_LEN))
+    }
+
+    /// CRC32C of the body, which is Kafka's batch `crc`.
+    #[must_use]
+    pub fn body_crc(&self) -> u32 {
+        u32::from_le_bytes(field(self.header, at::BODY_CRC))
+    }
+
+    /// Offset of the first record.
+    #[must_use]
+    pub fn base_offset(&self) -> Offset {
+        Offset::new(u64::from_le_bytes(field(self.header, at::BASE_OFFSET)))
+    }
+
+    /// Raft term the batch was written in.
+    #[must_use]
+    pub fn term(&self) -> Term {
+        Term::new(u64::from_le_bytes(field(self.header, at::TERM)))
+    }
+
+    /// Link of the previous batch in the partition.
+    #[must_use]
+    pub fn prev_link(&self) -> Link {
+        Link::new(u64::from_le_bytes(field(self.header, at::PREV_LINK)))
+    }
+
+    /// The partition the batch belongs to.
+    #[must_use]
+    pub fn partition_uid(&self) -> PartitionUid {
+        PartitionUid::from_le_bytes(field(self.header, at::PARTITION_UID))
+    }
+
+    /// Kafka's attributes. The codec in them is one this build supports.
+    #[must_use]
+    pub fn attributes(&self) -> Attributes {
+        Attributes::new(i16::from_be_bytes(field(self.fixed, at::body::ATTRIBUTES)))
+    }
+
+    /// Offset of the last record, relative to [`Self::base_offset`].
+    #[must_use]
+    pub fn last_offset_delta(&self) -> i32 {
+        i32::from_be_bytes(field(self.fixed, at::body::LAST_OFFSET_DELTA))
+    }
+
+    /// Timestamp of the first record, in milliseconds since the Unix epoch.
+    #[must_use]
+    pub fn base_timestamp(&self) -> i64 {
+        i64::from_be_bytes(field(self.fixed, at::body::BASE_TIMESTAMP))
+    }
+
+    /// Largest timestamp in the batch, in milliseconds since the Unix epoch.
+    #[must_use]
+    pub fn max_timestamp(&self) -> i64 {
+        i64::from_be_bytes(field(self.fixed, at::body::MAX_TIMESTAMP))
+    }
+
+    /// Idempotent producer id, or -1.
+    #[must_use]
+    pub fn producer_id(&self) -> i64 {
+        i64::from_be_bytes(field(self.fixed, at::body::PRODUCER_ID))
+    }
+
+    /// Idempotent producer epoch, or -1.
+    #[must_use]
+    pub fn producer_epoch(&self) -> i16 {
+        i16::from_be_bytes(field(self.fixed, at::body::PRODUCER_EPOCH))
+    }
+
+    /// Sequence number of the first record, or -1.
+    #[must_use]
+    pub fn base_sequence(&self) -> i32 {
+        i32::from_be_bytes(field(self.fixed, at::body::BASE_SEQUENCE))
+    }
+
+    /// Records the batch announces; [`decode`] checked it is not negative.
+    #[must_use]
+    pub fn record_count(&self) -> i32 {
+        i32::from_be_bytes(field(self.fixed, at::body::RECORD_COUNT))
+    }
+
+    /// The records, read in place when they are not compressed, and otherwise
+    /// decompressed once into `scratch`, which the caller keeps and reuses.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if the records cannot be decompressed within `limits`.
+    /// Errors in a record come from the iterator.
+    pub fn records<'s>(
+        &self,
+        scratch: &'s mut Vec<u8>,
+        limits: &Limits,
+    ) -> Result<Records<'s>, BatchError>
+    where
+        'a: 's,
+    {
+        let count =
+            u32::try_from(self.record_count()).map_err(|_| BatchError::NegativeRecordCount {
+                count: self.record_count(),
+            })?;
+        let records: &'s [u8] = match self.attributes().compression()? {
+            Compression::None => self.records,
+            codec @ (Compression::Lz4 | Compression::Zstd) => {
+                let max = limits.inflated_limit(self.records.len());
+                compression::decompress(codec, self.records, scratch, max)?;
+                scratch
+            }
+        };
+        Ok(Records::new(records, count))
+    }
+
+    /// Reads every record and its reserved headers, and checks flag bit 0
+    /// against them: what the server does once for each produced batch.
+    ///
+    /// # Errors
+    ///
+    /// The first [`BatchError`] in the records.
+    pub fn validate(&self, scratch: &mut Vec<u8>, limits: &Limits) -> Result<(), BatchError> {
+        let mut present = false;
+        for record in self.records(scratch, limits)? {
+            let fields = Reserved::parse(record?.headers)?;
+            present |= fields.has_queue_fields();
+        }
+        let flag = self.has_queue_fields();
+        if flag != present {
+            return Err(BatchError::QueueFlag { flag, present });
+        }
+        Ok(())
+    }
+}

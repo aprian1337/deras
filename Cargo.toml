@@ -17,9 +17,14 @@ authors = ["The Deras Authors"]
 deras-proto = { path = "crates/deras-proto", version = "0.0.1" }
 deras-io = { path = "crates/deras-io" }
 deras-core = { path = "crates/deras-core" }
+crc32c = "0.6.9"
 gungraun = "0.20.1"
 insta = { version = "1.49.0", default-features = false }
+lz4_flex = "0.14.2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+ruzstd = "0.9.1"
+thiserror = "2.0.21"
+twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

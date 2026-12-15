@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! LZ4 and Zstandard through pure-Rust crates (PLAN 6.3).
+//!
+//! LZ4 uses the frame format with Kafka's defaults: independent 64 KiB blocks
+//! and no checksums, since `body_crc` covers the records. Zstandard writes one
+//! frame at the fastest level the pure-Rust encoder has.
+
+use std::io::{Read, Write};
+
+use super::{BatchError, Compression, EncodeError};
+
+/// Largest Zstandard window a batch may ask a reader to keep. Producers
+/// compressing at level 19 or below use at most this much.
+const MAX_ZSTD_WINDOW: u64 = 8 * 1024 * 1024;
+
+/// Appends `input` compressed with `codec` to `out`.
+pub(super) fn compress(
+    codec: Compression,
+    input: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), EncodeError> {
+    let failed = EncodeError::Compression { codec };
+    match codec {
+        Compression::None => out.extend_from_slice(input),
+        Compression::Lz4 => {
+            let mut encoder = lz4_flex::frame::FrameEncoder::new(out);
+            encoder.write_all(input).map_err(|_| failed)?;
+            encoder.finish().map_err(|_| failed)?;
+        }
+        Compression::Zstd => {
+            ruzstd::encoding::compress(input, out, ruzstd::encoding::CompressionLevel::Fastest);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the contents of `out` with `input` decompressed, reading at most
+/// `max` bytes of output.
+pub(super) fn decompress(
+    codec: Compression,
+    input: &[u8],
+    out: &mut Vec<u8>,
+    max: usize,
+) -> Result<(), BatchError> {
+    out.clear();
+    let failed = BatchError::Decompression { codec };
+    // One byte over the limit tells a batch at the limit from one past it.
+    let bound = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    match codec {
+        Compression::None => out.extend_from_slice(input),
+        Compression::Lz4 => {
+            lz4_flex::frame::FrameDecoder::new(input)
+                .take(bound)
+                .read_to_end(out)
+                .map_err(|_| failed)?;
+        }
+        Compression::Zstd => {
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+                input,
+                MAX_ZSTD_WINDOW,
+            )
+            .map_err(|_| failed)?;
+            (&mut decoder)
+                .take(bound)
+                .read_to_end(out)
+                .map_err(|_| failed)?;
+            // Bytes after the frame are not part of the records.
+            if out.len() <= max && !decoder.get_ref().is_empty() {
+                return Err(failed);
+            }
+        }
+    }
+    if out.len() > max {
+        out.clear();
+        return Err(BatchError::DecompressedTooLong { max });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compressed(codec: Compression, input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        compress(codec, input, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn round_trips_every_codec() {
+        let input: Vec<u8> = (0..10_000_u32).map(|i| (i % 251) as u8).collect();
+        for codec in Compression::ALL {
+            let wire = compressed(codec, &input);
+            let mut out = vec![1, 2, 3];
+            decompress(codec, &wire, &mut out, input.len()).unwrap();
+            assert_eq!(out, input, "{codec}");
+            assert_eq!(
+                decompress(codec, &wire, &mut out, input.len() - 1),
+                Err(BatchError::DecompressedTooLong {
+                    max: input.len() - 1
+                }),
+                "{codec}"
+            );
+            assert_eq!(out, Vec::<u8>::new());
+        }
+    }
+
+    #[test]
+    fn appends_after_what_is_already_there() {
+        for codec in Compression::ALL {
+            let mut out = b"head".to_vec();
+            compress(codec, b"tail", &mut out).unwrap();
+            assert!(out.starts_with(b"head"), "{codec}");
+            let mut inflated = Vec::new();
+            decompress(codec, &out[4..], &mut inflated, 4).unwrap();
+            assert_eq!(inflated, b"tail");
+        }
+    }
+
+    #[test]
+    fn rejects_garbage_and_trailing_bytes() {
+        for codec in [Compression::Lz4, Compression::Zstd] {
+            let mut out = Vec::new();
+            assert_eq!(
+                decompress(codec, b"not compressed", &mut out, 1024),
+                Err(BatchError::Decompression { codec })
+            );
+        }
+        let mut wire = compressed(Compression::Zstd, b"records");
+        wire.push(0);
+        assert_eq!(
+            decompress(Compression::Zstd, &wire, &mut Vec::new(), 1024),
+            Err(BatchError::Decompression {
+                codec: Compression::Zstd
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_zstd_windows_over_the_limit() {
+        // A frame header announcing a 16 MiB window (window descriptor 0x70:
+        // exponent 14, so 2^(10+14) bytes) and no content size.
+        let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x70, 0x01, 0x00, 0x00];
+        assert_eq!(
+            decompress(Compression::Zstd, &frame, &mut Vec::new(), usize::MAX),
+            Err(BatchError::Decompression {
+                codec: Compression::Zstd
+            })
+        );
+    }
+}
