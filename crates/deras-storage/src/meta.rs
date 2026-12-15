@@ -36,6 +36,7 @@
 //! # Ok::<_, MetaError>(())
 //! ```
 
+use std::cmp::Ordering;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -413,9 +414,11 @@ fn parse(file: &'static str, bytes: Option<Vec<u8>>) -> Result<Copy, MetaError> 
     }
     // Damage can leave readable records past a bad one; a torn append
     // cannot, since it is the last record written.
+    // The scan starts at the break itself: a readable record there that
+    // does not follow on is a record out of place, not the end.
     let mut beyond = Vec::new();
-    let mut scan = pos + 1;
-    while scan < bytes.len() {
+    let mut scan = pos;
+    loop {
         let found = (scan..bytes.len())
             .filter(|&p| bytes[p..].starts_with(&META_RECORD_MAGIC))
             .find_map(|p| record_at(&bytes, p));
@@ -496,10 +499,9 @@ fn together(a: &Parsed, b: &Parsed) -> Result<Canonical, MetaError> {
         records.push(found);
         index += 1;
     }
-    let later = |copy: &Parsed| {
-        copy.records.last().is_some_and(|r| r.index > index)
-            || copy.beyond.iter().any(|r| r.index > index)
-    };
+    // Each copy's unbroken run ends before `index`, so only a record past a
+    // break can lie beyond it.
+    let later = |copy: &Parsed| copy.beyond.iter().any(|r| r.index > index);
     if later(a) || later(b) {
         return Err(MetaCorruption::Gap { index }.into());
     }
@@ -552,16 +554,13 @@ fn recover(copies: &[Copy; 2]) -> Result<Canonical, MetaError> {
     match copies {
         [Copy::Absent, Copy::Absent] => Err(MetaError::Missing),
         [Copy::Valid(a), Copy::Valid(b)] => {
-            if a.header.generation == b.header.generation {
-                return together(a, b);
-            }
             // Compaction rewrites one copy, then the other, and nothing is
             // appended until both are rewritten: the newer copy holds only
             // its snapshot, and the older one everything that went into it.
-            let (newer, older) = if a.header.generation > b.header.generation {
-                (a, b)
-            } else {
-                (b, a)
+            let (newer, older) = match a.header.generation.cmp(&b.header.generation) {
+                Ordering::Equal => return together(a, b),
+                Ordering::Greater => (a, b),
+                Ordering::Less => (b, a),
             };
             alone(newer).or_else(|_| alone(older))
         }
@@ -821,7 +820,7 @@ async fn read_copies<S: Fs>(fs: &S, dir: &Path) -> Result<[Copy; 2], MetaError> 
     let mut copies = [Copy::Absent, Copy::Absent];
     for (copy, name) in copies.iter_mut().zip(META_FILES) {
         let bytes = match fs.open(&dir.join(name), OpenMode::Existing).await {
-            Ok(file) => Some(read_whole(&file, name).await?),
+            Ok(file) => Some(read_whole(&file, name, MAX_META_FILE_BYTES).await?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(MetaError::io("open metadata log")(e)),
         };
@@ -830,12 +829,18 @@ async fn read_copies<S: Fs>(fs: &S, dir: &Path) -> Result<[Copy; 2], MetaError> 
     Ok(copies)
 }
 
-async fn read_whole<F: File>(file: &F, name: &'static str) -> Result<Vec<u8>, MetaError> {
+/// Reads a whole copy, refusing one longer than `limit` bytes before
+/// reading any of it.
+async fn read_whole<F: File>(
+    file: &F,
+    name: &'static str,
+    limit: u64,
+) -> Result<Vec<u8>, MetaError> {
     let len = file
         .size()
         .await
         .map_err(MetaError::io("size metadata log"))?;
-    if len > MAX_META_FILE_BYTES {
+    if len > limit {
         return Err(MetaCorruption::TooLong { file: name, len }.into());
     }
     let mut bytes = Vec::new();
@@ -983,7 +988,9 @@ mod tests {
                 .open(&Path::new(DIR).join(META_FILES[i]), OpenMode::Existing)
                 .await
                 .unwrap();
-            read_whole(&file, META_FILES[i]).await.unwrap()
+            read_whole(&file, META_FILES[i], MAX_META_FILE_BYTES)
+                .await
+                .unwrap()
         })
     }
 
@@ -1449,5 +1456,213 @@ mod tests {
             record_at(&bytes, 0).map(|found| found.end),
             Some(bytes.len())
         );
+    }
+
+    /// A copy as recovery would read it: a fresh header, then each piece.
+    fn crafted(pieces: &[Piece]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        Header {
+            generation: 0,
+            first_index: 0,
+        }
+        .encode(&mut bytes);
+        for piece in pieces {
+            match *piece {
+                Piece::Entry(index, payload) => {
+                    encode_record(index, Kind::Entry, payload, &mut bytes);
+                }
+                Piece::Damaged(index, payload) => {
+                    encode_record(index, Kind::Entry, payload, &mut bytes);
+                    *bytes.last_mut().unwrap() ^= 1;
+                }
+            }
+        }
+        bytes
+    }
+
+    enum Piece {
+        Entry(u64, &'static [u8]),
+        /// A record whose checksum no longer matches.
+        Damaged(u64, &'static [u8]),
+    }
+
+    fn opened(a: &[Piece], b: &[Piece]) -> Result<Replay, MetaError> {
+        let fs = fs();
+        put(&fs, 0, &crafted(a));
+        put(&fs, 1, &crafted(b));
+        open(&fs).map(|(_, replay)| replay)
+    }
+
+    #[test]
+    fn a_readable_record_out_of_place_is_corruption_not_the_end() {
+        use Piece::Entry;
+        let copy = [Entry(0, b"a"), Entry(1, b"b"), Entry(3, b"d")];
+        let err = opened(&copy, &copy).unwrap_err();
+        assert!(
+            matches!(err, MetaError::Corrupt(MetaCorruption::Gap { index: 2 })),
+            "{err}"
+        );
+        let fs = fs();
+        put(&fs, 0, &crafted(&copy));
+        assert!(matches!(
+            open(&fs),
+            Err(MetaError::Corrupt(MetaCorruption::Gap { index: 2 }))
+        ));
+    }
+
+    #[test]
+    fn a_torn_record_that_holds_look_alikes_of_older_records_is_only_torn() {
+        let fs = fs();
+        filled(&fs, 2);
+        // The last append carried what reads as an earlier entry and as a
+        // snapshot, and the crash tore its end off.
+        let mut payload = Vec::new();
+        encode_record(0, Kind::Entry, b"record 0", &mut payload);
+        encode_record(2, Kind::Snapshot, b"snapshot", &mut payload);
+        payload.extend_from_slice(b"end");
+        let mut bytes = copy(&fs, 0);
+        encode_record(2, Kind::Entry, &payload, &mut bytes);
+        bytes.pop();
+        put(&fs, 0, &bytes);
+        put(&fs, 1, &bytes);
+        let (_, replay) = open(&fs).unwrap();
+        assert_eq!(replay.entries, entries(2));
+        assert_eq!(replay.snapshot, None);
+        assert_eq!(copy(&fs, 0), &bytes[..record_start(2)]);
+    }
+
+    #[test]
+    fn past_a_break_in_both_copies_a_record_both_hold_wins() {
+        use Piece::{Damaged, Entry};
+        let replay = opened(
+            &[
+                Entry(0, b"a"),
+                Damaged(1, b"x"),
+                Entry(1, b"only in one"),
+                Entry(1, b"in both"),
+            ],
+            &[Entry(0, b"a"), Damaged(1, b"y"), Entry(1, b"in both")],
+        )
+        .unwrap();
+        assert_eq!(replay.entries, [b"a".as_slice(), b"in both"]);
+    }
+
+    #[test]
+    fn past_a_break_in_both_copies_a_record_one_holds_twice_is_taken() {
+        use Piece::{Damaged, Entry};
+        let replay = opened(
+            &[
+                Entry(0, b"a"),
+                Damaged(1, b"x"),
+                Entry(1, b"b"),
+                Entry(1, b"b"),
+            ],
+            &[Entry(0, b"a"), Damaged(1, b"x")],
+        )
+        .unwrap();
+        assert_eq!(replay.entries, [b"a".as_slice(), b"b"]);
+        let err = opened(
+            &[
+                Entry(0, b"a"),
+                Damaged(1, b"x"),
+                Entry(1, b"b"),
+                Entry(1, b"c"),
+            ],
+            &[Entry(0, b"a"), Damaged(1, b"x")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MetaError::Corrupt(MetaCorruption::Disagree { index: 1 })
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_record_lost_in_one_copy_past_the_end_of_the_other_is_corruption() {
+        use Piece::{Damaged, Entry};
+        let err = opened(
+            &[Entry(0, b"a"), Damaged(1, b"b"), Entry(2, b"c")],
+            &[Entry(0, b"a")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, MetaError::Corrupt(MetaCorruption::Gap { index: 1 })),
+            "{err}"
+        );
+        let err = opened(
+            &[Entry(0, b"a")],
+            &[Entry(0, b"a"), Damaged(1, b"b"), Entry(2, b"c")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, MetaError::Corrupt(MetaCorruption::Gap { index: 1 })),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn compaction_is_due_one_byte_past_the_threshold() {
+        let fs = fs();
+        filled(&fs, 0);
+        let (mut log, _) = open(&fs).unwrap();
+        let header = META_RECORD_HEADER_LEN as u64;
+        let fill = |to: u64| vec![1; usize::try_from(to - header).unwrap()];
+        block_on(log.append(&fill(COMPACT_AFTER_BYTES))).unwrap();
+        assert!(!log.needs_compaction());
+        block_on(log.append(b"")).unwrap();
+        assert!(log.needs_compaction());
+
+        // Past a snapshot bigger than the threshold, the entries must
+        // outweigh the snapshot, and reopening counts it the same way.
+        let snapshot = vec![2; 5 << 20];
+        block_on(log.compact(&snapshot)).unwrap();
+        let base = (META_HEADER_LEN + META_RECORD_HEADER_LEN + snapshot.len()) as u64;
+        assert_eq!(log.base_len, base);
+        drop(log);
+        let (mut log, replay) = open(&fs).unwrap();
+        assert_eq!(replay.snapshot.as_deref(), Some(snapshot.as_slice()));
+        assert_eq!(log.base_len, base);
+        block_on(log.append(&fill(base))).unwrap();
+        assert!(!log.needs_compaction());
+        block_on(log.append(b"")).unwrap();
+        assert!(log.needs_compaction());
+    }
+
+    #[test]
+    fn the_largest_record_that_fits_is_accepted() {
+        let fs = fs();
+        filled(&fs, 0);
+        let (log, _) = open(&fs).unwrap();
+        assert!(log.check(MAX_META_RECORD_BYTES, log.end).is_ok());
+        let last = MAX_META_FILE_BYTES - (META_RECORD_HEADER_LEN + 7) as u64;
+        assert!(log.check(7, last).is_ok());
+        assert!(matches!(
+            log.check(7, last + 1),
+            Err(MetaError::Full { .. })
+        ));
+    }
+
+    #[test]
+    fn a_copy_longer_than_the_limit_is_refused_before_it_is_read() {
+        let fs = fs();
+        filled(&fs, 1);
+        let len = copy(&fs, 0).len() as u64;
+        block_on(async {
+            let file = fs
+                .open(&Path::new(DIR).join(META_FILES[0]), OpenMode::Existing)
+                .await
+                .unwrap();
+            assert_eq!(
+                read_whole(&file, META_FILES[0], len).await.unwrap().len() as u64,
+                len
+            );
+            assert!(matches!(
+                read_whole(&file, META_FILES[0], len - 1).await,
+                Err(MetaError::Corrupt(MetaCorruption::TooLong { len: l, .. })) if l == len
+            ));
+        });
     }
 }
