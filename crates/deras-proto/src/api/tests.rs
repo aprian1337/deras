@@ -89,7 +89,7 @@ fn strs(owned: &[String]) -> Vec<&str> {
 }
 
 #[test]
-fn a_ping_request_is_its_nonce_then_no_tags() {
+fn a_ping_request_is_its_echo_then_no_tags() {
     let ping = PingRequest::new(0x0102_0304_0506_0708);
     assert_eq!(encoded(&ping), [8, 7, 6, 5, 4, 3, 2, 1, 0]);
     assert_eq!(PingRequest::API_KEY, ApiKey::PING);
@@ -115,7 +115,7 @@ fn a_status_is_its_code_and_message_then_its_tags() {
         [
             code[0], code[1], // code
             1, 2, b'h', b'i', // message
-            1, 0, 0, 0, 0, 0, 0, 0, // nonce
+            1, 0, 0, 0, 0, 0, 0, 0, // echo
             2, // two tags
             0, 2, 0xac, 0x02, // retry_after_ms = 300
             1, 2, 0x02, 0x01, // shard_hint = 0x0102
@@ -229,7 +229,7 @@ fn unknown_tags_are_skipped() {
     let decoded = PingResponse::decode(&meta).unwrap();
     assert_eq!(decoded.status.retry_after_ms, Some(7));
     assert_eq!(decoded.status.shard_hint, None);
-    assert_eq!(decoded.nonce, 9);
+    assert_eq!(decoded.echo, 9);
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn malformed_fields_are_named_in_the_error() {
     assert_eq!(
         PingRequest::decode(&[]),
         Err(MessageError::malformed(
-            "PingRequest.nonce",
+            "PingRequest.echo",
             Problem::Truncated
         ))
     );
@@ -962,7 +962,7 @@ proptest! {
         server_apis in api_versions(),
         limits in (any::<u32>(), any::<u32>(), any::<u32>(), any::<u32>()),
         mechanisms in texts(),
-        nonce in any::<u64>(),
+        echo in any::<u64>(),
     ) {
         let mut meta = Vec::new();
         round_trip(
@@ -988,9 +988,9 @@ proptest! {
             &mut meta,
         );
         let mut meta = Vec::new();
-        round_trip(PingRequest::new(nonce), &mut meta);
+        round_trip(PingRequest::new(echo), &mut meta);
         let mut meta = Vec::new();
-        round_trip(PingResponse::new(status(&status_spec), nonce), &mut meta);
+        round_trip(PingResponse::new(status(&status_spec), echo), &mut meta);
     }
 
     #[test]

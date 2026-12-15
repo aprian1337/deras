@@ -634,7 +634,7 @@ fn a_batch_shorter_than_the_smallest_batch_fails() {
 }
 
 #[test]
-fn a_ping_frame_is_its_header_nonce_and_no_tags() {
+fn a_ping_frame_is_its_header_echo_and_no_tags() {
     let mut out = Vec::new();
     encode(
         &mut out,

@@ -54,14 +54,14 @@ message! {
     /// Keeps an idle connection open and measures the round trip.
     request PING pub struct PingRequest {
         /// Any value; the response echoes it.
-        pub nonce: u64,
+        pub echo: u64,
     }
 }
 
 message! {
     /// The answer to `Ping`.
     response PING pub struct PingResponse<'a> {
-        /// The request's nonce.
-        pub nonce: u64,
+        /// The request's `echo`, unchanged.
+        pub echo: u64,
     }
 }

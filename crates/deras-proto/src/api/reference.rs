@@ -325,7 +325,7 @@ fn the_reference_documents_every_api_message_and_code() {
     ] {
         assert!(page.contains(&format!("\n### {name}\n")), "{name}");
     }
-    assert!(page.contains("| `nonce` | `u64` | Any value; the response echoes it. |"));
+    assert!(page.contains("| `echo` | `u64` | Any value; the response echoes it. |"));
     assert!(page.contains("| `id` | `u64`, at most 2^63 - 1 | The ID. |"));
     assert!(page.contains("| `filter` | optional `string` |"));
     assert!(page.contains("| `partitions` | list of [`ProducePartition`](#producepartition) |"));

@@ -99,14 +99,14 @@ Request `PingRequest`, version 0. Keeps an idle connection open and measures the
 
 | Field | Encoding | Meaning |
 |---|---|---|
-| `nonce` | `u64` | Any value; the response echoes it. |
+| `echo` | `u64` | Any value; the response echoes it. |
 
 Response `PingResponse`, version 0. The answer to `Ping`.
 
 | Field | Encoding | Meaning |
 |---|---|---|
 | `status` | [`Status`](#status) | Success, or the error and its hints. |
-| `nonce` | `u64` | The request's nonce. |
+| `echo` | `u64` | The request's `echo`, unchanged. |
 
 ### Metadata
 

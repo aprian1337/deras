@@ -205,7 +205,7 @@ All at version 0. Field lists name the fixed fields; anything optional is a tagg
 |---:|---|---|---|
 | 0 | `Hello` | see Handshake | see Handshake |
 | 1 | `Authenticate` | reserved for M5 | |
-| 2 | `Ping` | `nonce` | `nonce` |
+| 2 | `Ping` | `echo` | `echo` |
 | 3 | `Metadata` | stream names (empty: all), `page_size`, `page_token` | nodes with ports; streams with `stream_uid`, name, epoch, captured subject patterns, and partitions (`partition_uid`, index, hash range, leader, shard); `next_page_token` |
 | 4 | `CreateStream` | name, captured subject patterns, partition count, config (retention, `max_message_bytes`, fsync policy, timestamp type), `request_token` | the stream as `DescribeStream` returns it |
 | 5 | `AlterStream` | `stream_uid`, expected epoch, changed config, new partition count, `request_token` | the stream after the change |
