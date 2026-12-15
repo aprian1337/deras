@@ -1205,6 +1205,83 @@ fn logs_past_the_offsets_a_segment_can_hold_are_refused() {
 }
 
 #[test]
+fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
+    let genesis = Link::genesis(PARTITION);
+    let recover = |fs: MemFs, base: Offset| async move {
+        ActiveSegment::recover(&fs, Path::new(DIR), PARTITION, base, Some(genesis), small())
+            .await
+            .unwrap()
+            .1
+    };
+    let fs = MemFs::new();
+    block_on(async {
+        let (a, link) = raw_batch(Offset::ZERO, genesis, i32::MAX, 1);
+        let (b, link) = raw_batch(Offset::new(1 << 31), link, i32::MAX, 1);
+        let (c, _) = raw_batch(Offset::new(1 << 32), link, 0, 1);
+        write_log(&fs, Offset::ZERO, &[&a, &b, &c]).await;
+        let recovered = recover(fs.clone(), Offset::ZERO).await;
+        let at = u32::try_from(SEGMENT_HEADER_LEN + a.len() + b.len()).unwrap();
+        assert_eq!(recovered.end.get(), at);
+        assert_eq!(
+            recovered.torn,
+            Some(Corruption::OffsetRange {
+                offset: Offset::new(1 << 32),
+            })
+        );
+    });
+    let fs = MemFs::new();
+    block_on(async {
+        let base = Offset::new(u64::MAX - 1);
+        let (a, _) = raw_batch(base, genesis, 1, 1);
+        write_log(&fs, base, &[&a]).await;
+        let recovered = recover(fs.clone(), base).await;
+        assert_eq!(recovered.end.get(), 4096);
+        assert_eq!(
+            recovered.torn,
+            Some(Corruption::OffsetRange {
+                offset: Offset::new(u64::MAX),
+            })
+        );
+    });
+}
+
+#[test]
+fn recovery_reads_the_log_in_large_chunks() {
+    let fs = MemFs::new();
+    let mut config = small();
+    config.max_segment_bytes = 1 << 20;
+    block_on(async {
+        let mut link = Link::genesis(PARTITION);
+        let mut batches = Vec::new();
+        for i in 0..1500 {
+            let (batch, next) = raw_batch(Offset::new(i), link, 0, 1);
+            link = next;
+            batches.push(batch);
+        }
+        let refs: Vec<&[u8]> = batches.iter().map(Vec::as_slice).collect();
+        write_log(&fs, Offset::ZERO, &refs).await;
+        let len: usize = batches.iter().map(Vec::len).sum();
+        assert!(len > 2 * 65_536, "{len} bytes of batches");
+        let before = fs.stats().reads;
+        let (segment, recovered) = ActiveSegment::recover(
+            &fs,
+            Path::new(DIR),
+            PARTITION,
+            Offset::ZERO,
+            Some(Link::genesis(PARTITION)),
+            config,
+        )
+        .await
+        .unwrap();
+        assert_eq!(segment.next_offset(), Offset::new(1500));
+        assert_eq!(recovered.torn, None);
+        // 64 KiB at a time, not one index interval at a time.
+        let reads = fs.stats().reads - before;
+        assert!(reads <= 12, "{reads} reads");
+    });
+}
+
+#[test]
 fn a_trusted_index_does_not_let_a_log_run_past_its_offsets() {
     let fs = MemFs::new();
     block_on(async {

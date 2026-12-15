@@ -331,10 +331,65 @@ fn segments_roll_by_size_and_by_age_and_reads_cross_them() {
             read_all(&mut log, Offset::ZERO, &mut cache).await,
             batches.concat()
         );
-        // Appends go on in the newest segment.
+        // Appends go on in the newest segment, and a roll syncs once.
         let mut batch = produced(1, 10, 0, 0);
         let appended = log.append(&mut batch, T1, wall, &mut cache).await.unwrap();
         assert_eq!(appended.base_offset, Offset::new(80));
+        log.commit(Instant::ZERO).await.unwrap();
+        let mut batch = produced(1, 10, 0, 0);
+        log.append(&mut batch, T1, wall + 1000, &mut cache)
+            .await
+            .unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        assert_eq!((log.stats().rolls, log.stats().fsyncs), (1, 3));
+    });
+}
+
+#[test]
+fn a_log_whose_oldest_segments_are_gone_starts_at_the_next_and_rebuilds_lost_indexes() {
+    let fs = MemFs::new();
+    let mut cache = TailCache::new(4096);
+    block_on(async {
+        let config = small();
+        let mut log = create(&fs, config, &mut cache).await;
+        let mut batches = Vec::new();
+        for i in 0..40_i64 {
+            let mut batch = produced(2, 300, i, 0);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            log.commit(Instant::ZERO).await.unwrap();
+            batches.push(batch);
+        }
+        assert_eq!(log.start_offset(), Offset::ZERO);
+        assert!(log.segment_count() >= 4, "{} segments", log.segment_count());
+        drop(log);
+        let mut bases: Vec<u64> = fs
+            .list(Path::new(DIR))
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|n| n.to_string_lossy().strip_suffix(".log")?.parse().ok())
+            .collect();
+        bases.sort_unstable();
+        // Retention dropped the oldest segment; two sealed ones lost their
+        // offset indexes.
+        for kind in [FileKind::Log, FileKind::OffsetIndex, FileKind::TimeIndex] {
+            fs.remove(&log_path(bases[0], kind)).await.unwrap();
+        }
+        for &base in &bases[1..3] {
+            fs.remove(&log_path(base, FileKind::OffsetIndex))
+                .await
+                .unwrap();
+        }
+        let (mut log, recovery) = open(&fs, config, &mut cache).await.unwrap();
+        assert_eq!(recovery.segments, bases.len() - 1);
+        assert_eq!(recovery.indexes_rebuilt, 2);
+        let start = Offset::new(bases[1]);
+        assert_eq!(log.start_offset(), start);
+        let kept = usize::try_from(bases[1] / 2).unwrap();
+        assert_eq!(
+            read_all(&mut log, start, &mut cache).await,
+            batches[kept..].concat()
+        );
     });
 }
 

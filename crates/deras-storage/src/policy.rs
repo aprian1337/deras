@@ -235,6 +235,19 @@ mod tests {
     }
 
     #[test]
+    fn the_defaults_are_those_of_plan_5_4() {
+        let config = LogConfig::default();
+        assert_eq!(config, LogConfig::DEFAULT);
+        assert_eq!(config.segment.max_segment_bytes, 1_073_741_824);
+        assert_eq!(config.segment_ms, 604_800_000);
+        assert_eq!(config.fsync, FsyncPolicy::PerBatch);
+        assert_eq!(
+            config.segment.block_bytes,
+            SegmentConfig::DEFAULT.block_bytes
+        );
+    }
+
+    #[test]
     fn segments_must_hold_the_largest_batch() {
         assert_eq!(LogConfig::default(), LogConfig::DEFAULT);
         assert_eq!(with(|_| {}), Ok(()));

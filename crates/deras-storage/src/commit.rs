@@ -117,7 +117,8 @@ mod tests {
         pending.push(Offset::new(0), 'a').unwrap();
         pending.push(Offset::new(1), 'b').unwrap();
         pending.push(Offset::new(5), 'c').unwrap();
-        assert!(pending.is_full());
+        assert_eq!(pending.len(), 3);
+        assert!(!pending.is_empty() && pending.is_full());
         assert_eq!(pending.push(Offset::new(6), 'd'), Err('d'));
         assert_eq!(pending.pop_committed(Offset::ZERO), None);
         assert_eq!(pending.pop_committed(Offset::new(2)), Some('a'));
