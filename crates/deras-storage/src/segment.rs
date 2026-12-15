@@ -291,7 +291,12 @@ impl<F: File> ActiveSegment<F> {
         let block = config.block_bytes as usize;
         let (result, _) = write_all_at(&log, header.encode().to_vec(), 0, block).await;
         result.map_err(StorageError::io("write segment header"))?;
-        let allocated = u64::from(config.preallocate_bytes).max(SEGMENT_HEADER_LEN as u64);
+        // Never past the largest end, or the segment could not be opened again.
+        let cap =
+            u64::from(config.max_segment_bytes).next_multiple_of(u64::from(config.block_bytes));
+        let allocated = u64::from(config.preallocate_bytes)
+            .min(cap)
+            .max(SEGMENT_HEADER_LEN as u64);
         log.set_len(allocated)
             .await
             .map_err(StorageError::io("preallocate log"))?;
