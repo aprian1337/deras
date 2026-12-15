@@ -25,11 +25,18 @@ deras-core.workspace = true
 deras-term.workspace = true
 deras-io = { workspace = true, features = ["compio"] }
 deras-proto.workspace = true
+serde_json = { workspace = true, optional = true }
 toml.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+proptest.workspace = true
 serde_json.workspace = true
+
+[features]
+# Exposes the configuration checks to the `config` fuzz target in fuzz/. Never
+# enabled by the shipped binary.
+fuzzing = ["dep:serde_json"]
 
 [lints]
 workspace = true

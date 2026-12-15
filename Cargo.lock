@@ -344,6 +344,7 @@ dependencies = [
  "deras-proto",
  "deras-term",
  "insta",
+ "proptest",
  "serde_json",
  "toml",
 ]

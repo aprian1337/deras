@@ -24,6 +24,9 @@ mod args;
 mod config;
 mod counter;
 mod crash;
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing;
 mod log;
 mod notify;
 mod shard;

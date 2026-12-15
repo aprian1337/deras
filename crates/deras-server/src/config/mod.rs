@@ -27,9 +27,14 @@ use deras_io::compio::Driver;
 use deras_term::Diagnostic;
 
 pub(crate) use options::{OPTIONS, Spec, by_flag};
+
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) use options::{MAX_SHARDS, SHARDS, Value, quote};
 pub(crate) use render::{reference, shards_reason, show, show_json, validation_json};
 
-use options::{MAX_SHARDS, SHARED_CORES_UP_TO};
+#[cfg(not(any(test, feature = "fuzzing")))]
+use options::MAX_SHARDS;
+use options::SHARED_CORES_UP_TO;
 
 /// Largest configuration file the node reads. A node file is a few hundred
 /// bytes; anything near this is a mistake, such as pointing at a data file.
