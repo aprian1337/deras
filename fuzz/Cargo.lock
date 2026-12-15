@@ -270,15 +270,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
-name = "deras-core"
-version = "0.0.1"
-dependencies = [
- "deras-io",
- "deras-proto",
- "thiserror",
-]
-
-[[package]]
 name = "deras-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -314,7 +305,6 @@ name = "deras-server"
 version = "0.0.1"
 dependencies = [
  "compio",
- "deras-core",
  "deras-io",
  "deras-proto",
  "deras-term",

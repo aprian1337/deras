@@ -27,7 +27,7 @@ Every archive is checked against the release's SHA-256 checksums by the install 
 - **A local SSD or NVMe disk for data,** formatted XFS (recommended) or ext4. Replication protects the data, so a node does not need RAID or network storage.
 - **Whole CPU cores.** Deras runs one shard per core and sizes itself from the cores it is allowed to use, including container CPU limits. [Configuration](@/docs/reference/configuration.md) explains how the count is chosen and how to set it.
 - **Synchronized clocks** (chrony or systemd-timesyncd).
-- **Open ports** for clients, for the admin API and console, and between nodes. The install guide lists them when M1 ships.
+- **Open ports** for clients, for the admin API and console, and between nodes. Clients connect to the native protocol port, 7400 by default, and each shard also listens on a port of its own after it (7401, 7402, and so on), which clients learn from the node and use to reach a partition's shard directly. Open the native port and one port per shard after it. The install guide lists the rest when M1 ships.
 
 ## Getting a machine ready
 

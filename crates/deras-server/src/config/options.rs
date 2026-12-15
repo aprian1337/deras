@@ -142,15 +142,17 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_LISTEN_NATIVE",
         flag: Some("--listen"),
         metavar: "ADDR",
-        help: "native protocol address of shard 0",
+        help: "native protocol address every shard shares",
         kind: Kind::String,
         default: "\"127.0.0.1:7400\"",
         expected: "an IP address and port, such as \"0.0.0.0:7400\" or \"[::]:7400\"",
-        doc: "Address of the native protocol listener of shard 0. Shard *i* listens on \
-              this port plus *i*, so every port up to this one plus the shard count \
-              minus one must fit in 65535. Port 0 gives each shard a free port chosen \
-              by the operating system. The default keeps the node reachable from this \
-              machine only.",
+        doc: "Address where clients reach the native protocol. Every shard accepts \
+              on this port, and the operating system spreads new connections across \
+              them. Shard *i* also listens on this port plus one plus *i*, which \
+              Metadata gives to clients that route each partition to its shard, so \
+              this port plus the shard count must fit in 65535. Port 0 picks a free \
+              shared port and a free port for each shard. The default keeps the node \
+              reachable from this machine only.",
         set: |config, text, source| {
             let addr: SocketAddr = text.parse().map_err(|_| Rejected)?;
             config.listen.set(addr, source);
