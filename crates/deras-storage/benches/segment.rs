@@ -125,25 +125,31 @@ fn open_setup(rebuild: bool) -> MemFs {
     fs
 }
 
+/// Drops what a benchmark returns after the count stops: tearing down the
+/// in-memory file system is no work of the segment's.
+fn discard<T>(kept: T) {
+    drop(kept);
+}
+
 // Appends the batches, then makes them visible with one flush.
 #[library_benchmark]
-#[bench::batches_256(args = (256), setup = append_setup)]
-fn append_flush((_fs, mut segment, batches): AppendRun) -> Position {
+#[bench::batches_256(args = (256), setup = append_setup, teardown = discard)]
+fn append_flush((fs, mut segment, batches): AppendRun) -> (Position, AppendRun) {
     block_on(async {
         for batch in &batches {
             ok(segment.append(black_box(batch)).await);
         }
         ok(segment.flush().await);
     });
-    black_box(segment.visible_end())
+    (black_box(segment.visible_end()), (fs, segment, batches))
 }
 
 // Finds the batches holding offsets spread over the segment.
 #[library_benchmark]
-#[bench::lookups_64(setup = sealed_setup)]
-fn find_offset(mut segment: SealedSegment<MemFile>) -> u64 {
+#[bench::lookups_64(setup = sealed_setup, teardown = discard)]
+fn find_offset(mut segment: SealedSegment<MemFile>) -> (u64, SealedSegment<MemFile>) {
     let step = BATCHES * RECORDS as u64 / LOOKUPS;
-    block_on(async {
+    let total = block_on(async {
         let mut total = 0;
         for i in 0..LOOKUPS {
             let found = ok(segment
@@ -152,15 +158,16 @@ fn find_offset(mut segment: SealedSegment<MemFile>) -> u64 {
             total += found.map_or(0, |b| u64::from(b.position.get()));
         }
         black_box(total)
-    })
+    });
+    (total, segment)
 }
 
 // Finds the first batches at or after timestamps spread over the segment.
 #[library_benchmark]
-#[bench::lookups_64(setup = sealed_setup)]
-fn find_time(mut segment: SealedSegment<MemFile>) -> u64 {
+#[bench::lookups_64(setup = sealed_setup, teardown = discard)]
+fn find_time(mut segment: SealedSegment<MemFile>) -> (u64, SealedSegment<MemFile>) {
     let step = ok(i64::try_from(BATCHES / LOOKUPS)) * 10;
-    block_on(async {
+    let total = block_on(async {
         let mut total = 0;
         for i in 0..ok(i64::try_from(LOOKUPS)) {
             let ts = 1_700_000_000_000 + i * step + 5;
@@ -168,14 +175,15 @@ fn find_time(mut segment: SealedSegment<MemFile>) -> u64 {
             total += found.map_or(0, |b| u64::from(b.position.get()));
         }
         black_box(total)
-    })
+    });
+    (total, segment)
 }
 
 // Opens a sealed segment: trusted indexes and a tail check, or a full rebuild.
 #[library_benchmark]
-#[bench::indexed(args = (false), setup = open_setup)]
-#[bench::rebuilt(args = (true), setup = open_setup)]
-fn open_sealed(fs: MemFs) -> Offset {
+#[bench::indexed(args = (false), setup = open_setup, teardown = discard)]
+#[bench::rebuilt(args = (true), setup = open_setup, teardown = discard)]
+fn open_sealed(fs: MemFs) -> (Offset, (MemFs, SealedSegment<MemFile>)) {
     let segment = ok(block_on(SealedSegment::open(
         &fs,
         Path::new(""),
@@ -183,7 +191,7 @@ fn open_sealed(fs: MemFs) -> Offset {
         Offset::ZERO,
         SegmentConfig::DEFAULT,
     )));
-    black_box(segment.next_offset())
+    (black_box(segment.next_offset()), (fs, segment))
 }
 
 library_benchmark_group!(

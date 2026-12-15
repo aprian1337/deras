@@ -87,6 +87,8 @@ GUNGRAUN_SAVE_BASELINE=main cargo bench   # on main
 GUNGRAUN_BASELINE=main cargo bench        # on your branch
 ```
 
+Everything a benchmark function does is counted, including dropping its arguments. Build test fixtures such as the in-memory file system in `setup`, and return them along with the result to a `teardown` that drops them, so that a change to the fixture does not show up as a change to the code under test.
+
 If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then push again; the finding becomes a Suggestion, and the reviewer decides.
 
 ### Fuzzing and Miri
