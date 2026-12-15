@@ -122,7 +122,7 @@ cargo build -p deras-server && sudo packaging/systemd/test-unit.sh target/debug/
 
 ### Mutation testing
 
-CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to eight jobs that run side by side. Run the same check locally with:
+CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to eight jobs that run side by side. Each process in the job is capped at 3 GiB of memory, so a mutant that keeps growing a buffer fails its own tests instead of exhausting the runner and losing the rest of its job. Run the same check locally with:
 
 ```sh
 git diff origin/main... -- '*.rs' > pr.diff
