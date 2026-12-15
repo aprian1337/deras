@@ -16,6 +16,7 @@ publish = false
 deras-core.workspace = true
 deras-io.workspace = true
 deras-proto.workspace = true
+deras-storage.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
