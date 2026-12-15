@@ -255,13 +255,20 @@ jobs:
               echo "::endgroup::"
             fi
           done
-          # 2: a mutant survived. 3: only timeouts, where a mutant made a test hang; the tests did
-          # notice it, so that passes.
+          # cargo-mutants exits 3 when any mutant timed out, even if others survived, so the
+          # exit code alone can hide survivors: decide from the result files. A timeout means a
+          # mutant made a test hang; the tests noticed it, so it counts as caught.
           case "${status}" in
-            0) ;;
-            3) echo "::warning::some mutants made tests hang; they count as caught" ;;
+            0 | 2 | 3) ;;
             *) exit "${status}" ;;
           esac
+          if [ -s "mutants.out/missed.txt" ]; then
+            echo "::error::$(wc -l < mutants.out/missed.txt) mutants survived; see the list above"
+            exit 2
+          fi
+          if [ -s "mutants.out/timeout.txt" ]; then
+            echo "::warning::some mutants made tests hang; they count as caught"
+          fi
 
   bench:
     name: Instruction counts
