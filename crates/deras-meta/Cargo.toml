@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-meta"
+description = "Sans-I/O stream catalog and node metadata store for Deras."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+crc32c.workspace = true
+deras-core.workspace = true
+deras-io.workspace = true
+deras-proto.workspace = true
+deras-storage.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

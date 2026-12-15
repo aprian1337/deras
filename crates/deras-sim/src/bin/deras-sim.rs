@@ -96,11 +96,13 @@ fn main() -> ExitCode {
             let counter = scenario::counter(seed);
             let log = scenario::partition_log(seed).outcome;
             let retention = scenario::retention(seed).outcome;
+            let catalog = scenario::stream_catalog(seed).outcome;
             let mut failed = false;
             for (name, outcome) in [
                 ("counter", counter),
                 ("partition log", log),
                 ("retention", retention),
+                ("stream catalog", catalog),
             ] {
                 println!(
                     "seed {seed}: {name}: {} steps, trace {}",
@@ -124,11 +126,13 @@ fn main() -> ExitCode {
                 let counter = scenario::counter(seed);
                 let log = scenario::partition_log(seed).outcome;
                 let retention = scenario::retention(seed).outcome;
+                let catalog = scenario::stream_catalog(seed).outcome;
                 let mut failed = false;
                 for (name, outcome) in [
                     ("counter", counter),
                     ("partition log", log),
                     ("retention", retention),
+                    ("stream catalog", catalog),
                 ] {
                     steps = steps.saturating_add(outcome.steps);
                     if let Err(violation) = outcome.result {

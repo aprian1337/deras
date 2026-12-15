@@ -335,7 +335,7 @@ One configuration value to set.
 
 | Field | Encoding | Meaning |
 |---|---|---|
-| `name` | `string` | The setting, such as `retention.ms`. |
+| `name` | `string` | The setting, such as `retention_ms`. |
 | `value` | `string` | Its value, as text. |
 
 ### StreamDescription
