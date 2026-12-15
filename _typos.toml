@@ -19,3 +19,5 @@ deras = "deras"
 ratatui = "ratatui"
 # wrk and wrk2 are HTTP load generators.
 wrk = "wrk"
+# A deliberate typo in the tests of the "did you mean" suggestions.
+shwo = "shwo"

@@ -41,12 +41,17 @@ fn run(
     })
 }
 
+/// A problem as text: its headline and its fix.
+fn text(problem: &Problem) -> String {
+    format!("{}\n  fix: {}", problem.headline(), problem.fix)
+}
+
 fn problems(result: Result<Loaded, Invalid>) -> String {
     let invalid = result.unwrap_err();
     invalid
         .problems
         .iter()
-        .map(ToString::to_string)
+        .map(text)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -66,7 +71,7 @@ fn defaults_need_no_input() {
             drain_timeout: Duration::from_secs(5),
         }
     );
-    assert_eq!(loaded.warnings, Vec::<String>::new());
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     assert_eq!(loaded.file, None);
 }
 
@@ -147,7 +152,7 @@ fn toml_syntax_errors_point_at_their_line() {
     );
     assert!(
         problem.what.starts_with("the file is not valid TOML: "),
-        "{problem}"
+        "{problem:?}"
     );
     assert_eq!(problem.fix, "correct the TOML syntax at that line");
 }
@@ -236,14 +241,13 @@ fn unknown_environment_variables_are_warnings() {
         &[],
     )
     .unwrap();
-    assert_eq!(
-        loaded.warnings,
-        [
-            "DERAS_RUNTIME_SHRADS is not a configuration option, so it is ignored; did you mean \
-             DERAS_RUNTIME_SHARDS?",
-            "DERAS_SOMETHING_ELSE is not a configuration option, so it is ignored",
-        ]
-    );
+    let warnings: Vec<_> = loaded.warnings.iter().map(text).collect();
+    insta::assert_snapshot!(warnings.join("\n"), @"
+    DERAS_RUNTIME_SHRADS is not a configuration option, so it is ignored
+      fix: rename it to DERAS_RUNTIME_SHARDS, or unset it
+    DERAS_SOMETHING_ELSE is not a configuration option, so it is ignored
+      fix: unset it; `deras-server config reference` lists every option
+    ");
     assert_eq!(loaded.config, Config::default());
 }
 
@@ -262,7 +266,7 @@ fn environment_values_must_be_utf8() {
     .unwrap_err()
     .problems;
     assert_eq!(
-        problems[0].to_string(),
+        text(&problems[0]),
         "data_dir (environment variable DERAS_DATA_DIR): the value is not valid UTF-8\n  fix: set \
          it to the path of a directory"
     );
@@ -371,17 +375,14 @@ fn problems_display_what_they_know() {
         what: String::from("bad"),
         fix: String::from("fix it"),
     };
-    assert_eq!(problem(None, None).to_string(), "bad\n  fix: fix it");
+    assert_eq!(text(&problem(None, None)), "bad\n  fix: fix it");
+    assert_eq!(text(&problem(Some("a.b"), None)), "a.b: bad\n  fix: fix it");
     assert_eq!(
-        problem(Some("a.b"), None).to_string(),
-        "a.b: bad\n  fix: fix it"
-    );
-    assert_eq!(
-        problem(None, Some(Source::Default)).to_string(),
+        text(&problem(None, Some(Source::Default))),
         "default: bad\n  fix: fix it"
     );
     assert_eq!(
-        problem(Some("a.b"), Some(Source::Flag("--x"))).to_string(),
+        text(&problem(Some("a.b"), Some(Source::Flag("--x")))),
         "a.b (flag --x): bad\n  fix: fix it"
     );
 }
@@ -404,21 +405,21 @@ fn read_file_is_bounded_and_checked() {
     let problem = read_file(&path).unwrap_err();
     assert!(
         problem.what.ends_with("is larger than 1048576 bytes"),
-        "{problem}"
+        "{problem:?}"
     );
 
     std::fs::write(&path, b"ok = 1\n\xff").unwrap();
     let problem = read_file(&path).unwrap_err();
     assert!(
         problem.what.ends_with("is not UTF-8 (at byte 7)"),
-        "{problem}"
+        "{problem:?}"
     );
     assert_eq!(problem.fix, "save it as UTF-8, as TOML requires");
 
     let problem = read_file(&dir.join("missing.toml")).unwrap_err();
     assert!(
         problem.what.contains("cannot open the configuration file"),
-        "{problem}"
+        "{problem:?}"
     );
     assert_eq!(problem.option, None);
 
@@ -426,7 +427,7 @@ fn read_file_is_bounded_and_checked() {
     let problem = read_file(&dir).unwrap_err();
     assert!(
         problem.what.contains("cannot read the configuration file"),
-        "{problem}"
+        "{problem:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -463,7 +464,7 @@ fn suggestions_are_for_typos_only() {
 }
 
 #[test]
-fn distance_is_levenshtein() {
+fn distance_counts_edits_and_swaps() {
     assert_eq!(distance("", ""), 0);
     assert_eq!(distance("abc", ""), 3);
     assert_eq!(distance("", "abc"), 3);
@@ -475,6 +476,10 @@ fn distance_is_levenshtein() {
     assert_eq!(distance("abxcd", "abcd"), 1);
     assert_eq!(distance("abcd", "abxcd"), 1);
     assert_eq!(distance("Shards", "shards"), 0);
+    assert_eq!(distance("shwo", "show"), 1);
+    assert_eq!(distance("xy", "yx"), 1);
+    assert_eq!(distance("abc", "ca"), 3);
+    assert_eq!(distance("shards", "shrads"), 1);
     assert_eq!(distance(&"a".repeat(65), "a"), usize::MAX);
     assert_eq!(distance("a", &"a".repeat(65)), usize::MAX);
     assert_eq!(distance(&"a".repeat(64), &"a".repeat(64)), 0);

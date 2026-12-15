@@ -38,7 +38,22 @@ fn a_range_of_seeds_prints_a_summary() {
 fn an_unknown_argument_is_named_and_fails() {
     let output = deras_sim(&["--bogus"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(stderr.starts_with("unknown argument `--bogus`"), "{stderr}");
-    assert!(stderr.contains("usage: deras-sim"), "{stderr}");
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr,
+        "error: unknown argument `--bogus`\n  fix: run `deras-sim --help` to see every option\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[test]
+fn help_goes_to_stdout_and_succeeds() {
+    let output = deras_sim(&["--help"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success());
+    assert!(
+        stdout.starts_with("Runs the simulation scenarios"),
+        "{stdout}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }

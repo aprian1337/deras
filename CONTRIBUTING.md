@@ -66,6 +66,10 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
+### Command output
+
+Anything a command prints follows [docs/terminal-output.md](docs/terminal-output.md): results on stdout, problems on stderr as `error:` and `fix:` lines, color only on a terminal and never with `NO_COLOR`, stable JSON with `--output json`, and one table of exit statuses. Use the `deras-term` crate rather than writing escape codes or exit codes by hand.
+
 ### Snapshot tests
 
 Stable outputs, such as simulator traces for fixed seeds, are pinned with [insta](https://insta.rs) snapshots. When a snapshot changes on purpose, run `cargo insta review` (install with `cargo install cargo-insta`), accept the new output, and say in the commit why it changed.

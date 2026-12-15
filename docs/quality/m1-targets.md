@@ -111,7 +111,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Practice | Evidence | Deras |
 |---|---|---|
 | Results on stdout, everything else on stderr; `--output json` for scripts | Command Line Interface Guidelines (clig.dev) | #92 |
-| Color only on a terminal and never with `NO_COLOR`; errors say what happened and how to fix it; distinct exit codes; help leads with examples | clig.dev, no-color.org | `deras-server` configuration errors already do this; the written convention is a gap: #127 |
+| Color only on a terminal and never with `NO_COLOR`; errors say what happened and how to fix it; distinct exit codes; help leads with examples | clig.dev, no-color.org | Done: [terminal output conventions](../terminal-output.md), implemented by `deras-term` (#127) |
 
 ### Configuration
 

@@ -23,6 +23,20 @@ The node checks the whole configuration before it touches the data directory. If
 deras-server config validate --config deras.toml
 # Print every value and where it came from.
 deras-server config show --effective --config deras.toml
+# The same for a script, as one line of JSON.
+deras-server config show --effective --config deras.toml --output json
+```
+
+## JSON output
+
+With `--output json`, both commands print one JSON document on one line, following the [command output](@/docs/reference/command-output.md) rules. A `source` is an object whose `type` is `default`, `file` (with `path` and `line`), `environment`, or `flag` (both with `name`), or `null` when a problem has no single source.
+
+`config show` prints a document of kind `config`: `file` (the configuration file, or `null`), `effective`, and `options`, each with `key`, `value` (a string or a number, as in the file), `source`, and `note` (why the value is what it is, such as how `"auto"` sized the shards, or `null`).
+
+`config validate` prints a document of kind `config_validation`: `valid`, `file`, and the lists `errors` and `warnings`, each problem with `option` (its key, or `null`), `source`, `message`, and `fix`. An invalid configuration still exits with status 78. `config show` prints the same document, instead of its own, when the configuration is invalid.
+
+```json
+{"kind":"config_validation","schema":1,"valid":false,"file":"deras.toml","errors":[{"option":"runtime.shards","source":{"type":"file","path":"deras.toml","line":3},"message":"`0` is not accepted","fix":"set it to \"auto\" or a whole number from 1 to 1024"}],"warnings":[]}
 ```
 
 ## Example
