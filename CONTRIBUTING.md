@@ -127,7 +127,7 @@ git diff origin/main... -- '*.rs' > pr.diff
 cargo mutants --in-diff pr.diff
 ```
 
-Fix a survivor by adding or sharpening a test. If a mutant truly cannot be caught, or catching it is not worth a test, add it to `exclude_re` in `.cargo/mutants.toml` with a comment saying why; the reviewer decides whether that is acceptable.
+Fix a survivor by adding or sharpening a test. Doc examples do not count here: the mutation run uses nextest, which does not run doctests, so behavior that only a doc example checks still needs a unit test. If a mutant truly cannot be caught, or catching it is not worth a test, add it to `exclude_re` in `.cargo/mutants.toml` with a comment saying why; the reviewer decides whether that is acceptable.
 
 ## Releases
 

@@ -305,7 +305,7 @@ uid! {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClusterId, Offset, PartitionUid, ShardId, StreamUid};
+    use super::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid, Term};
 
     #[test]
     fn uids_print_as_32_hex_digits() {
@@ -322,6 +322,20 @@ mod tests {
     fn a_shard_id_returns_its_value() {
         assert_eq!(ShardId::new(9).get(), 9);
         assert_eq!(ShardId::new(9).to_string(), "s9");
+    }
+
+    #[test]
+    fn a_node_id_returns_its_value_and_prints_with_its_prefix() {
+        assert_eq!(NodeId::new(3).get(), 3);
+        assert_eq!(NodeId::new(3).to_string(), "n3");
+        assert_eq!(NodeId::new(u64::MAX).to_string(), format!("n{}", u64::MAX));
+    }
+
+    #[test]
+    fn a_term_returns_its_value_and_prints_with_its_prefix() {
+        assert_eq!(Term::new(4).get(), 4);
+        assert_eq!(Term::ZERO.to_string(), "t0");
+        assert_eq!(Term::new(12).to_string(), "t12");
     }
 
     #[test]
