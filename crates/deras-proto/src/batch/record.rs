@@ -44,10 +44,13 @@ pub struct Record<'a> {
     pub headers: &'a [Header<'a>],
 }
 
+/// Length of a null field: the varint -1, which takes one byte.
+const NULL_LEN: usize = 1;
+
 /// Length of a nullable field: its varint and its bytes.
 fn nullable_len(field: Option<&[u8]>) -> Result<usize, EncodeError> {
     match field {
-        None => Ok(varint::len(-1)),
+        None => Ok(NULL_LEN),
         Some(bytes) => {
             let len = i32::try_from(bytes.len()).map_err(|_| EncodeError::FieldTooLong)?;
             Ok(varint::len(i64::from(len)) + bytes.len())
@@ -324,6 +327,14 @@ impl core::iter::FusedIterator for Records<'_> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_field_takes_one_byte() {
+        assert_eq!(varint::len(-1), NULL_LEN);
+        let mut out = Vec::new();
+        varint::write(&mut out, -1);
+        assert_eq!(out.len(), NULL_LEN);
+    }
 
     fn encoded(record: &Record<'_>) -> Vec<u8> {
         let mut out = Vec::new();

@@ -194,7 +194,13 @@ impl fmt::Display for PartitionUid {
 
 #[cfg(test)]
 mod tests {
-    use super::Offset;
+    use super::{Offset, PartitionUid};
+
+    #[test]
+    fn a_partition_uid_returns_its_value() {
+        let value = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+        assert_eq!(PartitionUid::new(value).get(), value);
+    }
 
     #[test]
     fn an_offset_returns_its_value() {

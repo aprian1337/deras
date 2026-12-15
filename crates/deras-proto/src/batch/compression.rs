@@ -140,6 +140,18 @@ mod tests {
     }
 
     #[test]
+    fn accepts_zstd_windows_at_the_limit() {
+        // An 8 MiB window (descriptor 0x68: exponent 13) and one raw block of
+        // three bytes marked last (block header (3 << 3) | 1).
+        let frame = [
+            0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x68, 0x19, 0x00, 0x00, b'a', b'b', b'c',
+        ];
+        let mut out = Vec::new();
+        decompress(Compression::Zstd, &frame, &mut out, usize::MAX).unwrap();
+        assert_eq!(out, b"abc");
+    }
+
+    #[test]
     fn refuses_zstd_windows_over_the_limit() {
         // A frame header announcing a 16 MiB window (window descriptor 0x70:
         // exponent 14, so 2^(10+14) bytes) and no content size.

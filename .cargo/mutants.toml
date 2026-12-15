@@ -17,4 +17,6 @@ exclude_globs = ["xtask/**"]
 exclude_re = [
   # Durability is invisible until power is lost; the crash tests in M1 (PLAN 10.1) cover it.
   'replace <impl File for CompioFile>::sync_data -> io::Result<\(\)> with Ok\(\(\)\)',
+  # The codec bits are cleared before the codec id is put in, so | and ^ give the same value.
+  'replace \| with \^ in Attributes::with_compression',
 ]

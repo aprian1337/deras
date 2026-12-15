@@ -140,6 +140,9 @@ mod tests {
         assert_eq!(read_i32(&[0x80]), Err(BatchError::Truncated));
         assert_eq!(read_i64(&[0xff; 9]), Err(BatchError::Truncated));
         assert_eq!(read_i64(&[0xff; 11]), Err(BatchError::Varint));
+        // As many bytes as the type allows, all continued: too long, not cut off.
+        assert_eq!(read_i32(&[0xff; 5]), Err(BatchError::Varint));
+        assert_eq!(read_i64(&[0xff; 10]), Err(BatchError::Varint));
     }
 
     proptest! {

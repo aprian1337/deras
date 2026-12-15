@@ -453,6 +453,78 @@ fn decompression_obeys_the_limits() {
 }
 
 #[test]
+fn a_batch_exactly_at_a_limit_is_accepted() {
+    let records_len = encoded(&info(Compression::None), &RECORDS).len() - MIN_BATCH_LEN;
+    for codec in Compression::ALL {
+        let wire = encoded(&info(codec), &RECORDS);
+        let exact = Limits {
+            max_batch_len: u32::try_from(wire.len()).unwrap(),
+            max_records_len: u32::try_from(records_len).unwrap(),
+            ..Limits::DEFAULT
+        };
+        // After other bytes, so the limit is measured from the batch's start.
+        let mut out = b"before".to_vec();
+        BatchEncoder::with_limits(exact)
+            .encode(&info(codec), &RECORDS, &mut out)
+            .unwrap();
+        assert_eq!(&out[6..], wire);
+        assert!(matches!(
+            decode(&wire, PARTITION, &exact),
+            Ok(Decoded::Batch(_, used)) if used == wire.len()
+        ));
+        for over in [
+            Limits {
+                max_batch_len: exact.max_batch_len - 1,
+                ..exact
+            },
+            Limits {
+                max_records_len: exact.max_records_len - 1,
+                ..exact
+            },
+        ] {
+            assert!(matches!(
+                BatchEncoder::with_limits(over).encode(&info(codec), &RECORDS, &mut out),
+                Err(EncodeError::TooLong { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn the_ratio_limit_is_inclusive() {
+    let value = vec![0_u8; 4096];
+    let records = [Record {
+        value: Some(&value),
+        ..RECORDS[0]
+    }];
+    let inflated = encoded(&info(Compression::None), &records).len() - MIN_BATCH_LEN;
+    for codec in [Compression::Lz4, Compression::Zstd] {
+        let compressed = encoded(&info(codec), &records).len() - MIN_BATCH_LEN;
+        assert!(compressed < inflated);
+        let exact = Limits {
+            max_compression_ratio: 1,
+            ratio_free_len: u32::try_from(inflated).unwrap(),
+            ..Limits::DEFAULT
+        };
+        let mut encoder = BatchEncoder::with_limits(exact);
+        encoder
+            .encode(&info(codec), &records, &mut Vec::new())
+            .unwrap();
+        let over = Limits {
+            ratio_free_len: exact.ratio_free_len - 1,
+            ..exact
+        };
+        assert_eq!(
+            BatchEncoder::with_limits(over).encode(&info(codec), &records, &mut Vec::new()),
+            Err(EncodeError::CompressionRatio {
+                inflated,
+                compressed
+            })
+        );
+    }
+}
+
+#[test]
 fn encode_errors_leave_the_output_alone() {
     let mut out = b"kept".to_vec();
     let gzip = BatchInfo {
