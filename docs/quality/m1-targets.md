@@ -23,7 +23,7 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 | Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | Not measured | #94 |
 | Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Not checked | #125 |
 | Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | Not measured | #94 |
-| Instruction counts of hot paths | No pull request raises one by more than 2% | Same | Enforced in CI | `bench` job |
+| Instruction counts of hot paths | No pull request raises one by more than 2% | Same | Enforced in CI | Instruction counts check |
 
 ### Why these numbers
 
