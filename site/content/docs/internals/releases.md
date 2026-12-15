@@ -1,43 +1,65 @@
 +++
 title = "Releases"
-description = "How a release is cut, built, signed, and how to check a download."
+description = "How a release is cut, built, signed, and installed, and how to check a download."
 weight = 4
 +++
 
-Deras has no release yet. The first one, 0.0.2, ships with milestone M1. This page describes the pipeline it will go through, which already runs end to end without publishing anything.
+Deras has no release yet. The first one, 0.0.2, ships with milestone M1. This page describes the pipeline it goes through, which runs on every change to it without publishing anything.
 
 ## How a release is cut
 
-1. A maintainer starts the release workflow when a milestone is done or a fix is due. It opens one pull request, `chore: release vX.Y.Z`, with the next version and a changelog built from the commit messages.
-2. Merging that pull request is the decision to release. The workflow creates the `vX.Y.Z` tag and the GitHub Release, and publishes the crates to crates.io through trusted publishing, so no registry token is stored anywhere.
-3. From M1, the new tag builds the binaries and attaches them to the same release.
+1. A maintainer starts the Release workflow (`release-plz.yml`) when a milestone is done or a fix is due. It opens one pull request, `chore: release vX.Y.Z`, with the next version and a changelog built from the Conventional Commits since the last release. Merge commits and release commits are left out, and each entry is only a commit's subject line.
+2. Merging that pull request is the decision to release. The workflow publishes the crates to crates.io through trusted publishing, so no registry token is stored anywhere, then creates the `vX.Y.Z` tag and a draft GitHub Release with the changelog.
+3. It then starts `release-binaries.yml` on the tag. That workflow builds every archive, installer, and the Homebrew formula, installs each one, signs and attests every file, attaches them to the draft, and publishes it. Last, it pushes the new formula to the Homebrew tap.
 
-No tag is ever created by hand, and a merge to `main` releases nothing on its own.
+Until the last step has passed, the release stays a draft that only maintainers can see, so nobody downloads a release without its binaries. No tag is ever created by hand, and a merge to `main` releases nothing on its own.
 
-## What each binary gets
+If a run fails part way, a maintainer fixes the cause and starts it again on the same tag: `gh workflow run release-binaries.yml --ref vX.Y.Z`. Every step can run twice.
 
-The node is built with [dist](https://github.com/axodotdev/cargo-dist) for three targets:
+## What a release contains
 
-| Target | Archive |
+The node is built with [dist](https://github.com/axodotdev/cargo-dist) on the oldest supported runners, so the Linux binaries need the oldest glibc:
+
+| File | What it is |
 |---|---|
-| Linux x86_64 | `deras-server-x86_64-unknown-linux-gnu.tar.xz` |
-| Linux aarch64 | `deras-server-aarch64-unknown-linux-gnu.tar.xz` |
-| macOS on Apple silicon | `deras-server-aarch64-apple-darwin.tar.xz` |
+| `deras-server-x86_64-unknown-linux-gnu.tar.xz` | Linux x86_64 |
+| `deras-server-aarch64-unknown-linux-gnu.tar.xz` | Linux aarch64 |
+| `deras-server-aarch64-apple-darwin.tar.xz` | macOS on Apple silicon |
+| `deras-server-installer.sh` | The install script |
+| `deras-server.rb` | The Homebrew formula, also pushed to the tap |
+| `source.tar.gz` | The source the binaries were built from |
+| `sha256.sum` | SHA-256 checksums of the archives and the source |
 
-Every archive comes with three files you can check:
+Every file comes with a Sigstore signature bundle (`.sigstore.json`) and a build provenance attestation stored by GitHub, which records the workflow, the tag, the commit, and the runner that built it. Each archive also has its own `.sha256` file. The workflow verifies every signature and attestation before it publishes anything.
 
-- a SHA-256 checksum (`.sha256`),
-- a build provenance attestation stored by GitHub, which records the workflow, commit, and runner that built it,
-- a Sigstore signature bundle (`.sigstore.json`), signed with the workflow's identity, not a stored key.
+## Install
 
-The workflow verifies all three before it keeps an archive. The dry run workflow, `release-dry-run.yml`, runs the same steps by hand and keeps the archives for seven days instead of publishing them.
+The install script downloads the archive for your machine, checks it against the release's SHA-256 checksum, and stops without installing anything if they differ. It installs to `~/.cargo/bin`:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releases/download/v0.0.2/deras-server-installer.sh | sh
+```
+
+With [Homebrew](https://brew.sh), on macOS or Linux:
+
+```sh
+brew install aprian1337/tap/deras-server
+```
+
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall). The node is not on crates.io, so binstall reads where to download it from the repository at the release tag:
+
+```sh
+cargo binstall --git https://github.com/aprian1337/deras --tag v0.0.2 deras-server
+```
 
 ## Check a download
 
-Once a release exists, check an archive before you run it. With the [GitHub CLI](https://cli.github.com/):
+Check an archive before you run it. Both commands below fail if the file was changed after it was built, or if it was built anywhere other than the release workflow on that tag. With the [GitHub CLI](https://cli.github.com/):
 
 ```sh
-gh attestation verify deras-server-x86_64-unknown-linux-gnu.tar.xz --repo aprian1337/deras
+gh attestation verify deras-server-x86_64-unknown-linux-gnu.tar.xz --repo aprian1337/deras \
+  --signer-workflow aprian1337/deras/.github/workflows/release-binaries.yml \
+  --source-ref refs/tags/v0.0.2
 ```
 
 With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
@@ -45,8 +67,20 @@ With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 ```sh
 cosign verify-blob deras-server-x86_64-unknown-linux-gnu.tar.xz \
   --bundle deras-server-x86_64-unknown-linux-gnu.tar.xz.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/aprian1337/deras/\.github/workflows/' \
+  --certificate-identity https://github.com/aprian1337/deras/.github/workflows/release-binaries.yml@refs/tags/v0.0.2 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Either command fails if the archive was changed after it was built, or if it was built anywhere other than this repository's workflows.
+## How the pipeline is tested
+
+- `release-build.yml` builds every archive and installer, serves them from a local web server laid out like GitHub Releases, and installs the node with the install script, `cargo binstall`, and Homebrew. It also gives the install script an archive with one changed byte and checks that it refuses to install it. CI runs it on every pull request that changes the release configuration, the toolchain, or the dependencies.
+- `release-binaries.yml`, started by hand on a branch, is the dry run: the same build, installs, signatures, and attestations, all verified, with the files kept as workflow artifacts for seven days and nothing published.
+
+## Setting up the release (maintainers)
+
+Publishing needs a few things set up once in the repository settings:
+
+- A GitHub App with write access to contents, installed on this repository and on `aprian1337/homebrew-tap`, with its ID in the `RELEASE_APP_ID` variable and its private key in the `RELEASE_APP_PRIVATE_KEY` secret. The Homebrew step uses it to push the formula; it is the only credential that reaches another repository, and each token it issues lasts an hour. With it, CI also runs on the release pull request.
+- The `aprian1337/homebrew-tap` repository, which Homebrew users tap as `aprian1337/tap`. It needs at least one commit, such as a README, because the Homebrew job checks it out.
+- The `release-binaries` environment, limited to `v*` tags, which the publish and Homebrew jobs run in.
+- The crates.io trusted publishers for `deras` and `deras-proto`, bound to `release-plz.yml` and the `release` environment.
