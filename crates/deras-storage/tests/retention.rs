@@ -293,6 +293,34 @@ fn the_active_segment_is_never_deleted() {
 }
 
 #[test]
+fn the_newest_sealed_segment_goes_while_the_active_one_waits_for_a_commit() {
+    let fs = partition_fs();
+    block_on(async {
+        let mut f = Fixture::create(fs.clone(), small()).await;
+        // A batch of 3 KiB leaves too little room for a second in a segment,
+        // so each append rolls.
+        while f.log.segment_count() < 3 {
+            f.append(1, 3000, 0, 0).await;
+        }
+        // Appended but not committed: the roll it makes commits everything
+        // before it, so the newest sealed segment ends at the committed
+        // offset and the active one holds only this batch.
+        let mut batch = produced(1, 3000, 0, 0);
+        let appended = f.log.append(&mut batch, T1, 0, &mut f.cache).await.unwrap();
+        let committed = f.log.committed_offset();
+        assert_eq!(committed, appended.base_offset);
+        let retention = Retention::new(None, ms(1));
+        let removed = f.retain_all(&retention, 0).await;
+        assert_eq!(removed.last().map(|r| r.next_offset), Some(committed));
+        assert_eq!(f.log.segment_count(), 1);
+        assert_eq!(f.log.start_offset(), committed);
+        assert_eq!(f.read_from(committed).await, Vec::<u8>::new());
+        f.log.commit(Instant::ZERO).await.unwrap();
+        assert_eq!(f.read_from(committed).await, batch);
+    });
+}
+
+#[test]
 fn time_retention_goes_by_each_segments_newest_record() {
     let fs = partition_fs();
     block_on(async {

@@ -311,6 +311,13 @@ mod tests {
     }
 
     #[test]
+    fn the_default_keeps_seven_days_and_any_size() {
+        assert_eq!(Retention::DEFAULT.ms, NonZeroU64::new(604_800_000));
+        assert_eq!(Retention::DEFAULT.bytes, None);
+        assert_eq!(Retention::default(), Retention::DEFAULT);
+    }
+
+    #[test]
     fn time_limit_is_strict_and_survives_extreme_clocks() {
         let retention = Retention::new(NonZeroU64::new(1_000), None);
         assert!(!retention.expired(0, 1_000), "exactly the limit is kept");

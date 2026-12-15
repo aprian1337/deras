@@ -8,7 +8,6 @@
 
 use core::num::{NonZeroU32, NonZeroU64};
 use core::time::Duration;
-use std::collections::VecDeque;
 use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
@@ -77,12 +76,20 @@ pub struct RetentionOutcome {
 pub enum RetentionPlant {
     /// No bug: the run of [`retention`].
     Nothing,
-    /// The shard runs every due retention step before the producers waiting.
+    /// The shard runs a retention step that is due before a producer
+    /// arriving at that moment.
     RetainFirst,
+    /// After a deletion, the shard runs one more retention step before the
+    /// producers that arrived during it.
+    RetainOnce,
     /// The shard ignores the I/O budget and retries a throttled step at once.
     IgnoreBudget,
     /// The shard hands retention a wall clock ten minutes fast.
     FastClock,
+    /// A consumer read returns its last byte flipped.
+    FlipReadByte,
+    /// Retention stops once producers do, with segments still due.
+    StopEarly,
 }
 
 /// Runs the retention scenario for `seed`.
@@ -96,8 +103,8 @@ pub enum RetentionPlant {
 /// for the time the budget names. Consumers read at random offsets, below
 /// the start offset too, and now and then the process crashes.
 ///
-/// - Retention yields: no producer waits behind more than the one deletion
-///   that was running when it arrived.
+/// - Retention yields: no deletion starts while a producer waits, so a
+///   producer waits at most for the one deletion running when it arrived.
 /// - The budget holds: deletions never outrun its rate and burst.
 /// - Every deleted segment was the oldest, sealed, and due by the rule it
 ///   names; the log keeps an unbroken run of offsets from its start.
@@ -168,20 +175,20 @@ struct State {
     cache: TailCache,
     setup: Setup,
     budget: IoBudget,
+    /// The budget as the scenario sees it, to check deletions against.
+    allowance: IoBudget,
     log: Option<PartitionLog<MemFs>>,
     held: Vec<Held>,
-    /// Producers appended and waiting for a commit: model index and arrival.
-    waiting: Vec<(usize, Instant)>,
+    /// When each producer appended and waiting for a commit arrived.
+    waiting: Vec<Instant>,
     /// Batches acknowledged to their producers.
     acked: usize,
     /// Model index of the first batch the log still holds.
     start: usize,
     /// When retention runs next.
     retain_at: Instant,
-    /// When each deletion ran, oldest first; old ones are dropped.
-    deletions: VecDeque<(Instant, Instant)>,
-    /// Segments deleted since the start.
-    removed: u64,
+    /// When the latest deletion started and ended.
+    last_deletion: Option<(Instant, Instant)>,
     now: Instant,
     trace: TraceHash,
     steps: u64,
@@ -199,14 +206,14 @@ async fn run(seed: u64, plant: RetentionPlant) -> RetentionOutcome {
         cache: TailCache::new(64 * 1024),
         setup,
         budget: IoBudget::new(setup.rate, setup.burst),
+        allowance: IoBudget::new(setup.rate, setup.burst),
         log: None,
         held: Vec::new(),
         waiting: Vec::new(),
         acked: 0,
         start: 0,
         retain_at: Instant::ZERO,
-        deletions: VecDeque::new(),
-        removed: 0,
+        last_deletion: None,
         now: Instant::ZERO,
         trace: TraceHash::new(),
         steps: 0,
@@ -396,16 +403,22 @@ impl State {
         let end = Instant::from_nanos(nanos(RUN).saturating_add(nanos(SETTLE)));
 
         let mut next = 0;
+        // Whether the last round deleted a segment.
+        let mut removed_last = false;
         for _ in 0..MAX_ROUNDS {
-            let arrived = events.get(next).is_some_and(|&(at, _)| at <= self.now);
-            if self.planted(RetentionPlant::RetainFirst) && arrived && self.retain_at <= self.now {
-                // Planted: drain retention while producers wait.
-                for _ in 0..64 {
-                    if self.retain_step().await? != Step::Removed {
-                        break;
-                    }
+            // Planted: retention goes before a producer that arrives just
+            // as it is due, or before those that arrived during a deletion.
+            let planted = match events.get(next) {
+                Some(&(at, _)) if at == self.now => self.planted(RetentionPlant::RetainFirst),
+                Some(&(at, _)) if at < self.now => {
+                    removed_last && self.planted(RetentionPlant::RetainOnce)
                 }
+                Some(_) | None => false,
+            };
+            if planted {
+                self.retain_step().await?;
             }
+            removed_last = false;
             // Foreground first: whatever has arrived, then its commit.
             while let Some(&(at, event)) = events.get(next) {
                 if at > self.now {
@@ -432,12 +445,15 @@ impl State {
                 continue;
             }
             // Idle: one retention step, then back to the producers.
-            if self.retain_at <= self.now {
-                self.retain_step().await?;
+            // Planted: retention stops with the load.
+            let stopped = next == events.len() && self.planted(RetentionPlant::StopEarly);
+            if self.retain_at <= self.now && !stopped {
+                removed_last = self.retain_step().await? == Step::Removed;
                 continue;
             }
             let wake = match events.get(next) {
                 Some(&(at, _)) => at.min(self.retain_at),
+                None if self.now < end && stopped => end,
                 None if self.now < end => self.retain_at.min(end),
                 None => return self.finish().await,
             };
@@ -454,6 +470,9 @@ impl State {
         skew_ms: i64,
     ) -> Result<(), Violation> {
         let first_ms = self.wall_ms() + skew_ms;
+        // Each record is stamped 1 ms after the one before it.
+        let max_ms = first_ms + i64::try_from(records - 1).unwrap_or(0);
+        self.trace.write_debug(&(first_ms, max_ms));
         let mut bytes = encode(records, value_len, first_ms)
             .map_err(|e| self.violation(format!("encoding a batch failed: {e}")))?;
         let wall_ms = self.wall_ms();
@@ -472,41 +491,36 @@ impl State {
                         appended.base_offset, appended.last_offset
                     )));
                 }
+                self.trace.write(&bytes);
                 self.held.push(Held {
                     bytes,
                     base,
                     last,
-                    max_ms: first_ms + i64::try_from(records - 1).unwrap_or(0),
+                    max_ms,
                 });
                 self.tally.appends += 1;
-                self.waiting.push((self.held.len() - 1, arrived));
+                self.waiting.push(arrived);
                 self.check_wait(arrived)
             }
             Err(e) => self.failed(&e).await,
         }
     }
 
-    /// A producer that arrived at `arrived` is served now: it may have
-    /// waited for the deletion running when it arrived, but for no other.
+    /// A producer that arrived at `arrived` is served now. It may have
+    /// waited for the deletion running when it arrived, but no deletion may
+    /// have started since: retention runs only when no producer waits.
     fn check_wait(&mut self, arrived: Instant) -> Result<(), Violation> {
-        let overlapping: Vec<Duration> = self
-            .deletions
-            .iter()
-            .filter(|&&(start, end)| end > arrived && start < self.now)
-            .map(|&(start, end)| {
-                end.min(self.now)
-                    .saturating_duration_since(start.max(arrived))
-            })
-            .collect();
-        let waited: Duration = overlapping.iter().sum();
-        if waited > self.setup.delete_cost {
+        let Some((start, end)) = self.last_deletion else {
+            return Ok(());
+        };
+        if start >= arrived {
             return Err(self.violation(format!(
-                "a producer that arrived at {arrived} waited {waited:?} for {} retention steps, \
-                 more than the {:?} of the one running when it arrived",
-                overlapping.len(),
-                self.setup.delete_cost
+                "a retention step started at {start} while a producer that arrived at {arrived} \
+                 waited"
             )));
         }
+        let waited = end.saturating_duration_since(arrived);
+        self.trace.write_debug(&waited);
         self.tally.waited_for_retention += u64::from(!waited.is_zero());
         Ok(())
     }
@@ -558,12 +572,8 @@ impl State {
             Ok(Retained::Removed(segment)) => {
                 let start = self.now;
                 self.now = self.now.saturating_add(self.setup.delete_cost);
-                self.deletions.push_back((start, self.now));
-                // Only deletions a producer could still be waiting behind.
-                while self.deletions.len() > 64 {
-                    self.deletions.pop_front();
-                }
-                self.check_removed(&segment, size_before, wall_ms)?;
+                self.last_deletion = Some((start, self.now));
+                self.check_removed(&segment, size_before, wall_ms, start)?;
                 self.retain_at = self.now;
                 Ok(Step::Removed)
             }
@@ -600,6 +610,7 @@ impl State {
         segment: &RemovedSegment,
         size_before: u64,
         wall_ms: i64,
+        at: Instant,
     ) -> Result<(), Violation> {
         let base = segment.base_offset.get();
         let next = segment.next_offset.get();
@@ -616,12 +627,9 @@ impl State {
             .ok_or_else(|| {
                 self.violation(format!("a deleted segment ended at {next}, inside a batch"))
             })?;
-        let acked_end = self.held.get(..self.acked).and_then(<[Held]>::last);
-        if acked_end.is_none_or(|h| h.last + 1 < next) {
-            return Err(self.violation(format!(
-                "retention deleted offsets up to {next}, past the acknowledged ones"
-            )));
-        }
+        // Retention runs only when no producer waits, so every batch but
+        // those of the active segment is acknowledged: deleting up to the
+        // next offset would delete the active segment.
         if next == self.next_offset() {
             return Err(self.violation("retention deleted the active segment".into()));
         }
@@ -644,17 +652,12 @@ impl State {
             _ => self.tally.removed_by_time += 1,
         }
         self.start = end;
-        self.removed += 1;
-        // The budget saves a burst while idle and earns its rate after.
-        let interval = IoBudget::new(self.setup.rate, self.setup.burst).interval();
-        let earned = self.now.as_nanos() / u64::try_from(interval.as_nanos()).unwrap_or(1).max(1);
-        let allowed =
-            (earned + u64::from(self.setup.burst.get())) / u64::from(SEGMENT_DELETE_OPS) + 1;
-        if self.removed > allowed {
+        // A budget of its own, which the shard's must agree with.
+        if let Err(ready_at) = self.allowance.try_take(at, SEGMENT_DELETE_OPS) {
             return Err(self.violation(format!(
-                "{} segments deleted by {}, more than the budget of {} operations a second \
-                 and {} saved allows",
-                self.removed, self.now, self.setup.rate, self.setup.burst
+                "a segment was deleted at {at}, more than the budget of {} operations a second \
+                 and {} saved allows before {ready_at}",
+                self.setup.rate, self.setup.burst
             )));
         }
         Ok(())
@@ -684,26 +687,28 @@ impl State {
                 Ok(())
             }
             (Ok(read), false) => {
-                let first = self
-                    .held
-                    .iter()
-                    .position(|h| h.base <= from && from <= h.last);
-                let same = first.is_some_and(|first| {
-                    let returned = self.held.get(first..first + read.count).unwrap_or(&[]);
-                    returned.len() == read.count
-                        && returned.iter().flat_map(|h| h.bytes.iter()).eq(out.iter())
-                });
-                if from < committed && !same {
+                self.trace.write_debug(&read);
+                if self.planted(RetentionPlant::FlipReadByte)
+                    && let Some(byte) = out.last_mut()
+                {
+                    *byte = !*byte;
+                }
+                // Whole batches from the one holding `from`.
+                let first = self.held.iter().position(|h| h.last >= from);
+                let returned = first
+                    .and_then(|first| self.held.get(first..first + read.count))
+                    .unwrap_or(&[]);
+                if !returned.iter().flat_map(|h| h.bytes.iter()).eq(out.iter()) {
                     return Err(self.violation(format!(
                         "a read at {from} returned {read:?}, which the model does not hold"
                     )));
                 }
                 Ok(())
             }
-            (Err(e), _) if self.fs.halted() => self.failed(&e).await,
-            (result, _) => Err(self.violation(format!(
-                "a read at {from}, with the log starting at {start}, returned {result:?}"
+            (Ok(read), true) => Err(self.violation(format!(
+                "a read at {from}, below the start {start}, returned {read:?}"
             ))),
+            (Err(e), _) => self.failed(&e).await,
         }
     }
 
@@ -744,9 +749,14 @@ impl State {
             .checked_sub(1)
             .and_then(|i| self.held.get(i))
             .map_or(0, |h| h.last + 1);
-        if keep < self.acked || boundary != next {
+        if boundary != next {
             return Err(self.violation(format!(
-                "after a crash the log ends at {next}, but {} batches were acknowledged",
+                "after a crash the log ends at {next}, which is not where a batch ends"
+            )));
+        }
+        if keep < self.acked {
+            return Err(self.violation(format!(
+                "after a crash the log keeps {keep} batches, but {} were acknowledged",
                 self.acked
             )));
         }
@@ -795,8 +805,11 @@ impl State {
     /// With the load gone, retention catches up at the budget's pace, and
     /// then the oldest sealed segment is not due.
     async fn finish(&mut self) -> Result<(), Violation> {
-        let mut caught_up = false;
+        let mut caught_up = self.planted(RetentionPlant::StopEarly);
         for _ in 0..MAX_ROUNDS {
+            if caught_up {
+                break;
+            }
             self.now = self.now.max(self.retain_at);
             if self.retain_step().await? == Step::Done {
                 caught_up = true;

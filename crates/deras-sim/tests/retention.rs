@@ -64,21 +64,33 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
         reads_below_start: 3795,
         crashes: 194,
     }
-    digest bcaf2059e591041b
+    digest f0de2832ae2ffc4a
     ");
 }
 
 /// Each planted bug fails the runs that meet it, with the check that
-/// catches it, and the plain run passes on the same seeds.
+/// catches it, and the plain run passes on the same seeds. Which seeds fail,
+/// and how, is pinned too, so a check that gets weaker shows here even when
+/// it still catches its bug on some seed. If a change is intended, review it
+/// with `cargo insta review` and say why in the commit.
 #[test]
 fn planted_bugs_are_caught() {
     let cases = [
-        (RetentionPlant::RetainFirst, "retention steps"),
+        (RetentionPlant::RetainFirst, "while a producer"),
+        (RetentionPlant::RetainOnce, "while a producer"),
         (RetentionPlant::IgnoreBudget, "more than the budget"),
         (RetentionPlant::FastClock, "was not due by its reason"),
+        (
+            RetentionPlant::FlipReadByte,
+            "which the model does not hold",
+        ),
+        (RetentionPlant::StopEarly, "is due under"),
     ];
+    let mut lines = Vec::new();
     for (plant, expected) in cases {
-        let mut caught = 0;
+        let mut caught = Vec::new();
+        // FNV-1a, 64 bits, over every violation.
+        let mut digest: u64 = 0xcbf2_9ce4_8422_2325;
         for seed in 0..32 {
             let run = scenario::retention_with(seed, plant);
             if let Err(violation) = run.outcome.result {
@@ -86,11 +98,23 @@ fn planted_bugs_are_caught() {
                     violation.message.contains(expected),
                     "{plant:?} on seed {seed}: {violation}"
                 );
-                caught += 1;
+                caught.push(seed);
+                for byte in violation.to_string().bytes() {
+                    digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+                }
             }
         }
-        assert!(caught > 0, "{plant:?} was never caught");
+        assert!(!caught.is_empty(), "{plant:?} was never caught");
+        lines.push(format!("{plant:?}: {caught:?} {digest:016x}"));
     }
+    insta::assert_snapshot!(lines.join("\n"), @"
+    RetainFirst: [0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31] d75b6a93132de41c
+    RetainOnce: [0, 2, 4, 8, 10, 15, 20, 21, 23, 26, 31] cad99dea62804491
+    IgnoreBudget: [1, 3, 4, 6, 7, 11, 13, 14, 20, 22, 23, 24, 25, 27, 29] 0d798b6e9c09eadb
+    FastClock: [1, 3, 6, 7, 9, 10, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27] c2cae87598e3a22c
+    FlipReadByte: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31] 40cf143121be0934
+    StopEarly: [0, 1, 2, 3, 4, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27, 29] 5e4666e51059178c
+    ");
 }
 
 #[test]
@@ -115,9 +139,9 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace dcf0ed15e116c90e, 1029 steps, Ok(())
-    seed 1: trace f7b7c1533f79ce88, 451 steps, Ok(())
-    seed 2: trace dab71bc17fab3c77, 806 steps, Ok(())
-    seed 3: trace 7166e4ba1437bd1b, 728 steps, Ok(())
+    seed 0: trace 4ebaa150496973eb, 1029 steps, Ok(())
+    seed 1: trace 1006f8976f6763c8, 451 steps, Ok(())
+    seed 2: trace b486f313bbc3e732, 806 steps, Ok(())
+    seed 3: trace da864870894b4ed0, 728 steps, Ok(())
     ");
 }

@@ -176,9 +176,10 @@ pub struct PartitionLog<S: Fs> {
     sync_due: Option<Instant>,
     slot: CacheSlot,
     stats: LogStats,
-    /// The base offset and largest timestamp of the oldest sealed segment,
-    /// once retention has read it.
-    oldest_timestamp: Option<(Offset, Option<i64>)>,
+    /// The largest timestamp of the oldest sealed segment, `i64::MIN` if it
+    /// holds no batch, once retention has read it. Only a deletion changes
+    /// the oldest sealed segment, and it clears this.
+    oldest_timestamp: Option<i64>,
 }
 
 impl<S: Fs> PartitionLog<S> {
@@ -782,23 +783,21 @@ impl<S: Fs> PartitionLog<S> {
         };
         let base = oldest.header().base_offset;
         let next = oldest.next_offset();
-        if next > committed {
-            return Ok(Retained::Done);
-        }
+        assert!(next <= committed, "a roll commits every sealed batch");
         let bytes = batch_bytes(oldest.end());
         let reason = if retention.over_size(total, bytes) {
             RetentionReason::Size
         } else if retention.ms.is_some() {
-            let max_timestamp = match self.oldest_timestamp {
-                Some((at, max_timestamp)) if at == base => max_timestamp,
-                Some(_) | None => {
-                    let max_timestamp = oldest.max_timestamp().await?;
-                    self.oldest_timestamp = Some((base, max_timestamp));
-                    max_timestamp
-                }
+            let max_timestamp = if let Some(max_timestamp) = self.oldest_timestamp {
+                max_timestamp
+            } else {
+                // A segment with no batch keeps no record: it is as old as
+                // can be.
+                let max_timestamp = oldest.max_timestamp().await?.unwrap_or(i64::MIN);
+                self.oldest_timestamp = Some(max_timestamp);
+                max_timestamp
             };
-            // A segment with no batch keeps no record.
-            if !max_timestamp.is_none_or(|ts| retention.expired(ts, wall_ms)) {
+            if !retention.expired(max_timestamp, wall_ms) {
                 return Ok(Retained::Done);
             }
             RetentionReason::Time
