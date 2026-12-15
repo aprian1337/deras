@@ -71,8 +71,9 @@ fn discard<T>(kept: T) {
 
 fn empty_log(count: u64) -> Run {
     let fs = MemFs::new();
-    // Whoever places partitions creates their directories.
+    // Whoever places partitions creates their directories, durably.
     ok(block_on(fs.create_dir(Path::new(DIR))));
+    ok(block_on(fs.sync_dir(Path::new(""))));
     let mut cache = TailCache::new(CACHE);
     let log = ok(block_on(PartitionLog::create(
         fs.clone(),
