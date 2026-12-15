@@ -282,19 +282,53 @@ fn counter_converges_across_shards() {
 }
 
 #[test]
-fn panic_writes_a_crash_record() {
+fn panic_writes_a_crash_record_that_the_next_start_reports() {
     let (mut server, dir) = Server::start("crash", 1, &[("DERAS_FAULT", "panic-after-ready")]);
     let status = server.wait();
     assert!(!status.success());
-    let record = crash_record(&dir);
+    let (path, record) = crash_record(&dir);
     for field in [
-        "version: ",
-        "thread: main",
-        "location: ",
-        "message: fault injected",
+        "deras-server crash record\nformat: 1\n",
+        &format!("version: {}\n", env!("CARGO_PKG_VERSION")),
+        "time_unix_ms: ",
+        &format!("pid: {}\n", server.child.id()),
+        "thread: main\n",
+        "location: crates/deras-server/src/main.rs:",
+        "message: fault injected by DERAS_FAULT=panic-after-ready\n",
+        "backtrace:\n",
     ] {
         assert!(record.contains(field), "missing `{field}` in:\n{record}");
     }
+    // The panic happened on the main thread, which serves no shard.
+    assert!(!record.contains("shard: "), "{record}");
+
+    let (mut again, _) = Server::start_in(&dir, 1, &[]);
+    let reported = path.with_extension("reported.txt");
+    let expected = "previous run crashed: fault injected by DERAS_FAULT=panic-after-ready (at \
+         crates/deras-server/src/main.rs:";
+    assert!(
+        again.log.iter().any(|l| l.contains(expected)
+            && l.ends_with(&format!(
+                "thread main, version {}); record {}",
+                env!("CARGO_PKG_VERSION"),
+                path.display()
+            ))),
+        "{:#?}",
+        again.log
+    );
+    assert!(!path.exists());
+    assert!(reported.exists());
+    again.sigterm();
+    assert!(again.wait().success(), "{:#?}", again.log);
+    // Reported once: a third start says nothing about it.
+    let (mut third, _) = Server::start_in(&dir, 1, &[]);
+    assert!(
+        !third.log.iter().any(|l| l.contains("previous run crashed")),
+        "{:#?}",
+        third.log
+    );
+    third.sigterm();
+    assert!(third.wait().success());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -320,15 +354,17 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn crash_record(dir: &Path) -> String {
-    let entry = std::fs::read_dir(dir)
+/// The newest crash record in `dir` that has not been reported.
+fn crash_record(dir: &Path) -> (PathBuf, String) {
+    let entry = std::fs::read_dir(dir.join("crashes"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .find(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("crash-"))
+                .is_some_and(|n| n.starts_with("crash-") && !n.ends_with(".reported.txt"))
         })
         .expect("no crash record");
-    std::fs::read_to_string(entry).unwrap()
+    let record = std::fs::read_to_string(&entry).unwrap();
+    (entry, record)
 }

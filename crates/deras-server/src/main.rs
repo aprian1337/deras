@@ -11,7 +11,7 @@
 //!
 //! The configuration is checked in full before anything else happens
 //! (PLAN 5.15). Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0;
-//! a panic writes a crash record and aborts.
+//! a panic writes a crash record and aborts, and the next start reports it.
 
 mod args;
 mod config;
@@ -133,14 +133,18 @@ fn stderr(text: &str) {
 
 /// Runs the node until SIGTERM or a failed shard.
 fn run(node: &Node, loaded: &Loaded) -> ExitCode {
-    if let Err(e) = std::fs::create_dir_all(&node.data_dir) {
+    let crashes = node.data_dir.join(crash::DIR);
+    if let Err(e) = std::fs::create_dir_all(&crashes) {
         log::line(&format!(
             "cannot create data directory {}: {e}",
             node.data_dir.display()
         ));
         return ExitCode::FAILURE;
     }
-    crash::install_hook(node.data_dir.clone());
+    crash::install_hook(crashes.clone());
+    for line in crash::report_previous(&crashes) {
+        log::line(&line);
+    }
 
     let shards = match loaded.config.shards.value {
         config::Shards::Auto => format!(
