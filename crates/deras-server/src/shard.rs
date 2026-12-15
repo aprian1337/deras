@@ -31,6 +31,15 @@ pub(crate) struct Config {
     pub(crate) drain_timeout: Duration,
 }
 
+/// What a shard thread tells the main thread while it runs.
+#[derive(Debug)]
+pub(crate) enum Event {
+    /// SIGTERM arrived and the shard started draining.
+    Stopping,
+    /// The shard thread ended, cleanly or not.
+    Exited { index: usize, clean: bool },
+}
+
 impl Config {
     pub(crate) fn new(node: &Node, index: usize) -> Self {
         let mut listen = node.listen;
@@ -50,11 +59,13 @@ impl Config {
 }
 
 /// Runs the shard until SIGTERM and a drain. Sends `Ok(())` on `ready` once it
-/// listens and handles SIGTERM, or `Err` with a message if it cannot start.
+/// listens and handles SIGTERM, or `Err` with a message if it cannot start,
+/// and [`Event::Stopping`] on `events` when SIGTERM arrives.
 pub(crate) fn run(
     config: &Config,
     mailbox: Mailbox,
     ready: &mpsc::Sender<Result<(), String>>,
+    events: &mpsc::Sender<Event>,
 ) -> Result<(), ()> {
     let runtime = match pinned_runtime(config.driver, config.core) {
         Ok(runtime) => runtime,
@@ -68,7 +79,7 @@ pub(crate) fn run(
     };
     let driver = active_driver(&runtime);
     let host = Rc::new(Host::new(config.index, mailbox));
-    runtime.block_on(serve(config, driver, &host, ready))
+    runtime.block_on(serve(config, driver, &host, ready, events))
 }
 
 async fn serve(
@@ -76,6 +87,7 @@ async fn serve(
     driver: ActiveDriver,
     host: &Rc<Host>,
     ready: &mpsc::Sender<Result<(), String>>,
+    events: &mpsc::Sender<Event>,
 ) -> Result<(), ()> {
     let fail = |message: String| {
         let _ = ready.send(Err(format!("shard {}: {message}", config.index)));
@@ -91,7 +103,11 @@ async fn serve(
     };
 
     let shutdown = Shutdown::default();
-    if let Err(e) = watch_sigterm(&shutdown).await {
+    let events = events.clone();
+    let stopping = move || {
+        let _ = events.send(Event::Stopping);
+    };
+    if let Err(e) = watch_sigterm(&shutdown, stopping).await {
         return fail(format!("cannot handle SIGTERM: {e}"));
     }
     log::line(&format!(
@@ -147,11 +163,15 @@ async fn serve(
 }
 
 /// Registers for SIGTERM now, so a signal sent right after "ready" is not
-/// lost, and triggers `shutdown` when it arrives.
-async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
+/// lost, and calls `stopping` and triggers `shutdown` when it arrives.
+async fn watch_sigterm(
+    shutdown: &Shutdown,
+    stopping: impl FnOnce() + 'static,
+) -> std::io::Result<()> {
     let mut signal = Box::pin(termination_signal());
     if let Some(result) = poll_once(&mut signal).await {
         result?;
+        stopping();
         shutdown.trigger();
         return Ok(());
     }
@@ -159,6 +179,7 @@ async fn watch_sigterm(shutdown: &Shutdown) -> std::io::Result<()> {
     compio::runtime::spawn(async move {
         if signal.await.is_ok() {
             log::line("SIGTERM received");
+            stopping();
             shutdown.trigger();
         }
     })

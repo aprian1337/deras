@@ -12,12 +12,15 @@
 //! The configuration is checked in full before anything else happens
 //! (PLAN 5.15). Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0;
 //! a panic writes a crash record and aborts, and the next start reports it.
+//!
+//! Under systemd the node reports readiness and announces a drain (PLAN 5.16).
 
 mod args;
 mod config;
 mod counter;
 mod crash;
 mod log;
+mod notify;
 mod shard;
 mod shutdown;
 
@@ -26,15 +29,20 @@ use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use args::{Args, Command};
 use config::{Inputs, Loaded, Node};
+use notify::Notifier;
+use shard::Event;
 
 /// Exit status for an invalid configuration (`EX_CONFIG` in sysexits.h), so
 /// a supervisor can tell it from a crash and stop restarting.
 const EXIT_CONFIG: u8 = 78;
 /// Exit status for a command line that cannot be parsed.
 const EXIT_USAGE: u8 = 2;
+/// Time asked of systemd for exiting after the drain deadline passed.
+const EXIT_MARGIN: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     // `env::args` would panic on an argument that is not UTF-8.
@@ -159,26 +167,70 @@ fn run(node: &Node, loaded: &Loaded) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
-    start_shards(node)
+    let supervisor = Supervisor::from_env(node);
+    start_shards(node, &supervisor)
 }
 
-fn start_shards(node: &Node) -> ExitCode {
+/// The service manager this node reports to, if any.
+#[derive(Debug)]
+struct Supervisor {
+    notifier: Option<Notifier>,
+    drain_timeout: Duration,
+}
+
+impl Supervisor {
+    /// Reads `NOTIFY_SOCKET`. A value that cannot be used is logged and
+    /// ignored: the node runs the same without systemd.
+    fn from_env(node: &Node) -> Self {
+        let notifier = Notifier::from_env(std::env::var_os(notify::SOCKET_VAR).as_deref())
+            .unwrap_or_else(|message| {
+                log::line(&format!("not notifying systemd: {message}"));
+                None
+            });
+        Self {
+            notifier,
+            drain_timeout: node.drain_timeout,
+        }
+    }
+
+    /// Sends `message` if systemd listens, logging a failure: the node runs
+    /// on either way, and systemd acts on what it did not hear.
+    fn notify(&self, message: &str) {
+        if let Some(notifier) = &self.notifier
+            && let Err(e) = notifier.send(message)
+        {
+            let first = message.lines().next().unwrap_or(message);
+            log::line(&format!("cannot send {first} to systemd: {e}"));
+        }
+    }
+
+    fn stopping(&self) {
+        let extend = self.drain_timeout.saturating_add(EXIT_MARGIN);
+        self.notify(&format!(
+            "STOPPING=1\nSTATUS=draining connections\nEXTEND_TIMEOUT_USEC={}",
+            extend.as_micros()
+        ));
+    }
+}
+
+fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
     let (bound_tx, bound_rx) = mpsc::channel();
-    let (exited_tx, exited_rx) = mpsc::channel();
+    let (events_tx, events_rx) = mpsc::channel();
     for (index, mailbox) in counter::mailboxes(node.shards).into_iter().enumerate() {
         let config = shard::Config::new(node, index);
         let bound = bound_tx.clone();
+        let events = events_tx.clone();
         let exit = ExitNotice {
             index,
             clean: false,
-            exited: exited_tx.clone(),
+            events: events_tx.clone(),
         };
         let spawned = thread::Builder::new()
             .name(format!("shard-{index}"))
             .spawn(move || {
                 // Bind the whole notice, so it moves into the thread and drops there.
                 let mut exit = exit;
-                exit.clean = shard::run(&config, mailbox, &bound).is_ok();
+                exit.clean = shard::run(&config, mailbox, &bound, &events).is_ok();
             });
         if let Err(e) = spawned {
             log::line(&format!("cannot start shard {index}: {e}"));
@@ -186,7 +238,7 @@ fn start_shards(node: &Node) -> ExitCode {
         }
     }
     drop(bound_tx);
-    drop(exited_tx);
+    drop(events_tx);
 
     let mut ready = 0;
     while ready < node.shards {
@@ -200,18 +252,39 @@ fn start_shards(node: &Node) -> ExitCode {
         }
     }
     if ready == node.shards {
+        // Before the log line, so whoever waits for "ready" finds systemd told.
+        supervisor.notify(&format!(
+            "READY=1\nSTATUS=serving on {} shards",
+            node.shards
+        ));
         log::line("ready");
         inject_fault();
     }
+    supervise(&events_rx, supervisor)
+}
 
-    // Shards stop together on SIGTERM. One that stops on its own has failed,
-    // and the node stops with it rather than run with a shard missing
-    // (crash-only, PLAN 16.2). Returning from main ends the other shards.
-    // A shard that never became ready has also reported itself as failed.
-    for (index, clean) in exited_rx {
-        if !clean {
-            log::line(&format!("shard {index} failed, stopping the node"));
-            return ExitCode::FAILURE;
+/// Waits for the shards to stop.
+///
+/// Shards stop together on SIGTERM. One that stops on its own has failed,
+/// and the node stops with it rather than run with a shard missing
+/// (crash-only, PLAN 16.2). Returning from main ends the other shards.
+/// A shard that never became ready has also reported itself as failed.
+fn supervise(events: &mpsc::Receiver<Event>, supervisor: &Supervisor) -> ExitCode {
+    let mut stopping = false;
+    for event in events {
+        match event {
+            Event::Stopping => {
+                if !stopping {
+                    stopping = true;
+                    supervisor.stopping();
+                }
+            }
+            Event::Exited { index, clean } => {
+                if !clean {
+                    log::line(&format!("shard {index} failed, stopping the node"));
+                    return ExitCode::FAILURE;
+                }
+            }
         }
     }
     log::line("stopped");
@@ -223,12 +296,15 @@ fn start_shards(node: &Node) -> ExitCode {
 struct ExitNotice {
     index: usize,
     clean: bool,
-    exited: mpsc::Sender<(usize, bool)>,
+    events: mpsc::Sender<Event>,
 }
 
 impl Drop for ExitNotice {
     fn drop(&mut self) {
-        let _ = self.exited.send((self.index, self.clean));
+        let _ = self.events.send(Event::Exited {
+            index: self.index,
+            clean: self.clean,
+        });
     }
 }
 

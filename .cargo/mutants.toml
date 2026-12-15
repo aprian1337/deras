@@ -19,4 +19,9 @@ exclude_re = [
   'replace <impl File for CompioFile>::sync_data -> io::Result<\(\)> with Ok\(\(\)\)',
   # The codec bits are cleared before the codec id is put in, so | and ^ give the same value.
   'replace \| with \^ in Attributes::with_compression',
+  # Stubs for platforms without Unix or abstract sockets. CI mutates on Linux, where they are
+  # not compiled, so no test can run them; the Linux versions return types without Default,
+  # so this skips nothing that runs there.
+  'replace Notifier::open -> Result<Self, String> with Ok\(Default::default\(\)\)',
+  'replace abstract_addr -> io::Result<std::os::unix::net::SocketAddr> with Ok\(Default::default\(\)\)',
 ]

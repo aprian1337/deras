@@ -50,6 +50,10 @@ impl Server {
             .args(args)
             .arg("--data-dir")
             .arg(dir)
+            // Hermetic even when the tests themselves run under systemd.
+            .env_remove("NOTIFY_SOCKET")
+            .env_remove("WATCHDOG_USEC")
+            .env_remove("WATCHDOG_PID")
             .envs(env.iter().copied())
             .stderr(Stdio::piped())
             .spawn()
@@ -342,6 +346,97 @@ fn auto_shards_explains_its_count() {
         .find(|l| l.contains(" starting "))
         .unwrap();
     assert!(starting.contains(" shards (auto: "), "{starting}");
+    server.sigterm();
+    assert!(server.wait().success(), "{:#?}", server.log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A notification socket like the one systemd passes in `NOTIFY_SOCKET`.
+#[cfg(target_os = "linux")]
+struct NotifySocket {
+    socket: std::os::unix::net::UnixDatagram,
+    path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl NotifySocket {
+    fn bind(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("deras-notify-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let socket = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        socket.set_read_timeout(Some(DEADLINE)).unwrap();
+        Self { socket, path }
+    }
+
+    fn var(&self) -> &str {
+        self.path.to_str().unwrap()
+    }
+
+    /// The next message, waiting up to `timeout`, or `None` if none came.
+    fn next_within(&self, timeout: Duration) -> Option<String> {
+        self.socket.set_read_timeout(Some(timeout)).unwrap();
+        let mut buf = [0; 1024];
+        match self.socket.recv(&mut buf) {
+            Ok(n) => Some(String::from_utf8(buf[..n].to_vec()).unwrap()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                None
+            }
+            Err(e) => panic!("cannot read the notification socket: {e}"),
+        }
+    }
+
+    fn next(&self) -> String {
+        self.next_within(DEADLINE).expect("no notification arrived")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for NotifySocket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_hears_ready_and_stopping() {
+    let notify = NotifySocket::bind("ready");
+    let (mut server, dir) = Server::start("notify", 2, &[("NOTIFY_SOCKET", notify.var())]);
+    // Sent before the "ready" line, so it is already waiting.
+    assert_eq!(
+        notify.next_within(Duration::from_millis(1)),
+        Some(String::from("READY=1\nSTATUS=serving on 2 shards"))
+    );
+
+    server.sigterm();
+    let status = server.wait();
+    assert!(status.success(), "{status}: {:#?}", server.log);
+    // STOPPING=1 asks for the 2 s drain timeout plus 5 s to exit.
+    assert_eq!(
+        notify.next(),
+        "STOPPING=1\nSTATUS=draining connections\nEXTEND_TIMEOUT_USEC=7000000"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unusable_notify_socket_is_logged_and_the_node_runs_anyway() {
+    let (mut server, dir) = Server::start("bad-notify", 1, &[("NOTIFY_SOCKET", "relative/notify")]);
+    let expected =
+        "[main] not notifying systemd: NOTIFY_SOCKET `relative/notify` is neither an absolute path";
+    assert!(
+        server.log.iter().any(|l| l.starts_with(expected)),
+        "missing `{expected}`: {:#?}",
+        server.log
+    );
+    let mut stream = connect(server.addrs[0]);
+    assert_eq!(request(&mut stream, "ping"), "pong");
     server.sigterm();
     assert!(server.wait().success(), "{:#?}", server.log);
     std::fs::remove_dir_all(dir).unwrap();
