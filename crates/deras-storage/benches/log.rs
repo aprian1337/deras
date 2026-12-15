@@ -10,9 +10,10 @@
 
 use std::fmt::Debug;
 use std::hint::black_box;
+use std::path::Path;
 
-use deras_io::Instant;
 use deras_io::mem::{MemFs, block_on};
+use deras_io::{Fs, Instant};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{LogConfig, PartitionLog, TailCache};
@@ -64,6 +65,8 @@ type Run = (MemFs, PartitionLog<MemFs>, TailCache, Vec<Vec<u8>>);
 
 fn empty_log(count: u64) -> Run {
     let fs = MemFs::new();
+    // Whoever places partitions creates their directories.
+    ok(block_on(fs.create_dir(Path::new(DIR))));
     let mut cache = TailCache::new(CACHE);
     let log = ok(block_on(PartitionLog::create(
         fs.clone(),

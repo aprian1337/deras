@@ -24,6 +24,8 @@ pub(crate) enum Op {
     Write,
     Sync,
     SetLen,
+    /// Syncing a directory; the extension is that of the directory's name.
+    SyncDir,
 }
 
 /// What goes wrong next.
@@ -48,10 +50,20 @@ pub(crate) struct Traffic {
     pub(crate) bytes: usize,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Faulty {
     pub(crate) mem: MemFs,
     pub(crate) plan: Rc<RefCell<Plan>>,
+}
+
+impl Default for Faulty {
+    /// Over [`super::partition_fs`], so the partition directories exist.
+    fn default() -> Self {
+        Self {
+            mem: super::partition_fs(),
+            plan: Rc::default(),
+        }
+    }
 }
 
 impl Faulty {
@@ -158,6 +170,42 @@ impl Fs for Faulty {
 
     async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
         self.mem.list(dir).await
+    }
+
+    async fn list_dirs(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        self.mem.list_dirs(dir).await
+    }
+
+    async fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.mem.create_dir(path).await
+    }
+
+    async fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.mem.remove_dir(path).await
+    }
+
+    async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.mem.rename(from, to).await
+    }
+
+    async fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        let extension = dir
+            .extension()
+            .map_or_else(String::new, |e| e.to_string_lossy().into_owned());
+        let planned = {
+            let mut plan = self.plan.borrow_mut();
+            let planned = plan
+                .fail
+                .is_some_and(|(op, ext)| op == Op::SyncDir && ext == extension);
+            if planned {
+                plan.fail = None;
+            }
+            planned
+        };
+        if planned {
+            return Err(failure());
+        }
+        self.mem.sync_dir(dir).await
     }
 }
 

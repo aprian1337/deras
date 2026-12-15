@@ -26,7 +26,7 @@ use deras_storage::{
     Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, SegmentHeader, StorageError,
     TailCache, file_name,
 };
-use support::{PARTITION, produced};
+use support::{PARTITION, partition_fs, produced};
 
 const DIR: &str = "p";
 
@@ -193,7 +193,7 @@ fn crash_everywhere(seed: u64, fsync: FsyncPolicy, torn: bool) {
     let config = small(fsync);
     let mut rng = SeededRng::new(seed ^ 0x5eed);
     for halt in 0..10_000 {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         fs.faults().halt_after(halt);
         let run = block_on(workload(&fs, seed, config));
         let context = format!("seed {seed}, {fsync}, halt after {halt}");
@@ -277,9 +277,10 @@ fn a_segment_the_crash_left_half_created_is_created_again() {
     let config = small(FsyncPolicy::PerBatch);
     let mut cache = TailCache::new(1 << 16);
     // Crash a roll at each step until the next segment's log exists without
-    // a durable header.
+    // a durable header: a journaling file system may keep a new name though
+    // nothing synced the directory.
     for halt in 0..100 {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         let (batches, next) = block_on(async {
             let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
                 .await
@@ -299,10 +300,11 @@ fn a_segment_the_crash_left_half_created_is_created_again() {
             let rolled = log
                 .append(&mut produced(1, 10, 0, 0), Term::new(1), 5000, &mut cache)
                 .await;
-            assert!(rolled.is_err() || halt > 20);
+            // The roll takes 17 changes, the last the directory sync.
+            assert!(rolled.is_err() || halt > 16);
             (batches, next)
         });
-        fs.crash();
+        fs.crash_keeping_names();
         let header = block_on(async {
             let file = fs
                 .open(&path(next.get(), FileKind::Log), OpenMode::Existing)
@@ -381,7 +383,7 @@ fn an_unborn_log_of_any_length_is_created_again() {
         (8192, Some(8191)),
         (4608, Some(4096)),
     ] {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         let next = block_on(async {
             let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
                 .await
@@ -429,7 +431,7 @@ fn an_unborn_log_of_any_length_is_created_again() {
 
 #[test]
 fn index_files_without_a_log_are_removed() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let config = small(FsyncPolicy::PerBatch);
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
@@ -460,7 +462,7 @@ fn segments_that_do_not_chain_are_refused() {
     let config = small(FsyncPolicy::PerBatch);
     // Two segments of one partition, then each kind of break between them.
     let build = || {
-        let fs = MemFs::new();
+        let fs = partition_fs();
         let mut cache = TailCache::new(1 << 16);
         let next = block_on(async {
             let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
@@ -554,7 +556,7 @@ fn segments_that_do_not_chain_are_refused() {
 
 #[test]
 fn recovery_tells_a_torn_write_from_unwritten_space() {
-    let fs = MemFs::new();
+    let fs = partition_fs();
     let mut cache = TailCache::new(4096);
     block_on(async {
         // A segment that never got a batch is its header alone, and opens
