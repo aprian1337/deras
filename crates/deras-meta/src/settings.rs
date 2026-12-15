@@ -1,0 +1,518 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Stream settings, defined once: the catalog checks them, `DescribeStream`
+//! reports them, and the site's streams reference lists them from
+//! [`SETTINGS`], so the three cannot drift apart.
+
+use core::fmt;
+use core::num::{NonZeroU32, NonZeroU64};
+use std::collections::BTreeMap;
+
+use deras_proto::batch::MAX_BATCH_LEN;
+use deras_storage::FsyncPolicy;
+
+/// The smallest `max_message_bytes`: room for a batch header and a small
+/// record.
+pub const MIN_MESSAGE_BYTES: u32 = 1024;
+
+/// The longest value a setting takes, in bytes.
+pub const MAX_VALUE_LEN: usize = 64;
+
+/// One stream setting.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Setting {
+    /// Its name, as clients send it.
+    pub name: &'static str,
+    /// The value a stream has when it sets none.
+    pub default: &'static str,
+    /// The values it takes, as a sentence fragment after "expected".
+    pub expected: &'static str,
+    /// What it does, in one sentence.
+    pub description: &'static str,
+}
+
+/// Every stream setting, by name.
+pub const SETTINGS: &[Setting] = &[
+    Setting {
+        name: "fsync",
+        default: "per-batch",
+        expected: "`per-batch`, `interval:<ms>` with 1 to 4294967295 milliseconds, or `none`",
+        description: "When a written batch counts as durable: synced before every acknowledgement, \
+                      at most this often, or never (benchmarks and caches only).",
+    },
+    Setting {
+        name: "max_message_bytes",
+        default: "1048576",
+        expected: "a whole number of bytes from 1024 to 68157440",
+        description: "The largest batch of messages a producer may send to the stream.",
+    },
+    Setting {
+        name: "retention_bytes",
+        default: "-1",
+        expected: "a whole number of bytes from 1 to 9223372036854775807, or -1 for no limit",
+        description: "How much data each partition keeps before its oldest segments are removed.",
+    },
+    Setting {
+        name: "retention_ms",
+        default: "604800000",
+        expected: "a whole number of milliseconds from 1 to 9223372036854775807, \
+                   or -1 to keep messages forever",
+        description: "How long messages are kept before their segment is removed.",
+    },
+    Setting {
+        name: "timestamp_type",
+        default: "create",
+        expected: "`create` (the producer's time) or `append` (the node's time when it writes)",
+        description: "Which time a message's timestamp records.",
+    },
+];
+
+/// Which time a message's timestamp records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimestampType {
+    /// The time the producer set.
+    #[default]
+    Create,
+    /// The node's time when it wrote the batch.
+    Append,
+}
+
+/// The settings in effect for a stream, typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StreamSettings {
+    /// When written batches count as durable.
+    pub fsync: FsyncPolicy,
+    /// The largest batch a producer may send.
+    pub max_message_bytes: NonZeroU32,
+    /// Bytes each partition keeps, or `None` for no limit.
+    pub retention_bytes: Option<NonZeroU64>,
+    /// How long messages are kept, or `None` to keep them forever.
+    pub retention_ms: Option<NonZeroU64>,
+    /// Which time a timestamp records.
+    pub timestamp_type: TimestampType,
+}
+
+impl Default for StreamSettings {
+    fn default() -> Self {
+        Self::resolve(&Explicit::default())
+    }
+}
+
+/// A setting that cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SettingError {
+    /// No setting has this name.
+    #[error("there is no stream setting `{name}`{}", hint(suggestion.as_deref()))]
+    Unknown {
+        /// The name given.
+        name: String,
+        /// The setting it is closest to, if any is close.
+        suggestion: Option<&'static str>,
+    },
+    /// The value is not one the setting takes.
+    #[error("`{name}` cannot be `{value}`: expected {expected}")]
+    Invalid {
+        /// The setting.
+        name: &'static str,
+        /// The value given, shortened if long.
+        value: String,
+        /// What it takes.
+        expected: &'static str,
+    },
+    /// The same setting is given twice in one request.
+    #[error("`{name}` is given twice; give each setting once")]
+    Duplicate {
+        /// The setting.
+        name: &'static str,
+    },
+}
+
+fn hint(suggestion: Option<&str>) -> String {
+    suggestion.map_or_else(
+        || "; the settings are fsync, max_message_bytes, retention_bytes, retention_ms and timestamp_type"
+            .to_owned(),
+        |s| format!("; did you mean `{s}`?"),
+    )
+}
+
+/// The settings a stream sets itself, by name, each in its canonical form.
+/// Those it leaves out take their defaults, so a later release can change a
+/// default for every stream that never chose.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Explicit(BTreeMap<&'static str, String>);
+
+/// Where a setting's value in effect comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Source {
+    /// The built-in default.
+    Default,
+    /// Set on the stream.
+    Stream,
+}
+
+impl Explicit {
+    /// The settings set, by name, in name order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&'static str, &str)> {
+        self.0.iter().map(|(name, value)| (*name, value.as_str()))
+    }
+
+    /// The value set for `name`, if the stream sets it.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+
+    /// How many settings the stream sets.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the stream sets none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Checks `entries` and returns them as a stream's settings.
+    ///
+    /// # Errors
+    ///
+    /// The first entry with an unknown name, a value the setting does not
+    /// take, or a name given twice.
+    pub fn parse<'a>(
+        entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, SettingError> {
+        let mut explicit = Self::default();
+        explicit.change(entries.into_iter().map(|(name, value)| (name, Some(value))))?;
+        Ok(explicit)
+    }
+
+    /// Applies `changes`: a value sets the setting, `None` returns it to its
+    /// default. Either all apply or, on an error, none does.
+    ///
+    /// # Errors
+    ///
+    /// As for [`parse`](Self::parse).
+    pub fn change<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    ) -> Result<(), SettingError> {
+        let mut next = self.0.clone();
+        let mut seen = Vec::new();
+        for (name, value) in changes {
+            let setting = find(name)?;
+            if seen.contains(&setting.name) {
+                return Err(SettingError::Duplicate { name: setting.name });
+            }
+            seen.push(setting.name);
+            match value {
+                Some(value) => {
+                    next.insert(setting.name, canonical(setting, value)?);
+                }
+                None => {
+                    next.remove(setting.name);
+                }
+            }
+        }
+        self.0 = next;
+        Ok(())
+    }
+
+    /// Every setting with the value in effect and where it comes from, in
+    /// name order.
+    pub fn effective(&self) -> impl Iterator<Item = (&'static str, &str, Source)> {
+        SETTINGS
+            .iter()
+            .map(|setting| match self.0.get(setting.name) {
+                Some(value) => (setting.name, value.as_str(), Source::Stream),
+                None => (setting.name, setting.default, Source::Default),
+            })
+    }
+
+    /// Inserts a value read back from the metadata log, which was checked
+    /// when it was written.
+    pub(crate) fn restore(&mut self, name: &str, value: &str) -> Result<(), SettingError> {
+        let setting = find(name)?;
+        let value = canonical(setting, value)?;
+        self.0.insert(setting.name, value);
+        Ok(())
+    }
+}
+
+impl StreamSettings {
+    /// The typed settings in effect for a stream that sets `explicit`.
+    #[must_use]
+    pub fn resolve(explicit: &Explicit) -> Self {
+        let mut settings = Self {
+            fsync: FsyncPolicy::PerBatch,
+            max_message_bytes: NonZeroU32::MIN,
+            retention_bytes: None,
+            retention_ms: None,
+            timestamp_type: TimestampType::Create,
+        };
+        for (name, value, _) in explicit.effective() {
+            // Every value in effect is a default or was checked on the way in.
+            let parsed = parse(name, value);
+            debug_assert!(parsed.is_some(), "{name} = {value} was checked");
+            match parsed {
+                Some(Value::Fsync(policy)) => settings.fsync = policy,
+                Some(Value::MessageBytes(bytes)) => settings.max_message_bytes = bytes,
+                Some(Value::RetentionBytes(bytes)) => settings.retention_bytes = bytes,
+                Some(Value::RetentionMs(ms)) => settings.retention_ms = ms,
+                Some(Value::Timestamp(kind)) => settings.timestamp_type = kind,
+                None => {}
+            }
+        }
+        settings
+    }
+}
+
+impl fmt::Display for TimestampType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Create => "create",
+            Self::Append => "append",
+        })
+    }
+}
+
+/// A setting's value, typed.
+enum Value {
+    Fsync(FsyncPolicy),
+    MessageBytes(NonZeroU32),
+    RetentionBytes(Option<NonZeroU64>),
+    RetentionMs(Option<NonZeroU64>),
+    Timestamp(TimestampType),
+}
+
+fn find(name: &str) -> Result<&'static Setting, SettingError> {
+    SETTINGS
+        .iter()
+        .find(|setting| setting.name == name)
+        .ok_or_else(|| SettingError::Unknown {
+            name: shorten(name),
+            suggestion: suggest(name),
+        })
+}
+
+/// `-1`, or a whole number from 1 to `i64::MAX`, as Kafka takes them; 0
+/// stands for `-1`, no limit, which no other value reads as.
+fn limit(value: &str) -> Option<u64> {
+    if value == "-1" {
+        return Some(0);
+    }
+    let n: u64 = whole(value)?;
+    (1..=i64::MAX.unsigned_abs()).contains(&n).then_some(n)
+}
+
+/// A whole number written plainly: digits only, no sign, no leading zero.
+fn whole<T: core::str::FromStr>(value: &str) -> Option<T> {
+    let plain = !value.is_empty()
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && (value == "0" || !value.starts_with('0'));
+    if plain { value.parse().ok() } else { None }
+}
+
+fn parse(name: &str, value: &str) -> Option<Value> {
+    match name {
+        "fsync" => value.parse().ok().map(Value::Fsync),
+        "max_message_bytes" => {
+            let n: u32 = whole(value)?;
+            (MIN_MESSAGE_BYTES..=MAX_BATCH_LEN)
+                .contains(&n)
+                .then(|| NonZeroU32::new(n).map(Value::MessageBytes))?
+        }
+        "retention_bytes" => limit(value).map(|n| Value::RetentionBytes(NonZeroU64::new(n))),
+        "retention_ms" => limit(value).map(|n| Value::RetentionMs(NonZeroU64::new(n))),
+        "timestamp_type" => match value {
+            "create" => Some(Value::Timestamp(TimestampType::Create)),
+            "append" => Some(Value::Timestamp(TimestampType::Append)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The value as it is stored and reported, or why it is refused.
+fn canonical(setting: &'static Setting, value: &str) -> Result<String, SettingError> {
+    let invalid = || SettingError::Invalid {
+        name: setting.name,
+        value: shorten(value),
+        expected: setting.expected,
+    };
+    if value.len() > MAX_VALUE_LEN {
+        return Err(invalid());
+    }
+    Ok(match parse(setting.name, value).ok_or_else(invalid)? {
+        Value::Fsync(policy) => policy.to_string(),
+        Value::MessageBytes(_) | Value::RetentionBytes(_) | Value::RetentionMs(_) => {
+            value.to_owned()
+        }
+        Value::Timestamp(kind) => kind.to_string(),
+    })
+}
+
+/// A value to quote in a message: at most 64 characters, cut on a character
+/// boundary.
+fn shorten(text: &str) -> String {
+    const MAX: usize = 64;
+    match text.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
+/// The setting whose name is within two edits of `name`, if one is.
+fn suggest(name: &str) -> Option<&'static str> {
+    SETTINGS
+        .iter()
+        .map(|setting| (distance(name, setting.name), setting.name))
+        .filter(|&(d, _)| d <= 2)
+        .min_by_key(|&(d, _)| d)
+        .map(|(_, name)| name)
+}
+
+/// Levenshtein distance over bytes, for names of at most 64 bytes.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() > 64 {
+        return usize::MAX;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ca != cb));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid_and_typed() {
+        for setting in SETTINGS {
+            assert!(
+                parse(setting.name, setting.default).is_some(),
+                "{}",
+                setting.name
+            );
+            assert_eq!(
+                canonical(setting, setting.default).unwrap(),
+                setting.default
+            );
+        }
+        let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted, "SETTINGS is in name order");
+        assert_eq!(
+            StreamSettings::default(),
+            StreamSettings {
+                fsync: FsyncPolicy::PerBatch,
+                max_message_bytes: NonZeroU32::new(1 << 20).unwrap(),
+                retention_bytes: None,
+                retention_ms: NonZeroU64::new(7 * 24 * 3600 * 1000),
+                timestamp_type: TimestampType::Create,
+            }
+        );
+    }
+
+    #[test]
+    fn values_are_checked_and_kept_in_canonical_form() {
+        let explicit = Explicit::parse([
+            ("retention_ms", "-1"),
+            ("fsync", "interval:250"),
+            ("max_message_bytes", "1024"),
+            ("timestamp_type", "append"),
+            ("retention_bytes", "9223372036854775807"),
+        ])
+        .unwrap();
+        let settings = StreamSettings::resolve(&explicit);
+        assert_eq!(settings.retention_ms, None);
+        assert_eq!(
+            settings.retention_bytes,
+            NonZeroU64::new(i64::MAX.unsigned_abs())
+        );
+        assert_eq!(settings.max_message_bytes.get(), 1024);
+        assert_eq!(settings.timestamp_type, TimestampType::Append);
+        assert_eq!(explicit.get("fsync"), Some("interval:250"));
+        let sources: Vec<Source> = explicit.effective().map(|(_, _, s)| s).collect();
+        assert!(sources.iter().all(|&s| s == Source::Stream));
+    }
+
+    #[test]
+    fn refusals_name_the_setting_and_what_it_takes() {
+        let bad = [
+            ("retention_ms", "0"),
+            ("retention_ms", "-2"),
+            ("retention_ms", "+5"),
+            ("retention_ms", "007"),
+            ("retention_ms", "9223372036854775808"),
+            ("retention_bytes", ""),
+            ("max_message_bytes", "1023"),
+            ("max_message_bytes", "68157441"),
+            ("fsync", "interval:0"),
+            ("fsync", "always"),
+            ("timestamp_type", "Create"),
+        ];
+        for (name, value) in bad {
+            let err = Explicit::parse([(name, value)]).unwrap_err();
+            assert!(
+                matches!(&err, SettingError::Invalid { name: n, .. } if *n == name),
+                "{name} = {value}: {err}"
+            );
+            assert!(err.to_string().contains("expected"), "{err}");
+        }
+        let long = "9".repeat(200);
+        let err = Explicit::parse([("retention_ms", long.as_str())]).unwrap_err();
+        assert!(err.to_string().chars().count() < 260, "{err}");
+    }
+
+    #[test]
+    fn unknown_names_suggest_the_closest_setting() {
+        let err = Explicit::parse([("retention_mss", "5")]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "there is no stream setting `retention_mss`; did you mean `retention_ms`?"
+        );
+        let err = Explicit::parse([("color", "red")]).unwrap_err();
+        assert!(
+            err.to_string().ends_with("retention_ms and timestamp_type"),
+            "{err}"
+        );
+        let err = Explicit::parse([("fsync", "none"), ("fsync", "per-batch")]).unwrap_err();
+        assert_eq!(err, SettingError::Duplicate { name: "fsync" });
+    }
+
+    #[test]
+    fn a_change_applies_whole_or_not_at_all() {
+        let mut explicit = Explicit::parse([("retention_ms", "1000")]).unwrap();
+        let before = explicit.clone();
+        assert!(
+            explicit
+                .change([("retention_ms", None), ("fsync", Some("never"))])
+                .is_err()
+        );
+        assert_eq!(explicit, before);
+        explicit
+            .change([("retention_ms", None), ("fsync", Some("none"))])
+            .unwrap();
+        assert_eq!(explicit.iter().collect::<Vec<_>>(), [("fsync", "none")]);
+    }
+}
