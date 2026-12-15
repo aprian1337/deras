@@ -103,6 +103,58 @@ impl Field<'_> for ProducerEpoch {
     }
 }
 
+/// A record's sequence number from an idempotent producer, counted per
+/// partition from 0 for each producer ID and epoch (ADR 0011).
+///
+/// Batches store it as a signed 32-bit integer where -1 means none, so only
+/// values up to `i32::MAX` are sequences. After `i32::MAX` the count starts
+/// again at 0, as Kafka's does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Sequence(u32);
+
+impl Sequence {
+    /// The first sequence of a producer ID and epoch on a partition.
+    pub const ZERO: Self = Self(0);
+    /// The largest sequence; the one after it is [`Sequence::ZERO`].
+    pub const MAX: Self = Self(i32::MAX.unsigned_abs());
+
+    /// The sequence, or `None` above [`Sequence::MAX`].
+    #[must_use]
+    pub const fn new(value: u32) -> Option<Self> {
+        if value <= Self::MAX.0 {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// The sequence's value.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// The sequence `count` records after this one, counting past
+    /// [`Sequence::MAX`] from [`Sequence::ZERO`] again.
+    #[must_use]
+    pub const fn add(self, count: u32) -> Self {
+        // Both are below 2^31, so the sum fits in 32 bits before the modulo.
+        Self(self.0.wrapping_add(count) & Self::MAX.0)
+    }
+
+    /// The sequence after this one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        self.add(1)
+    }
+}
+
+impl fmt::Display for Sequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "sequence {}", self.0)
+    }
+}
+
 wire_struct! {
     /// A producer's ID and epoch.
     pub struct ProducerIdentity {

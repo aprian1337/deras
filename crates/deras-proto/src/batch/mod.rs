@@ -79,6 +79,7 @@ use crate::{Offset, PartitionUid, Term};
 
 mod compression;
 mod encode;
+mod producer;
 mod record;
 pub mod reserved;
 #[cfg(test)]
@@ -87,6 +88,7 @@ mod varint;
 mod view;
 
 pub use encode::{BatchEncoder, set_position};
+pub use producer::{ProducerBatch, producer_of};
 pub use record::{Header, Headers, Record, RecordView, Records};
 pub use view::{BatchView, Decoded, decode};
 
@@ -441,6 +443,20 @@ pub enum BatchError {
     /// A `__deras.` header is unknown, repeated, or has a malformed value.
     #[error("a reserved __deras. record header is unknown, repeated, or malformed")]
     ReservedHeader,
+    /// The producer fields are not all -1 (no producer) and not all in
+    /// range, or `last_offset_delta` is negative (ADR 0011).
+    #[error(
+        "producer fields id {producer_id}, epoch {producer_epoch}, sequence {base_sequence} are invalid: \
+         send all -1 for no producer, or an id, epoch and sequence from 0 up"
+    )]
+    ProducerFields {
+        /// `producer_id` as read.
+        producer_id: i64,
+        /// `producer_epoch` as read.
+        producer_epoch: i16,
+        /// `base_sequence` as read.
+        base_sequence: i32,
+    },
     /// Flag bit 0 disagrees with whether any record carries a queue field.
     #[error("the queue fields flag is {flag} but records with queue fields: {present}")]
     QueueFlag {
