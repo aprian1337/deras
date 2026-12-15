@@ -22,12 +22,14 @@ compio = { version = "0.19.2", default-features = false, features = [
   "polling",
 ] }
 deras-core.workspace = true
+deras-term.workspace = true
 deras-io = { workspace = true, features = ["compio"] }
 deras-proto.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

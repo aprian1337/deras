@@ -26,59 +26,84 @@ mod shard;
 mod shutdown;
 mod watchdog;
 
-use std::io::Write as _;
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use args::{Args, Command};
-use config::{Inputs, Loaded, Node};
+use args::{Args, Command, Rejected};
+use config::{Inputs, Loaded, Node, Problem};
+use deras_term::{
+    ColorChoice, ColorEnv, Diagnostic, Exit, Format, Painter, Report, Terminal, write_stderr,
+};
 use notify::Notifier;
 use shard::Event;
 use watchdog::{Heartbeats, Watchdog};
 
-/// Exit status for an invalid configuration (`EX_CONFIG` in sysexits.h), so
-/// a supervisor can tell it from a crash and stop restarting.
-const EXIT_CONFIG: u8 = 78;
-/// Exit status for a command line that cannot be parsed.
-const EXIT_USAGE: u8 = 2;
 /// Time asked of systemd for exiting after the drain deadline passed.
 const EXIT_MARGIN: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
+    let env = ColorEnv::from_process();
     // `env::args` would panic on an argument that is not UTF-8.
     let parsed = std::env::args_os()
         .skip(1)
         .map(|arg| {
-            arg.into_string()
-                .map_err(|arg| format!("argument `{}` is not valid UTF-8", arg.display()))
+            arg.into_string().map_err(|arg| Rejected {
+                problem: Diagnostic::error(
+                    format!("argument `{}` is not valid UTF-8", arg.display()),
+                    "pass paths and values as UTF-8 text",
+                ),
+                color: ColorChoice::Auto,
+            })
         })
         .collect::<Result<Vec<_>, _>>()
         .and_then(Args::parse);
     let args = match parsed {
         Ok(args) => args,
-        Err(message) => {
-            stderr(&format!("{message}\n\n{}", args::usage()));
-            return ExitCode::from(EXIT_USAGE);
+        Err(rejected) => {
+            let terminal = Terminal::detect(rejected.color, &env);
+            write_stderr(&rejected.problem.render(terminal.stderr));
+            return Exit::Usage.into();
         }
     };
+    let terminal = Terminal::detect(args.color, &env);
     match args.command {
-        Command::Help => stdout(&args::usage()),
-        Command::Version => stdout(&format!("deras-server {}", env!("CARGO_PKG_VERSION"))),
-        Command::Reference => stdout(config::reference().trim_end()),
-        Command::Validate => with_config(&args, |_| stdout("the configuration is valid")),
-        Command::Show { effective } => with_config(&args, |loaded| {
-            stdout(config::show(loaded, effective).trim_end())
+        Command::Help => stdout(&args::usage(terminal.stdout)),
+        Command::Version => stdout(&format!("deras-server {}\n", env!("CARGO_PKG_VERSION"))),
+        Command::Reference => stdout(&line(&config::reference())),
+        Command::Validate => {
+            with_config(&args, terminal, |loaded| match (args.output, args.quiet) {
+                (Format::Json, _) => stdout(&config::validation_json(
+                    loaded.file.as_deref(),
+                    &[],
+                    &loaded.warnings,
+                )),
+                (Format::Text, true) => Exit::Success.into(),
+                (Format::Text, false) => stdout("the configuration is valid\n"),
+            })
+        }
+        Command::Show { effective } => with_config(&args, terminal, |loaded| match args.output {
+            Format::Json => stdout(&config::show_json(loaded, effective)),
+            Format::Text => stdout(&line(&config::show(loaded, effective, terminal.stdout))),
         }),
-        Command::Run => with_config(&args, |loaded| run(&loaded.node, loaded)),
+        Command::Run => with_config(&args, terminal, |loaded| run(&loaded.node, loaded)),
     }
 }
 
 /// Loads the configuration and hands it to `then`, or reports every problem
-/// and exits with [`EXIT_CONFIG`] before anything touches the data directory.
-fn with_config(args: &Args, then: impl FnOnce(&Loaded) -> ExitCode) -> ExitCode {
+/// and exits with [`Exit::Config`] before anything touches the data
+/// directory.
+///
+/// Warnings go to stderr, except from `config validate --output json`,
+/// whose document holds them.
+fn with_config(
+    args: &Args,
+    terminal: Terminal,
+    then: impl FnOnce(&Loaded) -> ExitCode,
+) -> ExitCode {
     // Read once, before any shard thread is pinned (PLAN 5.20).
     let cores = thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     let env: Vec<_> = std::env::vars_os().collect();
@@ -86,9 +111,10 @@ fn with_config(args: &Args, then: impl FnOnce(&Loaded) -> ExitCode) -> ExitCode 
         .config
         .clone()
         .or_else(|| std::env::var_os("DERAS_CONFIG").map(Into::into));
+    let json = args.output == Format::Json;
     let file = match path.as_deref().map(config::read_file).transpose() {
         Ok(file) => file,
-        Err(problem) => return invalid(&[problem], &[]),
+        Err(problem) => return invalid(path.as_deref(), &[problem], &[], json, terminal.stderr),
     };
     let inputs = Inputs {
         file: file.as_ref(),
@@ -98,48 +124,66 @@ fn with_config(args: &Args, then: impl FnOnce(&Loaded) -> ExitCode) -> ExitCode 
     };
     match config::load(&inputs) {
         Ok(loaded) => {
-            for warning in &loaded.warnings {
-                stderr(&format!("warning: {warning}"));
+            if !(json && args.command == Command::Validate) {
+                let warnings: Report = loaded.warnings.iter().map(Problem::warning).collect();
+                write_stderr(&warnings.render(terminal.stderr));
             }
             then(&loaded)
         }
-        Err(rejected) => invalid(&rejected.problems, &rejected.warnings),
+        Err(rejected) => invalid(
+            path.as_deref(),
+            &rejected.problems,
+            &rejected.warnings,
+            json,
+            terminal.stderr,
+        ),
     }
 }
 
-fn invalid(problems: &[config::Problem], warnings: &[String]) -> ExitCode {
-    for warning in warnings {
-        stderr(&format!("warning: {warning}"));
+/// Reports an invalid configuration: as a `config_validation` document on
+/// stdout with `--output json`, otherwise on stderr, warnings first and the
+/// summary last.
+fn invalid(
+    file: Option<&Path>,
+    problems: &[Problem],
+    warnings: &[Problem],
+    json: bool,
+    painter: Painter,
+) -> ExitCode {
+    if json {
+        // The exit status says it is invalid even if stdout is closed.
+        let _ = stdout(&config::validation_json(file, problems, warnings));
+        return Exit::Config.into();
     }
-    for problem in problems {
-        stderr(&format!("error: {problem}"));
-    }
-    stderr(&format!(
-        "the configuration is invalid ({} {}); nothing was started and the data directory \
-         was not touched",
-        problems.len(),
-        if problems.len() == 1 {
-            "problem"
-        } else {
-            "problems"
-        }
-    ));
-    ExitCode::from(EXIT_CONFIG)
+    let count = match problems.len() {
+        1 => String::from("1 problem"),
+        n => format!("{n} problems"),
+    };
+    let report = warnings
+        .iter()
+        .map(Problem::warning)
+        .chain(problems.iter().map(Problem::error))
+        .collect::<Report>()
+        .summary(format!(
+            "the configuration is invalid ({count}); nothing was started and the data \
+             directory was not touched"
+        ));
+    write_stderr(&report.render(painter));
+    Exit::Config.into()
 }
 
-/// Writes one line to stdout. A closed stdout is a failure: whoever asked
-/// for the output did not get it.
+/// `text` ending in exactly one newline.
+fn line(text: &str) -> String {
+    format!("{}\n", text.trim_end())
+}
+
+/// Writes command output to stdout. A closed stdout is a failure: whoever
+/// asked for the output did not get it.
 fn stdout(text: &str) -> ExitCode {
-    let mut out = std::io::stdout().lock();
-    match writeln!(out, "{text}").and_then(|()| out.flush()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+    match deras_term::write_stdout(text) {
+        Ok(()) => Exit::Success.into(),
+        Err(_) => Exit::Failure.into(),
     }
-}
-
-/// Writes one line to stderr without a thread prefix, for command output.
-fn stderr(text: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "{text}");
 }
 
 /// Runs the node until SIGTERM or a failed shard.

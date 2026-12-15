@@ -342,7 +342,9 @@ dependencies = [
  "deras-core",
  "deras-io",
  "deras-proto",
+ "deras-term",
  "insta",
+ "serde_json",
  "toml",
 ]
 
@@ -353,6 +355,7 @@ dependencies = [
  "deras-core",
  "deras-io",
  "deras-proto",
+ "deras-term",
  "insta",
 ]
 

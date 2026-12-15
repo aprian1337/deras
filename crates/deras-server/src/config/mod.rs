@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deras_io::compio::Driver;
+use deras_term::Diagnostic;
 
 pub(crate) use options::{OPTIONS, Spec, by_flag};
-pub(crate) use render::{reference, shards_reason, show};
+pub(crate) use render::{reference, shards_reason, show, show_json, validation_json};
 
 use options::{MAX_SHARDS, SHARED_CORES_UP_TO};
 
@@ -166,7 +167,7 @@ pub(crate) struct Loaded {
     pub(crate) file: Option<PathBuf>,
     /// Things worth fixing that do not stop the node, such as an unknown
     /// `DERAS_*` variable.
-    pub(crate) warnings: Vec<String>,
+    pub(crate) warnings: Vec<Problem>,
 }
 
 /// Why a configuration cannot be used, with the warnings found on the way,
@@ -174,7 +175,7 @@ pub(crate) struct Loaded {
 #[derive(Debug)]
 pub(crate) struct Invalid {
     pub(crate) problems: Vec<Problem>,
-    pub(crate) warnings: Vec<String>,
+    pub(crate) warnings: Vec<Problem>,
 }
 
 /// One reason a configuration is invalid.
@@ -188,15 +189,26 @@ pub(crate) struct Problem {
     pub(crate) fix: String,
 }
 
-impl fmt::Display for Problem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Problem {
+    /// What happened, led by the option and the source of its value:
+    /// "runtime.shards (flag --shards): `0` is not accepted".
+    pub(crate) fn headline(&self) -> String {
         match (&self.option, &self.source) {
-            (Some(option), Some(source)) => write!(f, "{option} ({source}): ")?,
-            (Some(option), None) => write!(f, "{option}: ")?,
-            (None, Some(source)) => write!(f, "{source}: ")?,
-            (None, None) => {}
+            (Some(option), Some(source)) => format!("{option} ({source}): {}", self.what),
+            (Some(option), None) => format!("{option}: {}", self.what),
+            (None, Some(source)) => format!("{source}: {}", self.what),
+            (None, None) => self.what.clone(),
         }
-        write!(f, "{}\n  fix: {}", self.what, self.fix)
+    }
+
+    /// The problem as an error.
+    pub(crate) fn error(&self) -> Diagnostic {
+        Diagnostic::error(self.headline(), self.fix.clone())
+    }
+
+    /// The problem as a warning.
+    pub(crate) fn warning(&self) -> Diagnostic {
+        Diagnostic::warning(self.headline(), self.fix.clone())
     }
 }
 
@@ -302,7 +314,7 @@ fn apply_env(
     config: &mut Config,
     env: &[(OsString, OsString)],
     problems: &mut Vec<Problem>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Problem>,
 ) {
     let mut ours: Vec<(&str, &OsString)> = env
         .iter()
@@ -313,11 +325,18 @@ fn apply_env(
     ours.sort_unstable_by_key(|(name, _)| *name);
     for (name, value) in ours {
         let Some(spec) = options::by_env(name) else {
-            let hint = suggest(name, OPTIONS.iter().map(|s| s.env))
-                .map_or_else(String::new, |s| format!("; did you mean {s}?"));
-            warnings.push(format!(
-                "{name} is not a configuration option, so it is ignored{hint}"
-            ));
+            let fix = match suggest(name, OPTIONS.iter().map(|s| s.env)) {
+                Some(known) => format!("rename it to {known}, or unset it"),
+                None => {
+                    String::from("unset it; `deras-server config reference` lists every option")
+                }
+            };
+            warnings.push(Problem {
+                option: None,
+                source: None,
+                what: format!("{name} is not a configuration option, so it is ignored"),
+                fix,
+            });
             continue;
         };
         let source = Source::Env(spec.env);
@@ -385,7 +404,10 @@ fn check_data_dir(config: &Config) -> Option<Problem> {
 /// The candidate `name` most likely meant: the only one it is the start of,
 /// such as `runtime.drain` for `runtime.drain_timeout_ms`, or else the
 /// closest one, if it is close enough to be a typo.
-fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+pub(crate) fn suggest<'a>(
+    name: &str,
+    candidates: impl Iterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
     let mut extending = candidates.clone().filter(|c| c.starts_with(name));
     if let (Some(only), None) = (extending.next(), extending.next()) {
         return Some(only);
@@ -397,8 +419,10 @@ fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str> + Clone) ->
         .map(|(_, candidate)| candidate)
 }
 
-/// Levenshtein distance, case-insensitive. Inputs longer than 64 bytes are
-/// not compared, which keeps the work bounded.
+/// Edit distance, case-insensitive: insertions, deletions, substitutions,
+/// and swaps of two neighbouring characters each count one, so `shwo` is
+/// one edit from `show` (optimal string alignment). Inputs longer than 64
+/// bytes are not compared, which keeps the work bounded.
 fn distance(a: &str, b: &str) -> usize {
     const LIMIT: usize = 64;
     if a.len() > LIMIT || b.len() > LIMIT {
@@ -406,18 +430,24 @@ fn distance(a: &str, b: &str) -> usize {
     }
     let a: Vec<char> = a.to_lowercase().chars().collect();
     let b: Vec<char> = b.to_lowercase().chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
+    // Three rows of the table: two back, one back, and the current one.
+    let mut before: Vec<usize> = vec![0; b.len() + 1];
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current: Vec<usize> = vec![0; b.len() + 1];
     for (i, ca) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
+        current[0] = i + 1;
         for (j, cb) in b.iter().enumerate() {
-            let above = row[j + 1];
-            let replace = diagonal + usize::from(ca != cb);
-            row[j + 1] = replace.min(above + 1).min(row[j] + 1);
-            diagonal = above;
+            let replace = previous[j] + usize::from(ca != cb);
+            let mut best = replace.min(previous[j + 1] + 1).min(current[j] + 1);
+            if i > 0 && j > 0 && a[i - 1] == *cb && b[j - 1] == *ca {
+                best = best.min(before[j - 1] + 1);
+            }
+            current[j + 1] = best;
         }
+        std::mem::swap(&mut before, &mut previous);
+        std::mem::swap(&mut previous, &mut current);
     }
-    row[b.len()]
+    previous[b.len()]
 }
 
 /// `text` as it is quoted back in a message: control characters escaped, so a

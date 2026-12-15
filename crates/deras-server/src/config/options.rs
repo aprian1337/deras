@@ -5,6 +5,7 @@
 //! text, and the configuration reference on the site all read this table, so
 //! documentation cannot drift from the code.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -45,6 +46,24 @@ impl Kind {
     }
 }
 
+/// The value of an option, typed, so `config show` writes it as TOML and
+/// `--output json` as JSON without parsing text back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Value {
+    String(String),
+    Integer(u64),
+}
+
+impl fmt::Display for Value {
+    /// The value as a TOML literal.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::String(text) => f.write_str(&quote(text)),
+            Self::Integer(n) => write!(f, "{n}"),
+        }
+    }
+}
+
 /// A value that an option does not accept. What it does accept is in
 /// [`Spec::expected`].
 #[derive(Debug, PartialEq, Eq)]
@@ -62,6 +81,8 @@ pub(crate) struct Spec {
     pub(crate) flag: Option<&'static str>,
     /// Placeholder for the flag's value in the usage text.
     pub(crate) metavar: &'static str,
+    /// What it does, in a few words, for the usage text.
+    pub(crate) help: &'static str,
     pub(crate) kind: Kind,
     /// The default, written as a TOML value.
     pub(crate) default: &'static str,
@@ -71,8 +92,8 @@ pub(crate) struct Spec {
     pub(crate) doc: &'static str,
     /// Parses a value given as text and stores it with its source.
     pub(crate) set: fn(&mut Config, &str, Source) -> Result<(), Rejected>,
-    /// The current value, written as a TOML value, and where it came from.
-    pub(crate) get: fn(&Config) -> (String, &Source),
+    /// The current value and where it came from.
+    pub(crate) get: fn(&Config) -> (Value, &Source),
 }
 
 impl Spec {
@@ -95,6 +116,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_DATA_DIR",
         flag: Some("--data-dir"),
         metavar: "PATH",
+        help: "directory for the node's data",
         kind: Kind::String,
         default: "\"deras-data\"",
         expected: "the path of a directory",
@@ -112,7 +134,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         },
         get: |config| {
             let path = config.data_dir.value.to_string_lossy();
-            (quote(&path), &config.data_dir.source)
+            (Value::String(path.into_owned()), &config.data_dir.source)
         },
     },
     Spec {
@@ -120,6 +142,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_LISTEN_NATIVE",
         flag: Some("--listen"),
         metavar: "ADDR",
+        help: "native protocol address of shard 0",
         kind: Kind::String,
         default: "\"127.0.0.1:7400\"",
         expected: "an IP address and port, such as \"0.0.0.0:7400\" or \"[::]:7400\"",
@@ -135,7 +158,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         },
         get: |config| {
             (
-                quote(&config.listen.value.to_string()),
+                Value::String(config.listen.value.to_string()),
                 &config.listen.source,
             )
         },
@@ -145,6 +168,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_RUNTIME_SHARDS",
         flag: Some("--shards"),
         metavar: "N",
+        help: "number of shards, or auto",
         kind: Kind::IntegerOrAuto,
         default: "\"auto\"",
         expected: "\"auto\" or a whole number from 1 to 1024",
@@ -169,8 +193,10 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         },
         get: |config| {
             let value = match config.shards.value {
-                Shards::Auto => quote("auto"),
-                Shards::Count(count) => count.to_string(),
+                Shards::Auto => Value::String("auto".into()),
+                Shards::Count(count) => {
+                    Value::Integer(u64::try_from(count.get()).unwrap_or(u64::MAX))
+                }
             };
             (value, &config.shards.source)
         },
@@ -180,6 +206,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_RUNTIME_CONTROL_PLANE_CORES",
         flag: None,
         metavar: "N",
+        help: "CPUs kept for the control plane",
         kind: Kind::Integer,
         default: "2",
         expected: "a whole number from 0 to 64",
@@ -197,7 +224,10 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         },
         get: |config| {
             let cores = &config.control_plane_cores;
-            (cores.value.to_string(), &cores.source)
+            (
+                Value::Integer(u64::try_from(cores.value).unwrap_or(u64::MAX)),
+                &cores.source,
+            )
         },
     },
     Spec {
@@ -205,6 +235,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_RUNTIME_DRIVER",
         flag: Some("--driver"),
         metavar: "NAME",
+        help: "I/O driver: auto, io_uring, or polling",
         kind: Kind::String,
         default: "\"auto\"",
         expected: "\"auto\", \"io_uring\", or \"polling\"",
@@ -228,7 +259,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
                 Driver::IoUring => "io_uring",
                 Driver::Polling => "polling",
             };
-            (quote(name), &config.driver.source)
+            (Value::String(name.into()), &config.driver.source)
         },
     },
     Spec {
@@ -236,6 +267,7 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         env: "DERAS_RUNTIME_DRAIN_TIMEOUT_MS",
         flag: Some("--drain-timeout"),
         metavar: "MS",
+        help: "SIGTERM drain time",
         kind: Kind::Integer,
         default: "5000",
         expected: "a whole number of milliseconds from 0 to 600000",
@@ -252,7 +284,8 @@ pub(crate) static OPTIONS: [Spec; 6] = [
         },
         get: |config| {
             let timeout = &config.drain_timeout;
-            (timeout.value.as_millis().to_string(), &timeout.source)
+            let ms = u64::try_from(timeout.value.as_millis()).unwrap_or(u64::MAX);
+            (Value::Integer(ms), &timeout.source)
         },
     },
 ];
@@ -284,7 +317,11 @@ pub(crate) fn quote(text: &str) -> String {
             '\n' => quoted.push_str("\\n"),
             '\t' => quoted.push_str("\\t"),
             '\r' => quoted.push_str("\\r"),
-            c if c.is_control() => {
+            // Direction overrides are escaped too, so the file reads in the
+            // order it is stored.
+            c if c.is_control()
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
+            {
                 let _ = write!(quoted, "\\u{:04X}", u32::from(c));
             }
             c => quoted.push(c),
@@ -308,13 +345,13 @@ mod tests {
         let defaults = Config::default();
         for spec in &OPTIONS {
             let (value, source) = (spec.get)(&defaults);
-            assert_eq!(value, spec.default, "{}", spec.key);
+            assert_eq!(value.to_string(), spec.default, "{}", spec.key);
             assert_eq!(*source, Source::Default, "{}", spec.key);
 
             let mut parsed = Config::default();
             (spec.set)(&mut parsed, unquote(spec.default), Source::Env(spec.env)).unwrap();
             let (value, source) = (spec.get)(&parsed);
-            assert_eq!(value, spec.default, "{}", spec.key);
+            assert_eq!(value.to_string(), spec.default, "{}", spec.key);
             assert_eq!(*source, Source::Env(spec.env), "{}", spec.key);
         }
     }
@@ -376,7 +413,7 @@ mod tests {
         (spec.set)(&mut config, text, Source::Flag("--x"))?;
         let (value, source) = (spec.get)(&config);
         assert_eq!(*source, Source::Flag("--x"));
-        Ok(value)
+        Ok(value.to_string())
     }
 
     #[test]
@@ -431,7 +468,10 @@ mod tests {
             (spec.set)(&mut config, "0", Source::Flag("--shards")),
             Err(Rejected)
         );
-        assert_eq!((spec.get)(&config), ("3".into(), &Source::Env(spec.env)));
+        assert_eq!(
+            (spec.get)(&config),
+            (Value::Integer(3), &Source::Env(spec.env))
+        );
     }
 
     #[test]
@@ -441,6 +481,7 @@ mod tests {
         assert_eq!(quote("\n\t\r"), "\"\\n\\t\\r\"");
         assert_eq!(quote("\u{1}\u{7f}"), "\"\\u0001\\u007F\"");
         assert_eq!(quote("café"), "\"café\"");
+        assert_eq!(quote("a\u{202e}b"), "\"a\\u202Eb\"");
     }
 
     #[test]
