@@ -623,15 +623,57 @@ jobs:
         with:
           name: systemd
 
-  # The one check that branch rules require. Adding a job above
-  # means adding it to `needs` here, not changing repository settings.
+  release-paths:
+    name: Release changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Does this change touch what a release builds?
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # A manual CI run always builds the release; pushes to main never do, the change
+          # was checked on its pull request.
+          case "${EVENT}" in
+            workflow_dispatch) echo "changed=true" >> "${GITHUB_OUTPUT}"; exit 0 ;;
+            pull_request) ;;
+            *) echo "changed=false" >> "${GITHUB_OUTPUT}"; exit 0 ;;
+          esac
+          release_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|dist-workspace\.toml|release-plz\.toml|crates/deras-server/Cargo\.toml|\.github/workflows/release-[a-z-]+\.yml)$'
+          if git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | grep -Eq "${release_paths}"; then
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  # The release pipeline without signing or publishing: build every archive and installer,
+  # then install them with the shell installer, cargo binstall, and Homebrew.
+  release:
+    name: Release build
+    needs: release-paths
+    if: needs.release-paths.outputs.changed == 'true'
+    permissions:
+      contents: read
+    uses: $/.github/workflows/release-build.yml
+
   # The one check that branch rules require. Adding a job above means adding it to `needs`
   # here, not changing repository settings. It fails only on a blocking finding that this
   # pull request introduced, or on a job that failed without saying why.
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd, release-paths, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
