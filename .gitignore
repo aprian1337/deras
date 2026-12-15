@@ -1,14 +1,45 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-/target
-**/*.rs.bk
-/bench/results/
-.DS_Store
-/mutants.out*/
+# Build output
+/target/
 /fuzz/target/
+**/*.rs.bk
+
+# Test output: cargo mutants, and insta snapshots waiting for `cargo insta review`
+/mutants.out*/
+*.snap.new
+*.pending-snap
+
+# Fuzzing. Crash inputs land in artifacts/; copy one into fuzz/corpus/<target>/
+# by hand to keep it. A fuzz run also adds inputs to the corpus, named by
+# their SHA-1; those stay local, the named seeds stay tracked.
 /fuzz/artifacts/
 /fuzz/coverage/
+/fuzz/corpus/*/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
+
+# Benchmarks and profiling
+/bench/results/
+perf.data*
+flamegraph.svg
+
+# .github/scripts/collect.py run outside CI writes here
+/findings.json
+
+# A node started from the repository root with the default data_dir
+/deras-data/
+
+# Documentation site: build output, downloaded tools, wrangler and npm caches
 /site/public/
 /site/.tools/
+/site/.wrangler/
+node_modules/
 __pycache__/
+
+# Personal editor, OS and agent settings
+.DS_Store
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json
+CLAUDE.local.md
