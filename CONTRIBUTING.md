@@ -131,6 +131,22 @@ cargo mutants --in-diff pr.diff
 
 Fix a survivor by adding or sharpening a test. Doc examples do not count here: the mutation run uses nextest, which does not run doctests, so behavior that only a doc example checks still needs a unit test. If a mutant truly cannot be caught, or catching it is not worth a test, add it to `exclude_re` in `.cargo/mutants.toml` with a comment saying why; the reviewer decides whether that is acceptable.
 
+### Nightly runs
+
+Pull requests run short versions of the long checks. Every night, `.github/workflows/nightly.yml` runs them at length on `main`:
+
+| Check | Each night |
+| --- | --- |
+| Simulation | 4 million seeds that no earlier night ran, in four jobs, each using every core |
+| Fuzzing | 30 minutes per target on every core, starting from the corpus the earlier nights grew |
+| Mutation testing | Sundays: every mutant of `deras-storage`, `deras-core`, and `deras-proto` |
+
+Nightly results never block a pull request. Instead, each distinct failure gets one issue, labelled `bug`, with the exact command that reproduces it: a seed for the simulator, the crash input itself (base64, small enough to paste) for a fuzz target, a `cargo mutants` command for a survivor. A failure that comes back the next night updates the same issue rather than opening another. Before each night's new work, the seeds and inputs of open issues run again, and an issue closes itself only when its own failure passes. A check that does not finish gets an issue too, labelled `area/ci`. The run's summary says how many seeds, inputs, and mutants ran.
+
+To fix a nightly failure, fix the bug and add the seed or input as a regression test in the same pull request (see "Testing requirements" in `CLAUDE.md`): a test in `crates/deras-sim/tests/` that runs the seed, or a unit test with the input plus the input in `fuzz/corpus/<target>/`. The night after it merges, the issue closes.
+
+Maintainers can start a run from the Actions tab with other sizes or a fixed seed range. A run on a branch only reports what it would change in issues, unless "Open and close issues" is ticked. The logic lives in `.github/scripts/nightly.py`, tested in `.github/scripts/tests/test_nightly.py`.
+
 ## Releases
 
 Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request tags `vX.Y.Z`, creates the GitHub Release, and publishes the crates. Releases follow milestones: M1 ships as 0.0.2, each later milestone as the next 0.0.x, and fixes for security or data-loss bugs ship in between. See `PLAN.md` section 12.
