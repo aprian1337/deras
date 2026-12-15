@@ -143,9 +143,9 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Simulator done, 256 seeds per pull request; nightly runs are a gap: #122 |
-| Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; long runs in #122 |
-| Mutation testing | | Done on each diff; weekly full run in #122 |
+| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Done: 256 seeds per pull request, and 4 million new seeds every night (`nightly.yml`) |
+| Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; 30 minutes per target every night, with a corpus that grows between nights; applying to OSS-Fuzz is a maintainer step |
+| Mutation testing | | Done on each diff, and every mutant of the storage, core, and protocol crates weekly |
 | Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Gap: #121 |
 | The no-allocation rule is checked by a test | TigerBeetle static allocation | Gap: #125 |
 | Memory and start-up budgets are checked | | Done for an empty node: `docs/quality/budgets.toml`, Resource budgets in CI; memory per partition and under W1 load in #134 |
@@ -157,7 +157,6 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Recovery reads the whole active segment | Restart time would grow with segment size and partition count, against the 10 s bar | #80 |
 | A sealed segment does not record its end | A cut log reads as whole | #112 |
 | No crash or power-loss test on a real file system | The simulator cannot see a missing sync system call | #121 |
-| No nightly long runs | Rare bugs in new storage code need millions of seeds and hours of fuzzing | #122 |
 | Memory per partition and under load are not checked | Growth with partition count or load goes unnoticed until the benchmark report | #134 |
 | The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
 | No terminal output convention | Four commands are about to define their own | #127 |
