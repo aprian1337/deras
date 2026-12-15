@@ -10,12 +10,14 @@
 
 use core::ops::ControlFlow;
 
+use std::io;
+
 use deras_io::File;
 use deras_proto::batch::{Decoded, Limits, Link, MIN_BATCH_LEN, decode};
 use deras_proto::{Offset, PartitionUid, Term};
 
 use crate::error::{Corruption, Position, StorageError};
-use crate::io::read_exact_at;
+use crate::segment_cache::{SegmentCache, SegmentTag};
 
 /// Bytes read at a time by a scan of a whole segment.
 pub(crate) const SEQUENTIAL_CHUNK: usize = 64 * 1024;
@@ -54,10 +56,39 @@ pub(crate) struct Expect {
     pub(crate) link: Option<Link>,
 }
 
-/// The file and the bounds a scan runs in.
-#[derive(Clone, Copy, Debug)]
+/// Where a scan reads a segment's bytes from.
+#[derive(Debug)]
+pub(crate) enum Source<'a, F> {
+    /// The segment's file, through the page cache.
+    File(&'a F),
+    /// The shard's segment cache, which reads `file` on a miss.
+    Cached {
+        file: &'a F,
+        cache: &'a mut SegmentCache,
+        tag: SegmentTag,
+    },
+}
+
+impl<F: File> Source<'_, F> {
+    /// Appends `len` bytes read at `pos`, all before `end`, to `buf`.
+    async fn read_exact_at(
+        &mut self,
+        end: u32,
+        buf: &mut Vec<u8>,
+        pos: u64,
+        len: usize,
+    ) -> io::Result<()> {
+        match self {
+            Self::File(file) => crate::io::read_exact_at(*file, buf, pos, len).await,
+            Self::Cached { file, cache, tag } => cache.read(*file, *tag, end, buf, pos, len).await,
+        }
+    }
+}
+
+/// The source and the bounds a scan runs in.
+#[derive(Debug)]
 pub(crate) struct Bounds<'a, F> {
-    pub(crate) file: &'a F,
+    pub(crate) source: Source<'a, F>,
     pub(crate) partition: PartitionUid,
     pub(crate) limits: Limits,
     /// Position just past the last batch that may be read.
@@ -144,7 +175,7 @@ pub(crate) const fn max_steps(from: u32, end: u32) -> u64 {
 /// Scans batches from `from` towards `bounds.end`, calling `visit` on each,
 /// until it breaks or the scan reaches the end.
 pub(crate) async fn walk<F: File>(
-    bounds: Bounds<'_, F>,
+    mut bounds: Bounds<'_, F>,
     from: u32,
     mut expect: Expect,
     scratch: &mut Vec<u8>,
@@ -185,7 +216,9 @@ pub(crate) async fn walk<F: File>(
                 // and that much is left in the file.
                 let rest = usize::try_from(available).unwrap_or(usize::MAX) - have;
                 let want = (needed - have).max(bounds.chunk.min(rest));
-                read_exact_at(bounds.file, scratch, base + have as u64, want)
+                bounds
+                    .source
+                    .read_exact_at(bounds.end, scratch, base + have as u64, want)
                     .await
                     .map_err(StorageError::io("read segment"))?;
             }
@@ -223,14 +256,17 @@ pub struct ReadBatches {
 /// Appends whole batches starting at `from` to `out`: as many as fit in
 /// `max_bytes`, and always the first, whatever its size.
 pub(crate) async fn read<F: File>(
-    bounds: Bounds<'_, F>,
+    mut bounds: Bounds<'_, F>,
     from: u32,
     max_bytes: usize,
     out: &mut Vec<u8>,
 ) -> Result<ReadBatches, StorageError> {
     let start = out.len();
     let available = usize::try_from(bounds.end - from).unwrap_or(usize::MAX);
-    let first = read_exact_at(bounds.file, out, u64::from(from), max_bytes.min(available)).await;
+    let first = bounds
+        .source
+        .read_exact_at(bounds.end, out, u64::from(from), max_bytes.min(available))
+        .await;
     first.map_err(StorageError::io("read segment"))?;
     let mut cursor = start;
     let mut count = 0;
@@ -270,8 +306,10 @@ pub(crate) async fn read<F: File>(
                         },
                     ));
                 }
-                let more =
-                    read_exact_at(bounds.file, out, position + have as u64, needed - have).await;
+                let more = bounds
+                    .source
+                    .read_exact_at(bounds.end, out, position + have as u64, needed - have)
+                    .await;
                 if let Err(e) = more {
                     out.truncate(start);
                     return Err(StorageError::io("read segment")(e));

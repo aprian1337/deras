@@ -26,6 +26,13 @@ exclude_re = [
   'replace <impl File for CompioFile>::sync_data -> io::Result<\(\)> with Ok\(\(\)\)',
   # The codec bits are cleared before the codec id is put in, so | and ^ give the same value.
   'replace \| with \^ in Attributes::with_compression',
+  # A block number is below 2^BLOCK_BITS, asserted just above, so its bits never meet the
+  # segment's, shifted past them: | and ^ give the same key.
+  'replace \| with \^ in SegmentCache::key',
+  # The second < in place's `*at < stop && *at < data_end` (column 34): at the boundary, where
+  # the read is at the block's end, the block gives an empty slice and the read stays put, so
+  # <= changes nothing. The column keeps the first <, which the tests catch, mutated.
+  ':34: replace < with <= in SegmentCache::place',
   # Stubs for platforms without Unix or abstract sockets. CI mutates on Linux, where they are
   # not compiled, so no test can run them; the Linux versions return types without Default,
   # so this skips nothing that runs there.

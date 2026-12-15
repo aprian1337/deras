@@ -141,6 +141,33 @@ pub enum ConfigError {
     /// A partition's `segment_ms` is zero.
     #[error("segment_ms is 0; use at least 1 (the default is 604800000, 7 days)")]
     SegmentMs,
+    /// The segment cache's `block_bytes` is not a power of two of at least
+    /// 4096, the alignment of direct reads.
+    #[error("segment cache block_bytes is {found}; use a power of two of at least 4096")]
+    CacheBlock {
+        /// The value given.
+        found: usize,
+    },
+    /// The segment cache's `read_bytes` is zero or not a multiple of its
+    /// `block_bytes`.
+    #[error(
+        "segment cache read_bytes is {found}; use a non-zero multiple of block_bytes ({block})"
+    )]
+    CacheRead {
+        /// The value given.
+        found: usize,
+        /// The block size in force.
+        block: usize,
+    },
+    /// The segment cache's `read_ahead_bytes` is not a multiple of its
+    /// `block_bytes`.
+    #[error("segment cache read_ahead_bytes is {found}; use a multiple of block_bytes ({block})")]
+    CacheReadAhead {
+        /// The value given.
+        found: usize,
+        /// The block size in force.
+        block: usize,
+    },
 }
 
 #[cfg(test)]

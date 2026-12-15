@@ -39,6 +39,8 @@ fn ci_seeds() -> Seeds {
         total.crashes += t.crashes;
         total.tail_reads += t.tail_reads;
         total.cold_reads += t.cold_reads;
+        total.segment_hits += t.segment_hits;
+        total.segment_evictions += t.segment_evictions;
     }
     Seeds { total, digest }
 }
@@ -59,17 +61,21 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
     );
     assert!(total.tail_reads > 1000, "{total:?}");
     assert!(total.cold_reads > 1000, "{total:?}");
+    assert!(total.segment_hits > 1000, "{total:?}");
+    assert!(total.segment_evictions > 1000, "{total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
     LogTally {
         appends: 58354,
-        rounds: 40718,
-        round_fsyncs: 28339,
+        rounds: 40698,
+        round_fsyncs: 28326,
         largest_group: 64,
-        crashes: 619,
-        tail_reads: 36919,
-        cold_reads: 15966,
+        crashes: 621,
+        tail_reads: 36899,
+        cold_reads: 15980,
+        segment_hits: 44331,
+        segment_evictions: 40525,
     }
-    digest 1657486537235048
+    digest b92e9f6ad0b07eb6
     ");
 }
 
@@ -144,6 +150,6 @@ fn scenario_outcomes_are_pinned() {
     seed 0: trace ebdc793aaf03157c, 432 steps, Ok(())
     seed 1: trace d714915d17bfddf1, 173 steps, Ok(())
     seed 2: trace 9091ea11d1ed59d0, 223 steps, Ok(())
-    seed 3: trace 1c2f9f88fc92a824, 209 steps, Ok(())
+    seed 3: trace 81acd4cf9a6195f5, 209 steps, Ok(())
     ");
 }
