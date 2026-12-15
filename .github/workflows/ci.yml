@@ -383,6 +383,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
+          # A mutant can make a loop allocate without end. Capping each process at 3 GiB makes
+          # its tests fail, so it counts as caught, instead of filling the runner's memory and
+          # losing the whole shard (#163). Builds and tests stay well under the cap.
+          ulimit -v 3145728
           git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
           python3 .github/scripts/collect.py --check "Mutation testing" --parser mutants --input mutants.out -- \
             cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --shard "$(( SHARD - 1 ))/${SHARDS}" \
