@@ -39,9 +39,15 @@ dependencies = [
 name = "deras-fuzz"
 version = "0.0.0"
 dependencies = [
+ "deras-io",
  "deras-proto",
+ "deras-storage",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "deras-io"
+version = "0.0.1"
 
 [[package]]
 name = "deras-proto"
@@ -52,6 +58,16 @@ dependencies = [
  "ruzstd",
  "thiserror",
  "twox-hash",
+]
+
+[[package]]
+name = "deras-storage"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "deras-io",
+ "deras-proto",
+ "thiserror",
 ]
 
 [[package]]
