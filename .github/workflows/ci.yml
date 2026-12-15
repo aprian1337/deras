@@ -3,6 +3,12 @@
 
 # Checks every pull request and every push to main.
 # Nothing here publishes or deploys; releases live in release-plz.yml.
+#
+# Every check reports through .github/scripts/collect.py, which turns the tool's output into
+# findings with a level (Critical, Must fix, or Suggestion), a location, how to reproduce it,
+# and how to fix it. The "CI result" job decides from those findings: it fails only on
+# something this pull request introduced that is Critical or Must fix. ci-review.yml shows the
+# verdict on the pull request. The rules are in CONTRIBUTING.md, "The CI verdict".
 name: CI
 
 on:
@@ -22,6 +28,9 @@ env:
   CARGO_INCREMENTAL: "0"
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
+  # One nightly for fuzzing and Miri, so a new nightly cannot fail a pull request that did not
+  # change. Move it forward on purpose, in a pull request of its own.
+  NIGHTLY: nightly-2026-12-14
 
 jobs:
   fmt:
@@ -34,11 +43,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo fmt --all --check
+      - name: Rust formatting
+        run: python3 .github/scripts/collect.py --check Format --parser fmt -- cargo fmt --all --check
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        if: ${{ !cancelled() }}
         with:
           tool: taplo-cli
-      - run: taplo fmt --check --diff
+      - name: TOML formatting
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/collect.py --check Format --parser fmt -- taplo fmt --check --diff
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: fmt
 
   clippy:
     name: Clippy
@@ -53,7 +71,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Lints
+        run: >-
+          python3 .github/scripts/collect.py --check Clippy --parser cargo --
+          cargo clippy --workspace --all-targets --all-features --locked
+          --message-format=json-diagnostic-rendered-ansi -- -D warnings
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: clippy
 
   test:
     name: Test (${{ matrix.os }})
@@ -65,6 +92,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    env:
+      CHECK: Test (${{ matrix.os }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,12 +104,33 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --all-features --locked --no-tests=warn
+      # A test that fails and then passes on a retry is flaky. It blocks when it is in a crate
+      # this pull request changes, which may be the cause, and is a suggestion otherwise.
+      - name: List the changed paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          git diff --name-only "${BASE_SHA}" HEAD > "${RUNNER_TEMP}/changed.txt"
+      - name: Tests
         env:
           # The compio driver tests run on io_uring and polling; on Linux a missing
           # io_uring fails the run instead of being skipped.
           DERAS_REQUIRE_IO_URING: ${{ runner.os == 'Linux' && '1' || '0' }}
-      - run: cargo test --workspace --doc --locked
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser junit --parser cargo --level critical
+          --input target/nextest/ci/junit.xml --changed "${RUNNER_TEMP}/changed.txt" --
+          cargo nextest run --workspace --all-features --locked --no-tests=warn --profile ci
+          --cargo-message-format=json-diagnostic-rendered-ansi
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/collect.py --check "${CHECK}" --parser doctest --level critical -- cargo test --workspace --doc --locked
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: test-${{ matrix.os }}
 
   docs:
     name: Docs
@@ -95,7 +145,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo doc --workspace --no-deps --all-features --locked
+      - name: API documentation
+        run: >-
+          python3 .github/scripts/collect.py --check Docs --parser cargo --
+          cargo doc --workspace --no-deps --all-features --locked --message-format=json-diagnostic-rendered-ansi
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: docs
 
   msrv:
     name: MSRV
@@ -113,7 +171,15 @@ jobs:
           echo "MSRV is ${msrv}"
           rustup toolchain install "${msrv}" --profile minimal
           echo "MSRV=${msrv}" >> "${GITHUB_ENV}"
-      - run: cargo "+${MSRV}" check --workspace --all-targets --locked
+      - name: Build with the minimum supported Rust version
+        run: >-
+          python3 .github/scripts/collect.py --check MSRV --parser cargo --
+          cargo "+${MSRV}" check --workspace --all-targets --locked --message-format=json-diagnostic-rendered-ansi
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: msrv
 
   features:
     name: Feature combinations
@@ -133,7 +199,16 @@ jobs:
           tool: cargo-hack
       # --no-dev-deps edits manifests for the run, which changes the lockfile, so it
       # cannot be combined with --locked; the other jobs check the lockfile.
-      - run: cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps
+      - name: Every crate builds with every pair of its features
+        run: >-
+          python3 .github/scripts/collect.py --check "Feature combinations" --parser cargo --
+          cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps
+          --message-format=json-diagnostic-rendered-ansi
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: features
 
   dependencies:
     name: Dependencies
@@ -141,6 +216,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      CHECK: Dependencies
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,16 +225,45 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-deny,cargo-machete
+      # An advisory for a crate version that main already locks did not come from this pull
+      # request, so it is shown but does not block; advisories.yml tracks main every day.
+      - name: Lockfile of the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          git show "${BASE_SHA}:Cargo.lock" > "${RUNNER_TEMP}/base.lock"
       - name: Licenses, advisories, bans, and sources
-        run: cargo deny --locked check
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser deny --base-lock "${RUNNER_TEMP}/base.lock" --
+          cargo deny --locked --format json check
       - name: Unused dependencies
-        run: cargo machete
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/collect.py --check "${CHECK}" --parser machete -- cargo machete
       - name: Every crate inherits the workspace lints
-        run: cargo xtask lints
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
+          --fix "Add [lints] workspace = true to the crate's Cargo.toml." -- cargo xtask lints
       - name: No C or C++ in the default build, except the crypto provider
-        run: cargo xtask pure-rust
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
+          --fix "Use a pure Rust crate, or put the C dependency behind a feature that is off by default." --
+          cargo xtask pure-rust
       - name: State machine crates reach no runtime or simulator
-        run: cargo xtask sans-io
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
+          --fix "Keep runtime and simulator crates out of the sans-I/O crates' dependencies (ADR 0002)." --
+          cargo xtask sans-io
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: dependencies
 
   semver:
     name: SemVer
@@ -177,7 +283,12 @@ jobs:
         with:
           tool: cargo-semver-checks
       - name: Compare published crates with the last release on crates.io
-        run: cargo semver-checks --workspace --exclude xtask
+        run: python3 .github/scripts/collect.py --check SemVer --parser semver -- cargo semver-checks --workspace --exclude xtask
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: semver
 
   commits:
     name: Commit messages
@@ -197,31 +308,61 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^A-Z].+$'
-          failed=0
-          while IFS= read -r line; do
-            sha="${line%% *}"
-            subject="${line#* }"
-            if ! printf '%s' "${subject}" | grep -Eq "${pattern}"; then
-              echo "::error::${sha:0:12} is not a Conventional Commit: ${subject}"
-              failed=1
-            fi
-          done < <(git log --no-merges --format='%H %s' "${BASE_SHA}..${HEAD_SHA}")
-          if [ "${failed}" -ne 0 ]; then
-            echo "Reword the commits above, for example: git rebase -i ${BASE_SHA:0:12}"
-            echo "Format: type(scope): subject in lowercase, for example feat(storage): add sparse time index"
-            exit 1
-          fi
-          echo "all commits follow Conventional Commits"
+        run: python3 .github/scripts/collect.py --check "Commit messages" --parser commits --base "${BASE_SHA}" --head "${HEAD_SHA}"
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: commits
 
-  mutants:
-    name: Mutation testing
+  mutants-plan:
+    name: Mutation testing plan
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants
+      # Mutates only the lines this pull request changes, so the cost follows the size of the
+      # change, and splits the mutants into shards of about 80 that run side by side.
+      - name: Count the mutants of the changed lines
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
+          count=0
+          if [ -s "${RUNNER_TEMP}/pr.diff" ]; then
+            count="$(cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --list | grep -c . || true)"
+          fi
+          shards=$(( (count + 79) / 80 ))
+          [ "${shards}" -le 8 ] || shards=8
+          echo "${count} mutants of the changed lines, in ${shards} shards"
+          echo "shards=$(jq -cn --argjson n "${shards}" '[range(1; $n + 1)]')" >> "${GITHUB_OUTPUT}"
+
+  # GitHub adds the shard number to the name, as in "Mutation testing (2)".
+  mutants:
+    name: Mutation testing
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.shards != '[]' && needs.mutants-plan.outputs.shards != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -233,54 +374,24 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-mutants,cargo-nextest
-      # Mutates only the lines this pull request changes, so the cost follows the size of the
-      # change. A mutant the tests do not catch fails the job; accepted ones are listed, with a
-      # reason, in .cargo/mutants.toml. Survivors become inline review comments through
-      # mutants-review.yml, which reads the artifact below.
+      # A mutant the tests miss is Must fix; accepted ones are listed, with a reason, in
+      # .cargo/mutants.toml. A mutant that makes a test hang counts as caught (a Suggestion).
       - name: Every mutant of the changed code is caught
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
-          if [ ! -s "${RUNNER_TEMP}/pr.diff" ]; then
-            echo "no Rust changes"
-            exit 0
-          fi
-          status=0
-          cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool nextest --no-shuffle --annotations=none || status=$?
-          for kind in missed timeout; do
-            if [ -s "mutants.out/${kind}.txt" ]; then
-              echo "::group::${kind} mutants"
-              cat "mutants.out/${kind}.txt"
-              echo "::endgroup::"
-            fi
-          done
-          # cargo-mutants exits 3 when any mutant timed out, even if others survived, so the
-          # exit code alone can hide survivors: decide from the result files. A timeout means a
-          # mutant made a test hang; the tests noticed it, so it counts as caught.
-          case "${status}" in
-            0 | 2 | 3) ;;
-            *) exit "${status}" ;;
-          esac
-          if [ -s "mutants.out/missed.txt" ]; then
-            echo "::error::$(wc -l < mutants.out/missed.txt) mutants survived; see the list above"
-            exit 2
-          fi
-          if [ -s "mutants.out/timeout.txt" ]; then
-            echo "::warning::some mutants made tests hang; they count as caught"
-          fi
-      - name: Keep the surviving mutants for the review
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          python3 .github/scripts/collect.py --check "Mutation testing" --parser mutants --input mutants.out -- \
+            cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --shard "$(( SHARD - 1 ))/${SHARDS}" \
+            --test-tool nextest --no-shuffle --annotations=none
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
         with:
-          name: mutation-testing
-          path: |
-            mutants.out/missed.txt
-            mutants.out/outcomes.json
-            mutants.out/diff/
-          if-no-files-found: ignore
-          retention-days: 7
+          name: mutants-${{ matrix.shard }}
 
   bench:
     name: Instruction counts
@@ -317,34 +428,32 @@ jobs:
           git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
           cd "${RUNNER_TEMP}/base"
           cargo bench --workspace --exclude xtask
+      # Over the limit is Must fix. A pull request can accept it on purpose with a line starting
+      # "Accepted regression:" and the reason in its description, which makes it a Suggestion
+      # for the reviewer to judge.
       - name: Compare with the baseline
         env:
           GUNGRAUN_BASELINE: main
           GUNGRAUN_CALLGRIND_LIMITS: ir=2%
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          status=0
-          cargo bench --workspace --exclude xtask 2>&1 | tee "${RUNNER_TEMP}/bench.txt" || status=$?
-          {
-            echo "### Instruction counts (pull request | base)"
-            echo
-            echo '```'
-            grep -E '^[a-z_]+::|Instructions:|regressed|Regressions:|exceeds|Gungraun result' "${RUNNER_TEMP}/bench.txt" || true
-            echo '```'
-          } >> "${GITHUB_STEP_SUMMARY}"
-          # 3 means a benchmark went over the limit. A pull request can accept that on purpose
-          # with a line starting "Accepted regression:" and the reason; the reviewer judges it.
-          if [ "${status}" -eq 3 ] && printf '%s\n' "${PR_BODY}" | grep -qi '^accepted regression:'; then
-            echo "::warning::instruction count regression accepted in the pull request description"
-            exit 0
+          accepted=()
+          if printf '%s\n' "${PR_BODY}" | grep -qi '^accepted regression:'; then
+            accepted=(--accepted)
           fi
-          exit "${status}"
+          python3 .github/scripts/collect.py --check "Instruction counts" --parser bench "${accepted[@]}" -- \
+            cargo bench --workspace --exclude xtask
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: bench
 
   fuzz:
     name: Fuzz smoke
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -353,19 +462,33 @@ jobs:
           persist-credentials: false
       # libFuzzer needs nightly sanitizer flags; the fuzz crate sits outside the workspace.
       - name: Install nightly
-        run: rustup toolchain install nightly --profile minimal
+        run: rustup toolchain install "${NIGHTLY}" --profile minimal
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-fuzz
-      # A minute per target catches decoder panics a change introduces; longer campaigns run
-      # outside pull requests. A crash leaves its input in fuzz/artifacts, printed in the log.
+      # A minute per target, every target even after a crash, with the seed taken from the
+      # commit. Each crash is run again here and on the base branch: one that does not happen
+      # again is a Suggestion, and one the base branch has too is shown but does not block.
       - name: Run each fuzz target for 60 seconds
-        run: |
-          # The prebuilt cargo-fuzz is a musl binary and would default to the musl target, which
-          # the address sanitizer cannot use; build for the runner's glibc target instead.
-          for target in $(cargo +nightly fuzz list); do
-            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${target}" -- -max_total_time=60
-          done
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: .github/scripts/fuzz-smoke.sh "${RUNNER_TEMP}/fuzz" 60 "${BASE_SHA}"
+      - name: Findings
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/collect.py --check "Fuzz smoke" --parser fuzz --input "${RUNNER_TEMP}/fuzz"
+      - name: Keep the crashing inputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: fuzz
 
   miri:
     name: Miri
@@ -378,14 +501,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Install nightly with Miri
-        run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+        run: rustup toolchain install "${NIGHTLY}" --profile minimal --component miri,rust-src
       # The crates that handle raw bytes and buffers: the wire codecs and the I/O doubles.
       # Isolation is off for proptest's failure files; few cases keep the interpreter fast.
       - name: Tests under Miri
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
           PROPTEST_CASES: "8"
-        run: cargo +nightly miri test -p deras-proto -p deras-io
+        run: >-
+          python3 .github/scripts/collect.py --check Miri --parser miri --level critical --
+          cargo "+${NIGHTLY}" miri test -p deras-proto -p deras-io
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: miri
 
   hygiene:
     name: Spelling, licenses, and workflows
@@ -393,18 +523,46 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      CHECK: Spelling, licenses, and workflows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
-      - name: REUSE compliance
-        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
-      - name: Workflow security audit
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          advanced-security: false
-          persona: pedantic
+          tool: typos@1.53.0,zizmor@1.33.1
+      # A misspelling is a Suggestion; it never blocks.
+      - name: Spelling
+        run: python3 .github/scripts/collect.py --check "${CHECK}" --parser typos -- typos --format json
+      # The REUSE tool's own image, pinned by digest. Run as a container rather than installed
+      # from PyPI, so its GPL dependencies never appear in this repository's dependency graph.
+      - name: REUSE compliance
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/data"
+          fsfe/reuse:6.3.0@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6 lint --json
+      # Online audits look up pinned actions for known vulnerabilities and impostor commits;
+      # the token is this run's own, read-only on pull requests from forks.
+      - name: Workflow security audit
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --
+          zizmor --persona=pedantic --format=json .github
+      - name: Tests of the CI scripts
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
+          --fix "Run python3 -m unittest discover -s .github/scripts/tests and fix the failing test." --
+          python3 -m unittest discover -s .github/scripts/tests
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: hygiene
 
   site:
     name: Documentation site
@@ -412,6 +570,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      CHECK: Documentation site
+      FIX: Run `cargo xtask site check` to find the broken link or template error.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -421,10 +582,15 @@ jobs:
           tool: zola@0.23.6
       - name: Check internal links and anchors
         working-directory: site
-        run: zola check --skip-external-links
+        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- zola check --skip-external-links
       - name: Build the site and the search index
         working-directory: site
-        run: ./build.sh
+        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- ./build.sh
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: site
 
   systemd:
     name: systemd unit
@@ -439,31 +605,60 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build -p deras-server --locked
+      - name: Build the server
+        run: >-
+          python3 .github/scripts/collect.py --check "systemd unit" --parser cargo --
+          cargo build -p deras-server --locked --message-format=json-diagnostic-rendered-ansi
       # The runner is a disposable VM with systemd as PID 1, so the unit runs under the real
       # service manager with every sandbox directive in force. A container would need to be
       # privileged to create the namespaces those directives ask for, which tests less.
       - name: Score the unit, then run the node under it
-        run: sudo packaging/systemd/test-unit.sh target/debug/deras-server
+        run: >-
+          python3 .github/scripts/collect.py --check "systemd unit" --parser generic
+          --fix "Run sudo packaging/systemd/test-unit.sh target/debug/deras-server on a Linux machine with systemd." --
+          sudo packaging/systemd/test-unit.sh target/debug/deras-server
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: systemd
 
   # The one check that branch rules require. Adding a job above
   # means adding it to `needs` here, not changing repository settings.
+  # The one check that branch rules require. Adding a job above means adding it to `needs`
+  # here, not changing repository settings. It fails only on a blocking finding that this
+  # pull request introduced, or on a job that failed without saying why.
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants, bench, fuzz, miri, hygiene, site, systemd]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd]
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
-      - name: Fail if any required job failed or was cancelled
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: findings-*
+          path: ${{ runner.temp }}/findings
+      - name: Verdict
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "job results: ${RESULTS}"
-          for result in ${RESULTS}; do
-            case "${result}" in
-              success|skipped) ;;
-              *) exit 1 ;;
-            esac
-          done
+          NEEDS: ${{ toJSON(needs) }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/verdict.py --findings "${RUNNER_TEMP}/findings" --out "${RUNNER_TEMP}/verdict.json"
+      - name: Keep the verdict for the pull request comment
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-verdict
+          path: ${{ runner.temp }}/verdict.json
+          if-no-files-found: ignore
+          retention-days: 14
