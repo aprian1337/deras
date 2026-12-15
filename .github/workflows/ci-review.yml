@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Shows the CI verdict on the pull request: one comment, kept up to date on every push, with
+# each finding graded Critical, Must fix, or Suggestion; one inline comment on the changed line
+# for each new blocking finding; and the inline threads CI no longer reports, resolved. When a
+# run starts, the comment says the verdict is being worked out, so it is never read as current
+# while it is not. CONTRIBUTING.md, "The CI verdict", has the rules.
+#
+# It runs from main after CI, so it can write on pull requests from forks, whose own token
+# cannot. It never checks out or runs code from the pull request: the scripts come from main,
+# and the verdict is read from the CI run's artifact as data. Every text in it that came from
+# the pull request is escaped or placed in code spans and code blocks.
+name: CI review
+
+on: # zizmor: ignore[dangerous-triggers] runs trusted code from main only; see the comment above
+  workflow_run:
+    workflows: [CI]
+    types: [requested, completed]
+
+permissions: {}
+
+concurrency:
+  group: ci-review-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Show the CI verdict
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the verdict artifact of the CI run
+      pull-requests: write # the verdict comment, inline comments, and resolving fixed threads
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Post or update the verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          ACTION: ${{ github.event.action }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: python3 .github/scripts/review.py
