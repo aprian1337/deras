@@ -26,6 +26,12 @@
 //! synced to the newest segment looks the same as a torn write and is cut
 //! too; telling them apart needs a durable recovery point (issue #80).
 //!
+//! Beside the partitions, [`MetaLog`] keeps the node's metadata: which
+//! streams exist and which are being deleted. It holds every record in two
+//! copies, so a sector that goes bad in one is read from the other, and a
+//! record lost in both stops recovery instead of being taken for the end of
+//! the log (ADR 0009).
+//!
 //! ```
 //! use std::path::Path;
 //!
@@ -84,6 +90,7 @@ mod header;
 mod index;
 mod io;
 mod log;
+mod meta;
 mod policy;
 mod scan;
 mod seal;
@@ -104,6 +111,11 @@ pub use index::{
     OFFSET_ENTRY_LEN, OFFSET_INDEX_MAGIC, TIME_ENTRY_LEN, TIME_INDEX_MAGIC, TRAILER_LEN,
 };
 pub use log::{LogRead, LogStats, PartitionLog, Recovery};
+pub use meta::{
+    MAX_META_FILE_BYTES, MAX_META_RECORD_BYTES, META_FILES, META_FORMAT_VERSION, META_HEADER_LEN,
+    META_MAGIC, META_RECORD_HEADER_LEN, META_RECORD_MAGIC, MetaCorruption, MetaError, MetaLog,
+    Replay,
+};
 pub use policy::{FsyncPolicy, LogConfig, ParsePolicyError};
 pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};

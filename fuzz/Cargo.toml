@@ -82,5 +82,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "meta"
+path = "fuzz_targets/meta.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]
