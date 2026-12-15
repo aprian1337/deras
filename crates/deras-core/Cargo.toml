@@ -15,6 +15,7 @@ publish = false
 [dependencies]
 deras-io.workspace = true
 deras-proto.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 gungraun.workspace = true

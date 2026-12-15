@@ -310,6 +310,7 @@ dependencies = [
  "deras-proto",
  "gungraun",
  "proptest",
+ "thiserror",
 ]
 
 [[package]]
