@@ -10,6 +10,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
@@ -153,6 +154,10 @@ impl Fs for Faulty {
 
     async fn remove(&self, path: &Path) -> io::Result<()> {
         self.mem.remove(path).await
+    }
+
+    async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        self.mem.list(dir).await
     }
 }
 
