@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Runs simulation scenarios over many seeds. Usually started through `cargo xtask sim`.
+//! Runs every simulation scenario over many seeds. Usually started through `cargo xtask sim`.
 
 #![allow(
     clippy::print_stdout,
@@ -93,30 +93,40 @@ fn main() -> ExitCode {
     };
     match mode {
         Mode::One(seed) => {
-            let outcome = scenario::counter(seed);
-            println!(
-                "seed {seed}: {} steps, trace {}",
-                outcome.steps, outcome.trace
-            );
-            match outcome.result {
-                Ok(()) => {
-                    println!("all invariants held");
-                    ExitCode::SUCCESS
-                }
-                Err(violation) => {
-                    println!("FAILED {violation}");
-                    ExitCode::FAILURE
+            let counter = scenario::counter(seed);
+            let log = scenario::partition_log(seed).outcome;
+            let mut failed = false;
+            for (name, outcome) in [("counter", counter), ("partition log", log)] {
+                println!(
+                    "seed {seed}: {name}: {} steps, trace {}",
+                    outcome.steps, outcome.trace
+                );
+                if let Err(violation) = outcome.result {
+                    println!("FAILED {name} {violation}");
+                    failed = true;
                 }
             }
+            if failed {
+                return ExitCode::FAILURE;
+            }
+            println!("all invariants held");
+            ExitCode::SUCCESS
         }
         Mode::Range { from, count } => {
             let mut failures = Vec::new();
             let mut steps = 0_u64;
             for seed in from..from.saturating_add(count) {
-                let outcome = scenario::counter(seed);
-                steps = steps.saturating_add(outcome.steps);
-                if let Err(violation) = outcome.result {
-                    println!("seed {seed} FAILED {violation}");
+                let counter = scenario::counter(seed);
+                let log = scenario::partition_log(seed).outcome;
+                let mut failed = false;
+                for (name, outcome) in [("counter", counter), ("partition log", log)] {
+                    steps = steps.saturating_add(outcome.steps);
+                    if let Err(violation) = outcome.result {
+                        println!("seed {seed} FAILED {name} {violation}");
+                        failed = true;
+                    }
+                }
+                if failed {
                     failures.push(seed);
                 }
             }
