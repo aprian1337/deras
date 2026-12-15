@@ -31,4 +31,7 @@ exclude_re = [
   # so this skips nothing that runs there.
   'replace Notifier::open -> Result<Self, String> with Ok\(Default::default\(\)\)',
   'replace abstract_addr -> io::Result<std::os::unix::net::SocketAddr> with Ok\(Default::default\(\)\)',
+  # Metadata recovery stops at the first index neither copy holds, so no record past a break
+  # has that index and > reads the same as >=.
+  'replace > with >= in together',
 ]
