@@ -104,8 +104,10 @@ def decide(needs, reports, names):
         # Nothing explains this failure, so it blocks: better a vague verdict than a wrong pass.
         what = "was cancelled or timed out" if result == "cancelled" else "failed without a finding"
         found.append(F.make(name, "must-fix", f"{name} {what}", rule="job-failed",
-                            fix="Open the job's log from the run; if the job broke before its check ran, "
-                                "re-run it once, and open an issue if it fails the same way again."))
+                            fix="Open the job's log from the run. If it ends with the runner shutting down, a "
+                                "process ran out of memory: look for a loop that can grow without end. If the job "
+                                "broke before its check ran for another reason, re-run it once, and open an issue "
+                                "if it fails the same way again."))
     found = merge(found)
     blocking = [f for f in found if F.blocks(f)]
     return {
