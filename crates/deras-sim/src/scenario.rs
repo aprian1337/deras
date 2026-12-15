@@ -12,8 +12,10 @@ use deras_proto::NodeId;
 
 use crate::{NetFaults, Sim, SimNode, TraceHash};
 
+mod disk_full;
 mod partition_log;
 
+pub use disk_full::{DiskOutcome, DiskPlant, DiskTally, disk_full, disk_full_with};
 pub use partition_log::{LogOutcome, LogTally, Plant, partition_log, partition_log_with};
 
 /// A broken invariant, with the virtual time it was detected at.

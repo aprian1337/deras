@@ -18,7 +18,8 @@ use deras_storage::{FsyncPolicy, LogConfig, PartitionLog, PendingAppends, TailCa
 use super::{Outcome, Violation, index, nanos};
 use crate::TraceHash;
 
-const PARTITION: PartitionUid = PartitionUid::new(0x00de_7a50_0000_0000_0000_0000_5100_0079);
+pub(super) const PARTITION: PartitionUid =
+    PartitionUid::new(0x00de_7a50_0000_0000_0000_0000_5100_0079);
 const DIR: &str = "partition";
 const TERM: Term = Term::new(1);
 /// Producers and consumers arrive during the first three seconds.
@@ -216,7 +217,7 @@ async fn run(seed: u64, plant: Plant) -> LogOutcome {
     }
 }
 
-fn config(rng: &mut SeededRng) -> LogConfig {
+pub(super) fn config(rng: &mut SeededRng) -> LogConfig {
     let mut config = LogConfig::default();
     let block = if rng.chance(1, 2) { 512 } else { 4096 };
     config.segment.block_bytes = block;
@@ -272,7 +273,11 @@ fn events(rng: &mut SeededRng, fsync_latency: Duration) -> Vec<(Instant, Event)>
 
 /// A producer's batch of `records` records with values of `value_len` bytes,
 /// the first timestamped `first_ms` and each next 1 ms later, position not set.
-fn encode(records: usize, value_len: usize, first_ms: i64) -> Result<Vec<u8>, EncodeError> {
+pub(super) fn encode(
+    records: usize,
+    value_len: usize,
+    first_ms: i64,
+) -> Result<Vec<u8>, EncodeError> {
     let value: Vec<u8> = (0..value_len)
         .map(|i| u8::try_from((i * 31 + records) % 251).unwrap_or(0))
         .collect();
