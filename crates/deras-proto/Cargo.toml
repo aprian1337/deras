@@ -21,7 +21,12 @@ thiserror.workspace = true
 twox-hash.workspace = true
 
 [dev-dependencies]
+gungraun.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "batch"
+harness = false
 
 [lints]
 workspace = true

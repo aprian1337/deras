@@ -325,6 +325,7 @@ name = "deras-proto"
 version = "0.0.1"
 dependencies = [
  "crc32c",
+ "gungraun",
  "lz4_flex",
  "proptest",
  "ruzstd",
