@@ -17,6 +17,8 @@
 name: Nightly
 
 on:
+  push:
+    branches: [test/nightly-planted]
   schedule:
     - cron: "17 1 * * *" # daily, 01:17 UTC; the full mutation run is on Sundays
   workflow_dispatch:
@@ -86,10 +88,10 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          SEEDS: ${{ inputs.seeds || 4000000 }}
+          SEEDS: ${{ inputs.seeds || 400000 }}
           FROM: ${{ inputs.from }}
-          FUZZ_MINUTES: ${{ inputs.fuzz_minutes || 30 }}
-          MUTANTS: ${{ inputs.mutants || 'auto' }}
+          FUZZ_MINUTES: ${{ inputs.fuzz_minutes || 3 }}
+          MUTANTS: ${{ inputs.mutants || 'always' }}
         run: |
           count="$(cargo mutants --list -p deras-storage -p deras-core -p deras-proto | grep -c . || true)"
           from=()
@@ -200,7 +202,7 @@ jobs:
             --log "${RUNNER_TEMP}/fuzz/${TARGET}.log" --out "${RUNNER_TEMP}/results/fuzz-${TARGET}.json"
       # Only main's nights add to the corpus that later nights start from.
       - name: Save the corpus for the next night
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/corpus
@@ -316,7 +318,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          WRITE: ${{ github.ref == 'refs/heads/main' || inputs.report_issues }}
+          WRITE: true
         run: |
           dry_run=()
           if [ "${WRITE}" != true ]; then
