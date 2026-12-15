@@ -3,15 +3,23 @@
 
 //! The partition log scenario holds its invariants and replays from a seed (issue #79).
 
-use deras_sim::scenario::{self, LogTally};
+use deras_sim::scenario::{self, LogTally, Plant};
 
 /// Seeds every pull request runs. `cargo xtask sim` explores far more.
 const CI_SEEDS: u64 = 256;
 
-/// Runs the CI seeds once, failing on the first broken invariant, and adds
-/// up what they did.
-fn ci_seeds() -> LogTally {
+/// What the CI seeds did, added up, and a digest of every run.
+struct Seeds {
+    total: LogTally,
+    digest: u64,
+}
+
+/// Runs the CI seeds once, failing on the first broken invariant, adds up
+/// what they did, and folds each run's trace, steps and tally into a digest.
+fn ci_seeds() -> Seeds {
     let mut total = LogTally::default();
+    // FNV-1a, 64 bits.
+    let mut digest: u64 = 0xcbf2_9ce4_8422_2325;
     for seed in 0..CI_SEEDS {
         let run = scenario::partition_log(seed);
         assert!(
@@ -20,6 +28,10 @@ fn ci_seeds() -> LogTally {
             run.outcome.result
         );
         let t = run.tally;
+        let line = format!("{} {} {t:?}", run.outcome.trace, run.outcome.steps);
+        for byte in line.bytes() {
+            digest = (digest ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
         total.appends += t.appends;
         total.rounds += t.rounds;
         total.round_fsyncs += t.round_fsyncs;
@@ -28,15 +40,17 @@ fn ci_seeds() -> LogTally {
         total.tail_reads += t.tail_reads;
         total.cold_reads += t.cold_reads;
     }
-    total
+    Seeds { total, digest }
 }
 
-/// The invariants hold on every CI seed, and the seeds reach what #79
-/// asks for: crashes, commits that sync many appends at once, and tail
-/// reads from memory.
+/// The invariants hold on every CI seed, the seeds reach what #79 asks for
+/// (crashes, commits that sync many appends at once, and tail reads from
+/// memory), and every run is pinned: a change to what the scenario does on
+/// any seed shows here. If a change is intended, review it with
+/// `cargo insta review` and say why in the commit.
 #[test]
 fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
-    let total = ci_seeds();
+    let Seeds { total, digest } = ci_seeds();
     assert!(total.crashes > 100, "{total:?}");
     assert!(total.largest_group >= 16, "{total:?}");
     assert!(
@@ -45,6 +59,64 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
     );
     assert!(total.tail_reads > 1000, "{total:?}");
     assert!(total.cold_reads > 1000, "{total:?}");
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    LogTally {
+        appends: 58358,
+        rounds: 40715,
+        round_fsyncs: 28341,
+        largest_group: 64,
+        crashes: 624,
+        tail_reads: 36918,
+        cold_reads: 15964,
+    }
+    digest b181d7e343254788
+    ");
+}
+
+/// Each planted bug fails the runs that meet it, with the check that
+/// catches it, and the plain run passes on the same seeds.
+#[test]
+fn planted_bugs_are_caught() {
+    // Each plant, the check that must catch it, and other checks it may
+    // trip first: a short read planted for the read-back stays armed when
+    // the tail cache answers every read, and then fails the next recovery.
+    let cases: [(Plant, &str, &[&str]); 8] = [
+        (Plant::FailWithoutCrash, "failed with no fault", &[]),
+        (Plant::FailRecovery, "recovery failed", &[]),
+        (
+            Plant::FailReadBack,
+            "reading back after recovery",
+            &["recovery failed: read"],
+        ),
+        (Plant::FlipReadByte, "which the model does not hold", &[]),
+        (Plant::DropReadBatch, "which the model does not hold", &[]),
+        (
+            Plant::MiscountReadBytes,
+            "which the model does not hold",
+            &[],
+        ),
+        (
+            Plant::ReadPastCommitted,
+            "which the model does not hold",
+            &[],
+        ),
+        (Plant::ColdTail, "reading the newest batch", &[]),
+    ];
+    for (plant, expected, also) in cases {
+        let mut caught = 0;
+        for seed in 0..32 {
+            let run = scenario::partition_log_with(seed, plant);
+            if let Err(violation) = run.outcome.result {
+                let message = &violation.message;
+                assert!(
+                    message.contains(expected) || also.iter().any(|m| message.contains(m)),
+                    "{plant:?} on seed {seed}: {violation}"
+                );
+                caught += usize::from(message.contains(expected));
+            }
+        }
+        assert!(caught > 0, "{plant:?} was never caught by its check");
+    }
 }
 
 #[test]
@@ -69,9 +141,9 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace 2e7d42c69c443f6f, 432 steps, Ok(())
-    seed 1: trace 5b4524a79d3fb774, 173 steps, Ok(())
-    seed 2: trace a3451813d5dc7ea8, 223 steps, Ok(())
-    seed 3: trace 63f640b0bc24c8cb, 209 steps, Ok(())
+    seed 0: trace 12dd431194dda3d8, 432 steps, Ok(())
+    seed 1: trace 340b375f1f28dc50, 173 steps, Ok(())
+    seed 2: trace 240c8b32f04f7e38, 223 steps, Ok(())
+    seed 3: trace b5721d83419b32b6, 209 steps, Ok(())
     ");
 }

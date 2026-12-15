@@ -10,7 +10,7 @@ use core::time::Duration;
 
 use deras_io::mem::{MemFs, block_on};
 use deras_io::{Instant, Rng, SeededRng};
-use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
+use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, EncodeError, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{FsyncPolicy, LogConfig, PartitionLog, PendingAppends, TailCache};
 
@@ -26,6 +26,10 @@ const RUN: Duration = Duration::from_secs(3);
 const MAX_ROUNDS: usize = 100_000;
 /// Upper bound on crashes during one recovery.
 const MAX_RECOVERY_CRASHES: usize = 4;
+/// Timestamp of the first record produced.
+const FIRST_RECORD_MS: i64 = 1_000;
+/// Bytes each read asks for when the whole log is read back.
+const READ_BACK: usize = 65_536;
 /// Most bytes one consumer read asks for.
 const MAX_READ: u64 = 16 * 1024;
 
@@ -81,7 +85,40 @@ pub struct LogOutcome {
 /// - At the end, after a clean close and a crash, every batch is there.
 #[must_use]
 pub fn partition_log(seed: u64) -> LogOutcome {
-    block_on(run(seed))
+    partition_log_with(seed, Plant::Nothing)
+}
+
+/// A bug to plant in the run, to show that the scenario's checks catch it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Plant {
+    /// No bug: the run of [`partition_log`].
+    Nothing,
+    /// The first commit fails though nothing crashed.
+    FailWithoutCrash,
+    /// Opening the log after the first crash fails though nothing crashed.
+    FailRecovery,
+    /// Reading back after the first recovery fails though nothing crashed.
+    FailReadBack,
+    /// A consumer read sees one byte other than the log returned.
+    FlipReadByte,
+    /// A consumer read sees one batch fewer than the log returned.
+    DropReadBatch,
+    /// A consumer read sees one byte more counted than the log returned.
+    MiscountReadBytes,
+    /// A consumer read returns a batch that is not written yet: the newest
+    /// written batch is taken for one that is not.
+    ReadPastCommitted,
+    /// A read of the newest batch is seen to touch a file.
+    ColdTail,
+}
+
+/// Runs the partition log scenario for `seed` with `plant` planted. With
+/// [`Plant::Nothing`] it is [`partition_log`]; with any other bug, a run that
+/// meets the bug fails.
+#[must_use]
+pub fn partition_log_with(seed: u64, plant: Plant) -> LogOutcome {
+    block_on(run(seed, plant))
 }
 
 /// A batch the model holds.
@@ -126,14 +163,24 @@ struct State {
     tally: LogTally,
     /// Timestamps of produced records only grow, so reads by time have one answer.
     next_record_ms: i64,
+    /// The bug planted in this run, if any.
+    plant: Plant,
 }
 
-async fn run(seed: u64) -> LogOutcome {
+async fn run(seed: u64, plant: Plant) -> LogOutcome {
     let mut rng = SeededRng::new(seed);
     let config = config(&mut rng);
     let fsync_latency = Duration::from_micros(200 + rng.below(8_000));
     let events = events(&mut rng, fsync_latency);
-    let capacity = index(512 + rng.below(32 * 1024));
+    // Now and then the first batch fills the cache exactly.
+    let first = events.iter().find_map(|&(_, event)| match event {
+        Event::Produce { records, value_len } => encode(records, value_len, FIRST_RECORD_MS).ok(),
+        Event::Read | Event::Crash => None,
+    });
+    let capacity = match first {
+        Some(batch) if rng.chance(1, 4) => batch.len(),
+        Some(_) | None => index(512 + rng.below(32 * 1024)),
+    };
     let mut state = State {
         rng,
         fs: MemFs::new(),
@@ -150,7 +197,8 @@ async fn run(seed: u64) -> LogOutcome {
         trace: TraceHash::new(),
         steps: 0,
         tally: LogTally::default(),
-        next_record_ms: 1_000,
+        next_record_ms: FIRST_RECORD_MS,
+        plant,
     };
     state
         .trace
@@ -221,6 +269,41 @@ fn events(rng: &mut SeededRng, fsync_latency: Duration) -> Vec<(Instant, Event)>
     events
 }
 
+/// A producer's batch of `records` records with values of `value_len` bytes,
+/// the first timestamped `first_ms` and each next 1 ms later, position not set.
+fn encode(records: usize, value_len: usize, first_ms: i64) -> Result<Vec<u8>, EncodeError> {
+    let value: Vec<u8> = (0..value_len)
+        .map(|i| u8::try_from((i * 31 + records) % 251).unwrap_or(0))
+        .collect();
+    let list: Vec<Record<'_>> = (0..records)
+        .map(|i| Record {
+            attributes: 0,
+            timestamp_delta: i64::try_from(i).unwrap_or(0),
+            offset_delta: i32::try_from(i).unwrap_or(0),
+            key: None,
+            value: Some(&value),
+            headers: &[],
+        })
+        .collect();
+    let last_delta = i32::try_from(records.saturating_sub(1)).unwrap_or(0);
+    let info = BatchInfo {
+        base_offset: Offset::ZERO,
+        term: Term::ZERO,
+        prev_link: Link::new(0),
+        partition_uid: PARTITION,
+        attributes: Attributes::default(),
+        last_offset_delta: last_delta,
+        base_timestamp: first_ms,
+        max_timestamp: first_ms + i64::from(last_delta),
+        producer_id: -1,
+        producer_epoch: -1,
+        base_sequence: -1,
+    };
+    let mut out = Vec::new();
+    BatchEncoder::new().encode(&info, &list, &mut out)?;
+    Ok(out)
+}
+
 fn below_u32(rng: &mut SeededRng, bound: u32) -> u32 {
     u32::try_from(rng.below(u64::from(bound))).unwrap_or(0)
 }
@@ -231,6 +314,11 @@ impl State {
             at: self.now,
             message,
         }
+    }
+
+    /// Whether `plant` is the bug planted in this run.
+    fn planted(&self, plant: Plant) -> bool {
+        self.plant == plant
     }
 
     fn wall_ms(&self) -> i64 {
@@ -321,8 +409,8 @@ impl State {
             Ok(appended) => {
                 let base = self.next_offset();
                 let last = base + u64::try_from(records).unwrap_or(1) - 1;
-                if appended.base_offset != Offset::new(base)
-                    || appended.last_offset != Offset::new(last)
+                if (appended.base_offset, appended.last_offset)
+                    != (Offset::new(base), Offset::new(last))
                 {
                     return Err(self.violation(format!(
                         "append got offsets {}..={}, expected {base}..={last}",
@@ -351,44 +439,17 @@ impl State {
     }
 
     fn batch(&self, records: usize, value_len: usize, first_ms: i64) -> Result<Vec<u8>, Violation> {
-        let value: Vec<u8> = (0..value_len)
-            .map(|i| u8::try_from((i * 31 + records) % 251).unwrap_or(0))
-            .collect();
-        let list: Vec<Record<'_>> = (0..records)
-            .map(|i| Record {
-                attributes: 0,
-                timestamp_delta: i64::try_from(i).unwrap_or(0),
-                offset_delta: i32::try_from(i).unwrap_or(0),
-                key: None,
-                value: Some(&value),
-                headers: &[],
-            })
-            .collect();
-        let last_delta = i32::try_from(records.saturating_sub(1)).unwrap_or(0);
-        let info = BatchInfo {
-            base_offset: Offset::ZERO,
-            term: Term::ZERO,
-            prev_link: Link::new(0),
-            partition_uid: PARTITION,
-            attributes: Attributes::default(),
-            last_offset_delta: last_delta,
-            base_timestamp: first_ms,
-            max_timestamp: first_ms + i64::from(last_delta),
-            producer_id: -1,
-            producer_epoch: -1,
-            base_sequence: -1,
-        };
-        let mut out = Vec::new();
-        BatchEncoder::new()
-            .encode(&info, &list, &mut out)
-            .map_err(|e| self.violation(format!("encoding a batch failed: {e}")))?;
-        Ok(out)
+        encode(records, value_len, first_ms)
+            .map_err(|e| self.violation(format!("encoding a batch failed: {e}")))
     }
 
     async fn commit(&mut self) -> Result<(), Violation> {
         let waiting = self.pending.len();
         let before = self.fs.stats().syncs;
         let now = self.now;
+        if self.planted(Plant::FailWithoutCrash) {
+            self.fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+        }
         let committed = match self.log()?.commit(now).await {
             Ok(committed) => committed,
             Err(e) => return self.failed(&e.to_string()).await,
@@ -404,6 +465,13 @@ impl State {
         if syncs != expected {
             return Err(self.violation(format!(
                 "a commit round with {waiting} appends waiting under {fsync} made {syncs} fsyncs"
+            )));
+        }
+        // Every policy counts each appended batch as written once committed.
+        if committed != Offset::new(self.next_offset()) {
+            return Err(self.violation(format!(
+                "a commit under {fsync} returned {committed}, not the next offset {}",
+                self.next_offset()
             )));
         }
         let mut group = 0;
@@ -441,11 +509,11 @@ impl State {
         self.read_newest().await
     }
 
-    /// Reads the newest committed batch, which must come from memory when
-    /// it was appended since the log was opened and fits in the cache.
+    /// Reads the newest batch, now committed, which comes from memory
+    /// exactly when it was appended since the log was opened and fits in the
+    /// cache.
     async fn read_newest(&mut self) -> Result<(), Violation> {
-        let committed = self.log()?.committed_offset().get();
-        let Some(newest) = self.held.iter().rev().find(|h| h.last < committed) else {
+        let Some(newest) = self.held.last() else {
             return Ok(());
         };
         let (base, len) = (newest.base, newest.bytes.len());
@@ -456,15 +524,18 @@ impl State {
         let Some(read) = read else {
             return Ok(());
         };
-        if in_cache {
-            let reads = self.fs.stats().reads - before;
-            if reads != 0 || !read.cached {
-                return Err(self.violation(format!(
-                    "reading the newest batch at {base} made {reads} file reads"
-                )));
-            }
-            self.tally.tail_reads += 1;
+        let mut reads = self.fs.stats().reads - before;
+        if self.planted(Plant::ColdTail) {
+            reads += 1;
         }
+        if (reads == 0, read.cached) != (in_cache, in_cache) {
+            return Err(self.violation(format!(
+                "reading the newest batch at {base}, of {len} bytes, made {reads} file reads \
+                 and came from the cache: {}",
+                read.cached
+            )));
+        }
+        self.tally.tail_reads += u64::from(in_cache);
         Ok(())
     }
 
@@ -472,18 +543,32 @@ impl State {
     async fn read(&mut self) -> Result<(), Violation> {
         let committed = self.log()?.committed_offset().get();
         let max_bytes = index(1 + self.rng.below(MAX_READ));
-        match self.rng.below(4) {
+        let mut out = Vec::new();
+        match self.rng.below(5) {
             0 => {
-                let ts = 900 + i64::try_from(self.rng.below(4_000)).unwrap_or(0);
+                // Often the newest batch's time, which may not be committed.
+                let ts = match self.held.last() {
+                    Some(h) if self.rng.chance(1, 2) => h.first_ms,
+                    _ => 900 + i64::try_from(self.rng.below(4_000)).unwrap_or(0),
+                };
                 self.read_time(ts).await
             }
-            1 => {
-                let mut out = Vec::new();
-                self.read_at(0, max_bytes, &mut out).await.map(drop)
+            1 => self.read_at(0, max_bytes, &mut out).await.map(drop),
+            2 => {
+                // Exactly two batches' worth, from a written batch.
+                let written = self.held.iter().take_while(|h| h.last < committed);
+                let pairs: Vec<(u64, usize)> = written
+                    .clone()
+                    .zip(written.skip(1))
+                    .map(|(a, b)| (a.base, a.bytes.len() + b.bytes.len()))
+                    .collect();
+                match pairs.get(index(self.rng.below(pairs.len() as u64))) {
+                    Some(&(from, both)) => self.read_at(from, both, &mut out).await.map(drop),
+                    None => Ok(()),
+                }
             }
             _ => {
                 let from = self.rng.below(committed + 2);
-                let mut out = Vec::new();
                 self.read_at(from, max_bytes, &mut out).await.map(drop)
             }
         }
@@ -504,25 +589,22 @@ impl State {
         let result = log
             .read(Offset::new(from), max_bytes, out, &mut self.cache)
             .await;
-        let read = match result {
-            Ok(read) => read,
-            Err(deras_storage::StorageError::OffsetOutOfRange { .. }) if from > committed => {
-                return Ok(None);
+        let past = from > committed;
+        let mut read = match (result, past) {
+            (Ok(read), false) => read,
+            (Ok(_), true) => {
+                return Err(self.violation(format!(
+                    "a read at {from} past the committed offset {committed} succeeded"
+                )));
             }
-            Err(e) => {
+            (Err(deras_storage::StorageError::OffsetOutOfRange { .. }), true) => return Ok(None),
+            (Err(e), _) => {
                 self.failed(&e.to_string()).await?;
                 return Ok(None);
             }
         };
         self.trace.write_debug(&read);
-        if from > committed {
-            return Err(self.violation(format!(
-                "a read at {from} past the committed offset {committed} succeeded"
-            )));
-        }
-        if !read.cached {
-            self.tally.cold_reads += 1;
-        }
+        self.tally.cold_reads += u64::from(!read.cached);
         if from == committed {
             return if read.count == 0 {
                 Ok(Some(read))
@@ -532,6 +614,20 @@ impl State {
                 )))
             };
         }
+        if self.planted(Plant::FlipReadByte)
+            && let Some(byte) = out.last_mut()
+        {
+            *byte = !*byte;
+        }
+        if self.planted(Plant::DropReadBatch) {
+            read.count = read.count.saturating_sub(1);
+        }
+        if self.planted(Plant::MiscountReadBytes) {
+            read.bytes = read.bytes.wrapping_add(1);
+        }
+        // A batch is written once its last record is below the committed
+        // offset. Planted: the newest committed record counts as not written.
+        let written_end = committed - u64::from(self.planted(Plant::ReadPastCommitted));
         let Some(first) = self
             .held
             .iter()
@@ -539,17 +635,17 @@ impl State {
         else {
             return Err(self.violation(format!("the model has no batch holding {from}")));
         };
-        let expected = self.held.get(first..first + read.count).unwrap_or(&[]);
-        let matches = read.count > 0
-            && expected.len() == read.count
-            && expected.iter().all(|h| h.last < committed)
-            && expected.iter().map(|h| h.bytes.len()).sum::<usize>() == out.len()
-            && expected.iter().flat_map(|h| h.bytes.iter()).eq(out.iter())
-            && (read.count == 1 || read.bytes <= max_bytes)
-            && expected
-                .last()
-                .is_some_and(|h| read.next_offset == Offset::new(h.last + 1));
-        if !matches {
+        let returned = self.held.get(first..first + read.count).unwrap_or(&[]);
+        let bytes: usize = returned.iter().map(|h| h.bytes.len()).sum();
+        let next = returned.last().map(|h| Offset::new(h.last + 1));
+        // Whole batches, at least one, none past the committed offset, and
+        // more than one only within `max_bytes`.
+        let fits = read.count == 1 || bytes <= max_bytes;
+        let written = returned.iter().all(|h| h.last < written_end);
+        let same = returned.iter().flat_map(|h| h.bytes.iter()).eq(out.iter());
+        if (returned.len(), next, read.bytes, fits, written, same)
+            != (read.count, Some(read.next_offset), bytes, true, true, true)
+        {
             return Err(self.violation(format!(
                 "a read at {from} of {max_bytes} bytes returned {read:?}, which the model does not hold"
             )));
@@ -562,7 +658,7 @@ impl State {
         let expected = self
             .held
             .iter()
-            .filter(|h| h.last < committed)
+            .filter(|h| h.base < committed)
             .find(|h| h.first_ms + i64::try_from(h.last - h.base).unwrap_or(0) >= ts)
             .map(|h| Offset::new(h.base + u64::try_from(ts - h.first_ms).unwrap_or(0)));
         let found = match self.log()?.offset_for_time(ts).await {
@@ -607,10 +703,10 @@ impl State {
         // Producers still waiting learn their batches may be lost.
         let lost = self.pending.drain().count();
         self.trace.write_debug(&lost);
-        for attempt in 0..MAX_RECOVERY_CRASHES {
+        // Recovery itself may crash a few times.
+        for _ in 1..MAX_RECOVERY_CRASHES {
             self.crash();
-            // Recovery itself may crash, except on the last attempt.
-            if attempt + 1 < MAX_RECOVERY_CRASHES && self.rng.chance(1, 4) {
+            if self.rng.chance(1, 4) {
                 let changes = self.rng.below(8);
                 self.fs.faults().halt_after(changes);
             }
@@ -623,13 +719,25 @@ impl State {
                 Err(Some(violation)) => return Err(violation),
             }
         }
-        Err(self.violation("recovery never finished".into()))
+        // The last attempt runs with no halt armed.
+        self.crash();
+        match self.reopen_after_crash().await {
+            Ok(log) => {
+                self.log = Some(log);
+                Ok(())
+            }
+            Err(None) => Err(self.violation("recovery halted with no halt armed".into())),
+            Err(Some(violation)) => Err(violation),
+        }
     }
 
     /// Opens the log after a crash and checks it against the model. Fails
     /// with `None` if the file system halted again.
     async fn reopen_after_crash(&mut self) -> Result<PartitionLog<MemFs>, Option<Violation>> {
         let wall_ms = self.wall_ms();
+        if self.planted(Plant::FailRecovery) {
+            self.fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+        }
         let opened = PartitionLog::open(
             self.fs.clone(),
             DIR,
@@ -668,7 +776,7 @@ impl State {
                 self.acked
             ))));
         }
-        if log.committed_offset().get() != next || log.durable_offset().get() != next {
+        if (log.committed_offset().get(), log.durable_offset().get()) != (next, next) {
             return Err(Some(self.violation(format!(
                 "after recovery the committed offset is {} and the durable one {}, not {next}",
                 log.committed_offset(),
@@ -684,6 +792,9 @@ impl State {
         self.cached_from = next;
         // Read everything back from the files. Reads may rebuild index
         // files, so they too can meet the halted file system.
+        if self.planted(Plant::FailReadBack) {
+            self.fs.faults().short_next_read(0);
+        }
         let mut out = Vec::new();
         let mut from = 0;
         for _ in 0..=keep {
@@ -691,7 +802,7 @@ impl State {
                 break;
             }
             match log
-                .read(Offset::new(from), 64 * 1024, &mut out, &mut self.cache)
+                .read(Offset::new(from), READ_BACK, &mut out, &mut self.cache)
                 .await
             {
                 Ok(read) => from = read.next_offset.get(),
@@ -720,11 +831,7 @@ impl State {
             };
             match log.close(&mut self.cache).await {
                 Ok(()) => return self.reopen().await,
-                Err(e) if self.fs.halted() => {
-                    self.trace.write_debug(&e.to_string());
-                    self.recover().await?;
-                }
-                Err(e) => return Err(self.violation(format!("close failed: {e}"))),
+                Err(e) => self.failed(&e.to_string()).await?,
             }
         }
         Err(self.violation("the log never closed".into()))
@@ -758,7 +865,7 @@ impl State {
                 break;
             }
             let read = log
-                .read(Offset::new(from), 64 * 1024, &mut out, &mut self.cache)
+                .read(Offset::new(from), READ_BACK, &mut out, &mut self.cache)
                 .await
                 .map_err(|e| self.violation(format!("reading back after close: {e}")))?;
             from = read.next_offset.get();
