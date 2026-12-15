@@ -23,9 +23,11 @@ insta = { version = "1.49.0", default-features = false }
 lz4_flex = "0.14.2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ruzstd = "0.9.1"
+serde_json = "1.0.157"
 thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64"] }
+unicode-width = "0.2.3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

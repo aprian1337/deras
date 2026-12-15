@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-term"
+description = "Terminal output conventions shared by every Deras command: color, errors, tables, JSON, exit codes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Published together with the CLI (#92), which is its first published user.
+publish = false
+
+[dependencies]
+unicode-width.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
