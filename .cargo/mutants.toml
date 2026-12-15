@@ -49,4 +49,14 @@ exclude_re = [
   # covers a first start whose crash lost that directory, which no CI seed reaches. Treating
   # another error as NotFound would hide a planting failure, not a node bug.
   'replace == with != in Run::plant_stray',
+  # The idempotent producer scenario's last check compares the producer state rebuilt from
+  # snapshots with the one rebuilt from the log alone. No CI seed makes them disagree, and the
+  # planted flaws break the log, not the snapshots, so weakening the comparison is caught only
+  # by a test of the test.
+  'idempotent_producer\.rs:\d+:\d+: replace match guard \(p, b\) == \(producer, batches\) with true in State::finish',
+  'idempotent_producer\.rs:\d+:\d+: replace >= with < in State::finish',
+  # REPLAY_CHUNK, the bytes a partition asks for at a time while it rebuilds producer state.
+  # A read always returns at least one whole batch, so a smaller chunk changes how many reads
+  # the replay takes, not what it reads.
+  'deras-storage/src/partition\.rs:\d+:\d+: replace << with >>',
 ]
