@@ -8,7 +8,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::options::{Kind, OPTIONS, by_key};
-use super::{Config, ConfigFile, Problem, Source, apply, suggest};
+use super::{Config, ConfigFile, MAX_QUOTED, Problem, Source, apply, cut, suggest};
 
 /// Applies every key of `file` to `config`, recording each problem.
 pub(super) fn apply_file(config: &mut Config, file: &ConfigFile, problems: &mut Vec<Problem>) {
@@ -76,7 +76,7 @@ fn walk(
             None => String::from("remove it; `deras-server config reference` lists every option"),
         };
         problems.push(Problem {
-            option: Some(full),
+            option: Some(cut(&full, MAX_QUOTED)),
             source: Some(source),
             what: String::from("unknown option"),
             fix,

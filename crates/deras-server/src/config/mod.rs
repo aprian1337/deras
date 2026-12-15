@@ -38,8 +38,13 @@ pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Environment variables with the `DERAS_` prefix that are not options.
 const NOT_OPTIONS: [&str; 2] = ["DERAS_CONFIG", "DERAS_FAULT"];
 
-/// Longest piece of a rejected value quoted back in a message.
+/// Longest piece of a rejected value or an unknown name quoted back in a
+/// message.
 const MAX_QUOTED: usize = 80;
+
+/// Longest piece of a path quoted back in a message. Longer than a value,
+/// so that the paths people use are shown whole.
+const MAX_QUOTED_PATH: usize = 200;
 
 /// Where a value came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +59,7 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Default => f.write_str("default"),
-            Self::File { path, line } => write!(f, "{}:{line}", path.display()),
+            Self::File { path, line } => write!(f, "{}:{line}", shorten_path(path)),
             Self::Env(name) => write!(f, "environment variable {name}"),
             Self::Flag(flag) => write!(f, "flag {flag}"),
         }
@@ -181,7 +186,8 @@ pub(crate) struct Invalid {
 /// One reason a configuration is invalid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Problem {
-    /// The option at fault, when there is one.
+    /// The option at fault, when there is one. An unknown key is kept as
+    /// written, cut to [`MAX_QUOTED`] characters.
     pub(crate) option: Option<String>,
     /// Where the bad value came from.
     pub(crate) source: Option<Source>,
@@ -192,8 +198,12 @@ pub(crate) struct Problem {
 impl Problem {
     /// What happened, led by the option and the source of its value:
     /// "runtime.shards (flag --shards): `0` is not accepted".
+    ///
+    /// The option is escaped, since an unknown key is the user's text; the
+    /// headline is always one line.
     pub(crate) fn headline(&self) -> String {
-        match (&self.option, &self.source) {
+        let option = self.option.as_deref().map(shorten);
+        match (option, &self.source) {
             (Some(option), Some(source)) => format!("{option} ({source}): {}", self.what),
             (Some(option), None) => format!("{option}: {}", self.what),
             (None, Some(source)) => format!("{source}: {}", self.what),
@@ -217,7 +227,7 @@ pub(crate) fn read_file(path: &Path) -> Result<ConfigFile, Problem> {
     let problem = |what: String, fix: &str| Problem {
         option: None,
         source: None,
-        what: format!("{}: {what}", path.display()),
+        what: format!("{}: {what}", shorten_path(path)),
         fix: fix.to_owned(),
     };
     let file = std::fs::File::open(path).map_err(|e| {
@@ -334,7 +344,10 @@ fn apply_env(
             warnings.push(Problem {
                 option: None,
                 source: None,
-                what: format!("{name} is not a configuration option, so it is ignored"),
+                what: format!(
+                    "{} is not a configuration option, so it is ignored",
+                    shorten(name)
+                ),
                 fix,
             });
             continue;
@@ -385,11 +398,11 @@ fn check_data_dir(config: &Config) -> Option<Problem> {
         Ok(meta) if meta.is_dir() => return None,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Ok(_) => (
-            format!("{} exists and is not a directory", path.display()),
+            format!("{} exists and is not a directory", shorten_path(path)),
             "point it at a directory, or at a path that does not exist yet",
         ),
         Err(e) => (
-            format!("{} cannot be checked: {e}", path.display()),
+            format!("{} cannot be checked: {e}", shorten_path(path)),
             "point it at a directory the node can reach",
         ),
     };
@@ -450,22 +463,46 @@ fn distance(a: &str, b: &str) -> usize {
     previous[b.len()]
 }
 
-/// `text` as it is quoted back in a message: control characters escaped, so a
-/// value cannot break up or recolour the output, and cut to [`MAX_QUOTED`]
-/// characters, so one long value cannot flood the log.
+/// `text` as it is quoted back in a message: control characters and
+/// direction overrides escaped, so a value cannot break up, reorder, or
+/// recolour the output, and cut to [`MAX_QUOTED`] characters, so one long
+/// value cannot flood the log.
 fn shorten(text: &str) -> String {
+    quote_back(text, MAX_QUOTED)
+}
+
+/// `path` as it is quoted back in a message, as [`shorten`] does for values
+/// but cut to [`MAX_QUOTED_PATH`] characters.
+fn shorten_path(path: &Path) -> String {
+    quote_back(&path.to_string_lossy(), MAX_QUOTED_PATH)
+}
+
+/// `text` with its control characters and direction overrides escaped, cut
+/// so that what is shown, escapes included, is at most `max` characters,
+/// with `...` when something was cut. An escape is never cut in half.
+pub(crate) fn quote_back(text: &str, max: usize) -> String {
     let mut quoted = String::new();
-    for c in text.chars().take(MAX_QUOTED) {
-        if c.is_control() {
-            quoted.extend(c.escape_debug());
-        } else {
-            quoted.push(c);
+    let mut shown = 0;
+    for c in text.chars() {
+        let mut buf = [0; 4];
+        let piece = deras_term::sanitize(c.encode_utf8(&mut buf));
+        let len = piece.chars().count();
+        if shown + len > max {
+            quoted.push_str("...");
+            break;
         }
-    }
-    if text.chars().nth(MAX_QUOTED).is_some() {
-        quoted.push_str("...");
+        shown += len;
+        quoted.push_str(&piece);
     }
     quoted
+}
+
+/// `text` cut to `max` characters, with `...` when something was cut.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 #[cfg(test)]

@@ -513,3 +513,79 @@ fn sources_display() {
     );
     assert_eq!(Source::Flag("--x").to_string(), "flag --x");
 }
+
+#[test]
+fn escapes_count_toward_the_cut() {
+    // Each escape takes several characters; the quoted piece stays within
+    // the limit and no escape is cut in half.
+    let quoted = shorten(&"\u{1b}".repeat(MAX_QUOTED));
+    assert_eq!(quoted, format!("{}...", "\\u{1b}".repeat(MAX_QUOTED / 6)));
+    assert_eq!(shorten("ab\u{202e}cd"), "ab\\u{202e}cd");
+    assert_eq!(quote_back("abcdef", 3), "abc...");
+    assert_eq!(quote_back("abc", 3), "abc");
+    assert_eq!(quote_back("a\nb", 2), "a...");
+}
+
+/// #137, found by the `config` fuzz target: names and paths from outside
+/// are escaped and cut, so every problem stays on one short line.
+#[test]
+fn names_and_paths_from_outside_stay_on_one_line() {
+    let name = format!("DERAS_X\n\u{1b}[2J{}", "Y".repeat(500));
+    let loaded = run(None, &[(&name, "1")], &[]).unwrap();
+    let what = &loaded.warnings[0].what;
+    assert!(what.starts_with("DERAS_X\\n\\u{1b}[2JYYY"), "{what}");
+    assert!(
+        what.contains("YYY... is not a configuration option"),
+        "{what}"
+    );
+    assert!(what.chars().count() < 150, "{what}");
+
+    let key = format!("\"a\\nb{}\" = 1\n", "c".repeat(500));
+    let invalid = run(Some(&file(&key)), &[], &[]).unwrap_err();
+    let headline = invalid.problems[0].headline();
+    assert!(headline.starts_with("a\\nbccc"), "{headline}");
+    assert!(
+        headline.ends_with("c... (deras.toml:1): unknown option"),
+        "{headline}"
+    );
+    // The JSON output keeps the key as written, cut to the same length.
+    let option = invalid.problems[0].option.as_deref().unwrap();
+    assert!(
+        option.starts_with("a\nbccc") && option.ends_with("c..."),
+        "{option}"
+    );
+
+    let toml = ConfigFile {
+        path: PathBuf::from("bad\nname.toml"),
+        text: String::from("shards = 1\n"),
+    };
+    let invalid = run(Some(&toml), &[], &[]).unwrap_err();
+    assert_eq!(
+        invalid.problems[0].headline(),
+        "shards (bad\\nname.toml:1): unknown option"
+    );
+
+    // A name too long for the file system cannot be checked.
+    let dir = format!("{}\n", "d".repeat(300));
+    let invalid = run(None, &[], &[("--data-dir", &dir)]).unwrap_err();
+    let headline = invalid.problems[0].headline();
+    assert!(
+        headline.starts_with(&format!(
+            "data_dir (flag --data-dir): {}...",
+            "d".repeat(200)
+        )),
+        "{headline}"
+    );
+    assert!(headline.contains("... cannot be checked: "), "{headline}");
+    let data_dir = std::env::temp_dir().join("deras-config-test-file\nname");
+    std::fs::write(&data_dir, b"").unwrap();
+    let path = data_dir.to_str().unwrap();
+    let invalid = run(None, &[], &[("--data-dir", path)]).unwrap_err();
+    std::fs::remove_file(&data_dir).unwrap();
+    let headline = invalid.problems[0].headline();
+    assert!(!headline.contains('\n'), "{headline}");
+    assert!(
+        headline.contains("file\\nname exists and is not a directory"),
+        "{headline}"
+    );
+}
