@@ -70,9 +70,11 @@ impl Contents {
         self.durable.truncate(self.low_len);
         self.durable.resize(self.current.len(), 0);
         if let Some((lo, hi)) = self.dirty.take() {
+            // Both are as long as the file now; a range past its end was cut.
             let hi = hi.min(self.current.len());
-            if lo < hi {
-                self.durable[lo..hi].copy_from_slice(&self.current[lo..hi]);
+            if let (Some(to), Some(from)) = (self.durable.get_mut(lo..hi), self.current.get(lo..hi))
+            {
+                to.copy_from_slice(from);
             }
         }
         self.low_len = self.current.len();
