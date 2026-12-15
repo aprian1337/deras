@@ -6,10 +6,13 @@
 //! error, never panic, and every answer must be one the segment really holds.
 //!
 //! The first byte picks a mode. In even modes the rest of the input becomes
-//! the log and its two index files as they are. In odd modes the input
-//! describes batches, which a real active segment writes and seals; then
-//! some bytes of the three files are changed before the segment is opened
-//! again. Every lookup that succeeds must then agree with what was written.
+//! the log and its two index files as they are, the log ending with a seal
+//! trailer the harness writes or with none. In odd modes the input describes
+//! batches, which a real active segment writes and seals; then some bytes of
+//! the three files are changed, or the log is cut back to a batch boundary
+//! and given a forged seal trailer, before the segment is opened again.
+//! Every lookup that succeeds must then agree with what was written: a batch
+//! that was written is never reported missing.
 
 #![no_main]
 
@@ -20,8 +23,8 @@ use deras_io::{File, Fs, OpenMode};
 use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Link, Record};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    ActiveSegment, BatchLocation, FileKind, Position, SEGMENT_HEADER_LEN, SealedSegment,
-    SegmentConfig, SegmentHeader, StorageError, file_name,
+    ActiveSegment, BatchLocation, FileKind, Position, SEGMENT_HEADER_LEN, SealTrailer,
+    SealedSegment, SegmentConfig, SegmentHeader, StorageError, file_name,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -47,6 +50,10 @@ impl Input<'_> {
 
     fn u32(&mut self) -> u32 {
         u32::from_le_bytes([self.byte(), self.byte(), self.byte(), self.byte()])
+    }
+
+    fn u64(&mut self) -> u64 {
+        u64::from(self.u32()) | u64::from(self.u32()) << 32
     }
 
     fn take(&mut self, len: usize) -> &[u8] {
@@ -197,10 +204,28 @@ async fn ask<F: File>(segment: &mut SealedSegment<F>, written: Option<&[Written]
 async fn raw(fs: &MemFs, mut input: Input<'_>) {
     let config = config(&mut input);
     let base = Offset::new(u64::from(input.byte()));
+    let mut log = Vec::new();
     for kind in KINDS {
         let len = usize::from(input.u16());
         let bytes = input.take(len).to_vec();
         put(fs, kind, base, &bytes).await;
+        if kind == FileKind::Log {
+            log = bytes;
+        }
+    }
+    // Read last, so inputs from before seal trailers keep their meaning.
+    let seal = input.byte();
+    if seal % 3 != 0 {
+        // A valid trailer gets the bytes before it read as batches; one that
+        // records no batch lets a log without any open.
+        let (next, link) = if seal % 3 == 1 {
+            (base, Link::genesis(PARTITION))
+        } else {
+            (Offset::new(input.u64()), Link::new(input.u64()))
+        };
+        let end = Position::new(u32::try_from(log.len()).unwrap());
+        log.extend_from_slice(&SealTrailer::new(PARTITION, base, end, next, link).encode());
+        put(fs, FileKind::Log, base, &log).await;
     }
     if let Ok(mut segment) = SealedSegment::open(fs, Path::new(DIR), PARTITION, base, config).await
     {
@@ -264,6 +289,7 @@ async fn written(fs: &MemFs, mut input: Input<'_>) -> Result<(), StorageError> {
         }
     }
     let mut sealed = segment.seal().await?;
+    let (next, last_link) = (sealed.next_offset(), sealed.last_link());
     ask(&mut sealed, Some(&written), base).await;
     drop(sealed);
 
@@ -273,6 +299,25 @@ async fn written(fs: &MemFs, mut input: Input<'_>) -> Result<(), StorageError> {
         let kind = KINDS[usize::from(what % 3)];
         log_changed |= kind == FileKind::Log;
         change(fs, kind, base, input.u32(), input.byte(), what & 0x80 != 0).await;
+    }
+    // Read last, so inputs from before this change keep their meaning.
+    let cut = input.byte();
+    if cut & 1 != 0 && !written.is_empty() {
+        // The log cut back to where a batch starts, which once opened as a
+        // shorter segment, and perhaps sealed again there by a forger who
+        // knows how the segment really ended.
+        log_changed = true;
+        let at = written[usize::from(cut >> 2) % written.len()].position;
+        let path = Path::new(DIR).join(file_name(base, FileKind::Log));
+        let log = fs.open(&path, OpenMode::Existing).await.unwrap();
+        log.set_len(u64::from(at.get())).await.unwrap();
+        if cut & 2 != 0 {
+            let trailer = SealTrailer::new(PARTITION, base, at, next, last_link);
+            log.write_at(trailer.encode().to_vec(), u64::from(at.get()))
+                .await
+                .0
+                .unwrap();
+        }
     }
     match SealedSegment::open(fs, Path::new(DIR), PARTITION, base, config).await {
         Ok(mut sealed) => {
