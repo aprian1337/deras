@@ -12,7 +12,7 @@
 use std::env;
 use std::process::ExitCode;
 
-use deras_sim::scenario;
+use deras_sim::scenario::{self, Outcome};
 use deras_term::{ColorChoice, ColorEnv, Diagnostic, Exit, Terminal, write_stderr};
 
 const HELP: &str = "Runs the simulation scenarios over many seeds. Usually started through \
@@ -77,19 +77,29 @@ fn parse(args: &[String]) -> Result<Mode, Diagnostic> {
     Ok(one.map_or(Mode::Range { from, count }, Mode::One))
 }
 
-/// Every scenario's run for `seed`, by name.
-fn runs(seed: u64) -> [(&'static str, scenario::Outcome); 7] {
+/// Every scenario's run for `seed`, by name. The storage fault scenario
+/// runs with the fault the seed picks, so every fault gets a fifth of the
+/// seeds and a seed costs one run of it.
+fn runs(seed: u64) -> [(String, Outcome); 8] {
+    let faults = scenario::storage_faults(seed);
     [
-        ("counter", scenario::counter(seed)),
-        ("partition log", scenario::partition_log(seed).outcome),
-        ("retention", scenario::retention(seed).outcome),
-        ("disk full", scenario::disk_full(seed).outcome),
-        ("stream catalog", scenario::stream_catalog(seed).outcome),
-        ("cold reads", scenario::cold_reads(seed).outcome),
+        ("counter".to_owned(), scenario::counter(seed)),
         (
-            "idempotent producer",
+            "partition log".to_owned(),
+            scenario::partition_log(seed).outcome,
+        ),
+        ("retention".to_owned(), scenario::retention(seed).outcome),
+        ("disk full".to_owned(), scenario::disk_full(seed).outcome),
+        (
+            "stream catalog".to_owned(),
+            scenario::stream_catalog(seed).outcome,
+        ),
+        ("cold reads".to_owned(), scenario::cold_reads(seed).outcome),
+        (
+            "idempotent producer".to_owned(),
             scenario::idempotent_producer(seed).outcome,
         ),
+        (format!("storage faults ({})", faults.fault), faults.outcome),
     ]
 }
 

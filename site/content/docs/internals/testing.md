@@ -16,6 +16,7 @@ That runs formatting, clippy, the tests, and the doc tests as CI does. The check
 |---|---|
 | Property tests (proptest) | Encoders and state machines that break on inputs nobody wrote by hand |
 | Snapshots (insta) | Unintended changes to stable output, such as simulator traces |
+| Storage fault simulation | Recovery that loses an acknowledged batch or returns a corrupted one, under bit flips, torn, misdirected and lost writes, and failed syncs; 128 seeds per fault |
 | Mutation testing (cargo-mutants) | Changed lines where breaking the code fails no test |
 | Instruction counts (Gungraun) | Hot paths that got more than 2% more expensive than the base branch |
 | Fuzzing (cargo-fuzz) | Parsers that crash on malformed bytes; each target runs for 60 seconds |
