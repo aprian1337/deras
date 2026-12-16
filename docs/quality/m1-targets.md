@@ -14,9 +14,9 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 | Small messages, W3 (100 B) | At least 2.5 million messages/s ingested | At least 5 million | No produce path yet | #94 |
 | Produce-to-ack latency, W2, at every rate up to 50% of W1 peak | p50 at most the disk's fio sync p50 plus 0.3 ms; p99 at most 3 ms; p99.9 at most 6 ms; p99.99 at most 20 ms | Three nodes: p99 at most 5 ms, p99.9 at most 10 ms | No produce path yet | #94 |
 | End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | No produce path yet | #94 |
-| Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery scans the whole active segment (PR #110) | #80 |
-| Restart after a clean stop, same data | Serving within 2 s | | | #80 |
-| Acknowledged writes lost in crash and power-loss runs | None | None | Simulator only | #79, #80, #121 |
+| Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery reads only the active segment past its last recovery point: at most 455 KiB measured, bound 576 KiB, plus index files (ADR 0010). End-to-end time waits on the server (#160) | #80, #160 |
+| Restart after a clean stop, same data | Serving within 2 s | | No batch read: 7.4 KiB to 27.7 KiB of headers and trailers (ADR 0010). The server writes the marker in #160 | #80, #160 |
+| Acknowledged writes lost in crash and power-loss runs | None | None | Simulator only: torn writes and failed fsync lose none; lost or misdirected writes after the last recovery point are cut as a torn tail (#161) | #79, #80, #121, #161 |
 | Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.0 to 3.3 MiB with 4 shards, no storage loaded; checked on every pull request by Resource budgets | #123 |
 | Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #134 |
 | Time to ready, empty data directory | At most 200 ms from exec | | About 3 ms; checked on every pull request by Resource budgets | #123 |
@@ -69,9 +69,9 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 |---|---|---|
 | Every batch carries a checksum and its own partition, offset, and term, so misdirected and stale writes are detected | TigerBeetle stores checksums apart from data and hash-chains them; protocol-aware recovery (FAST '18) | Done: ADR 0006, #77 |
 | A sealed segment records where it ends | A cut at a batch boundary is otherwise invisible | #112 (PR #113, ADR 0008) |
-| Recovery validates only what can be torn, so start time does not grow with data | Kafka KIP-831: recovery can take hours or days | #80; PR #110 scans the whole active segment until #80 adds the durable-offset record |
+| Recovery validates only what can be torn, so start time does not grow with data | Kafka KIP-831: recovery can take hours or days | Done: ADR 0010, #80 |
 | A new or renamed file is followed by a sync of its directory | ALICE (OSDI '14) found 60 crash vulnerabilities in 11 applications, many in exactly these steps | In ADR 0006; checked on a real file system by #121 |
-| Corruption is never read as the end of the log | Jepsen NATS 2.12.1: corrupted files made nodes delete a stream | #80 |
+| Corruption is never read as the end of the log | Jepsen NATS 2.12.1: corrupted files made nodes delete a stream | Done: ADR 0010, #80. Damaged ranges are reported and refused; the scrubber finds them early |
 
 ### Durability and fsync
 
@@ -155,11 +155,11 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Gap | Why it matters | Where |
 |---|---|---|
-| Recovery reads the whole active segment | Restart time would grow with segment size and partition count, against the 10 s bar | #80 |
 | A sealed segment does not record its end | A cut log reads as whole | #112 |
 | No crash or power-loss test on a real file system | The simulator cannot see a missing sync system call | #121 |
 | Memory per partition and under load are not checked | Growth with partition count or load goes unnoticed until the benchmark report | #134 |
 | The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
+| A lost or misdirected write after the last recovery point is cut as a torn tail | An acknowledged batch can go missing without a report on one node | #161 |
 | No terminal output convention | Four commands are about to define their own | #127 |
 | Release archives are not reproducible | Nobody can check a binary against its source | #128 |
 | The benchmark report does not yet ask for the disk baseline, write amplification, or CPU per GB | The bars above cannot be checked without them | #94 |
