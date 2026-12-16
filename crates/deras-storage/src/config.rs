@@ -177,6 +177,20 @@ pub enum ConfigError {
         /// The block size in force.
         block: usize,
     },
+    /// A partition's `checkpoint_bytes` is zero.
+    #[error("checkpoint_bytes is 0; use at least 1 (the default is 524288, 512 KiB)")]
+    CheckpointBytes,
+    /// The newest segment holds synced batches past `max_segment_bytes`,
+    /// which was lowered since they were written. Opening would cut them.
+    #[error(
+        "max_segment_bytes is {found}, but the newest segment holds synced batches up to byte {synced}; use at least {synced}"
+    )]
+    BelowSynced {
+        /// The value given.
+        found: u32,
+        /// Where the synced batches end.
+        synced: u32,
+    },
 }
 
 #[cfg(test)]

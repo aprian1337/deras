@@ -56,18 +56,18 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_catalog() {
     assert!(total.refusals > 1000, "{total:?}");
     assert!(total.retries_answered > 1000, "{total:?}");
     assert!(total.quarantined > 100, "{total:?}");
-    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     CatalogTally {
-        requests: 22889,
-        changes: 10975,
-        refusals: 7243,
-        retries_answered: 3363,
-        crashes: 1504,
-        recovery_crashes: 466,
-        recovered: 980,
-        quarantined: 1494,
+        requests: 22954,
+        changes: 10980,
+        refusals: 7246,
+        retries_answered: 3335,
+        crashes: 1618,
+        recovery_crashes: 509,
+        recovered: 1052,
+        quarantined: 1508,
     }
-    digest 02feddec849ae47a
+    digest acd043981b1b12a4
     ");
 }
 
@@ -122,9 +122,9 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace a251989e4f39f187, 150 steps, Ok(())
-    seed 1: trace 75a442e84f0600bd, 138 steps, Ok(())
-    seed 2: trace 3174246b7761a9ce, 200 steps, Ok(())
-    seed 3: trace 7a690dc60a0ce716, 231 steps, Ok(())
+    seed 0: trace 9bb490c8725012af, 150 steps, Ok(())
+    seed 1: trace 50e052dc99b2ba9b, 140 steps, Ok(())
+    seed 2: trace 25306dab073b2c28, 197 steps, Ok(())
+    seed 3: trace 8a32e8d0cdef8779, 231 steps, Ok(())
     ");
 }

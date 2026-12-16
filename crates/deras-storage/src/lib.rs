@@ -20,12 +20,22 @@
 //! simulator drives them on in-memory files and the server on `io_uring`
 //! (ADR 0002). Nothing here reads a clock: the caller passes creation times.
 //!
-//! After a crash, [`PartitionLog::open`] checks every batch of the newest
-//! segment and cuts off a write the crash tore, so the log holds a prefix of
-//! what was appended and, under the default `per-batch` fsync policy, every
-//! batch a commit acknowledged. A bit flipped on disk inside batches already
-//! synced to the newest segment looks the same as a torn write and is cut
-//! too; telling them apart needs a durable recovery point (issue #80).
+//! Beside the segments, `raft.state.0` and `raft.state.1` hold Raft's
+//! durable state and a recovery point: where the synced batches of the
+//! newest segment end, and how much of its index files is synced. The log
+//! takes a point every `checkpoint_bytes` of synced batches, at each roll,
+//! and when it closes, writing the two copies in turn so a torn write leaves
+//! the other ([`StateRecord`]).
+//!
+//! After a crash, [`PartitionLog::open`] trusts what lies before the point
+//! and checks only the batches after it, cutting off a write the crash tore,
+//! so the log holds a prefix of what was appended and, under the default
+//! `per-batch` fsync policy, every batch a commit acknowledged. A start
+//! reads the tail past the point, not the whole segment, and after a clean
+//! close no batch at all. A log shorter than its point is reported as
+//! corrupt; a batch before the point that fails a check is recorded as
+//! damage, which reads refuse with [`StorageError::Damaged`]. Neither is
+//! ever cut.
 //!
 //! Beside the partitions, [`MetaLog`] keeps the node's metadata: which
 //! streams exist and which are being deleted. It holds every record in two
@@ -95,11 +105,13 @@ mod meta;
 mod partition;
 mod policy;
 mod producer;
+mod raft_state;
 mod retention;
 mod scan;
 mod seal;
 mod segment;
 mod segment_cache;
+mod shutdown;
 mod space;
 mod stage;
 mod state;
@@ -107,7 +119,7 @@ mod state;
 pub use cache::{CacheSlot, CacheStats, TailCache};
 pub use commit::PendingAppends;
 pub use config::{ConfigError, MAX_SEGMENT_END, SegmentConfig};
-pub use error::{AppendError, Corruption, Position, StorageError};
+pub use error::{AppendError, Corruption, Damage, Position, StorageError};
 pub use header::{
     FORMAT_VERSION, FileKind, HeaderError, SEGMENT_HEADER_LEN, SEGMENT_MAGIC, SegmentHeader,
     file_name, parse_file_name,
@@ -115,7 +127,7 @@ pub use header::{
 pub use index::{
     OFFSET_ENTRY_LEN, OFFSET_INDEX_MAGIC, TIME_ENTRY_LEN, TIME_INDEX_MAGIC, TRAILER_LEN,
 };
-pub use log::{LogRead, LogStats, PartitionLog, Recovery};
+pub use log::{LogRead, LogStats, PartitionLog, Recovery, Scrubbed};
 pub use meta::{
     MAX_META_FILE_BYTES, MAX_META_RECORD_BYTES, META_FILES, META_FORMAT_VERSION, META_HEADER_LEN,
     META_MAGIC, META_RECORD_HEADER_LEN, META_RECORD_MAGIC, MetaCorruption, MetaError, MetaLog,
@@ -131,6 +143,10 @@ pub use producer::{
     ProducerError, ProducerState, ProducerStats, Verdict, WrittenBatch,
     snapshot::{ProducerSnapshot, SnapshotError},
 };
+pub use raft_state::{
+    RaftState, RecoveryPoint, STATE_FILE_LEN, STATE_FILE_NAMES, STATE_MAGIC, STATE_RECORD_LEN,
+    STATE_VERSION, StateError, StateLoad, StateRecord,
+};
 pub use retention::{
     IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
 };
@@ -138,6 +154,7 @@ pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
 pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
 pub use segment_cache::{SegmentCache, SegmentCacheConfig, SegmentCacheStats};
+pub use shutdown::{CLEAN_SHUTDOWN_FILE, mark_clean_shutdown, take_clean_shutdown};
 pub use space::{
     DiskFull, FullCause, MAX_RESERVE_PERCENT, SpaceConfig, SpaceEvent, SpaceGauges, SpaceGuard,
     SpaceStats,

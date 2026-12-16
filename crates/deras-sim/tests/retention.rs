@@ -58,7 +58,7 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
     assert!(total.crashes > 100, "{total:?}");
     assert!(total.segment_hits > 1000, "{total:?}");
     assert!(total.segment_evictions > 100, "{total:?}");
-    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     RetentionTally {
         appends: 76500,
         steps: 59388,
@@ -72,7 +72,7 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
         segment_misses: 20504,
         segment_evictions: 19078,
     }
-    digest cbcf17e5dc01d8ad
+    digest 3b0536f2c6febd35
     ");
 }
 
@@ -147,9 +147,9 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace 4ebaa150496973eb, 1029 steps, Ok(())
-    seed 1: trace 1006f8976f6763c8, 451 steps, Ok(())
-    seed 2: trace b486f313bbc3e732, 806 steps, Ok(())
-    seed 3: trace da864870894b4ed0, 728 steps, Ok(())
+    seed 0: trace 59ab819b6f521752, 1029 steps, Ok(())
+    seed 1: trace 11c98467fd6361d7, 451 steps, Ok(())
+    seed 2: trace 9e585aebca6f8fa5, 806 steps, Ok(())
+    seed 3: trace d4e25d3eba0762c5, 728 steps, Ok(())
     ");
 }

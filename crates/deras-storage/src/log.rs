@@ -22,14 +22,15 @@ use deras_proto::batch::{self, Decoded, HEADER_LEN, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 
 use crate::cache::{CacheSlot, TailCache};
-use crate::error::{AppendError, Corruption, Position, StorageError};
+use crate::error::{AppendError, Corruption, Damage, Position, StorageError};
 use crate::header::{FileKind, SegmentHeader, file_name, parse_file_name};
 use crate::index::DATA_START;
 use crate::policy::{FsyncPolicy, LogConfig};
+use crate::raft_state::{self, RaftState, StateFiles, StateLoad};
 use crate::retention::{
     IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
 };
-use crate::segment::{self, ActiveSegment, Recovered, SealedSegment};
+use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment};
 use crate::segment_cache::SegmentCache;
 use crate::space::{DiskFull, FullCause};
 use crate::state::Appended;
@@ -54,10 +55,11 @@ pub struct LogRead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Recovery {
+    /// What the two Raft state files held: the newest valid copy, with the
+    /// recovery point recovery started from, and why a copy was not used.
+    pub raft_state: StateLoad,
     /// Segments the log holds now, the active one included.
     pub segments: usize,
-    /// Sealed segments whose index files could not be used and were rebuilt.
-    pub indexes_rebuilt: usize,
     /// What recovering the active segment found, or `None` when the newest
     /// segment was being created at the crash and was created again.
     pub active: Option<Recovered>,
@@ -76,12 +78,110 @@ pub struct LogStats {
     /// Syncs of the active log file: by commits, and by rolls, which sync
     /// the segment they seal.
     pub fsyncs: u64,
+    /// Recovery points written (ADR 0010).
+    pub checkpoints: u64,
+    /// Recovery points a full disk kept from being written: the last one
+    /// written stands, so a restart reads more of the log.
+    pub checkpoints_skipped: u64,
     /// Segments rolled.
     pub rolls: u64,
     /// Sealed segments retention deleted.
     pub removed_segments: u64,
     /// Bytes of batches in the segments retention deleted.
     pub removed_bytes: u64,
+    /// Sealed segments opened: each opens on its first lookup, not when the
+    /// log opens.
+    pub sealed_opened: u64,
+    /// Sealed segments whose index files could not be used and were
+    /// rebuilt from the log when they opened.
+    pub indexes_rebuilt: u64,
+    /// Bytes of sealed segments the scrubber read and checked.
+    pub scrubbed_bytes: u64,
+    /// Passes of the scrubber over every sealed segment that finished.
+    pub scrub_passes: u64,
+}
+
+/// What a call of [`PartitionLog::scrub`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Scrubbed {
+    /// Bytes of batches read and checked, damaged ones included.
+    pub bytes: u64,
+    /// Damaged ranges found that were not known before.
+    pub damages: usize,
+    /// Whether the call finished a pass over every sealed segment; the
+    /// next call starts the next pass from the oldest segment.
+    pub pass_finished: bool,
+}
+
+/// Where the scrubber goes on: a sealed segment, named by its base offset,
+/// and a point in it.
+#[derive(Clone, Copy, Debug)]
+struct ScrubAt {
+    segment: Offset,
+    point: Option<ScrubPoint>,
+    /// The scrubber opened this segment, so it closes it when done.
+    opened: bool,
+}
+
+/// A sealed segment of a log, opened on first use.
+#[derive(Debug)]
+enum Sealed<F> {
+    /// Its header and seal trailer were checked when the log opened.
+    Closed {
+        base_offset: Offset,
+        next_offset: Offset,
+        /// Where its batches end, from the seal trailer.
+        end: Position,
+    },
+    Open(SealedSegment<F>),
+    /// It cannot be opened: all of its offsets are damaged.
+    Lost(Damage),
+}
+
+impl<F: deras_io::File> Sealed<F> {
+    const fn base_offset(&self) -> Offset {
+        match self {
+            Self::Closed { base_offset, .. } => *base_offset,
+            Self::Open(segment) => segment.header().base_offset,
+            Self::Lost(damage) => damage.segment,
+        }
+    }
+
+    const fn next_offset(&self) -> Offset {
+        match self {
+            Self::Closed { next_offset, .. } => *next_offset,
+            Self::Open(segment) => segment.next_offset(),
+            Self::Lost(damage) => damage.resume,
+        }
+    }
+
+    /// Where the segment's batches end. A lost segment's end is unknown, so
+    /// it counts as holding no batch bytes.
+    const fn end(&self) -> Position {
+        match self {
+            Self::Closed { end, .. } => *end,
+            Self::Open(segment) => segment.end(),
+            Self::Lost(_) => Position::new(DATA_START),
+        }
+    }
+}
+
+/// Damage that takes out a whole segment, found at `position`.
+const fn lost(
+    base_offset: Offset,
+    next_offset: Offset,
+    position: Position,
+    corruption: Corruption,
+) -> Damage {
+    Damage {
+        segment: base_offset,
+        first: base_offset,
+        resume: next_offset,
+        start: position,
+        end: position,
+        corruption,
+    }
 }
 
 /// The log of one partition, on the files of `S`.
@@ -181,7 +281,7 @@ pub struct PartitionLog<S: Fs> {
     dir: PathBuf,
     partition: PartitionUid,
     config: LogConfig,
-    sealed: Vec<SealedSegment<S::File>>,
+    sealed: Vec<Sealed<S::File>>,
     /// `None` after a roll failed, which poisons the log, or while the next
     /// segment waits to be created.
     active: Option<ActiveSegment<S::File>>,
@@ -197,12 +297,23 @@ pub struct PartitionLog<S: Fs> {
     durable: Offset,
     /// When the next sync is due under the `interval` policy.
     sync_due: Option<Instant>,
+    /// The Raft state files, which carry the recovery point.
+    state: StateFiles<S::File>,
+    raft: RaftState,
+    /// The segment and position of the last recovery point written.
+    point: (Offset, u32),
+    /// The offset after the batches of that point.
+    point_offset: Offset,
+    /// Set when writing the Raft state failed: what is on disk is unknown.
+    state_failed: bool,
     slot: CacheSlot,
     stats: LogStats,
     /// The largest timestamp of the oldest sealed segment, `i64::MIN` if it
     /// holds no batch, once retention has read it. Only a deletion changes
     /// the oldest sealed segment, and it clears this.
     oldest_timestamp: Option<i64>,
+    /// Where the scrubber goes on; `None` at the start of a pass.
+    scrub_at: Option<ScrubAt>,
 }
 
 impl<S: Fs> PartitionLog<S> {
@@ -238,23 +349,30 @@ impl<S: Fs> PartitionLog<S> {
         files.remove_orphans(&fs, &dir).await?;
         let header = SegmentHeader::new(partition, Offset::ZERO, Link::genesis(partition), wall_ms);
         let active = create_segment(&fs, &dir, header, config).await?;
-        Ok(Self::new(
-            fs,
-            dir,
-            partition,
-            config,
-            Vec::new(),
-            Newest::Active(active),
-            cache,
-        ))
+        let block = config.segment.block_bytes as usize;
+        let (state, load) = StateFiles::open(&fs, &dir, partition, block).await?;
+        let raft = load
+            .record
+            .map_or_else(RaftState::default, |record| record.state);
+        let parts = Parts {
+            sealed: Vec::new(),
+            newest: Newest::Active(active),
+            state,
+            raft,
+        };
+        let mut log = Self::new(fs, dir, partition, config, parts, cache);
+        log.checkpoint().await?;
+        Ok(log)
     }
 
     /// Opens the log of a partition from the segments in `dir`, after a
     /// clean stop or a crash.
     ///
-    /// Sealed segments are opened with their indexes and must chain: each
-    /// starts at the offset after the one before and links to its last
-    /// batch. The newest segment is recovered (see
+    /// Only each sealed segment's header and seal trailer are read, and they
+    /// must chain: each starts at the offset after the one before and links
+    /// to its last batch. A sealed segment opens with its indexes on first
+    /// use; one whose header or trailer fails a check is recorded as damage
+    /// over all its offsets. The newest segment is recovered (see
     /// [`ActiveSegment::recover`]): its batches are checked, a write the
     /// crash tore is cut off, and what is left is synced, so every batch the
     /// log holds counts as written. A newest segment whose creation the
@@ -264,9 +382,11 @@ impl<S: Fs> PartitionLog<S> {
     /// # Errors
     ///
     /// [`StorageError::Io`] with [`io::ErrorKind::NotFound`] if `dir` holds
-    /// no segment, [`StorageError::Corrupt`] if a segment fails a check or
-    /// the segments do not chain, and otherwise as for
-    /// [`create`](Self::create).
+    /// no segment; [`StorageError::Corrupt`] if the newest segment fails a
+    /// check that recovery cannot report as damage, the segments do not
+    /// chain, or the log ends before the committed offset;
+    /// [`StorageError::RaftState`] if the Raft state cannot be trusted; and
+    /// otherwise as for [`create`](Self::create).
     pub async fn open(
         fs: S,
         dir: impl Into<PathBuf>,
@@ -285,27 +405,43 @@ impl<S: Fs> PartitionLog<S> {
             });
         };
         files.remove_orphans(&fs, &dir).await?;
-        let mut sealed = Vec::with_capacity(older.len());
-        let mut indexes_rebuilt = 0;
-        // The tail of the segments opened so far: what the next must follow.
-        let mut prev: Option<(Offset, Link)> = None;
-        for &base in older {
-            let expected = follows(partition, base, prev)?;
-            let segment = SealedSegment::open(&fs, &dir, partition, base, config.segment).await?;
-            check_link(segment.header().prev_link, expected)?;
-            indexes_rebuilt += usize::from(segment.index_rebuilt());
-            prev = Some((segment.next_offset(), segment.last_link()));
-            sealed.push(segment);
+        let block = config.segment.block_bytes as usize;
+        let (state, raft_state) = StateFiles::open(&fs, &dir, partition, block).await?;
+        let point = raft_state.record.and_then(|record| record.point);
+        if let Some(point) = point
+            && point.base_offset > newest
+        {
+            // The point is written after its segment is created and synced
+            // into the directory: that segment held synced batches.
+            return Err(StorageError::corrupt(
+                0,
+                Corruption::SegmentMissing {
+                    base_offset: point.base_offset,
+                },
+            ));
         }
+        let (sealed, prev) = check_sealed(&fs, &dir, partition, older, newest, config).await?;
         let expected = follows(partition, newest, prev)?;
-        let recovered =
-            ActiveSegment::recover(&fs, &dir, partition, newest, expected, config.segment).await;
+        let recovered = ActiveSegment::recover(
+            &fs,
+            &dir,
+            partition,
+            newest,
+            expected,
+            point,
+            config.segment,
+        )
+        .await;
+        // A point for the newest segment was written after its header was
+        // synced, so that header cannot be missing.
+        let pointed = point.is_some_and(|point| point.base_offset == newest);
         let (newest, recovered) = match recovered {
             Ok((active, recovered)) => (Newest::Active(active), Some(recovered)),
             Err(StorageError::Corrupt {
                 position,
                 corruption: corruption @ (Corruption::Header(_) | Corruption::FileSize { .. }),
             }) if position.get() == 0
+                && !pointed
                 && segment::is_unborn(&fs, &dir, newest, config.segment).await? =>
             {
                 // A segment's header is synced before its first batch is
@@ -332,12 +468,39 @@ impl<S: Fs> PartitionLog<S> {
             }
             Err(e) => return Err(e),
         };
-        let log = Self::new(fs, dir, partition, config, sealed, newest, cache);
         let recovery = Recovery {
-            segments: log.segment_count(),
-            indexes_rebuilt,
+            raft_state,
+            segments: sealed.len() + usize::from(matches!(newest, Newest::Active(_))),
             active: recovered,
         };
+        let raft = raft_state
+            .record
+            .map_or_else(RaftState::default, |record| record.state);
+        let (next_offset, end) = match &newest {
+            Newest::Active(active) => (active.next_offset(), active.end()),
+            Newest::Unborn { base, .. } => (*base, Position::new(DATA_START)),
+        };
+        // The committed offset is never past a recovery point, which
+        // recovery keeps whole: a log that ends before it lost batches a
+        // quorum acknowledged, and is not served.
+        if next_offset < raft.commit_index {
+            return Err(StorageError::corrupt(
+                u64::from(end.get()),
+                Corruption::CommittedLost {
+                    committed: raft.commit_index,
+                    next_offset,
+                },
+            ));
+        }
+        let parts = Parts {
+            sealed,
+            newest,
+            state,
+            raft,
+        };
+        let mut log = Self::new(fs, dir, partition, config, parts, cache);
+        // The next start reads only what is appended from here on.
+        log.checkpoint().await?;
         Ok((log, recovery))
     }
 
@@ -346,10 +509,15 @@ impl<S: Fs> PartitionLog<S> {
         dir: PathBuf,
         partition: PartitionUid,
         config: LogConfig,
-        sealed: Vec<SealedSegment<S::File>>,
-        newest: Newest<S::File>,
+        parts: Parts<S::File>,
         cache: &mut TailCache,
     ) -> Self {
+        let Parts {
+            sealed,
+            newest,
+            state,
+            raft,
+        } = parts;
         let (active, unborn, next_offset, end) = match newest {
             Newest::Active(active) => {
                 assert_eq!(
@@ -364,6 +532,9 @@ impl<S: Fs> PartitionLog<S> {
                 (None, Some(prev_link), base, Position::new(DATA_START))
             }
         };
+        let newest_base = active
+            .as_ref()
+            .map_or(next_offset, |a| a.header().base_offset);
         Self {
             fs,
             dir,
@@ -371,16 +542,103 @@ impl<S: Fs> PartitionLog<S> {
             config,
             sealed,
             committed_end: end,
+            // No point is written for this segment yet.
+            point: (newest_base, 0),
+            point_offset: newest_base,
             active,
             unborn,
             next_offset,
             committed: next_offset,
             durable: next_offset,
             sync_due: None,
+            state,
+            raft,
+            state_failed: false,
             slot: cache.register(),
             stats: LogStats::default(),
             oldest_timestamp: None,
+            scrub_at: None,
         }
+    }
+
+    /// Takes a recovery point: syncs the active segment and its indexes,
+    /// and writes the point with the Raft state (ADR 0010).
+    async fn checkpoint(&mut self) -> Result<(), StorageError> {
+        self.checkpoint_as(false).await
+    }
+
+    /// Takes a recovery point, `closed` when nothing will follow it.
+    async fn checkpoint_as(&mut self, closed: bool) -> Result<(), StorageError> {
+        if self.state_failed {
+            return Err(StorageError::Poisoned);
+        }
+        if self.active.is_none() && self.unborn.is_some() {
+            // A full disk kept the newest segment from being created: it
+            // holds no batch, and the last point still covers the log.
+            return Ok(());
+        }
+        let Some(mut point) = self.active_mut()?.checkpoint().await? else {
+            // A full disk kept index entries from being written, and a point
+            // vouches for all of them: the last point stands.
+            self.stats.checkpoints_skipped += 1;
+            return Ok(());
+        };
+        point.closed = closed;
+        // Only batches both synced at the point and committed count: a
+        // replica's synced batches need not be committed yet.
+        self.raft.commit_index = self
+            .raft
+            .commit_index
+            .max(self.committed.min(point.next_offset));
+        self.state_failed = true;
+        let written = self
+            .state
+            .write(&self.fs, &self.dir, self.raft, Some(point))
+            .await;
+        match written {
+            Ok(_) => {}
+            // The write went to the copy that does not hold the newest
+            // state, which stays whole, so the last point still holds: a
+            // restart reads more, and the next point is tried at the next
+            // commit. A failed sync still poisons the log (CLAUDE.md,
+            // rule 7).
+            Err(StorageError::Io { op, source })
+                if op == raft_state::WRITE_OP && is_no_space(&source) =>
+            {
+                self.state_failed = false;
+                self.stats.checkpoints_skipped += 1;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+        self.state_failed = false;
+        self.point = (point.base_offset, point.end.get());
+        self.point_offset = point.next_offset;
+        self.stats.checkpoints += 1;
+        Ok(())
+    }
+
+    /// Whether enough batches were synced since the last recovery point to
+    /// take the next.
+    fn checkpoint_due(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            let (base, end) = self.point;
+            base != active.header().base_offset
+                || active.durable_end().get() - end >= self.config.checkpoint_bytes
+        })
+    }
+
+    /// Raft's durable state, as last written with a recovery point.
+    #[must_use]
+    pub const fn raft_state(&self) -> RaftState {
+        self.raft
+    }
+
+    /// The offset after the batches of the last recovery point written: a
+    /// restart after a crash keeps at least these (ADR 0010).
+    #[must_use]
+    pub const fn recovery_offset(&self) -> Offset {
+        self.point_offset
     }
 
     /// The partition the log belongs to.
@@ -405,7 +663,7 @@ impl<S: Fs> PartitionLog<S> {
     #[must_use]
     pub fn start_offset(&self) -> Offset {
         match (self.sealed.first(), &self.active) {
-            (Some(oldest), _) => oldest.header().base_offset,
+            (Some(oldest), _) => oldest.base_offset(),
             (None, Some(active)) => active.header().base_offset,
             // A failed roll consumed the active segment, which was the
             // only segment; it ended where the next offset starts.
@@ -461,14 +719,135 @@ impl<S: Fs> PartitionLog<S> {
         self.stats
     }
 
+    /// Reads and checks about `max_bytes` of the segments, going on where the
+    /// last call stopped, oldest segment first; the active segment is checked
+    /// up to its newest flushed batch, and the next call after it starts a
+    /// new pass.
+    ///
+    /// Damage found is recorded as a read would record it: reads of the
+    /// damaged range are refused with [`StorageError::Damaged`], and
+    /// [`damages`](Self::damages) lists it. A caller paces the calls to
+    /// keep the scrubber's reads to a small share of the disk; each call
+    /// reads at most one batch more than `max_bytes`, besides the index
+    /// files of a segment it opens. A call that meets damage also reads past
+    /// it to where good batches resume, which can be the rest of the
+    /// segment.
+    ///
+    /// A segment the scrubber opens is closed again when its scrub ends
+    /// without damage, so a pass does not keep every index in memory.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Poisoned`] after a failed write or sync, and
+    /// [`StorageError::Io`] if a read fails.
+    pub async fn scrub(&mut self, max_bytes: u64) -> Result<Scrubbed, StorageError> {
+        if self.is_poisoned() {
+            return Err(StorageError::Poisoned);
+        }
+        let known = self.damages().len();
+        let mut done = Scrubbed::default();
+        while done.bytes < max_bytes {
+            let at = self.scrub_at.unwrap_or(ScrubAt {
+                segment: Offset::ZERO,
+                point: None,
+                opened: false,
+            });
+            // Retention may have removed the segment: go on at the next.
+            let Some(index) = self
+                .sealed
+                .iter()
+                .position(|sealed| sealed.base_offset() >= at.segment)
+            else {
+                // Then the active segment, up to its newest flushed batch.
+                if self.active.is_none() {
+                    // A log that is not poisoned and has no active segment
+                    // has an unborn one: a full disk kept it from being
+                    // created, so there is nothing past the sealed ones.
+                    self.scrub_at = None;
+                    self.stats.scrub_passes += 1;
+                    done.pass_finished = true;
+                    break;
+                }
+                let active = self.active_mut()?;
+                let base = active.header().base_offset;
+                let from = at
+                    .point
+                    .filter(|_| base == at.segment)
+                    .unwrap_or_else(|| active.scrub_start());
+                let (bytes, point) = active.scrub(from, max_bytes - done.bytes).await?;
+                done.bytes += bytes;
+                self.stats.scrubbed_bytes += bytes;
+                if let Some(point) = point {
+                    self.scrub_at = Some(ScrubAt {
+                        segment: base,
+                        point: Some(point),
+                        opened: false,
+                    });
+                    continue;
+                }
+                self.scrub_at = None;
+                self.stats.scrub_passes += 1;
+                done.pass_finished = true;
+                break;
+            };
+            let base = self.sealed[index].base_offset();
+            let point = at.point.filter(|_| base == at.segment);
+            let next = self.sealed[index].next_offset();
+            // Opened by this call, or by an earlier call on the same scrub.
+            let opened = matches!(self.sealed[index], Sealed::Closed { .. })
+                || (point.is_some() && at.opened);
+            let segment = match self.sealed_mut(index).await {
+                Ok(segment) => segment,
+                // Lost when it was opened, or before: nothing more to read.
+                Err(StorageError::Damaged(_)) => {
+                    self.scrub_at = Some(ScrubAt {
+                        segment: next,
+                        point: None,
+                        opened: false,
+                    });
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let from = point.unwrap_or_else(|| segment.scrub_start());
+            let (bytes, point) = segment.scrub(from, max_bytes - done.bytes).await?;
+            let clean = segment.damages().is_empty();
+            let end = segment.end();
+            done.bytes += bytes;
+            self.stats.scrubbed_bytes += bytes;
+            if point.is_none() && opened && clean {
+                self.sealed[index] = Sealed::Closed {
+                    base_offset: base,
+                    next_offset: next,
+                    end,
+                };
+            }
+            self.scrub_at = Some(match point {
+                Some(point) => ScrubAt {
+                    segment: base,
+                    point: Some(point),
+                    opened,
+                },
+                None => ScrubAt {
+                    segment: next,
+                    point: None,
+                    opened: false,
+                },
+            });
+        }
+        done.damages = self.damages().len() - known;
+        Ok(done)
+    }
+
     /// Whether a failed write or sync left the log unusable until it is
     /// opened again.
     #[must_use]
     pub fn is_poisoned(&self) -> bool {
-        match &self.active {
-            Some(active) => active.is_poisoned(),
-            None => self.unborn.is_none(),
-        }
+        self.state_failed
+            || match &self.active {
+                Some(active) => active.is_poisoned(),
+                None => self.unborn.is_none(),
+            }
     }
 
     fn active_mut(&mut self) -> Result<&mut ActiveSegment<S::File>, StorageError> {
@@ -502,12 +881,17 @@ impl<S: Fs> PartitionLog<S> {
     ) -> Result<Appended, StorageError> {
         let next_offset = self.next_offset;
         let config = self.config;
+        if self.state_failed {
+            return Err(StorageError::Poisoned);
+        }
         if let Some(prev_link) = self.unborn {
             let header = SegmentHeader::new(self.partition, next_offset, prev_link, wall_ms);
             let next = create_segment(&self.fs, &self.dir, header, config).await?;
             self.committed_end = next.end();
             self.active = Some(next);
             self.unborn = None;
+            // The point moves to the new segment before any batch reaches it.
+            self.checkpoint().await?;
         }
         let active = self.active_mut()?;
         if active.is_poisoned() {
@@ -593,7 +977,7 @@ impl<S: Fs> PartitionLog<S> {
             wall_ms,
         );
         let prev_link = sealed.last_link();
-        self.sealed.push(sealed);
+        self.sealed.push(Sealed::Open(sealed));
         self.durable = self.next_offset;
         self.committed = self.next_offset;
         self.sync_due = None;
@@ -603,7 +987,9 @@ impl<S: Fs> PartitionLog<S> {
             Ok(next) => {
                 self.committed_end = next.end();
                 self.active = Some(next);
-                Ok(())
+                // The point moves to the new segment before any batch
+                // reaches it.
+                self.checkpoint().await
             }
             Err(e) => {
                 if matches!(e, StorageError::DiskFull { .. }) {
@@ -682,6 +1068,9 @@ impl<S: Fs> PartitionLog<S> {
         let pending = self.durable < next;
         let policy = self.config.fsync;
         let due = self.sync_due;
+        if self.state_failed {
+            return Err(StorageError::Poisoned);
+        }
         let active = self.active_mut()?;
         if active.is_poisoned() {
             return Err(StorageError::Poisoned);
@@ -724,6 +1113,10 @@ impl<S: Fs> PartitionLog<S> {
             FsyncPolicy::PerBatch => self.durable,
             FsyncPolicy::Interval { .. } | FsyncPolicy::None => next,
         };
+        // After the committed offset moves, so the point records it.
+        if synced && self.checkpoint_due() {
+            self.checkpoint().await?;
+        }
         self.stats.commits += 1;
         Ok(self.committed)
     }
@@ -744,8 +1137,9 @@ impl<S: Fs> PartitionLog<S> {
     ///
     /// [`StorageError::Poisoned`] after a failed write or sync,
     /// [`StorageError::OffsetOutOfRange`] if `from` is below the first
-    /// offset or past the committed offset, [`StorageError::Corrupt`] if a
-    /// batch read fails a check, and [`StorageError::Io`] if a read fails.
+    /// offset or past the committed offset, [`StorageError::Damaged`] if
+    /// `from` falls in a range that is damaged on disk, and
+    /// [`StorageError::Io`] if a read fails.
     pub async fn read(
         &mut self,
         from: Offset,
@@ -754,6 +1148,24 @@ impl<S: Fs> PartitionLog<S> {
         cache: &mut TailCache,
         segments: &mut SegmentCache,
     ) -> Result<LogRead, StorageError> {
+        match self.read_cached(from, max_bytes, out, cache)? {
+            Some(read) => Ok(read),
+            None => self.read_files(from, max_bytes, out, segments).await,
+        }
+    }
+
+    /// The checks every read makes, then the read from the tail cache:
+    /// `None` when the batches at `from` must be read from the files.
+    ///
+    /// Kept out of [`read`](Self::read)'s file path so that a read served
+    /// from the cache pays nothing for that path's state.
+    fn read_cached(
+        &self,
+        from: Offset,
+        max_bytes: usize,
+        out: &mut Vec<u8>,
+        cache: &mut TailCache,
+    ) -> Result<Option<LogRead>, StorageError> {
         // After a failed sync the file's cached pages may no longer match
         // the disk, so nothing is served until the log is opened again.
         if self.is_poisoned() {
@@ -761,24 +1173,41 @@ impl<S: Fs> PartitionLog<S> {
         }
         self.check_offset(from)?;
         if from == self.committed {
-            return Ok(LogRead {
+            return Ok(Some(LogRead {
                 count: 0,
                 bytes: 0,
                 next_offset: from,
                 cached: false,
-            });
+            }));
         }
-        if let Some(read) = cache.read(self.slot, from, self.committed, max_bytes, out) {
-            return Ok(LogRead {
+        Ok(cache
+            .read(self.slot, from, self.committed, max_bytes, out)
+            .map(|read| LogRead {
                 count: read.count,
                 bytes: read.bytes,
                 next_offset: next_after(read.last_offset),
                 cached: true,
-            });
-        }
+            }))
+    }
+
+    /// Reads the batches at `from` from the segment files.
+    async fn read_files(
+        &mut self,
+        from: Offset,
+        max_bytes: usize,
+        out: &mut Vec<u8>,
+        segments: &mut SegmentCache,
+    ) -> Result<LogRead, StorageError> {
         let committed_end = self.committed_end;
         let read = if let Some(index) = self.segment_of(from) {
-            let segment = &mut self.sealed[index];
+            if !matches!(self.sealed[index], Sealed::Open(_)) {
+                self.sealed_mut(index).await?;
+            }
+            let segment = match &mut self.sealed[index] {
+                Sealed::Open(segment) => segment,
+                Sealed::Lost(damage) => return Err(StorageError::Damaged(Box::new(*damage))),
+                Sealed::Closed { .. } => unreachable!("the segment was opened above"),
+            };
             if segment.wants_direct() {
                 let base = segment.header().base_offset;
                 segment.set_direct(open_direct(&self.fs, &self.dir, base).await?);
@@ -820,6 +1249,8 @@ impl<S: Fs> PartitionLog<S> {
     /// # Errors
     ///
     /// [`StorageError::Poisoned`] after a failed write or sync,
+    /// [`StorageError::Damaged`] if damage before the answer may hold it,
+    /// since a damaged batch's timestamps cannot be read,
     /// [`StorageError::Corrupt`] if a batch read fails a check, and
     /// [`StorageError::Io`] if a read fails.
     pub async fn offset_for_time(
@@ -830,7 +1261,10 @@ impl<S: Fs> PartitionLog<S> {
             return Err(StorageError::Poisoned);
         }
         let mut found = None;
-        for (index, segment) in self.sealed.iter_mut().enumerate() {
+        for index in 0..self.sealed.len() {
+            // A lost segment's timestamps are unknown, so it may hold the
+            // answer: its damage is the answer instead of a later segment's.
+            let segment = self.sealed_mut(index).await?;
             if let Some(location) = segment.find_time(timestamp_ms).await? {
                 found = Some((Some(index), location));
                 break;
@@ -852,7 +1286,8 @@ impl<S: Fs> PartitionLog<S> {
         }
         let mut bytes = Vec::with_capacity(location.len as usize);
         if let Some(index) = segment {
-            self.sealed[index]
+            self.sealed_mut(index)
+                .await?
                 .read(location.position, 0, &mut bytes)
                 .await?;
         } else {
@@ -935,21 +1370,25 @@ impl<S: Fs> PartitionLog<S> {
         }
         let total = self.size_bytes();
         let committed = self.committed;
-        let Some(oldest) = self.sealed.first_mut() else {
+        let Some(oldest) = self.sealed.first() else {
             return Ok(Retained::Done);
         };
-        let base = oldest.header().base_offset;
+        let base = oldest.base_offset();
         let next = oldest.next_offset();
         assert!(next <= committed, "a roll commits every sealed batch");
         let bytes = batch_bytes(oldest.end());
+        let lost = matches!(oldest, Sealed::Lost(_));
         let reason = if retention.over_size(total, bytes) {
             RetentionReason::Size
-        } else if retention.ms.is_some() {
+        } else if retention.ms.is_some() && !lost {
+            // A lost segment's timestamps cannot be read: only retention by
+            // size removes it.
             let max_timestamp = if let Some(max_timestamp) = self.oldest_timestamp {
                 max_timestamp
             } else {
                 // A segment with no batch keeps no record: it is as old as
                 // can be.
+                let oldest = self.sealed_mut(0).await?;
                 let max_timestamp = oldest.max_timestamp().await?.unwrap_or(i64::MIN);
                 self.oldest_timestamp = Some(max_timestamp);
                 max_timestamp
@@ -983,7 +1422,7 @@ impl<S: Fs> PartitionLog<S> {
     /// Deletes the oldest sealed segment's files and syncs the directory.
     async fn remove_oldest(&mut self) -> Result<(), StorageError> {
         assert!(!self.sealed.is_empty(), "a sealed segment to remove");
-        let base = self.sealed[0].header().base_offset;
+        let base = self.sealed[0].base_offset();
         // Removing the log file is the deletion: until then nothing changed.
         let log = self.dir.join(file_name(base, FileKind::Log));
         match self.fs.remove(&log).await {
@@ -994,6 +1433,7 @@ impl<S: Fs> PartitionLog<S> {
         }
         self.sealed.remove(0);
         self.oldest_timestamp = None;
+
         // Index files left by a failure here are removed when the log opens.
         segment::remove_files(&self.fs, &self.dir, base).await?;
         if let Err(e) = self.fs.sync_dir(&self.dir).await {
@@ -1007,7 +1447,9 @@ impl<S: Fs> PartitionLog<S> {
         Ok(())
     }
 
-    /// Syncs every appended batch and gives up the log's place in `cache`.
+    /// Syncs every appended batch, takes a recovery point after them so the
+    /// next start reads none of them again, and gives up the log's place in
+    /// `cache`.
     ///
     /// # Errors
     ///
@@ -1015,10 +1457,11 @@ impl<S: Fs> PartitionLog<S> {
     pub async fn close(mut self, cache: &mut TailCache) -> Result<(), StorageError> {
         cache.release(self.slot);
         if self.active.is_none() && self.unborn.is_some() {
-            // The roll that left the next segment unborn synced everything.
+            // The roll that left the next segment unborn synced everything,
+            // and no point can be taken until the next segment exists.
             return Ok(());
         }
-        self.active_mut()?.sync().await
+        self.checkpoint_as(true).await
     }
 
     fn check_offset(&self, offset: Offset) -> Result<(), StorageError> {
@@ -1033,12 +1476,70 @@ impl<S: Fs> PartitionLog<S> {
         Ok(())
     }
 
+    /// The sealed segment at `index`, opened on its first use.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Damaged`] if the segment cannot be opened, and
+    /// [`StorageError::Io`] if a file cannot be read.
+    async fn sealed_mut(
+        &mut self,
+        index: usize,
+    ) -> Result<&mut SealedSegment<S::File>, StorageError> {
+        if let Sealed::Closed {
+            base_offset,
+            next_offset,
+            ..
+        } = self.sealed[index]
+        {
+            let opened = SealedSegment::open(
+                &self.fs,
+                &self.dir,
+                self.partition,
+                base_offset,
+                self.config.segment,
+            )
+            .await;
+            self.sealed[index] = match opened {
+                Ok(segment) => {
+                    self.stats.sealed_opened += 1;
+                    self.stats.indexes_rebuilt += u64::from(segment.index_rebuilt());
+                    Sealed::Open(segment)
+                }
+                Err(StorageError::Corrupt {
+                    position,
+                    corruption,
+                }) => Sealed::Lost(lost(base_offset, next_offset, position, corruption)),
+                Err(e) => return Err(e),
+            };
+        }
+        match &mut self.sealed[index] {
+            Sealed::Open(segment) => Ok(segment),
+            Sealed::Lost(damage) => Err(StorageError::Damaged(Box::new(*damage))),
+            Sealed::Closed { .. } => unreachable!("the segment was opened above"),
+        }
+    }
+
+    /// The damaged ranges found so far, oldest first. Damage is found when
+    /// a read, a lookup or a scrub reaches it, or when a segment that
+    /// cannot be opened is first used.
+    #[must_use]
+    pub fn damages(&self) -> Vec<Damage> {
+        let sealed = self.sealed.iter().flat_map(|segment| match segment {
+            Sealed::Closed { .. } => &[][..],
+            Sealed::Open(segment) => segment.damages(),
+            Sealed::Lost(damage) => core::slice::from_ref(damage),
+        });
+        let active = self.active.iter().flat_map(ActiveSegment::damages);
+        sealed.chain(active).copied().collect()
+    }
+
     /// The index of the sealed segment holding `offset`, or `None` for the
     /// active segment.
     fn segment_of(&self, offset: Offset) -> Option<usize> {
         let after = self
             .sealed
-            .partition_point(|segment| segment.header().base_offset <= offset);
+            .partition_point(|segment| segment.base_offset() <= offset);
         let index = after.checked_sub(1)?;
         (offset < self.sealed[index].next_offset()).then_some(index)
     }
@@ -1115,7 +1616,7 @@ async fn create_segment<S: Fs>(
 fn follows(
     partition: PartitionUid,
     base: Offset,
-    prev: Option<(Offset, Link)>,
+    prev: Option<(Offset, Option<Link>)>,
 ) -> Result<Option<Link>, StorageError> {
     match prev {
         Some((next, _)) if next != base => Err(StorageError::corrupt(
@@ -1125,7 +1626,7 @@ fn follows(
                 found: base,
             },
         )),
-        Some((_, link)) => Ok(Some(link)),
+        Some((_, link)) => Ok(link),
         None => Ok((base == Offset::ZERO).then(|| Link::genesis(partition))),
     }
 }
@@ -1138,6 +1639,14 @@ fn check_link(found: Link, expected: Option<Link>) -> Result<(), StorageError> {
         )),
         Some(_) | None => Ok(()),
     }
+}
+
+/// What a log is made of when it is created or opened.
+struct Parts<F> {
+    sealed: Vec<Sealed<F>>,
+    newest: Newest<F>,
+    state: StateFiles<F>,
+    raft: RaftState,
 }
 
 /// The segment files found in a partition's directory.
@@ -1182,5 +1691,95 @@ impl SegmentFiles {
             segment::remove_files(fs, dir, base).await?;
         }
         Ok(())
+    }
+}
+
+/// Checks the header and seal trailer of each sealed segment, `older`,
+/// oldest first, and that they chain; returns them closed, and the tail the
+/// newest segment must follow. A start reads no batch of a sealed segment,
+/// which opens on first use.
+async fn check_sealed<S: Fs>(
+    fs: &S,
+    dir: &Path,
+    partition: PartitionUid,
+    older: &[Offset],
+    newest: Offset,
+    config: LogConfig,
+) -> Result<(Vec<Sealed<S::File>>, Option<(Offset, Option<Link>)>), StorageError> {
+    let mut sealed = Vec::with_capacity(older.len());
+    // The tail of the segments checked so far: what the next must follow.
+    let mut prev: Option<(Offset, Option<Link>)> = None;
+    for (at, &base) in older.iter().enumerate() {
+        let expected = follows(partition, base, prev)?;
+        match SealedSegment::check(fs, dir, partition, base, config.segment).await {
+            Ok((header, seal)) => {
+                check_link(header.prev_link, expected)?;
+                prev = Some((seal.next_offset, Some(seal.last_link)));
+                sealed.push(Sealed::Closed {
+                    base_offset: base,
+                    next_offset: seal.next_offset,
+                    end: seal.end,
+                });
+            }
+            Err(StorageError::Corrupt {
+                position,
+                corruption,
+            }) => {
+                // Its offsets run up to the next segment's base, and no
+                // link is known to check the next segment against.
+                let next = older.get(at + 1).copied().unwrap_or(newest);
+                sealed.push(Sealed::Lost(lost(base, next, position, corruption)));
+                prev = Some((next, None));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((sealed, prev))
+}
+
+#[cfg(test)]
+mod tests {
+    use deras_io::mem::{MemFs, block_on};
+
+    use super::*;
+
+    const PARTITION: PartitionUid = PartitionUid::new(0x0080);
+
+    #[test]
+    fn a_log_that_ends_before_the_committed_offset_is_not_served() {
+        let fs = MemFs::new();
+        let dir = Path::new("p");
+        let mut cache = TailCache::new(1 << 20);
+        block_on(async {
+            fs.create_dir(dir).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            let config = LogConfig::default();
+            let log = PartitionLog::create(fs.clone(), dir, PARTITION, config, 0, &mut cache)
+                .await
+                .unwrap();
+            log.close(&mut cache).await.unwrap();
+            // Raft state that says offsets up to 5 were committed, though
+            // the log holds none: no recovery point keeps the log whole.
+            let block = config.segment.block_bytes as usize;
+            let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, block).await.unwrap();
+            let state = RaftState::new(Term::new(1), None, Offset::new(5));
+            files.write(&fs, dir, state, None).await.unwrap();
+            let err = PartitionLog::open(fs.clone(), dir, PARTITION, config, 0, &mut cache)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    StorageError::Corrupt {
+                        corruption: Corruption::CommittedLost {
+                            committed,
+                            next_offset: Offset::ZERO,
+                        },
+                        ..
+                    } if committed == Offset::new(5)
+                ),
+                "{err}"
+            );
+        });
     }
 }

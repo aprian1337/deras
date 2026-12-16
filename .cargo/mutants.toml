@@ -59,4 +59,15 @@ exclude_re = [
   # A read always returns at least one whole batch, so a smaller chunk changes how many reads
   # the replay takes, not what it reads.
   'deras-storage/src/partition\.rs:\d+:\d+: replace << with >>',
+  # The Raft state flags are distinct bits, so | and ^ combine them alike.
+  'crates/deras-storage/src/raft_state.rs:.*replace \| with \^',
+  # The two Raft state copies are written in turn with a sequence one past the newer one, so
+  # two valid copies never share a sequence and > reads the same as >=.
+  'replace > with >= in StateFiles<F>::open',
+  # No caller asks for damage after the start of known damage: a walk passes the damage at its
+  # start first, and a read refuses a start inside damage, so > reads the same as >=.
+  'replace > with >= in Reader<F>::damage_after',
+  # A time lookup stops at a readable batch or at the visible end, and no damage starts at
+  # either, so < reads the same as <=.
+  'replace < with <= in Reader<F>::find_time',
 ]

@@ -63,19 +63,19 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
     assert!(total.cold_reads > 1000, "{total:?}");
     assert!(total.segment_hits > 1000, "{total:?}");
     assert!(total.segment_evictions > 1000, "{total:?}");
-    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     LogTally {
-        appends: 58354,
-        rounds: 40698,
-        round_fsyncs: 28326,
+        appends: 58375,
+        rounds: 40741,
+        round_fsyncs: 28362,
         largest_group: 64,
-        crashes: 621,
-        tail_reads: 36899,
-        cold_reads: 15980,
-        segment_hits: 44331,
-        segment_evictions: 40525,
+        crashes: 639,
+        tail_reads: 36936,
+        cold_reads: 15986,
+        segment_hits: 44157,
+        segment_evictions: 39852,
     }
-    digest b92e9f6ad0b07eb6
+    digest 21bd89a3f3c9cf43
     ");
 }
 
@@ -147,9 +147,9 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace ebdc793aaf03157c, 432 steps, Ok(())
-    seed 1: trace d714915d17bfddf1, 173 steps, Ok(())
-    seed 2: trace 9091ea11d1ed59d0, 223 steps, Ok(())
-    seed 3: trace 81acd4cf9a6195f5, 209 steps, Ok(())
+    seed 0: trace 21742ff178359d2c, 432 steps, Ok(())
+    seed 1: trace 467688a61584f89e, 173 steps, Ok(())
+    seed 2: trace 8a6a32382f56eb64, 223 steps, Ok(())
+    seed 3: trace e99de910d22e5ffc, 209 steps, Ok(())
     ");
 }

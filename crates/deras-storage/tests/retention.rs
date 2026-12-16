@@ -22,8 +22,8 @@ use deras_io::{Fs, Instant};
 use deras_proto::{Offset, Term};
 use deras_storage::{
     FileKind, IoBudget, LogConfig, PartitionLog, RemovedSegment, Retained, Retention,
-    RetentionReason, SEGMENT_DELETE_OPS, SegmentCache, SegmentCacheConfig, StorageError, TailCache,
-    parse_file_name,
+    RetentionReason, SEGMENT_DELETE_OPS, STATE_FILE_NAMES, SegmentCache, SegmentCacheConfig,
+    StorageError, TailCache, parse_file_name,
 };
 use proptest::prelude::*;
 use support::faulty::{Faulty, Op};
@@ -172,7 +172,8 @@ async fn bases<S: Fs>(fs: &S) -> Vec<u64> {
     bases
 }
 
-/// Every file in the partition directory, sorted.
+/// Every segment file in the partition directory, sorted: the Raft state
+/// files, which retention never touches, are left out.
 async fn files<S: Fs>(fs: &S) -> Vec<String> {
     let mut names: Vec<String> = fs
         .list(Path::new(DIR))
@@ -180,6 +181,7 @@ async fn files<S: Fs>(fs: &S) -> Vec<String> {
         .unwrap()
         .iter()
         .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !STATE_FILE_NAMES.contains(&n.as_str()))
         .collect();
     names.sort_unstable();
     names

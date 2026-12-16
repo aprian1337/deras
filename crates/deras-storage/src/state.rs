@@ -98,6 +98,11 @@ impl ActiveState {
         self.index.rewind(mark);
     }
 
+    /// The largest timestamp of the segment's batches, or `i64::MIN`.
+    pub(crate) const fn max_timestamp_ms(&self) -> i64 {
+        self.index.max_timestamp_ms()
+    }
+
     pub(crate) fn into_index(self) -> SparseIndex {
         self.index.into_index()
     }

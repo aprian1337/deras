@@ -248,8 +248,25 @@ impl IndexBuilder {
         }
     }
 
+    /// A builder that goes on after `index`, built from the batches before
+    /// it, the largest of whose timestamps was `max_timestamp_ms`.
+    pub(crate) fn resume(interval: u32, index: SparseIndex, max_timestamp_ms: i64) -> Self {
+        assert!(interval > 0, "the index interval is at least one byte");
+        Self {
+            interval,
+            last_entry_position: index.offsets.last().map_or(DATA_START, |e| e.position),
+            max_timestamp_ms,
+            index,
+        }
+    }
+
     pub(crate) const fn index(&self) -> &SparseIndex {
         &self.index
+    }
+
+    /// The largest timestamp of the batches observed, or `i64::MIN`.
+    pub(crate) const fn max_timestamp_ms(&self) -> i64 {
+        self.max_timestamp_ms
     }
 
     pub(crate) fn into_index(self) -> SparseIndex {
@@ -286,7 +303,19 @@ impl IndexBuilder {
             "batches are observed in file order"
         );
         self.max_timestamp_ms = self.max_timestamp_ms.max(max_timestamp_ms);
-        if self.index.offsets.is_empty() || position - self.last_entry_position >= self.interval {
+        if self.index.offsets.is_empty() && (rel, position) != (0, DATA_START) {
+            // Damage took out the first batches. An entry still marks where
+            // the batches start, and a lookup from it walks around the damage.
+            self.index.push(0, DATA_START, self.max_timestamp_ms);
+            self.last_entry_position = DATA_START;
+        }
+        // The interval rule also keeps the position growing: the last entry
+        // sits at `last_entry_position` and the interval is at least a byte.
+        let after_last = self.index.offsets.last().is_none_or(|last| rel > last.rel);
+        if after_last
+            && (self.index.offsets.is_empty()
+                || position - self.last_entry_position >= self.interval)
+        {
             self.index.push(rel, position, self.max_timestamp_ms);
             self.last_entry_position = position;
         }
@@ -566,6 +595,56 @@ mod tests {
             [entry(0, 4096), entry(5, 4196), entry(8, 4296)]
         );
         assert_eq!(index.times(), [time(50, 0), time(70, 5)]);
+    }
+
+    #[test]
+    fn an_entry_never_repeats_the_offset_or_position_of_the_one_before() {
+        // The first readable batch is a copy of the first one, which a
+        // misdirected write left past the damaged start of the log: the
+        // entry marking where the batches start already has its offset.
+        let mut copy = IndexBuilder::new(1);
+        copy.observe(0, DATA_START + 200, 50);
+        assert_eq!(copy.index().offsets(), [entry(0, DATA_START)]);
+        // A batch at the start of the batches whose offset is not the
+        // segment's first: the entry there already has its position.
+        let mut late = IndexBuilder::new(1);
+        late.observe(3, DATA_START, 50);
+        assert_eq!(late.index().offsets(), [entry(0, DATA_START)]);
+        late.observe(5, DATA_START + 100, 60);
+        assert_eq!(
+            late.index().offsets(),
+            [entry(0, DATA_START), entry(5, DATA_START + 100)]
+        );
+    }
+
+    #[test]
+    fn a_resumed_builder_adds_what_the_first_would_have() {
+        let batches = [
+            (0, 4096, 50),
+            (2, 4150, 70),
+            (3, 4195, 60),
+            (5, 4196, 40),
+            (9, 4300, 95),
+            (12, 4400, 90),
+            (13, 4450, 96),
+        ];
+        let mut whole = IndexBuilder::new(100);
+        for &(rel, position, ts) in &batches {
+            whole.observe(rel, position, ts);
+        }
+        for split in 0..=batches.len() {
+            let mut first = IndexBuilder::new(100);
+            for &(rel, position, ts) in &batches[..split] {
+                first.observe(rel, position, ts);
+            }
+            let max = first.max_timestamp_ms();
+            let mut resumed = IndexBuilder::resume(100, first.into_index(), max);
+            for &(rel, position, ts) in &batches[split..] {
+                resumed.observe(rel, position, ts);
+            }
+            assert_eq!(resumed.index(), whole.index(), "split at {split}");
+            assert_eq!(resumed.max_timestamp_ms(), 96);
+        }
     }
 
     #[test]

@@ -210,7 +210,7 @@ pub(crate) trait Lookups {
     async fn find_offset(&mut self, offset: Offset) -> Result<Option<BatchLocation>, StorageError>;
     async fn find_time(&mut self, ts: i64) -> Result<Option<BatchLocation>, StorageError>;
     async fn read(
-        &self,
+        &mut self,
         from: Position,
         max: usize,
         out: &mut Vec<u8>,
@@ -225,7 +225,7 @@ impl<F: File> Lookups for ActiveSegment<F> {
         ActiveSegment::find_time(self, ts).await
     }
     async fn read(
-        &self,
+        &mut self,
         from: Position,
         max: usize,
         out: &mut Vec<u8>,
@@ -242,7 +242,7 @@ impl<F: File> Lookups for SealedSegment<F> {
         SealedSegment::find_time(self, ts).await
     }
     async fn read(
-        &self,
+        &mut self,
         from: Position,
         max: usize,
         out: &mut Vec<u8>,

@@ -110,6 +110,7 @@ impl FromStr for FsyncPolicy {
 /// assert_eq!(config.segment.max_segment_bytes, 1 << 30);
 /// assert_eq!(config.segment_ms, 7 * 24 * 60 * 60 * 1000);
 /// assert_eq!(config.fsync, FsyncPolicy::PerBatch);
+/// assert_eq!(config.checkpoint_bytes, 512 * 1024);
 /// assert!(config.validate().is_ok());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,11 +124,18 @@ pub struct LogConfig {
     pub segment_ms: u64,
     /// When appended batches count as written.
     pub fsync: FsyncPolicy,
+    /// Bytes of batches synced to the active segment between recovery
+    /// points (ADR 0010). A restart after a crash reads about this much of
+    /// the active segment, and each point costs a sync of the index files
+    /// and of the Raft state.
+    pub checkpoint_bytes: u32,
 }
 
 impl LogConfig {
     /// The defaults of PLAN 5.4: 1 GiB segments rolled after 7 days at the
-    /// latest, `per-batch` fsync, and the segment defaults of ADR 0006.
+    /// latest, `per-batch` fsync, the segment defaults of ADR 0006, and a
+    /// recovery point every 512 KiB, so a restart reads at most about 1 MiB
+    /// of each partition (ADR 0010).
     pub const DEFAULT: Self = Self {
         segment: SegmentConfig {
             max_segment_bytes: 1 << 30,
@@ -135,6 +143,7 @@ impl LogConfig {
         },
         segment_ms: 7 * 24 * 60 * 60 * 1000,
         fsync: FsyncPolicy::PerBatch,
+        checkpoint_bytes: 512 * 1024,
     };
 
     /// Checks that the settings can be used together: those of the segment,
@@ -157,6 +166,9 @@ impl LogConfig {
         }
         if self.segment_ms == 0 {
             return Err(ConfigError::SegmentMs);
+        }
+        if self.checkpoint_bytes == 0 {
+            return Err(ConfigError::CheckpointBytes);
         }
         Ok(())
     }
