@@ -13,6 +13,11 @@ extend-exclude = [
   ".github/scripts/tests/fixtures/**",
 ]
 
+[default]
+# Edit-distance test data in deras-meta's settings tests: "abd" is one substitution from
+# "abc" on purpose. Matching the whole test row keeps every other "abd" a finding.
+extend-ignore-re = ['\("abc", "abd", 1\)']
+
 [default.extend-words]
 # "Deras" is Indonesian for torrential.
 deras = "deras"
