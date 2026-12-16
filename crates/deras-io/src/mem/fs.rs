@@ -196,6 +196,10 @@ struct Contents {
     /// furthest write. A file extended by [`File::set_len`] is sparse, as
     /// on ext4 and XFS, so its new zeros take none until written.
     allocated: usize,
+    /// What the storage would hold after a sync, when it differs from what
+    /// reads see because a write was lost (see [`FsFaults::lose_next_write`]).
+    /// Writes after the lost one reach it as usual; a sync copies it whole.
+    media: Option<Vec<u8>>,
 }
 
 impl Contents {
@@ -206,8 +210,15 @@ impl Contents {
         });
     }
 
-    /// Makes the durable contents equal the current ones.
+    /// Makes the durable contents equal the current ones, or what the
+    /// storage holds of them after a lost write.
     fn sync(&mut self) {
+        if let Some(media) = &self.media {
+            self.durable.clone_from(media);
+            self.dirty = None;
+            self.low_len = self.current.len();
+            return;
+        }
         self.durable.truncate(self.low_len);
         self.durable.resize(self.current.len(), 0);
         if let Some((lo, hi)) = self.dirty.take() {
@@ -224,6 +235,8 @@ impl Contents {
     /// Reverts to what survives a crash: the durable contents, with the
     /// blocks and the new size `keep` picks.
     fn crash(&mut self, block: usize, keep: &mut impl FnMut() -> bool) {
+        // What a lost write left on the storage is what was synced.
+        self.media = None;
         self.dirty = None;
         self.low_len = self.current.len();
         if self.current == self.durable {
@@ -258,6 +271,10 @@ struct Faults {
     fail_next_sync: Option<io::ErrorKind>,
     short_next_read: Option<usize>,
     short_next_write: Option<usize>,
+    /// The next write lands this many bytes away from where it was aimed.
+    misdirect_next_write: Option<i64>,
+    /// The next write is acknowledged but never reaches the storage.
+    lose_next_write: bool,
     /// Changes left before the file system halts; `Some(0)` means halted.
     halt_after: Option<u64>,
 }
@@ -620,6 +637,57 @@ impl FsFaults {
         self.inner.borrow_mut().faults.short_next_write = Some(max);
     }
 
+    /// Makes the next write land `shift` bytes away from the position it was
+    /// aimed at (never before the start of the file), as a misdirected write
+    /// on a faulty disk or controller does: it reports success, the bytes
+    /// it replaces are lost, and the place it was aimed at keeps its old
+    /// contents.
+    pub fn misdirect_next_write(&self, shift: i64) {
+        self.inner.borrow_mut().faults.misdirect_next_write = Some(shift);
+    }
+
+    /// Makes the next write a lost write: it reports success and reads see
+    /// it, as from a cache, but the storage never stores it, so a sync does
+    /// not make it durable and a crash brings back the old contents.
+    pub fn lose_next_write(&self) {
+        self.inner.borrow_mut().faults.lose_next_write = true;
+    }
+
+    /// Flips bit `bit` (0 to 7) of the byte at `pos` of the file at `path`,
+    /// in what reads see and in what is durable, as a media error does.
+    /// Returns whether the file holds that byte.
+    ///
+    /// # Panics
+    ///
+    /// If `bit` is not below 8.
+    #[must_use = "a flip past the end of the file changes nothing"]
+    pub fn flip_bit(&self, path: &Path, pos: u64, bit: u8) -> bool {
+        assert!(bit < 8, "a byte has 8 bits, not {bit}");
+        let mut inner = self.inner.borrow_mut();
+        let Ok(ino) = inner.resolve(path) else {
+            return false;
+        };
+        let (Some(Node::File(contents)), Ok(at)) =
+            (inner.nodes.get_mut(&ino), usize::try_from(pos))
+        else {
+            return false;
+        };
+        let mask = 1 << bit;
+        let mut flipped = false;
+        if let Some(byte) = contents.current.get_mut(at) {
+            *byte ^= mask;
+            flipped = true;
+        }
+        if let Some(byte) = contents.durable.get_mut(at) {
+            *byte ^= mask;
+            flipped = true;
+        }
+        if let Some(byte) = contents.media.as_mut().and_then(|media| media.get_mut(at)) {
+            *byte ^= mask;
+        }
+        flipped
+    }
+
     /// Halts the file system after `changes` more operations that change
     /// files or directories (creating, removing, renaming, writing, syncing,
     /// resizing). From then on every operation fails and changes nothing, as
@@ -905,11 +973,18 @@ impl File for MemFile {
             if let Some(kind) = faults.fail_next_write.take() {
                 return Err(kind.into());
             }
-            let start = index(pos)?;
+            let aimed = index(pos)?;
             let mut n = buf.len();
             if let Some(max) = faults.short_next_write.take() {
                 n = n.min(max);
             }
+            let start = match faults.misdirect_next_write.take() {
+                Some(shift) => {
+                    let to = i128::from(pos) + i128::from(shift);
+                    index(u64::try_from(to.max(0)).unwrap_or(u64::MAX))?
+                }
+                None => aimed,
+            };
             if let Some(room) = room {
                 // Space runs out at this position in the file: past it,
                 // nothing fits.
@@ -932,6 +1007,19 @@ impl File for MemFile {
                 return Ok(0);
             }
             contents.allocated = contents.allocated.max(end);
+            if faults.lose_next_write {
+                faults.lose_next_write = false;
+                // The storage keeps what it would have held without this write.
+                let mut media = contents.current.clone();
+                if let Some(earlier) = &contents.media {
+                    media.clone_from(earlier);
+                }
+                contents.media = Some(media);
+            } else if let Some(media) = &mut contents.media {
+                let len = media.len().max(end);
+                media.resize(len, 0);
+                media[start..end].copy_from_slice(&buf[..n]);
+            }
             let len = contents.current.len().max(end);
             contents.current.resize(len, 0);
             contents.current[start..end].copy_from_slice(&buf[..n]);
@@ -966,6 +1054,9 @@ impl File for MemFile {
             let len = index(len)?;
             faults.change()?;
             contents.current.resize(len, 0);
+            if let Some(media) = &mut contents.media {
+                media.resize(len, 0);
+            }
             contents.low_len = contents.low_len.min(len);
             contents.allocated = contents.allocated.min(len);
             Ok(())
@@ -1678,6 +1769,104 @@ mod tests {
                 fs.list(Path::new("")).await.unwrap(),
                 Vec::<OsString>::new()
             );
+        });
+    }
+
+    async fn contents(file: &MemFile) -> Vec<u8> {
+        let (_, buf) = file.read_at(Vec::with_capacity(64), 0).await;
+        buf
+    }
+
+    #[test]
+    fn a_misdirected_write_lands_elsewhere_and_reports_success() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(b"aaaabbbb".to_vec(), 0).await.0.unwrap();
+            fs.faults().misdirect_next_write(4);
+            let (n, _) = file.write_at(b"XY".to_vec(), 1).await;
+            assert_eq!(n.unwrap(), 2);
+            assert_eq!(contents(&file).await, b"aaaabXYb");
+            // Before the start of the file it lands at the start.
+            fs.faults().misdirect_next_write(-10);
+            file.write_at(b"Z".to_vec(), 3).await.0.unwrap();
+            assert_eq!(contents(&file).await, b"ZaaabXYb");
+            // Only the next write is misdirected.
+            file.write_at(b"Q".to_vec(), 7).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            fs.crash();
+            assert_eq!(contents(&file).await, b"ZaaabXYQ");
+        });
+    }
+
+    #[test]
+    fn a_lost_write_is_read_but_never_made_durable() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            file.write_at(b"aaaa".to_vec(), 0).await.0.unwrap();
+            fs.faults().lose_next_write();
+            file.write_at(b"LOST".to_vec(), 2).await.0.unwrap();
+            // Writes after it reach the storage, and so does a later resize.
+            file.write_at(b"k".to_vec(), 0).await.0.unwrap();
+            file.write_at(b"tail".to_vec(), 8).await.0.unwrap();
+            assert_eq!(contents(&file).await, b"kaLOST\0\0tail");
+            file.sync_data().await.unwrap();
+            assert_eq!(
+                contents(&file).await,
+                b"kaLOST\0\0tail",
+                "reads still see it"
+            );
+            fs.crash();
+            assert_eq!(contents(&file).await, b"kaaa\0\0\0\0tail");
+            // After the crash, writes are stored again.
+            file.write_at(b"ok".to_vec(), 2).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            fs.crash();
+            assert_eq!(contents(&file).await, b"kaok\0\0\0\0tail");
+        });
+    }
+
+    #[test]
+    fn a_flipped_bit_is_both_read_and_durable() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(b"ab".to_vec(), 0).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            // b is 0x62, so flipping its bit 1, which is set, clears it, and
+            // flipping it again sets it.
+            assert!(fs.faults().flip_bit(Path::new("a"), 1, 1));
+            assert_eq!(contents(&file).await, b"a`");
+            fs.crash();
+            assert_eq!(contents(&file).await, b"a`");
+            assert!(fs.faults().flip_bit(Path::new("a"), 1, 1));
+            assert_eq!(contents(&file).await, b"ab");
+            assert!(!fs.faults().flip_bit(Path::new("a"), 2, 0), "past the end");
+            assert!(!fs.faults().flip_bit(Path::new("b"), 0, 0), "no such file");
+        });
+    }
+
+    #[test]
+    fn a_flipped_bit_reaches_what_a_lost_write_left_on_the_storage() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(b"ab".to_vec(), 0).await.0.unwrap();
+            file.sync_data().await.unwrap();
+            fs.sync_dir(Path::new("")).await.unwrap();
+            fs.faults().lose_next_write();
+            file.write_at(b"xy".to_vec(), 0).await.0.unwrap();
+            // Bit 5 is set both in y, which reads see, and in b, which the
+            // storage keeps, so flipping it clears it in both.
+            assert!(fs.faults().flip_bit(Path::new("a"), 1, 5));
+            assert_eq!(contents(&file).await, b"xY");
+            file.sync_data().await.unwrap();
+            fs.crash();
+            assert_eq!(contents(&file).await, b"aB");
         });
     }
 }

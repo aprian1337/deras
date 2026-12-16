@@ -16,14 +16,15 @@ use deras_io::{File, Fs, OpenMode, is_no_space};
 use deras_proto::batch::{HEADER_LEN, Link, MIN_BATCH_LEN};
 use deras_proto::{Offset, PartitionUid};
 
-use crate::config::SegmentConfig;
-use crate::error::{Corruption, Position, StorageError};
-use crate::header::{FileKind, SEGMENT_HEADER_LEN, SegmentHeader, file_name};
+use crate::config::{ConfigError, SegmentConfig};
+use crate::error::{Corruption, Damage, Position, StorageError};
+use crate::header::{FileKind, HeaderError, SEGMENT_HEADER_LEN, SegmentHeader, file_name};
 use crate::index::{
     DATA_START, IndexBuilder, IndexKind, IndexMark, IndexOwner, SparseIndex, TRAILER_LEN,
     check_file, decode_offsets, decode_times, encode_offsets, encode_times, trailer,
 };
 use crate::io::{read_exact_at, write_all_at};
+use crate::raft_state::{RecoveryPoint, StateError};
 use crate::scan::{self, Bounds, Expect, Meta, ReadBatches, Source, Walked};
 use crate::seal::{SEAL_LEN, SealError, SealTrailer};
 use crate::segment_cache::{SegmentCache, SegmentTag};
@@ -34,6 +35,14 @@ use crate::state::{ActiveState, Appended, Tail};
 /// Pending index bytes written to an active index file at once. Active index
 /// files are rebuilt after a crash, so they are written lazily and unsynced.
 const INDEX_WRITE_BYTES: usize = 4096;
+
+/// Where a scrub of a sealed segment goes on: the position of a batch and
+/// its base offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScrubPoint {
+    pub(crate) position: u32,
+    pub(crate) offset: Offset,
+}
 
 /// Where a batch lies in a segment file, as a lookup found it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +91,53 @@ pub struct Recovered {
     /// the next one was created. The trailer is cut with the rest, and the
     /// segment is active again with every batch it held.
     pub sealed: bool,
+    /// Where checking batches began: the recovery point's end when it was
+    /// used, so only the batches written after it were read, and the start
+    /// of the log otherwise.
+    pub scanned_from: Position,
+    /// Whether the header failed its checks and was written again (see
+    /// [`ActiveSegment::recover`]).
+    pub header_rebuilt: bool,
+}
+
+/// Where damage must end: a position, the offset the batch there starts
+/// with, and the link of the batch before it, when known.
+#[derive(Clone, Copy, Debug)]
+struct Until {
+    position: u32,
+    offset: Offset,
+    link: Option<Link>,
+}
+
+/// Whether reading can go on from a batch found after damage.
+#[derive(Clone, Copy, Debug)]
+enum Lead {
+    On,
+    /// It cannot; the batches from it up to `checked_end` decoded in full
+    /// and follow it.
+    Off {
+        checked_end: u32,
+    },
+}
+
+/// Where a segment's reads go: through `cache` if given, which reads the
+/// log for direct reads when there is one, and through the page cache
+/// otherwise. The segment must have its tag in that cache.
+fn source<'a, F>(
+    log: &'a F,
+    direct: Option<&'a F>,
+    tag: Option<SegmentTag>,
+    cache: Option<&'a mut SegmentCache>,
+) -> Source<'a, F> {
+    match (cache, tag) {
+        (None, _) => Source::File(log),
+        (Some(cache), Some(tag)) => Source::Cached {
+            file: direct.unwrap_or(log),
+            cache,
+            tag,
+        },
+        (Some(_), None) => unreachable!("a segment is tagged before a cached read"),
+    }
 }
 
 /// What lookups and reads need, shared by active and sealed segments.
@@ -96,6 +152,12 @@ struct Reader<F> {
     header: SegmentHeader,
     config: SegmentConfig,
     scratch: Vec<u8>,
+    /// Damaged ranges found so far, in file order. Nothing on disk records
+    /// them: a segment opened again finds them again when it reads them.
+    damages: Vec<Damage>,
+    /// Where the damages that an index rebuilt around them never saw start.
+    /// Their batches' timestamps are in no time entry.
+    unindexed: Vec<u32>,
 }
 
 impl<F: File> Reader<F> {
@@ -107,6 +169,8 @@ impl<F: File> Reader<F> {
             header,
             config,
             scratch,
+            damages: Vec::new(),
+            unindexed: Vec::new(),
         }
     }
 
@@ -118,27 +182,24 @@ impl<F: File> Reader<F> {
     /// Bounds of a scan from an index entry, through `cache` if given; the
     /// segment must have its tag in that cache ([`Self::tag_in`]).
     fn bounds_in<'a>(&'a self, end: u32, cache: Option<&'a mut SegmentCache>) -> Bounds<'a, F> {
-        let source = match (cache, self.tag) {
-            (None, _) => Source::File(&self.log),
-            (Some(cache), Some(tag)) => Source::Cached {
-                file: self.direct.as_ref().unwrap_or(&self.log),
-                cache,
-                tag,
-            },
-            (Some(_), None) => unreachable!("a segment is tagged before a cached read"),
-        };
         Bounds {
-            source,
+            source: source(&self.log, self.direct.as_ref(), self.tag, cache),
             partition: self.header.partition_uid,
             limits: self.config.limits,
             end,
-            chunk: scan::lookup_chunk(self.config.index_interval_bytes),
+            chunk: self.lookup_chunk(),
         }
     }
 
     /// Gives the segment its tag in `cache`, for reads through it.
     fn tag_in(&mut self, cache: &mut SegmentCache) {
         self.tag = Some(cache.tag(self.tag));
+    }
+
+    /// How much a lookup reads at once: an index interval and the batch
+    /// that ends past it.
+    fn lookup_chunk(&self) -> usize {
+        scan::lookup_chunk(self.config.index_interval_bytes)
     }
 
     fn rel(&self, offset: Offset) -> Option<u32> {
@@ -165,6 +226,7 @@ impl<F: File> Reader<F> {
         let Some(rel) = self.rel(offset) else {
             return Ok(None);
         };
+        self.check_damage(offset)?;
         // An offset below the next one means at least one visible batch,
         // and so at least one visible index entry.
         let entry = index.floor(rel, visible.end).ok_or_else(|| {
@@ -174,23 +236,19 @@ impl<F: File> Reader<F> {
             offset: Some(self.at(entry.rel)),
             link: None,
         };
-        let mut scratch = core::mem::take(&mut self.scratch);
-        let walked = scan::walk(
-            self.bounds_in(visible.end, cache),
-            entry.position,
-            start,
-            &mut scratch,
-            |meta| {
-                if meta.last_offset >= offset {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            },
-        )
-        .await;
-        self.scratch = scratch;
-        match walked? {
+        let visit = |meta: &Meta| {
+            if meta.last_offset >= offset {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let walked = self
+            .walk_lookup(index, visible, entry.position, start, visit, cache)
+            .await?;
+        // The walk may have found the offset's batch damaged, and gone on.
+        self.check_damage(offset)?;
+        match walked {
             Walked::Stopped(meta) => {
                 assert!(
                     meta.base_offset <= offset && offset <= meta.last_offset,
@@ -205,6 +263,390 @@ impl<F: File> Reader<F> {
         }
     }
 
+    /// Fails with [`StorageError::Damaged`] if a known damage holds `offset`.
+    fn check_damage(&self, offset: Offset) -> Result<(), StorageError> {
+        match self
+            .damages
+            .iter()
+            .find(|damage| damage.first <= offset && offset < damage.resume)
+        {
+            Some(&damage) => Err(StorageError::Damaged(Box::new(damage))),
+            None => Ok(()),
+        }
+    }
+
+    /// The known damage whose bytes hold `position`.
+    fn damage_at(&self, position: u32) -> Option<Damage> {
+        self.damages
+            .iter()
+            .find(|damage| damage.start.get() <= position && position < damage.end.get())
+            .copied()
+    }
+
+    /// What bounds damage that ends no later than `limit`: the end of the
+    /// visible batches, or known damage that starts there.
+    fn until(&self, limit: u32, visible: Tail) -> Until {
+        match self.damage_at(limit) {
+            Some(damage) => {
+                assert!(
+                    damage.end.get() <= visible.end,
+                    "known damage lies before the visible end"
+                );
+                Until {
+                    position: limit,
+                    offset: damage.first,
+                    link: None,
+                }
+            }
+            None => Until {
+                position: visible.end,
+                offset: visible.next_offset,
+                link: Some(visible.last_link),
+            },
+        }
+    }
+
+    /// Where the next known damage after `position` starts, if before `end`.
+    fn damage_after(&self, position: u32, end: u32) -> u32 {
+        self.damages
+            .iter()
+            .map(|damage| damage.start.get())
+            .find(|&start| start > position)
+            .map_or(end, |start| start.min(end))
+    }
+
+    /// Records the damage that starts with the batch at `start`, which
+    /// should begin with offset `first`, and finds where readable batches
+    /// start again before `until`: the end of the batches, or known damage.
+    async fn note_damage(
+        &mut self,
+        index: Option<&SparseIndex>,
+        start: u32,
+        first: Offset,
+        corruption: Corruption,
+        until: Until,
+    ) -> Result<Damage, StorageError> {
+        let found = self.resync(index, start, first, until).await?;
+        let (end, resume) = match found {
+            Some(meta) => {
+                assert!(
+                    meta.base_offset < until.offset,
+                    "a resync finds batches before where the damage is bounded"
+                );
+                (meta.position, meta.base_offset)
+            }
+            // Offsets past where the damage is bounded, or bytes in a segment
+            // that holds no offset: the segment's end disagrees with its
+            // batches, which is no damage a read can step over.
+            None if until.offset < first || until.offset == self.header.base_offset => {
+                return Err(StorageError::corrupt(u64::from(start), corruption));
+            }
+            // Bytes that hold no offset are damaged, as when a batch was
+            // written again, misdirected, over others: the damage is kept,
+            // and refuses no read.
+            None => (until.position, until.offset),
+        };
+        assert!(
+            self.damage_at(start).is_none(),
+            "damage at byte {start} is recorded once"
+        );
+        let damage = Damage {
+            segment: self.header.base_offset,
+            first,
+            resume,
+            start: Position::new(start),
+            end: Position::new(end),
+            corruption,
+        };
+        let Err(at) = self
+            .damages
+            .binary_search_by_key(&start, |known| known.start.get())
+        else {
+            unreachable!("damage at byte {start} is recorded once")
+        };
+        self.damages.insert(at, damage);
+        Ok(damage)
+    }
+
+    /// The first batch after damage at `start` that reading can go on from:
+    /// one that decodes in full with offsets from `first` up to `until`,
+    /// and that [`leads_on`](Self::leads_on).
+    async fn resync(
+        &mut self,
+        index: Option<&SparseIndex>,
+        start: u32,
+        first: Offset,
+        until: Until,
+    ) -> Result<Option<Meta>, StorageError> {
+        let base = self.header.base_offset.get();
+        // A batch the index places after where it was found was written to
+        // the wrong place; no need to read on from it.
+        let in_place = |meta: &Meta| {
+            let rel = meta.base_offset.get().checked_sub(base);
+            let rel = rel.and_then(|rel| u32::try_from(rel).ok());
+            match (index, rel) {
+                (Some(index), Some(rel)) => index
+                    .floor(rel, until.position)
+                    .is_none_or(|entry| entry.position <= meta.position),
+                (None, _) | (_, None) => true,
+            }
+        };
+        let mut after = start;
+        // Each round tries a batch further on than the last.
+        for _ in 0..scan::max_steps(start.min(until.position), until.position) {
+            let mut scratch = core::mem::take(&mut self.scratch);
+            // A resync reads in sequential chunks whatever the bounds say.
+            let bounds = self.bounds(until.position);
+            let found = scan::resync(bounds, after, first, in_place, &mut scratch).await;
+            self.scratch = scratch;
+            let Some(meta) = found? else {
+                return Ok(None);
+            };
+            if meta.base_offset >= until.offset {
+                // A copy of a batch past the damage, as a misdirected write
+                // leaves: batches after it may still lead on.
+                after = meta.position;
+                continue;
+            }
+            match self.leads_on(index, &meta, until).await? {
+                Lead::On => return Ok(Some(meta)),
+                // Every batch the walk checked is on the same chain and would
+                // end the same way, and a match inside a checked batch is that
+                // batch's own bytes: look on after the last of them.
+                Lead::Off { checked_end } => {
+                    assert!(checked_end > meta.position, "a walk checks its first batch");
+                    after = checked_end - 1;
+                }
+            }
+        }
+        unreachable!("a resync tries each batch once")
+    }
+
+    /// Where a scrub starts: the first batch.
+    const fn scrub_start(&self) -> ScrubPoint {
+        ScrubPoint {
+            position: DATA_START,
+            offset: self.header.base_offset,
+        }
+    }
+
+    /// Checks the batches from `from` up to `tail`, as the scrubs of
+    /// [`SealedSegment`] and [`ActiveSegment`] say.
+    async fn scrub(
+        &mut self,
+        index: &SparseIndex,
+        tail: Tail,
+        from: ScrubPoint,
+        max_bytes: u64,
+    ) -> Result<(u64, Option<ScrubPoint>), StorageError> {
+        let start = Expect {
+            offset: Some(from.offset),
+            link: None,
+        };
+        let mut checked = 0;
+        let walked = self
+            .walk_around(
+                Some(index),
+                tail,
+                from.position,
+                start,
+                scan::SEQUENTIAL_CHUNK,
+                |meta| {
+                    checked += u64::from(meta.len);
+                    if checked >= max_bytes {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                },
+            )
+            .await?;
+        let next = match walked {
+            Walked::Stopped(meta) => meta.last_offset.next().map(|offset| ScrubPoint {
+                position: meta.end(),
+                offset,
+            }),
+            Walked::Finished(_) => None,
+        }
+        .filter(|next| next.position < tail.end);
+        let to = next.map_or(tail.end, |next| next.position);
+        Ok((u64::from(to - from.position), next))
+    }
+
+    /// Whether the batches from `meta` on follow it, links included, as far
+    /// as the next place known to be right: the batch an index entry places,
+    /// or `until`. A batch written to the wrong place, or left over from a
+    /// write that a crash cut and that was written again, does not get there.
+    /// `meta` itself may be the batch an index entry places: it decoded in
+    /// full, so it is right, and damage after it is damage of its own.
+    async fn leads_on(
+        &mut self,
+        index: Option<&SparseIndex>,
+        meta: &Meta,
+        until: Until,
+    ) -> Result<Lead, StorageError> {
+        let anchor = index.and_then(|index| {
+            index
+                .offsets()
+                .iter()
+                .find(|entry| entry.position >= meta.position && entry.position < until.position)
+                .map(|entry| (entry.position, self.at(entry.rel)))
+        });
+        let start = Expect {
+            offset: Some(meta.base_offset),
+            link: None,
+        };
+        let mut scratch = core::mem::take(&mut self.scratch);
+        let bounds = Bounds {
+            chunk: scan::SEQUENTIAL_CHUNK,
+            ..self.bounds(until.position)
+        };
+        // `meta` decoded in full where it was found.
+        let mut checked_end = meta.end();
+        let walked = scan::walk(bounds, meta.position, start, &mut scratch, |next| {
+            checked_end = next.end();
+            if anchor.is_some_and(|(position, _)| next.position >= position) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .await;
+        self.scratch = scratch;
+        let on = match (walked, anchor) {
+            // The walk checked that the batch the index places links on.
+            (Ok(Walked::Stopped(next)), Some((position, offset))) => {
+                next.position == position && next.base_offset == offset
+            }
+            (Ok(Walked::Finished(Some(last))), None) => {
+                last.last_offset.next() == Some(until.offset)
+                    && until.link.is_none_or(|link| link == last.link)
+            }
+            (Ok(_) | Err(StorageError::Corrupt { .. }), _) => false,
+            (Err(e), _) => return Err(e),
+        };
+        Ok(if on {
+            Lead::On
+        } else {
+            Lead::Off { checked_end }
+        })
+    }
+
+    /// Walks as [`walk_around`](Self::walk_around) does for a lookup, whose
+    /// `visit` only looks. With no damage known, the walk is a plain one, so
+    /// a lookup in a sound segment costs what it did before damage was
+    /// tracked; a walk that meets damage starts again around it.
+    async fn walk_lookup(
+        &mut self,
+        index: &SparseIndex,
+        visible: Tail,
+        from: u32,
+        expect: Expect,
+        visit: impl FnMut(&Meta) -> ControlFlow<()> + Copy,
+        cache: Option<&mut SegmentCache>,
+    ) -> Result<Walked, StorageError> {
+        if self.damages.is_empty() {
+            // The bounds are spelled out, not taken from `bounds_in`, so
+            // that the walk borrows the scratch buffer in place.
+            let bounds = Bounds {
+                source: source(&self.log, self.direct.as_ref(), self.tag, cache),
+                partition: self.header.partition_uid,
+                limits: self.config.limits,
+                end: visible.end,
+                chunk: self.lookup_chunk(),
+            };
+            match scan::walk(bounds, from, expect, &mut self.scratch, visit).await {
+                Err(StorageError::Corrupt { .. }) => {}
+                done => return done,
+            }
+        }
+        // Boxed: damage is rare, and walking around it would otherwise
+        // enlarge every lookup's future. It reads through the page cache,
+        // as damage is rare.
+        let chunk = self.lookup_chunk();
+        Box::pin(self.walk_around(Some(index), visible, from, expect, chunk, visit)).await
+    }
+
+    /// Walks the batches from `from` up to `visible.end` as [`scan::walk`]
+    /// does, but around damage: a batch that fails a check is recorded as
+    /// damage, and the walk goes on at the next readable batch, so `visit`
+    /// sees every batch that can be read. A batch after damage need not
+    /// link to the one before it. `expect.offset` must be set.
+    async fn walk_around(
+        &mut self,
+        index: Option<&SparseIndex>,
+        visible: Tail,
+        mut from: u32,
+        mut expect: Expect,
+        chunk: usize,
+        mut visit: impl FnMut(&Meta) -> ControlFlow<()>,
+    ) -> Result<Walked, StorageError> {
+        let mut last = None;
+        // Each round ends the walk, passes one damage, or reaches the end,
+        // and damage takes at least one batch's worth of bytes.
+        for _ in 0..scan::max_steps(from.min(visible.end), visible.end) {
+            // Damage can follow damage: pass all that is known here, so no
+            // walk reads into known damage and records it again.
+            while let Some(damage) = self.damage_at(from) {
+                from = damage.end.get();
+                expect = Expect {
+                    offset: Some(damage.resume),
+                    link: None,
+                };
+            }
+            if from >= visible.end {
+                return Ok(Walked::Finished(last));
+            }
+            let limit = self.damage_after(from, visible.end);
+            let mut round_last: Option<Meta> = None;
+            let mut scratch = core::mem::take(&mut self.scratch);
+            let bounds = Bounds {
+                chunk,
+                ..self.bounds(limit)
+            };
+            let walked = scan::walk(bounds, from, expect, &mut scratch, |meta| {
+                round_last = Some(*meta);
+                visit(meta)
+            })
+            .await;
+            self.scratch = scratch;
+            if round_last.is_some() {
+                last = round_last;
+            }
+            match walked {
+                Ok(Walked::Stopped(meta)) => return Ok(Walked::Stopped(meta)),
+                Ok(Walked::Finished(_)) => {
+                    // At the end, which the next round stops at, or at the
+                    // start of known damage, which it passes.
+                    from = limit;
+                }
+                Err(StorageError::Corrupt {
+                    position,
+                    corruption,
+                }) => {
+                    let first = match round_last {
+                        Some(meta) => meta.last_offset.next(),
+                        None => expect.offset,
+                    };
+                    let Some(first) = first else {
+                        return Err(StorageError::Corrupt {
+                            position,
+                            corruption,
+                        });
+                    };
+                    let until = self.until(limit, visible);
+                    // Boxed: damage is rare, and its search would otherwise
+                    // enlarge every lookup's future.
+                    Box::pin(self.note_damage(index, position.get(), first, corruption, until))
+                        .await?;
+                    from = position.get();
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!("a walk passes each damage once")
+    }
+
     /// The first batch before `visible.end` whose largest timestamp is at
     /// or after `timestamp_ms`.
     async fn find_time(
@@ -214,34 +656,55 @@ impl<F: File> Reader<F> {
         timestamp_ms: i64,
     ) -> Result<Option<BatchLocation>, StorageError> {
         let Some(span) = index.time_span(timestamp_ms, visible.end) else {
-            return Ok(None);
+            // No batch before the end is indexed, so the index saw no damage
+            // there either: any of it may hold the batch asked for.
+            return match self.damages.first() {
+                Some(&damage) => {
+                    assert!(
+                        damage.end.get() <= visible.end,
+                        "known damage lies before the visible end"
+                    );
+                    Err(StorageError::Damaged(Box::new(damage)))
+                }
+                None => Ok(None),
+            };
         };
         let start = Expect {
             offset: Some(self.at(span.from.rel)),
             link: None,
         };
         let through = span.through.map(|rel| self.at(rel));
-        let mut scratch = core::mem::take(&mut self.scratch);
-        let walked = scan::walk(
-            self.bounds(visible.end),
-            span.from.position,
-            start,
-            &mut scratch,
-            |meta| {
-                let past = through.is_some_and(|through| meta.base_offset >= through);
-                if meta.max_timestamp_ms >= timestamp_ms || past {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            },
-        )
-        .await;
-        self.scratch = scratch;
-        match (walked?, through) {
-            (Walked::Stopped(meta), _) if meta.max_timestamp_ms >= timestamp_ms => {
-                Ok(Some(meta.into()))
+        let late = |meta: &Meta| meta.max_timestamp_ms >= timestamp_ms;
+        let visit = |meta: &Meta| {
+            let past = through.is_some_and(|through| meta.base_offset >= through);
+            if late(meta) || past {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
             }
+        };
+        let from = span.from.position;
+        let walked = self
+            .walk_lookup(index, visible, from, start, visit, None)
+            .await?;
+        // A damaged batch's timestamps cannot be read, so damage before where
+        // the walk stopped may hold the batch asked for: damage the walk
+        // passed, and damage before its start that the index never saw.
+        // Damage before the start that the index saw held only earlier times.
+        let stop = match walked {
+            Walked::Stopped(meta) => meta.position,
+            Walked::Finished(_) => visible.end,
+        };
+        let unseen = |d: &Damage| d.end.get() > from || self.unindexed.contains(&d.start.get());
+        if let Some(&damage) = self
+            .damages
+            .iter()
+            .find(|d| d.start.get() < stop && unseen(d))
+        {
+            return Err(StorageError::Damaged(Box::new(damage)));
+        }
+        match (walked, through) {
+            (Walked::Stopped(meta), _) if late(&meta) => Ok(Some(meta.into())),
             // The time index promised a batch by `through`, and the log has none.
             (Walked::Stopped(meta), Some(through)) => Err(StorageError::corrupt(
                 u64::from(meta.position),
@@ -255,55 +718,135 @@ impl<F: File> Reader<F> {
         }
     }
 
-    /// Reads through `cache` need the segment tagged in it
-    /// ([`Self::tag_in`]).
+    /// Reads batches from `from` up to `end`, a batch boundary at or before
+    /// the visible end, as [`scan::read`] does, but never into known damage.
+    /// A batch after the first that the read finds damaged ends it, and is
+    /// returned for the caller to record with [`Self::note_stopped`], so the
+    /// read that starts at it reports the damage. Reads through `cache` need
+    /// the segment tagged in it ([`Self::tag_in`]).
     async fn read(
         &self,
-        visible_end: u32,
+        end: u32,
         from: Position,
         max_bytes: usize,
         out: &mut Vec<u8>,
         mut cache: Option<&mut SegmentCache>,
-    ) -> Result<ReadBatches, StorageError> {
-        if from.get() < DATA_START || from.get() > visible_end {
+    ) -> Result<(ReadBatches, Option<(Position, Corruption)>), StorageError> {
+        if from.get() < DATA_START || from.get() > end {
             return Err(StorageError::OutOfRange {
                 position: from,
-                end: Position::new(visible_end),
+                end: Position::new(end),
             });
         }
-        if from.get() == visible_end {
-            return Ok(ReadBatches {
-                count: 0,
-                bytes: 0,
-                next: from,
-                last_offset: None,
-            });
+        if from.get() == end {
+            return Ok((
+                ReadBatches {
+                    count: 0,
+                    bytes: 0,
+                    next: from,
+                    last_offset: None,
+                },
+                None,
+            ));
         }
-        let bounds = self.bounds_in(visible_end, cache.as_deref_mut());
-        let read = scan::read(bounds, from.get(), max_bytes, out).await?;
+        if let Some(damage) = self.damage_at(from.get()) {
+            return Err(StorageError::Damaged(Box::new(damage)));
+        }
+        // A read stops short of known damage.
+        let limit = self.damage_after(from.get(), end);
+        let bounds = self.bounds_in(limit, cache.as_deref_mut());
+        let (read, stopped) = scan::read(bounds, from.get(), max_bytes, out).await?;
         // The consumer is given the whole batches read, not all the bytes
         // read to find where they end.
         if let (Some(cache), Some(tag)) = (cache, self.tag) {
             cache.given(tag, from.get(), read.bytes);
         }
-        Ok(read)
+        Ok((read, stopped))
     }
 
-    /// Reads every batch from the start of the log up to `end`, checking each
-    /// and its chain, until the first byte that is not the next valid batch.
-    /// Returns the tail after the last valid batch, the indexes of the
-    /// batches before it, and why reading stopped short of `end`, if it did.
-    async fn scan_all(
+    /// Records the damage a read stopped at, after the batches it returned,
+    /// the last of which ends at `last`. The batches read stand either way;
+    /// if the damage cannot be placed, the read that starts at it reports
+    /// the failure.
+    #[cold]
+    async fn note_stopped(
         &mut self,
+        index: &SparseIndex,
+        visible: Tail,
+        last: Option<Offset>,
+        (position, corruption): (Position, Corruption),
+    ) {
+        if let Some(first) = last.and_then(Offset::next) {
+            let until = self.until(self.damage_after(position.get(), visible.end), visible);
+            self.note_damage(Some(index), position.get(), first, corruption, until)
+                .await
+                .ok();
+        }
+    }
+
+    /// Indexes the batches before `point.end`, reading around damage.
+    async fn index_up_to(&mut self, point: RecoveryPoint) -> Result<IndexBuilder, StorageError> {
+        let (empty, mut builder) = self.empty();
+        let base = self.header.base_offset.get();
+        let start = Expect {
+            offset: Some(empty.next_offset),
+            link: Some(empty.last_link),
+        };
+        self.walk_around(
+            None,
+            point.tail(),
+            DATA_START,
+            start,
+            scan::SEQUENTIAL_CHUNK,
+            |meta| {
+                // Batches before the point hold offsets before its next offset,
+                // whose distance from the base fits in 32 bits.
+                if let Some(rel) = (meta.base_offset.get().checked_sub(base))
+                    .and_then(|rel| u32::try_from(rel).ok())
+                {
+                    builder.observe(rel, meta.position, meta.max_timestamp_ms);
+                }
+                ControlFlow::Continue(())
+            },
+        )
+        .await?;
+        self.mark_unindexed();
+        Ok(builder)
+    }
+
+    /// Records that the index just built never saw the damage known so far.
+    fn mark_unindexed(&mut self) {
+        self.unindexed = self.damages.iter().map(|d| d.start.get()).collect();
+    }
+
+    /// The tail of a log with no batches, and a builder of its indexes.
+    fn empty(&self) -> (Tail, IndexBuilder) {
+        let tail = Tail {
+            next_offset: self.header.base_offset,
+            last_link: self.header.prev_link,
+            last_term: None,
+            end: DATA_START,
+        };
+        (tail, IndexBuilder::new(self.config.index_interval_bytes))
+    }
+
+    /// Reads every batch from `from.end` up to `end`, checking each and its
+    /// chain from `from`, until the first byte that is not the next valid
+    /// batch, and adds them to `builder`. Returns the tail after the last
+    /// valid batch, the builder, and why reading stopped short of `end`, if
+    /// it did.
+    async fn scan_from(
+        &mut self,
+        from: Tail,
+        mut builder: IndexBuilder,
         end: u32,
     ) -> Result<(Tail, IndexBuilder, Option<Corruption>), StorageError> {
         let header = self.header;
         let base = header.base_offset.get();
         let start = Expect {
-            offset: Some(header.base_offset),
-            link: Some(header.prev_link),
+            offset: Some(from.next_offset),
+            link: Some(from.last_link),
         };
-        let mut builder = IndexBuilder::new(self.config.index_interval_bytes);
         let mut last: Option<Meta> = None;
         let mut beyond = None;
         let mut scratch = core::mem::take(&mut self.scratch);
@@ -311,7 +854,7 @@ impl<F: File> Reader<F> {
             chunk: scan::SEQUENTIAL_CHUNK,
             ..self.bounds(end)
         };
-        let walked = scan::walk(bounds, DATA_START, start, &mut scratch, |meta| {
+        let walked = scan::walk(bounds, from.end, start, &mut scratch, |meta| {
             // Appends keep every relative offset in 32 bits and never pass the
             // largest offset; a batch that does was not written by them.
             let rel = u32::try_from(meta.last_offset.get() - base)
@@ -343,12 +886,7 @@ impl<F: File> Reader<F> {
             Err(e) => return Err(e),
         };
         let tail = match last {
-            None => Tail {
-                next_offset: header.base_offset,
-                last_link: header.prev_link,
-                last_term: None,
-                end: DATA_START,
-            },
+            None => from,
             Some(meta) => Tail {
                 next_offset: meta
                     .last_offset
@@ -427,21 +965,6 @@ async fn open_file<S: Fs>(
         .map_err(StorageError::io(op))
 }
 
-/// Opens an index file of an active segment and empties it: active indexes
-/// are rebuilt from the log, so nothing in them is kept.
-async fn open_index<S: Fs>(
-    fs: &S,
-    dir: &Path,
-    base: Offset,
-    kind: FileKind,
-) -> Result<S::File, StorageError> {
-    let file = open_file(fs, dir, base, kind, OpenMode::Create).await?;
-    file.set_len(0)
-        .await
-        .map_err(StorageError::io("truncate index"))?;
-    Ok(file)
-}
-
 /// The longest a log file can be: batches up to `max_segment_bytes`, a seal
 /// trailer, and a stage write that ends on a block boundary.
 fn max_log_len(config: SegmentConfig) -> u64 {
@@ -450,14 +973,17 @@ fn max_log_len(config: SegmentConfig) -> u64 {
 }
 
 /// Reads and checks the header of a log file `len` bytes long.
+///
+/// A log longer than a segment can be is not refused here: recovery reads
+/// no further than a segment and cuts the rest, which only a misdirected
+/// write can have put there.
 async fn read_header<F: File>(
     log: &F,
     len: u64,
     partition: PartitionUid,
     base_offset: Offset,
-    config: SegmentConfig,
 ) -> Result<SegmentHeader, StorageError> {
-    if len < u64::from(DATA_START) || len > max_log_len(config) {
+    if len < u64::from(DATA_START) {
         return Err(StorageError::corrupt(0, Corruption::FileSize { len }));
     }
     let mut scratch = Vec::with_capacity(SEGMENT_HEADER_LEN);
@@ -470,6 +996,118 @@ async fn read_header<F: File>(
         .unwrap_or_else(|_| unreachable!("exactly one header was read"));
     SegmentHeader::decode(block, partition, base_offset)
         .map_err(|e| StorageError::corrupt(0, e.into()))
+}
+
+/// Whether a header that fails `error` was damaged after it was written, as
+/// opposed to written by another format or for another segment.
+async fn is_damage<F: File>(log: &F, error: HeaderError) -> Result<bool, StorageError> {
+    match error {
+        // A header for another partition or segment passed its checksum: it
+        // was copied, not damaged.
+        HeaderError::WrongPartition { .. } | HeaderError::WrongBaseOffset { .. } => Ok(false),
+        // The version is checked before the checksum, so a damaged version
+        // byte reads as an unknown version too. Only a header whose checksum
+        // holds was written whole by another format, and is never rewritten:
+        // that format's data would be lost.
+        HeaderError::UnknownVersion { .. } => {
+            let mut block = Vec::with_capacity(SEGMENT_HEADER_LEN);
+            read_exact_at(log, &mut block, 0, SEGMENT_HEADER_LEN)
+                .await
+                .map_err(StorageError::io("read segment header"))?;
+            let block: &[u8; SEGMENT_HEADER_LEN] = block
+                .as_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("exactly one header was read"));
+            Ok(!SegmentHeader::checksum_holds(block))
+        }
+        HeaderError::BadMagic | HeaderError::Checksum { .. } | HeaderError::ReservedNotZero => {
+            Ok(true)
+        }
+    }
+}
+
+/// Cuts whatever follows the last batch of a recovered log, a torn write or
+/// preallocated zeros, syncs the batches a process crash left in the page
+/// cache, and returns the part of the last block that ends at `end`.
+async fn cut_at<F: File>(log: &F, end: u32, block: usize) -> Result<Vec<u8>, StorageError> {
+    // A file that ends there already is left as it is.
+    log.set_len(u64::from(end))
+        .await
+        .map_err(StorageError::io("truncate log"))?;
+    // Batches in the page cache are on no disk yet: make them durable before
+    // they count as written.
+    log.sync_data()
+        .await
+        .map_err(StorageError::io("sync log"))?;
+    let partial = end as usize % block;
+    let mut last_block = Vec::with_capacity(partial);
+    read_exact_at(
+        log,
+        &mut last_block,
+        u64::from(end) - partial as u64,
+        partial,
+    )
+    .await
+    .map_err(StorageError::io("read log"))?;
+    Ok(last_block)
+}
+
+/// Reads the header of an active log, or writes it again from what
+/// `rebuild_from` records when it is damaged. Pass `rebuild_from` only under
+/// a recovery point for this segment: the point was written after the header
+/// was synced, so a header that fails its checks there was damaged since,
+/// and everything it records is known from elsewhere.
+async fn recover_header<F: File>(
+    log: &F,
+    len: u64,
+    partition: PartitionUid,
+    base_offset: Offset,
+    rebuild_from: Option<Link>,
+    config: SegmentConfig,
+) -> Result<(SegmentHeader, bool), StorageError> {
+    match (
+        read_header(log, len, partition, base_offset).await,
+        rebuild_from,
+    ) {
+        (Ok(header), _) => Ok((header, false)),
+        (
+            Err(
+                e @ StorageError::Corrupt {
+                    corruption: Corruption::Header(error),
+                    ..
+                },
+            ),
+            Some(prev_link),
+        ) => {
+            if !is_damage(log, error).await? {
+                return Err(e);
+            }
+            let header = rebuild_header(log, partition, base_offset, prev_link, config).await?;
+            Ok((header, true))
+        }
+        (Err(e), _) => Err(e),
+    }
+}
+
+/// Writes the header of the newest segment again, from what the file name,
+/// the partition and the segment before it record, and syncs it. When the
+/// segment was created is lost and is written as the epoch, so the segment
+/// rolls at its next append.
+async fn rebuild_header<F: File>(
+    log: &F,
+    partition: PartitionUid,
+    base_offset: Offset,
+    prev_link: Link,
+    config: SegmentConfig,
+) -> Result<SegmentHeader, StorageError> {
+    let header = SegmentHeader::new(partition, base_offset, prev_link, 0);
+    let block = config.block_bytes as usize;
+    let (result, _) = write_all_at(log, header.encode().to_vec(), 0, block).await;
+    result.map_err(StorageError::io("write segment header"))?;
+    log.sync_data()
+        .await
+        .map_err(StorageError::io("sync log"))?;
+    Ok(header)
 }
 
 /// Whether the newest segment of a partition was being created when the
@@ -509,6 +1147,223 @@ pub(crate) async fn is_unborn<S: Fs>(
         }
     }
     Ok(true)
+}
+
+/// Index entries a recovery point vouches for, and their checksums.
+#[derive(Clone, Copy, Debug, Default)]
+struct Written {
+    offsets: usize,
+    times: usize,
+    offset_crc: u32,
+    time_crc: u32,
+}
+
+impl Written {
+    const fn of(point: RecoveryPoint) -> Self {
+        Self {
+            offsets: point.offset_entries as usize,
+            times: point.time_entries as usize,
+            offset_crc: point.offset_crc,
+            time_crc: point.time_crc,
+        }
+    }
+}
+
+impl Written {
+    /// Cuts the index files to the entries the point vouches for.
+    async fn truncate<F: File>(&self, idx: &F, tix: &F) -> Result<(), StorageError> {
+        for (file, entries, kind) in [
+            (idx, self.offsets, IndexKind::Offsets),
+            (tix, self.times, IndexKind::Times),
+        ] {
+            file.set_len((entries * kind.entry_len()) as u64)
+                .await
+                .map_err(StorageError::io("truncate index"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Reads and checks the header and the seal trailer of a sealed log.
+async fn read_head<F: File>(
+    log: &F,
+    partition: PartitionUid,
+    base_offset: Offset,
+    config: SegmentConfig,
+    scratch: &mut Vec<u8>,
+) -> Result<(SegmentHeader, SealTrailer), StorageError> {
+    let len = log
+        .size()
+        .await
+        .map_err(StorageError::io("read log size"))?;
+    // The batches end where the seal trailer starts.
+    let end = len
+        .checked_sub(SEAL_LEN as u64)
+        .and_then(|end| u32::try_from(end).ok())
+        .filter(|&end| end >= DATA_START && end <= config.max_segment_bytes)
+        .ok_or_else(|| StorageError::corrupt(0, Corruption::FileSize { len }))?;
+    scratch.clear();
+    read_exact_at(log, scratch, 0, SEGMENT_HEADER_LEN)
+        .await
+        .map_err(StorageError::io("read segment header"))?;
+    let block: &[u8; SEGMENT_HEADER_LEN] = scratch
+        .as_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("exactly one header was read"));
+    let header = SegmentHeader::decode(block, partition, base_offset)
+        .map_err(|e| StorageError::corrupt(0, e.into()))?;
+    scratch.clear();
+    read_exact_at(log, scratch, u64::from(end), SEAL_LEN)
+        .await
+        .map_err(StorageError::io("read seal trailer"))?;
+    let block: &[u8; SEAL_LEN] = scratch
+        .as_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("exactly one trailer was read"));
+    let seal = SealTrailer::decode(block, partition, base_offset, Position::new(end))
+        .map_err(|e| StorageError::corrupt(u64::from(end), e.into()))?;
+    Ok((header, seal))
+}
+
+/// Opens a segment's offset and time indexes, creating any that are missing.
+async fn open_indexes<S: Fs>(
+    fs: &S,
+    dir: &Path,
+    base_offset: Offset,
+) -> Result<[S::File; 2], StorageError> {
+    let idx = open_file(
+        fs,
+        dir,
+        base_offset,
+        FileKind::OffsetIndex,
+        OpenMode::Create,
+    )
+    .await?;
+    let tix = open_file(fs, dir, base_offset, FileKind::TimeIndex, OpenMode::Create).await?;
+    Ok([idx, tix])
+}
+
+/// Checks that a segment's header follows the segment before it.
+fn check_chain(header: &SegmentHeader, prev_link: Option<Link>) -> Result<(), StorageError> {
+    match prev_link {
+        Some(expected) if header.prev_link != expected => Err(StorageError::corrupt(
+            0,
+            Corruption::ChainBroken {
+                expected,
+                found: header.prev_link,
+            },
+        )),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// Returns the recovery point if it belongs to this segment, refusing a log
+/// shorter than what the point says was synced.
+fn usable_point(
+    point: Option<RecoveryPoint>,
+    base_offset: Offset,
+    config: SegmentConfig,
+    len: u64,
+) -> Result<Option<RecoveryPoint>, StorageError> {
+    // A checksummed record names this segment: recovering it without the
+    // point could cut synced batches, so a point that cannot be used is
+    // refused, never passed over.
+    let point = point.filter(|point| point.base_offset == base_offset);
+    if let Some(point) = point {
+        if !point.fits() {
+            return Err(StorageError::RaftState(StateError::Point));
+        }
+        if point.end.get() > config.max_segment_bytes {
+            return Err(StorageError::Config(ConfigError::BelowSynced {
+                found: config.max_segment_bytes,
+                synced: point.end.get(),
+            }));
+        }
+    }
+    match point {
+        Some(point) if u64::from(point.end.get()) > len => Err(StorageError::corrupt(
+            len,
+            Corruption::SyncedLost {
+                synced: point.end,
+                len,
+            },
+        )),
+        _ => Ok(point),
+    }
+}
+
+impl RecoveryPoint {
+    /// Whether the point could have been taken in any segment: its end,
+    /// offsets, and index entries agree. `max_segment_bytes` does not bound
+    /// it, since a segment written before the setting was lowered keeps its
+    /// length.
+    fn fits(&self) -> bool {
+        let end = self.end.get();
+        let rel_next = self.next_offset.get().checked_sub(self.base_offset.get());
+        let most = u64::from(end.saturating_sub(DATA_START)) / MIN_BATCH_LEN as u64 + 1;
+        end >= DATA_START
+            && rel_next.is_some_and(|rel| rel <= 1 << 32)
+            && (end == DATA_START) == (rel_next == Some(0))
+            && u64::from(self.offset_entries) <= most
+            && self.time_entries <= self.offset_entries
+            && (self.offset_entries == 0) == (end == DATA_START)
+    }
+
+    /// The tail of the segment at the point.
+    const fn tail(&self) -> Tail {
+        Tail {
+            next_offset: self.next_offset,
+            last_link: self.last_link,
+            last_term: self.last_term,
+            end: self.end.get(),
+        }
+    }
+}
+
+/// Reads back the index entries `point` vouches for and resumes building
+/// the indexes after them, or `None` if the files do not hold them.
+async fn resume_index<F: File>(
+    idx: &F,
+    tix: &F,
+    point: RecoveryPoint,
+    config: SegmentConfig,
+) -> Result<Option<IndexBuilder>, StorageError> {
+    let written = Written::of(point);
+    let offsets = read_prefix(idx, IndexKind::Offsets, written.offsets, written.offset_crc).await?;
+    let times = read_prefix(tix, IndexKind::Times, written.times, written.time_crc).await?;
+    let index = offsets.zip(times).and_then(|(offsets, times)| {
+        SparseIndex::from_entries(
+            decode_offsets(&offsets),
+            decode_times(&times),
+            point.end.get(),
+        )
+    });
+    Ok(index.map(|index| {
+        IndexBuilder::resume(config.index_interval_bytes, index, point.max_timestamp_ms)
+    }))
+}
+
+/// The first `entries` entries of an index file, if it holds them and they
+/// have checksum `crc`.
+async fn read_prefix<F: File>(
+    file: &F,
+    kind: IndexKind,
+    entries: usize,
+    crc: u32,
+) -> Result<Option<Vec<u8>>, StorageError> {
+    let want = entries * kind.entry_len();
+    let len = file
+        .size()
+        .await
+        .map_err(StorageError::io("read index size"))?;
+    if len < want as u64 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(want);
+    read_exact_at(file, &mut bytes, 0, want)
+        .await
+        .map_err(StorageError::io("read index"))?;
+    Ok((crc32c::crc32c(&bytes) == crc).then_some(bytes))
 }
 
 /// Removes the three files of the segment starting at `base`, those that exist.
@@ -561,6 +1416,12 @@ pub struct ActiveSegment<F> {
     allocated: u64,
     idx_written: usize,
     tix_written: usize,
+    /// CRC32C of the entries written to each index file.
+    idx_crc: u32,
+    tix_crc: u32,
+    /// Entries of each index file made durable.
+    idx_synced: usize,
+    tix_synced: usize,
     poisoned: bool,
 }
 
@@ -629,6 +1490,10 @@ impl<F: File> ActiveSegment<F> {
             allocated,
             idx_written: 0,
             tix_written: 0,
+            idx_crc: 0,
+            tix_crc: 0,
+            idx_synced: 0,
+            tix_synced: 0,
             poisoned: false,
         })
     }
@@ -637,24 +1502,35 @@ impl<F: File> ActiveSegment<F> {
     /// makes it the active segment again.
     ///
     /// The header is checked, and so is `prev_link`, the link the segment
-    /// must follow, when the caller knows it. Every batch is then read from
-    /// the start and checked: checksums, partition, limits, dense offsets and
-    /// the chain of links. Reading stops at the first byte that is not the
-    /// next valid batch, which is where the batches written before the crash
-    /// end: what follows is unwritten space or a write the crash tore. The
-    /// log is cut there and synced, so every batch it keeps is durable before
-    /// anyone reads it, and appends continue after the last batch. The index
-    /// files are rebuilt from the batches as appends go on.
+    /// must follow, when the caller knows it. Batches are then read and
+    /// checked: checksums, partition, limits, dense offsets and the chain of
+    /// links. Reading stops at the first byte that is not the next valid
+    /// batch, which is where the batches written before the crash end: what
+    /// follows is unwritten space or a write the crash tore. The log is cut
+    /// there and synced, so every batch it keeps is durable before anyone
+    /// reads it, and appends continue after the last batch.
     ///
-    /// A batch acknowledged after a sync was durable, so it lies before the
-    /// first invalid byte and is kept. A checksum failure inside the synced
-    /// part of the log cannot be told apart from a torn write here; finding
-    /// it needs a durable record of where the synced part ends.
+    /// With a recovery point for this segment (ADR 0010), the batches before
+    /// it were synced along with the index entries for them: those entries
+    /// are read back and checked against the point, and only the batches
+    /// after the point are read. A checksum failure among the batches before
+    /// the point is never taken for the end of the log; reads find it. Without
+    /// a point, or when the index files do not match it, every batch is read
+    /// from the start and the indexes are rebuilt; a batch that fails a check
+    /// before the point's end is then recorded as damage, never cut.
+    ///
+    /// Without a point, a checksum failure inside the synced part of the log
+    /// cannot be told apart from a torn write, and the log is cut there.
     ///
     /// # Errors
     ///
-    /// [`StorageError::Corrupt`] at position 0 if the file is too short or
-    /// too long, or the header fails a check or does not follow `prev_link`;
+    /// [`StorageError::Corrupt`] at position 0 if the file is too short, or
+    /// the header fails a check or does not follow `prev_link`. A header
+    /// damaged after a recovery point for this segment was written is
+    /// written again instead, when `prev_link` is known;
+    /// [`StorageError::Corrupt`] if the log ends before the point;
+    /// [`StorageError::RaftState`] if the point does not fit the segment;
+    /// [`StorageError::Config`] if the point lies past `max_segment_bytes`;
     /// [`StorageError::Io`] if a file cannot be opened, read, cut or synced.
     pub async fn recover<S>(
         fs: &S,
@@ -662,6 +1538,7 @@ impl<F: File> ActiveSegment<F> {
         partition: PartitionUid,
         base_offset: Offset,
         prev_link: Option<Link>,
+        point: Option<RecoveryPoint>,
         config: SegmentConfig,
     ) -> Result<(Self, Recovered), StorageError>
     where
@@ -673,24 +1550,50 @@ impl<F: File> ActiveSegment<F> {
             .size()
             .await
             .map_err(StorageError::io("read log size"))?;
-        let header = read_header(&log, len, partition, base_offset, config).await?;
-        if let Some(expected) = prev_link
-            && header.prev_link != expected
-        {
-            return Err(StorageError::corrupt(
-                0,
-                Corruption::ChainBroken {
-                    expected,
-                    found: header.prev_link,
-                },
-            ));
-        }
+        let point = usable_point(point, base_offset, config, len)?;
+        let (header, header_rebuilt) = recover_header(
+            &log,
+            len,
+            partition,
+            base_offset,
+            prev_link.filter(|_| point.is_some()),
+            config,
+        )
+        .await?;
+        check_chain(&header, prev_link)?;
         // Preallocation may pass max_segment_bytes up to the next block, and
         // a seal trailer may end past it, but no batch does.
         let scan_end = u32::try_from(len.min(u64::from(config.max_segment_bytes)))
             .unwrap_or_else(|_| unreachable!("max_segment_bytes is a u32"));
         let mut reader = Reader::new(log, header, config, Vec::new());
-        let (tail, index, stopped) = reader.scan_all(scan_end).await?;
+        let [idx, tix] = open_indexes(fs, dir, base_offset).await?;
+        let resumed = match point {
+            Some(point) => resume_index(&idx, &tix, point, config).await?,
+            None => None,
+        };
+        let (from, builder, written, closed) = match (point, resumed) {
+            (Some(point), Some(builder)) => {
+                (point.tail(), builder, Written::of(point), point.closed)
+            }
+            (Some(point), None) => {
+                // The indexes cannot be resumed: rebuild them up to the
+                // point. Every batch before it was synced, so one that fails
+                // a check is damage, never a torn write.
+                let builder = reader.index_up_to(point).await?;
+                (point.tail(), builder, Written::default(), false)
+            }
+            (None, _) => {
+                let (from, builder) = reader.empty();
+                (from, builder, Written::default(), false)
+            }
+        };
+        // A log closed at the point holds nothing past it, so a clean
+        // restart reads no batches: only that no write followed the close.
+        let (tail, index, stopped) = if closed && reader.zeros_at(from.end, len).await? {
+            (from, builder, None)
+        } else {
+            reader.scan_from(from, builder, scan_end).await?
+        };
         let end = tail.end;
         // Sealing writes the trailer before the next segment is created, so
         // a crash in between leaves the newest segment sealed: whole, with
@@ -701,30 +1604,11 @@ impl<F: File> ActiveSegment<F> {
             Some(corruption) if !sealed && !reader.zeros_at(end, len).await? => Some(corruption),
             Some(_) | None => None,
         };
-        let log = &reader.log;
-        // Cut whatever follows the last batch: a torn write or preallocated
-        // zeros. A file that ends there already is left as it is.
-        log.set_len(u64::from(end))
-            .await
-            .map_err(StorageError::io("truncate log"))?;
-        // Batches a process crash left in the page cache are on no disk yet:
-        // make them durable before they count as written.
-        log.sync_data()
-            .await
-            .map_err(StorageError::io("sync log"))?;
         let block = config.block_bytes as usize;
-        let partial = end as usize % block;
-        let mut last_block = Vec::with_capacity(partial);
-        read_exact_at(
-            log,
-            &mut last_block,
-            u64::from(end) - partial as u64,
-            partial,
-        )
-        .await
-        .map_err(StorageError::io("read log"))?;
-        let idx = open_index(fs, dir, base_offset, FileKind::OffsetIndex).await?;
-        let tix = open_index(fs, dir, base_offset, FileKind::TimeIndex).await?;
+        let last_block = cut_at(&reader.log, end, block).await?;
+        // Index entries past those the point vouches for were not synced and
+        // are written again from the rebuilt indexes.
+        written.truncate(&idx, &tix).await?;
         let state = ActiveState::resume(header, config, tail, index);
         let segment = Self {
             reader,
@@ -742,8 +1626,12 @@ impl<F: File> ActiveSegment<F> {
             ),
             state,
             allocated: u64::from(end),
-            idx_written: 0,
-            tix_written: 0,
+            idx_written: written.offsets,
+            tix_written: written.times,
+            idx_crc: written.offset_crc,
+            tix_crc: written.time_crc,
+            idx_synced: written.offsets,
+            tix_synced: written.times,
             poisoned: false,
         };
         let recovered = Recovered {
@@ -751,15 +1639,72 @@ impl<F: File> ActiveSegment<F> {
             cut_bytes: len - u64::from(end),
             torn,
             sealed,
+            scanned_from: Position::new(from.end),
+            header_rebuilt,
         };
         Ok((segment, recovered))
+    }
+
+    /// Makes every appended batch durable, and the index entries for them,
+    /// and returns the recovery point that records it (ADR 0010), or `None`
+    /// when a full disk kept some of the index entries from being written:
+    /// a point vouches for every entry of its batches.
+    ///
+    /// # Errors
+    ///
+    /// As for [`sync`](Self::sync): a failed write or sync of an index file
+    /// poisons the segment too.
+    pub(crate) async fn checkpoint(&mut self) -> Result<Option<RecoveryPoint>, StorageError> {
+        self.sync().await?;
+        self.write_index(IndexKind::Offsets, 0).await?;
+        self.write_index(IndexKind::Times, 0).await?;
+        let index = self.state.index();
+        if self.idx_written < index.offsets().len() || self.tix_written < index.times().len() {
+            return Ok(None);
+        }
+        if self.idx_synced < self.idx_written {
+            self.poisoned = true;
+            self.idx
+                .sync_data()
+                .await
+                .map_err(StorageError::io("sync index"))?;
+            self.poisoned = false;
+            self.idx_synced = self.idx_written;
+        }
+        if self.tix_synced < self.tix_written {
+            self.poisoned = true;
+            self.tix
+                .sync_data()
+                .await
+                .map_err(StorageError::io("sync index"))?;
+            self.poisoned = false;
+            self.tix_synced = self.tix_written;
+        }
+        let tail = self.state.tail();
+        assert_eq!(tail.end, self.durable_end, "every batch is synced");
+        let count = |n: usize| {
+            u32::try_from(n).unwrap_or_else(|_| unreachable!("entries of a segment fit in 32 bits"))
+        };
+        Ok(Some(RecoveryPoint {
+            base_offset: self.reader.header.base_offset,
+            end: Position::new(tail.end),
+            next_offset: tail.next_offset,
+            last_link: tail.last_link,
+            last_term: tail.last_term,
+            max_timestamp_ms: self.state.max_timestamp_ms(),
+            offset_entries: count(self.idx_written),
+            time_entries: count(self.tix_written),
+            offset_crc: self.idx_crc,
+            time_crc: self.tix_crc,
+            closed: false,
+        }))
     }
 
     /// Appends whole batches starting at `from` to `out`, as
     /// [`read`](Self::read) does, but none past `end`, the end of a batch
     /// at or before the visible end.
     pub(crate) async fn read_to(
-        &self,
+        &mut self,
         end: Position,
         from: Position,
         max_bytes: usize,
@@ -770,9 +1715,21 @@ impl<F: File> ActiveSegment<F> {
             end.get() <= self.visible.end,
             "reads stay inside the visible batches"
         );
-        self.reader
+        let (read, stopped) = self
+            .reader
             .read(end.get(), from, max_bytes, out, None)
-            .await
+            .await?;
+        if let Some(stopped) = stopped {
+            let visible = self.visible;
+            Box::pin(self.reader.note_stopped(
+                self.state.index(),
+                visible,
+                read.last_offset,
+                stopped,
+            ))
+            .await;
+        }
+        Ok(read)
     }
 
     /// [`read_to`](Self::read_to) through the shard's segment cache.
@@ -790,9 +1747,21 @@ impl<F: File> ActiveSegment<F> {
             "reads stay inside the visible batches"
         );
         self.reader.tag_in(cache);
-        self.reader
+        let (read, stopped) = self
+            .reader
             .read(end.get(), from, max_bytes, out, Some(cache))
-            .await
+            .await?;
+        if let Some(stopped) = stopped {
+            let visible = self.visible;
+            Box::pin(self.reader.note_stopped(
+                self.state.index(),
+                visible,
+                read.last_offset,
+                stopped,
+            ))
+            .await;
+        }
+        Ok(read)
     }
 
     /// [`find_offset`](Self::find_offset) through the shard's segment cache.
@@ -815,6 +1784,12 @@ impl<F: File> ActiveSegment<F> {
     /// Gives the segment the handle for direct reads of its log.
     pub(crate) fn set_direct(&mut self, file: F) {
         self.reader.direct = Some(file);
+    }
+
+    /// The damaged ranges found in the segment so far, in file order.
+    #[must_use]
+    pub fn damages(&self) -> &[Damage] {
+        &self.reader.damages
     }
 
     /// The segment's header.
@@ -1079,7 +2054,7 @@ impl<F: File> ActiveSegment<F> {
         }
         let pos = (written * kind.entry_len()) as u64;
         self.poisoned = true;
-        let (result, _) = write_all_at(file, bytes, pos, 1).await;
+        let (result, bytes) = write_all_at(file, bytes, pos, 1).await;
         match result {
             Ok(()) => self.poisoned = false,
             // The entries stay pending and are written again from the same
@@ -1097,8 +2072,14 @@ impl<F: File> ActiveSegment<F> {
             }
         }
         match kind {
-            IndexKind::Offsets => self.idx_written = total,
-            IndexKind::Times => self.tix_written = total,
+            IndexKind::Offsets => {
+                self.idx_written = total;
+                self.idx_crc = crc32c::crc32c_append(self.idx_crc, &bytes);
+            }
+            IndexKind::Times => {
+                self.tix_written = total;
+                self.tix_crc = crc32c::crc32c_append(self.tix_crc, &bytes);
+            }
         }
         Ok(())
     }
@@ -1146,14 +2127,50 @@ impl<F: File> ActiveSegment<F> {
     /// [`StorageError::OutOfRange`] if `from` is not inside the visible
     /// batches, and otherwise as for [`find_offset`](Self::find_offset).
     pub async fn read(
-        &self,
+        &mut self,
         from: Position,
         max_bytes: usize,
         out: &mut Vec<u8>,
     ) -> Result<ReadBatches, StorageError> {
         self.check()?;
-        self.reader
+        let (read, stopped) = self
+            .reader
             .read(self.visible.end, from, max_bytes, out, None)
+            .await?;
+        if let Some(stopped) = stopped {
+            let visible = self.visible;
+            Box::pin(self.reader.note_stopped(
+                self.state.index(),
+                visible,
+                read.last_offset,
+                stopped,
+            ))
+            .await;
+        }
+        Ok(read)
+    }
+
+    /// Where a scrub of the segment starts: its first batch.
+    pub(crate) const fn scrub_start(&self) -> ScrubPoint {
+        self.reader.scrub_start()
+    }
+
+    /// Reads and checks the batches from `from` up to the end of the visible
+    /// batches, as a sealed segment's scrub does: until at least
+    /// `max_bytes` have been checked or the visible batches end.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Poisoned`] after a failed write or sync, and
+    /// [`StorageError::Io`] if a read fails.
+    pub(crate) async fn scrub(
+        &mut self,
+        from: ScrubPoint,
+        max_bytes: u64,
+    ) -> Result<(u64, Option<ScrubPoint>), StorageError> {
+        self.check()?;
+        self.reader
+            .scrub(self.state.index(), self.visible, from, max_bytes)
             .await
     }
 
@@ -1343,36 +2360,9 @@ impl<F: File> SealedSegment<F> {
     {
         config.validate()?;
         let log = open_file(fs, dir, base_offset, FileKind::Log, OpenMode::Existing).await?;
-        let len = log
-            .size()
-            .await
-            .map_err(StorageError::io("read log size"))?;
-        // The batches end where the seal trailer starts.
-        let end = len
-            .checked_sub(SEAL_LEN as u64)
-            .and_then(|end| u32::try_from(end).ok())
-            .filter(|&end| end >= DATA_START && end <= config.max_segment_bytes)
-            .ok_or_else(|| StorageError::corrupt(0, Corruption::FileSize { len }))?;
         let mut scratch = Vec::with_capacity(SEGMENT_HEADER_LEN);
-        read_exact_at(&log, &mut scratch, 0, SEGMENT_HEADER_LEN)
-            .await
-            .map_err(StorageError::io("read segment header"))?;
-        let block: &[u8; SEGMENT_HEADER_LEN] = scratch
-            .as_slice()
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("exactly one header was read"));
-        let header = SegmentHeader::decode(block, partition, base_offset)
-            .map_err(|e| StorageError::corrupt(0, e.into()))?;
-        scratch.clear();
-        read_exact_at(&log, &mut scratch, u64::from(end), SEAL_LEN)
-            .await
-            .map_err(StorageError::io("read seal trailer"))?;
-        let block: &[u8; SEAL_LEN] = scratch
-            .as_slice()
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("exactly one trailer was read"));
-        let seal = SealTrailer::decode(block, partition, base_offset, Position::new(end))
-            .map_err(|e| StorageError::corrupt(u64::from(end), e.into()))?;
+        let (header, seal) = read_head(&log, partition, base_offset, config, &mut scratch).await?;
+        let end = seal.end.get();
         let idx = open_file(
             fs,
             dir,
@@ -1411,10 +2401,37 @@ impl<F: File> SealedSegment<F> {
             segment.check_seal(&seal)?;
             return Ok(segment);
         }
-        segment.rebuild().await?;
+        segment.rebuild(&seal).await?;
         segment.check_seal(&seal)?;
-        segment.persist(&idx, &tix, owner).await?;
+        // Indexes over damage are not kept: the next open finds it again.
+        if segment.reader.damages.is_empty() {
+            segment.persist(&idx, &tix, owner).await?;
+        }
         Ok(segment)
+    }
+
+    /// Checks the header and the seal trailer of the sealed segment of
+    /// `partition` starting at `base_offset`, reading nothing else, and
+    /// returns them. A log opens its sealed segments this way, and
+    /// [`open`](Self::open)s each on first use.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open), for the header and the seal trailer.
+    pub async fn check<S>(
+        fs: &S,
+        dir: &Path,
+        partition: PartitionUid,
+        base_offset: Offset,
+        config: SegmentConfig,
+    ) -> Result<(SegmentHeader, SealTrailer), StorageError>
+    where
+        S: Fs<File = F>,
+    {
+        config.validate()?;
+        let log = open_file(fs, dir, base_offset, FileKind::Log, OpenMode::Existing).await?;
+        let mut scratch = Vec::with_capacity(SEGMENT_HEADER_LEN);
+        read_head(&log, partition, base_offset, config, &mut scratch).await
     }
 
     /// Checks that the batches end as the seal trailer records.
@@ -1494,48 +2511,72 @@ impl<F: File> SealedSegment<F> {
     }
 
     /// Reads every batch from the start, checking each and its chain, and
-    /// builds the indexes from them.
-    async fn rebuild(&mut self) -> Result<(), StorageError> {
+    /// builds the indexes from them. A batch that fails a check is recorded
+    /// as damage, and the batches after it are read and indexed too.
+    async fn rebuild(&mut self, seal: &SealTrailer) -> Result<(), StorageError> {
         let end = self.tail.end;
         let base = self.reader.header.base_offset.get();
         let start = Expect {
             offset: Some(self.reader.header.base_offset),
             link: Some(self.reader.header.prev_link),
         };
+        let sealed = Tail {
+            next_offset: seal.next_offset,
+            last_link: seal.last_link,
+            last_term: None,
+            end,
+        };
         let mut builder = IndexBuilder::new(self.reader.config.index_interval_bytes);
         let mut overflow = None;
-        let mut scratch = core::mem::take(&mut self.reader.scratch);
-        let bounds = Bounds {
-            chunk: scan::SEQUENTIAL_CHUNK,
-            ..self.reader.bounds(end)
-        };
-        let walked = scan::walk(bounds, DATA_START, start, &mut scratch, |meta| {
-            if let Ok(rel_last) = u32::try_from(meta.last_offset.get() - base) {
-                // The batch's offsets run from its base to its last.
-                let delta = u32::try_from(meta.last_offset.get() - meta.base_offset.get())
-                    .unwrap_or_else(|_| {
-                        unreachable!("a batch spans fewer offsets than its last relative offset")
-                    });
-                let rel = rel_last - delta;
-                builder.observe(rel, meta.position, meta.max_timestamp_ms);
-                ControlFlow::Continue(())
-            } else {
-                overflow = Some((meta.position, meta.last_offset));
-                ControlFlow::Break(())
-            }
-        })
-        .await;
-        self.reader.scratch = scratch;
+        let walked = self
+            .reader
+            .walk_around(
+                None,
+                sealed,
+                DATA_START,
+                start,
+                scan::SEQUENTIAL_CHUNK,
+                |meta| {
+                    if let Ok(rel_last) = u32::try_from(meta.last_offset.get() - base) {
+                        // The batch's offsets run from its base to its last.
+                        let delta = u32::try_from(meta.last_offset.get() - meta.base_offset.get())
+                            .unwrap_or_else(|_| {
+                                unreachable!(
+                                    "a batch spans fewer offsets than its last relative offset"
+                                )
+                            });
+                        let rel = rel_last - delta;
+                        builder.observe(rel, meta.position, meta.max_timestamp_ms);
+                        ControlFlow::Continue(())
+                    } else {
+                        overflow = Some((meta.position, meta.last_offset));
+                        ControlFlow::Break(())
+                    }
+                },
+            )
+            .await?;
         if let Some((position, offset)) = overflow {
             return Err(StorageError::corrupt(
                 u64::from(position),
                 Corruption::OffsetRange { offset },
             ));
         }
-        if let Walked::Finished(Some(meta)) = walked? {
-            self.set_tail(&meta)?;
+        let damaged_to_end = self
+            .reader
+            .damages
+            .last()
+            .is_some_and(|damage| damage.end.get() == end);
+        if damaged_to_end {
+            // Damage runs to the trailer, which records how the batches end.
+            self.tail = sealed;
+        } else {
+            match walked {
+                Walked::Finished(Some(meta)) => self.set_tail(&meta)?,
+                Walked::Finished(None) | Walked::Stopped(_) => {}
+            }
         }
         self.index = builder.into_index();
+        self.reader.mark_unindexed();
         self.index_rebuilt = true;
         Ok(())
     }
@@ -1647,6 +2688,38 @@ impl<F: File> SealedSegment<F> {
         }
     }
 
+    /// The damaged ranges found in the segment so far, in file order.
+    #[must_use]
+    pub fn damages(&self) -> &[Damage] {
+        &self.reader.damages
+    }
+
+    /// Where a scrub of the segment starts: its first batch.
+    pub(crate) const fn scrub_start(&self) -> ScrubPoint {
+        self.reader.scrub_start()
+    }
+
+    /// Reads and checks the batches from `from`, a point an earlier scrub
+    /// returned or [`scrub_start`](Self::scrub_start), until at least
+    /// `max_bytes` have been checked or the segment ends. A batch that
+    /// fails a check is recorded as damage, and the scrub goes on past it.
+    ///
+    /// Returns the bytes passed and where the next scrub goes on, or `None`
+    /// once the segment's end was reached.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Io`] if a read fails.
+    pub(crate) async fn scrub(
+        &mut self,
+        from: ScrubPoint,
+        max_bytes: u64,
+    ) -> Result<(u64, Option<ScrubPoint>), StorageError> {
+        self.reader
+            .scrub(&self.index, self.tail, from, max_bytes)
+            .await
+    }
+
     /// The batch holding `offset`, if any.
     ///
     /// # Errors
@@ -1682,9 +2755,19 @@ impl<F: File> SealedSegment<F> {
         cache: &mut SegmentCache,
     ) -> Result<ReadBatches, StorageError> {
         self.reader.tag_in(cache);
-        self.reader
+        let (read, stopped) = self
+            .reader
             .read(self.tail.end, from, max_bytes, out, Some(cache))
-            .await
+            .await?;
+        if let Some(stopped) = stopped {
+            let visible = self.tail;
+            Box::pin(
+                self.reader
+                    .note_stopped(&self.index, visible, read.last_offset, stopped),
+            )
+            .await;
+        }
+        Ok(read)
     }
 
     /// Whether the log still needs a handle for direct reads.
@@ -1719,14 +2802,24 @@ impl<F: File> SealedSegment<F> {
     ///
     /// As for [`ActiveSegment::read`].
     pub async fn read(
-        &self,
+        &mut self,
         from: Position,
         max_bytes: usize,
         out: &mut Vec<u8>,
     ) -> Result<ReadBatches, StorageError> {
-        self.reader
+        let (read, stopped) = self
+            .reader
             .read(self.tail.end, from, max_bytes, out, None)
-            .await
+            .await?;
+        if let Some(stopped) = stopped {
+            let visible = self.tail;
+            Box::pin(
+                self.reader
+                    .note_stopped(&self.index, visible, read.last_offset, stopped),
+            )
+            .await;
+        }
+        Ok(read)
     }
 }
 
@@ -1756,4 +2849,137 @@ async fn load_index<F: File>(
     let n = entries.len();
     bytes.truncate(n);
     Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The length of the smallest batch.
+    fn smallest() -> u32 {
+        u32::try_from(MIN_BATCH_LEN).unwrap()
+    }
+
+    /// A point three batches into a segment, with one index entry of each kind.
+    fn point() -> RecoveryPoint {
+        RecoveryPoint {
+            base_offset: Offset::new(100),
+            end: Position::new(DATA_START + 3 * smallest()),
+            next_offset: Offset::new(103),
+            last_link: Link::new(7),
+            last_term: None,
+            max_timestamp_ms: 0,
+            offset_entries: 1,
+            time_entries: 1,
+            offset_crc: 0,
+            time_crc: 0,
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn a_point_fits_only_when_its_end_offsets_and_entries_agree() {
+        assert!(point().fits());
+        let empty = RecoveryPoint {
+            end: Position::new(DATA_START),
+            next_offset: Offset::new(100),
+            offset_entries: 0,
+            time_entries: 0,
+            ..point()
+        };
+        assert!(empty.fits());
+        // As many offset entries as batches of the smallest size fit, and
+        // one more.
+        let most = (point().end.get() - DATA_START) / smallest() + 1;
+        let full = RecoveryPoint {
+            offset_entries: most,
+            ..point()
+        };
+        assert!(full.fits());
+        let refused = [
+            (
+                "an end inside the header",
+                RecoveryPoint {
+                    end: Position::new(DATA_START - 1),
+                    ..point()
+                },
+            ),
+            (
+                "offsets before the base",
+                RecoveryPoint {
+                    next_offset: Offset::new(99),
+                    ..point()
+                },
+            ),
+            (
+                "more offsets than 32 bits hold",
+                RecoveryPoint {
+                    next_offset: Offset::new(100 + (1 << 32) + 1),
+                    ..point()
+                },
+            ),
+            (
+                "offsets with no bytes",
+                RecoveryPoint {
+                    end: Position::new(DATA_START),
+                    offset_entries: 0,
+                    time_entries: 0,
+                    ..point()
+                },
+            ),
+            (
+                "bytes with no offsets",
+                RecoveryPoint {
+                    next_offset: Offset::new(100),
+                    ..point()
+                },
+            ),
+            (
+                "more offset entries than batches",
+                RecoveryPoint {
+                    offset_entries: most + 1,
+                    time_entries: 1,
+                    ..point()
+                },
+            ),
+            (
+                "more time entries than offset entries",
+                RecoveryPoint {
+                    time_entries: 2,
+                    ..point()
+                },
+            ),
+            (
+                "batches with no offset entry",
+                RecoveryPoint {
+                    offset_entries: 0,
+                    time_entries: 0,
+                    ..point()
+                },
+            ),
+        ];
+        for (what, point) in refused {
+            assert!(!point.fits(), "{what}: {point:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_may_end_where_the_segment_must() {
+        let mut config = SegmentConfig {
+            max_segment_bytes: point().end.get(),
+            ..SegmentConfig::default()
+        };
+        let len = u64::from(point().end.get());
+        let usable = usable_point(Some(point()), point().base_offset, config, len);
+        assert!(matches!(usable, Ok(Some(_))), "{usable:?}");
+        config.max_segment_bytes -= 1;
+        let usable = usable_point(Some(point()), point().base_offset, config, len);
+        assert!(
+            matches!(
+                usable,
+                Err(StorageError::Config(ConfigError::BelowSynced { .. }))
+            ),
+            "{usable:?}"
+        );
+    }
 }

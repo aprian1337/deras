@@ -13,7 +13,7 @@ use core::ops::ControlFlow;
 use std::io;
 
 use deras_io::File;
-use deras_proto::batch::{Decoded, Limits, Link, MIN_BATCH_LEN, decode};
+use deras_proto::batch::{Decoded, Limits, Link, MAGIC, MIN_BATCH_LEN, decode};
 use deras_proto::{Offset, PartitionUid, Term};
 
 use crate::error::{Corruption, Position, StorageError};
@@ -239,6 +239,105 @@ pub(crate) async fn walk<F: File>(
     )
 }
 
+/// Finds the first valid batch that starts after `after` and before
+/// `bounds.end`, holding offsets at or past `first`: where reading can go on
+/// after a damaged batch at `after`.
+///
+/// Every position that holds the batch magic is tried, and a batch counts
+/// only if it decodes in full, both checksums included, so a match inside
+/// damaged bytes is not taken for a batch, and if `in_place` takes it.
+/// Returns `None` if no batch follows the damage.
+pub(crate) async fn resync<F: File>(
+    mut bounds: Bounds<'_, F>,
+    after: u32,
+    first: Offset,
+    in_place: impl Fn(&Meta) -> bool,
+    scratch: &mut Vec<u8>,
+) -> Result<Option<Meta>, StorageError> {
+    let end = bounds.end;
+    let mut from = after + 1;
+    let overlap = MAGIC.len() - 1;
+    // Each round moves `from` forward by at least one byte of the file.
+    while u64::from(from) + MIN_BATCH_LEN as u64 <= u64::from(end) {
+        let want = usize::try_from(end - from)
+            .unwrap_or(usize::MAX)
+            .min(SEQUENTIAL_CHUNK);
+        scratch.clear();
+        bounds
+            .source
+            .read_exact_at(end, scratch, u64::from(from), want)
+            .await
+            .map_err(StorageError::io("read segment"))?;
+        let mut at = 0;
+        while let Some(found) = memchr_magic(&scratch[at..]) {
+            let position = from
+                + u32::try_from(at + found)
+                    .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
+            if let Some(meta) = batch_at(&mut bounds, position, first).await?
+                && in_place(&meta)
+            {
+                return Ok(Some(meta));
+            }
+            at += found + 1;
+        }
+        let consumed = scratch.len().saturating_sub(overlap).max(1);
+        from += u32::try_from(consumed)
+            .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
+    }
+    Ok(None)
+}
+
+/// Where the batch magic first starts in `bytes`.
+fn memchr_magic(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(MAGIC.len())
+        .position(|window| window == MAGIC)
+}
+
+/// The batch at `position`, if one starts there that decodes in full and
+/// holds offsets at or past `first`.
+async fn batch_at<F: File>(
+    bounds: &mut Bounds<'_, F>,
+    position: u32,
+    first: Offset,
+) -> Result<Option<Meta>, StorageError> {
+    let available = bounds.end - position;
+    let mut bytes = Vec::new();
+    let head = usize::try_from(available)
+        .unwrap_or(usize::MAX)
+        .min(MIN_BATCH_LEN.max(4096));
+    bounds
+        .source
+        .read_exact_at(bounds.end, &mut bytes, u64::from(position), head)
+        .await
+        .map_err(StorageError::io("read segment"))?;
+    loop {
+        match decode(&bytes, bounds.partition, &bounds.limits) {
+            Err(_) => return Ok(None),
+            Ok(Decoded::Batch(view, used)) => {
+                let meta = meta_of(&view, u64::from(position), used, Expect::default());
+                return Ok(meta.ok().filter(|meta| meta.base_offset >= first));
+            }
+            Ok(Decoded::Incomplete { needed }) => {
+                if needed as u64 > u64::from(available) || needed <= bytes.len() {
+                    return Ok(None);
+                }
+                let have = bytes.len();
+                bounds
+                    .source
+                    .read_exact_at(
+                        bounds.end,
+                        &mut bytes,
+                        u64::from(position) + have as u64,
+                        needed - have,
+                    )
+                    .await
+                    .map_err(StorageError::io("read segment"))?;
+            }
+        }
+    }
+}
+
 /// Batches a read returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -255,12 +354,16 @@ pub struct ReadBatches {
 
 /// Appends whole batches starting at `from` to `out`: as many as fit in
 /// `max_bytes`, and always the first, whatever its size.
+///
+/// A batch after the first that fails a check ends the read: the batches
+/// before it are returned, with where it starts and how it failed, so the
+/// caller can record the damage. A first batch that fails is an error.
 pub(crate) async fn read<F: File>(
     mut bounds: Bounds<'_, F>,
     from: u32,
     max_bytes: usize,
     out: &mut Vec<u8>,
-) -> Result<ReadBatches, StorageError> {
+) -> Result<(ReadBatches, Option<(Position, Corruption)>), StorageError> {
     let start = out.len();
     let available = usize::try_from(bounds.end - from).unwrap_or(usize::MAX);
     let first = bounds
@@ -272,40 +375,63 @@ pub(crate) async fn read<F: File>(
     let mut count = 0;
     let mut last_offset = None;
     let mut expect = Expect::default();
+    let mut stopped = None;
     // Each step takes a batch or ends the read; one more reads the rest of
     // an oversized first batch.
     let budget = max_steps(from, bounds.end);
     for _ in 0..budget {
         let position = u64::from(from) + (cursor - start) as u64;
-        match decode(&out[cursor..], bounds.partition, &bounds.limits) {
+        let decoded = decode(&out[cursor..], bounds.partition, &bounds.limits)
+            .map_err(|e| StorageError::corrupt(position, e.into()))
+            .and_then(|decoded| match decoded {
+                Decoded::Batch(view, used) => {
+                    meta_of(&view, position, used, expect).map(|meta| Ok((meta, used)))
+                }
+                Decoded::Incomplete { needed } => Ok(Err(needed)),
+            });
+        match decoded {
+            // The batches before a damaged one are served; the damaged one
+            // is reported when a read starts at it.
+            Err(StorageError::Corrupt {
+                position,
+                corruption,
+            }) if count > 0 => {
+                stopped = Some((position, corruption));
+                break;
+            }
             Err(e) => {
                 out.truncate(start);
-                return Err(StorageError::corrupt(position, e.into()));
+                return Err(e);
             }
-            Ok(Decoded::Batch(view, used)) => {
-                let meta =
-                    meta_of(&view, position, used, expect).inspect_err(|_| out.truncate(start))?;
+            Ok(Ok((meta, used))) => {
                 expect = after(&meta);
                 cursor += used;
                 count += 1;
                 last_offset = Some(meta.last_offset);
             }
-            Ok(Decoded::Incomplete { needed }) => {
+            Ok(Err(needed)) => {
                 let have = out.len() - cursor;
+                // No batch runs past the end: one that claims to is damage,
+                // which ends the read after the first batch and fails it at
+                // the first, however much of it was read.
+                let left = u64::from(bounds.end) - position;
+                if left > 0 && needed as u64 > left {
+                    let truncated = Corruption::Truncated {
+                        needed: needed as u64,
+                        available: left,
+                    };
+                    if count == 0 {
+                        out.truncate(start);
+                        return Err(StorageError::corrupt(position, truncated));
+                    }
+                    let at = Position::new(u32::try_from(position).unwrap_or(u32::MAX));
+                    stopped = Some((at, truncated));
+                    break;
+                }
                 if count > 0 || have == available {
                     break;
                 }
                 // The first batch is larger than max_bytes: read all of it.
-                if needed > available {
-                    out.truncate(start);
-                    return Err(StorageError::corrupt(
-                        position,
-                        Corruption::Truncated {
-                            needed: needed as u64,
-                            available: available as u64,
-                        },
-                    ));
-                }
                 let more = bounds
                     .source
                     .read_exact_at(bounds.end, out, position + have as u64, needed - have)
@@ -319,7 +445,7 @@ pub(crate) async fn read<F: File>(
     }
     out.truncate(cursor);
     let bytes = cursor - start;
-    Ok(ReadBatches {
+    let read = ReadBatches {
         count,
         bytes,
         next: Position::new(
@@ -327,12 +453,179 @@ pub(crate) async fn read<F: File>(
                 .unwrap_or_else(|_| unreachable!("a read stays inside the segment")),
         ),
         last_offset,
-    })
+    };
+    Ok((read, stopped))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use deras_io::mem::{MemFile, MemFs, block_on};
+    use deras_io::{Fs, OpenMode};
+    use deras_proto::batch::{Attributes, BatchEncoder, BatchInfo, Record};
+
     use super::*;
+
+    const PARTITION: PartitionUid = PartitionUid::new(0x5c);
+
+    /// A batch of one record of `value_len` bytes at `offset`.
+    fn batch(offset: u64, value_len: usize) -> Vec<u8> {
+        let value = vec![0x5a; value_len];
+        let records = [Record {
+            attributes: 0,
+            timestamp_delta: 0,
+            offset_delta: 0,
+            key: None,
+            value: Some(&value),
+            headers: &[],
+        }];
+        let info = BatchInfo {
+            base_offset: Offset::new(offset),
+            term: Term::new(1),
+            prev_link: Link::new(0),
+            partition_uid: PARTITION,
+            attributes: Attributes::default(),
+            last_offset_delta: 0,
+            base_timestamp: 0,
+            max_timestamp: 0,
+            producer_id: -1,
+            producer_epoch: -1,
+            base_sequence: -1,
+        };
+        let mut out = Vec::new();
+        BatchEncoder::new()
+            .encode(&info, &records, &mut out)
+            .unwrap();
+        out
+    }
+
+    /// A file of zeros, `len` bytes long, holding `batch` at `at`.
+    fn file_with(fs: &MemFs, len: usize, at: usize, batch: &[u8]) -> MemFile {
+        let mut bytes = vec![0; len];
+        let end = (at + batch.len()).min(len);
+        bytes[at..end].copy_from_slice(&batch[..end - at]);
+        block_on(async {
+            let file = fs.open(Path::new("log"), OpenMode::Create).await.unwrap();
+            file.write_at(bytes, 0).await.0.unwrap();
+            file
+        })
+    }
+
+    /// Where `resync` goes on after damage at `after`, and the reads it made.
+    fn resync_after(fs: &MemFs, file: &MemFile, after: u32, end: u32) -> (Option<u32>, u64) {
+        let bounds = Bounds {
+            source: Source::File(file),
+            partition: PARTITION,
+            limits: Limits::DEFAULT,
+            end,
+            chunk: SEQUENTIAL_CHUNK,
+        };
+        let reads = fs.stats().reads;
+        let mut scratch = Vec::new();
+        let found = block_on(resync(bounds, after, Offset::ZERO, |_| true, &mut scratch)).unwrap();
+        (found.map(|meta| meta.position), fs.stats().reads - reads)
+    }
+
+    #[test]
+    fn resync_scans_chunk_after_chunk_to_a_far_batch() {
+        let fs = MemFs::new();
+        let batch = batch(7, 10);
+        let at = 3 * SEQUENTIAL_CHUNK + 100;
+        let len = at + batch.len();
+        let file = file_with(&fs, len, at, &batch);
+        let end = u32::try_from(len).unwrap();
+        let (found, reads) = resync_after(&fs, &file, 0, end);
+        assert_eq!(found, Some(u32::try_from(at).unwrap()));
+        // Four chunks, then the batch.
+        assert_eq!(reads, 5);
+    }
+
+    #[test]
+    fn resync_rereads_only_what_a_magic_split_across_chunks_needs() {
+        let fs = MemFs::new();
+        // No batch at all, and an end one byte short of letting a batch
+        // start after the first chunk's last whole-magic position.
+        let after = 0;
+        let chunk = u32::try_from(SEQUENTIAL_CHUNK).unwrap();
+        let overlap = u32::try_from(MAGIC.len() - 1).unwrap();
+        let end = after + 1 + chunk - overlap - 1 + u32::try_from(MIN_BATCH_LEN).unwrap();
+        let file = file_with(&fs, usize::try_from(end).unwrap(), 0, &[]);
+        let (found, reads) = resync_after(&fs, &file, after, end);
+        assert_eq!((found, reads), (None, 1));
+    }
+
+    #[test]
+    fn resync_reads_only_up_to_the_end() {
+        let fs = MemFs::new();
+        let batch = batch(7, 10);
+        // Damage far into the file, a batch just after it, and the file
+        // ending where the batch does.
+        let at = 40_100;
+        let len = at + batch.len();
+        let file = file_with(&fs, len, at, &batch);
+        let end = u32::try_from(len).unwrap();
+        let (found, reads) = resync_after(&fs, &file, 40_000, end);
+        assert_eq!(found, Some(u32::try_from(at).unwrap()));
+        assert_eq!(reads, 2, "one chunk, then the batch");
+    }
+
+    #[test]
+    fn a_batch_longer_than_its_first_read_is_read_in_two() {
+        let fs = MemFs::new();
+        let batch = batch(7, 10_000);
+        let at = 100;
+        let len = at + batch.len();
+        let file = file_with(&fs, len, at, &batch);
+        // The batch ends just at the end, and at the end of the file.
+        let end = u32::try_from(len).unwrap();
+        let (found, reads) = resync_after(&fs, &file, 0, end);
+        assert_eq!(found, Some(100));
+        assert_eq!(reads, 3, "one chunk, then the batch's head and its rest");
+    }
+
+    #[test]
+    fn a_first_batch_that_runs_past_the_end_is_an_error() {
+        let fs = MemFs::new();
+        let batch = batch(7, 10_000);
+        let at = 100;
+        let file = file_with(&fs, at + batch.len(), at, &batch);
+        let end = u32::try_from(at + 6000).unwrap();
+        // Whether or not the first read reaches the end.
+        for max_bytes in [1, 6000, 1 << 20] {
+            let bounds = Bounds {
+                source: Source::File(&file),
+                partition: PARTITION,
+                limits: Limits::DEFAULT,
+                end,
+                chunk: SEQUENTIAL_CHUNK,
+            };
+            let mut out = vec![1, 2];
+            let result = block_on(read(bounds, 100, max_bytes, &mut out));
+            assert!(
+                matches!(
+                    result,
+                    Err(StorageError::Corrupt {
+                        position,
+                        corruption: Corruption::Truncated { available: 6000, .. },
+                    }) if position.get() == 100
+                ),
+                "max_bytes {max_bytes}: {result:?}"
+            );
+            assert_eq!(out, [1, 2], "a failed read adds nothing");
+        }
+    }
+
+    #[test]
+    fn a_batch_the_end_cuts_is_not_taken() {
+        let fs = MemFs::new();
+        let batch = batch(7, 10_000);
+        let at = 100;
+        let file = file_with(&fs, at + batch.len(), at, &batch);
+        // The file holds the whole batch, but it runs past the end.
+        let end = u32::try_from(at + 6000).unwrap();
+        assert_eq!(resync_after(&fs, &file, 0, end).0, None);
+    }
 
     #[test]
     fn loops_get_three_steps_per_smallest_batch_and_one_to_end() {

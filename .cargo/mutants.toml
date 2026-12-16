@@ -9,13 +9,15 @@
 all_features = true
 
 # Repository tooling is exercised by running it in CI, not by unit tests. The fuzz checks in
-# deras-server are test code: a mutant there changes which inputs are tried or weakens a check,
-# and only a test of the tests could catch it. The configuration code they check is mutated
-# as usual.
+# deras-server and the storage fault scenario in deras-sim are test code: a mutant there changes
+# which inputs are tried or weakens a check, and only a test of the tests could catch it. The
+# code they check is mutated as usual, and the scenario's own test plants a bug to show that its
+# checks still fail one.
 exclude_globs = [
   "xtask/**",
   "crates/deras-server/src/fuzzing.rs",
   "crates/deras-server/src/fuzzing/**",
+  "crates/deras-sim/src/scenario/storage_faults.rs",
 ]
 
 # Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
@@ -59,4 +61,15 @@ exclude_re = [
   # A read always returns at least one whole batch, so a smaller chunk changes how many reads
   # the replay takes, not what it reads.
   'deras-storage/src/partition\.rs:\d+:\d+: replace << with >>',
+  # The Raft state flags are distinct bits, so | and ^ combine them alike.
+  'crates/deras-storage/src/raft_state.rs:.*replace \| with \^',
+  # The two Raft state copies are written in turn with a sequence one past the newer one, so
+  # two valid copies never share a sequence and > reads the same as >=.
+  'replace > with >= in StateFiles<F>::open',
+  # No caller asks for damage after the start of known damage: a walk passes the damage at its
+  # start first, and a read refuses a start inside damage, so > reads the same as >=.
+  'replace > with >= in Reader<F>::damage_after',
+  # A time lookup stops at a readable batch or at the visible end, and no damage starts at
+  # either, so < reads the same as <=.
+  'replace < with <= in Reader<F>::find_time',
 ]

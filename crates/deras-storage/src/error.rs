@@ -11,6 +11,7 @@ use deras_proto::{Offset, Term};
 
 use crate::config::ConfigError;
 use crate::header::HeaderError;
+use crate::raft_state::StateError;
 use crate::seal::SealError;
 use crate::space::DiskFull;
 
@@ -99,6 +100,57 @@ pub enum AppendError {
     },
 }
 
+/// Batches a segment holds that fail a check on disk: a range of offsets
+/// that cannot be read, between batches that can.
+///
+/// Damage is never taken for the end of the log. A partition reports it and
+/// keeps serving the offsets around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Damage {
+    /// Base offset of the segment that holds the damage.
+    pub segment: Offset,
+    /// The first offset the damage takes out.
+    pub first: Offset,
+    /// The first offset after the damage that can be read again; `first`
+    /// when the damaged bytes hold no offset.
+    pub resume: Offset,
+    /// Where the damaged bytes start in the segment's log file.
+    pub start: Position,
+    /// Where the next readable batch starts, or the end of the batches.
+    pub end: Position,
+    /// What the first damaged batch fails.
+    pub corruption: Corruption,
+}
+
+impl Damage {
+    /// Whether the damage takes out any offset. Damaged bytes that hold no
+    /// batch, such as a batch written to the wrong place over others, take
+    /// out none: `first` is then `resume`.
+    #[must_use]
+    pub fn takes_offsets(&self) -> bool {
+        self.first < self.resume
+    }
+}
+
+impl fmt::Display for Damage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.takes_offsets() {
+            write!(
+                f,
+                "offsets {} up to {} are damaged on disk: the segment at offset {} fails a check at {} ({})",
+                self.first, self.resume, self.segment, self.start, self.corruption
+            )
+        } else {
+            write!(
+                f,
+                "the segment at offset {} is damaged on disk from {} up to {}, which holds no offset ({})",
+                self.segment, self.start, self.end, self.corruption
+            )
+        }
+    }
+}
+
 /// Why bytes read from a segment file cannot be trusted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -163,6 +215,30 @@ pub enum Corruption {
         /// Size of the file.
         len: u64,
     },
+    /// The log ends before where its batches were synced: a file system
+    /// lost bytes it had made durable.
+    #[error("the log is {len} bytes, but its batches were synced up to {synced}")]
+    SyncedLost {
+        /// Where the synced batches end, by the recovery point.
+        synced: Position,
+        /// The log's length now.
+        len: u64,
+    },
+    /// The log ends before the committed offset the Raft state records.
+    #[error("the log ends at offset {next_offset}, before the committed offset {committed}")]
+    CommittedLost {
+        /// The committed offset in the Raft state.
+        committed: Offset,
+        /// The offset after the log's last batch.
+        next_offset: Offset,
+    },
+    /// The segment the recovery point names, which holds synced batches,
+    /// has no log file.
+    #[error("the segment at offset {base_offset} holds synced batches but its log file is missing")]
+    SegmentMissing {
+        /// The segment's base offset.
+        base_offset: Offset,
+    },
 }
 
 /// An operation on a segment that failed.
@@ -189,6 +265,12 @@ pub enum StorageError {
     /// again; a failed sync is never retried (ADR 0006, PLAN 5.18).
     #[error("the segment is poisoned by an earlier failed write or sync; recover it from disk")]
     Poisoned,
+    /// The partition's Raft state cannot be used: both copies are damaged
+    /// though one was written, or a copy was written by another format
+    /// version or for another partition. The log is not opened, because a
+    /// default state could vote twice in a term.
+    #[error("the partition's Raft state cannot be used: {0}")]
+    RaftState(StateError),
     /// What the segment file holds at `position` cannot be trusted.
     #[error("the segment is corrupt at {position}: {corruption}")]
     Corrupt {
@@ -224,6 +306,13 @@ pub enum StorageError {
         /// The first offset discarded, when appended batches were.
         discarded_from: Option<Offset>,
     },
+    /// The offsets asked for lie in batches damaged on disk. Nothing was
+    /// read; reading from [`Damage::resume`] goes on past the damage.
+    ///
+    /// Boxed so that every read's result stays as small as before damage
+    /// could be reported; damage is rare and its error path can allocate.
+    #[error("{0}; reads go on from offset {resume}", resume = .0.resume)]
+    Damaged(Box<Damage>),
     /// A read started at a position that is not inside the readable batches.
     #[error("{position} is not inside the readable batches, which end at {end}")]
     OutOfRange {
@@ -289,6 +378,34 @@ mod tests {
             err.to_string()
                 .starts_with("the segment is corrupt at byte 4100: a batch needs 9 bytes"),
             "{err}"
+        );
+    }
+
+    fn damage(first: u64, resume: u64) -> Damage {
+        Damage {
+            segment: Offset::new(100),
+            first: Offset::new(first),
+            resume: Offset::new(resume),
+            start: Position::new(4096),
+            end: Position::new(8192),
+            corruption: CUT,
+        }
+    }
+
+    #[test]
+    fn damage_says_which_offsets_it_takes_out() {
+        let taken = damage(104, 110);
+        assert!(taken.takes_offsets());
+        insta::assert_snapshot!(
+            StorageError::Damaged(Box::new(taken)),
+            @"offsets 104 up to 110 are damaged on disk: the segment at offset 100 fails a check at byte 4096 (a batch needs 9 bytes but only 4 remain); reads go on from offset 110"
+        );
+        // Bytes a misdirected write left between batches hold no offset.
+        let none = damage(110, 110);
+        assert!(!none.takes_offsets());
+        insta::assert_snapshot!(
+            StorageError::Damaged(Box::new(none)),
+            @"the segment at offset 100 is damaged on disk from byte 4096 up to byte 8192, which holds no offset (a batch needs 9 bytes but only 4 remain); reads go on from offset 110"
         );
     }
 

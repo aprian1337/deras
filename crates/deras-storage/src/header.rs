@@ -108,6 +108,14 @@ impl SegmentHeader {
         block
     }
 
+    /// Whether the block's checksum holds, whatever its version: a header
+    /// written whole by any format version keeps its checksum in the same
+    /// place.
+    #[must_use]
+    pub(crate) fn checksum_holds(block: &[u8; SEGMENT_HEADER_LEN]) -> bool {
+        u32::from_le_bytes(field(block, at::CRC)) == crc32c::crc32c(&block[..at::CRC])
+    }
+
     /// Checks a header block read from the segment named `base_offset` of
     /// `partition` and returns what it records.
     ///

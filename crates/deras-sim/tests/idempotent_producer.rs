@@ -54,7 +54,7 @@ fn retries_never_write_a_batch_twice_or_leave_a_gap() {
     ] {
         assert!(count >= 50, "too few {what}: {total:?}");
     }
-    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ProducerTally {
         sent: 39262,
         appended: 29379,
@@ -69,7 +69,7 @@ fn retries_never_write_a_batch_twice_or_leave_a_gap() {
         restarts: 573,
         replayed: 49754,
     }
-    digest af90d131267858fe
+    digest 59d6576fe85c5163
     ");
 }
 

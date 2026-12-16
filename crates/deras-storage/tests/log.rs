@@ -12,7 +12,7 @@
 
 mod support;
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroU64};
 use core::time::Duration;
 use std::io;
 use std::path::Path;
@@ -22,8 +22,9 @@ use deras_io::{File, Fs, Instant, OpenMode};
 use deras_proto::batch::{Attributes, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    AppendError, Corruption, FileKind, FsyncPolicy, LogConfig, PartitionLog, PendingAppends,
-    Recovery, SEAL_LEN, SEAL_MAGIC, SealError, StorageError, TailCache, file_name,
+    AppendError, Corruption, FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog,
+    PendingAppends, Recovery, Retained, Retention, RetentionReason, SEAL_LEN, SEAL_MAGIC,
+    STATE_FILE_NAMES, SealError, StorageError, TailCache, file_name,
 };
 use support::{PARTITION, partition_fs, produced, seal_trailer, segment_cache};
 
@@ -372,12 +373,15 @@ fn segments_roll_by_size_and_by_age_and_reads_cross_them() {
         drop(log);
         let (mut log, recovery) = open(&fs, config, &mut cache).await.unwrap();
         assert_eq!(recovery.segments as u64, rolls + 1);
-        assert_eq!(recovery.indexes_rebuilt, 0);
         assert_eq!(log.committed_offset(), Offset::new(80));
+        // Sealed segments open on first use, with the index files kept.
+        assert_eq!(log.stats().sealed_opened, 0);
         assert_eq!(
             read_all(&mut log, Offset::ZERO, &mut cache).await,
             batches.concat()
         );
+        assert_eq!(log.stats().sealed_opened, rolls);
+        assert_eq!(log.stats().indexes_rebuilt, 0);
         // Appends go on in the newest segment, and a roll syncs once.
         let mut batch = produced(1, 10, 0, 0);
         let appended = log.append(&mut batch, T1, wall, &mut cache).await.unwrap();
@@ -429,7 +433,6 @@ fn a_log_whose_oldest_segments_are_gone_starts_at_the_next_and_rebuilds_lost_ind
         }
         let (mut log, recovery) = open(&fs, config, &mut cache).await.unwrap();
         assert_eq!(recovery.segments, bases.len() - 1);
-        assert_eq!(recovery.indexes_rebuilt, 2);
         let start = Offset::new(bases[1]);
         assert_eq!(log.start_offset(), start);
         let kept = usize::try_from(bases[1] / 2).unwrap();
@@ -437,6 +440,7 @@ fn a_log_whose_oldest_segments_are_gone_starts_at_the_next_and_rebuilds_lost_ind
             read_all(&mut log, start, &mut cache).await,
             batches[kept..].concat()
         );
+        assert_eq!(log.stats().indexes_rebuilt, 2);
     });
 }
 
@@ -780,6 +784,12 @@ async fn stop_after_sealing(fs: &MemFs, cache: &mut TailCache) -> (u64, u64, Vec
     for kind in [FileKind::Log, FileKind::OffsetIndex, FileKind::TimeIndex] {
         fs.remove(&log_path(newest, kind)).await.unwrap();
     }
+    // The recovery point moved to the newest segment when it was created;
+    // without it, the sealed segment is read from its start. A crash at
+    // every step of a roll, with the point as it was, is in `crash.rs`.
+    for name in STATE_FILE_NAMES {
+        fs.remove(&Path::new(DIR).join(name)).await.unwrap();
+    }
     // Every batch holds two records.
     let kept = batches[..usize::try_from(newest).unwrap() / 2].concat();
     (sealed, newest, kept)
@@ -842,38 +852,44 @@ fn a_seal_trailer_that_disagrees_with_the_batches_is_a_torn_tail() {
     }
 }
 
+/// Preallocation leaves zeros past the batches, up to a full segment and its
+/// trailer rounded up to a block. Only a misdirected write takes the log
+/// past that; recovery reads no further than a segment either way, and cuts
+/// the rest.
 #[test]
-fn recovery_takes_a_log_up_to_a_full_segment_and_its_trailer() {
+fn recovery_takes_a_log_of_any_length() {
     let config = small();
     let block = u64::from(config.segment.block_bytes);
     let longest =
         (u64::from(config.segment.max_segment_bytes) + SEAL_LEN as u64).next_multiple_of(block);
-    for (len, opens) in [(longest, true), (longest + block, false)] {
+    for len in [longest, longest + block, 64 * longest] {
         let fs = partition_fs();
         let mut cache = TailCache::new(1 << 16);
         block_on(async {
             let mut log = create(&fs, config, &mut cache).await;
             let batches = fill(&mut log, 3, &mut cache).await;
             drop(log);
-            // Zeros past the batches, as preallocation leaves them.
             let file = fs
                 .open(&log_path(0, FileKind::Log), OpenMode::Existing)
                 .await
                 .unwrap();
             file.set_len(len).await.unwrap();
+            file.write_at(vec![0xff; 8], len - 8).await.0.unwrap();
             file.sync_data().await.unwrap();
             drop(file);
-            match open(&fs, config, &mut cache).await {
-                Ok((mut log, _)) if opens => assert_eq!(
-                    read_all(&mut log, Offset::ZERO, &mut cache).await,
-                    batches.concat()
-                ),
-                Err(StorageError::Corrupt {
-                    position,
-                    corruption: Corruption::FileSize { len: found },
-                }) if !opens => assert_eq!((position.get(), found), (0, len)),
-                other => panic!("{len} bytes: {:?}", other.map(|(_, r)| r)),
-            }
+            let reads = fs.stats().reads;
+            let (mut log, recovery) = open(&fs, config, &mut cache).await.unwrap();
+            let recovered = recovery.active.unwrap();
+            assert_eq!(
+                u64::from(recovered.end.get()) + recovered.cut_bytes,
+                len,
+                "{len} bytes"
+            );
+            assert!(fs.stats().reads - reads < 16, "{len} bytes");
+            assert_eq!(
+                read_all(&mut log, Offset::ZERO, &mut cache).await,
+                batches.concat()
+            );
         });
     }
 }
@@ -911,23 +927,25 @@ fn a_segment_recovered_after_a_crash_seals_with_a_trailer() {
         assert_eq!(log0[log0.len() - SEAL_LEN..][..4], SEAL_MAGIC);
         let (mut log, recovery) = open(&fs, small(), &mut cache).await.unwrap();
         assert!(recovery.segments >= 2);
-        assert_eq!(recovery.indexes_rebuilt, 0);
         assert_eq!(
             read_all(&mut log, Offset::ZERO, &mut cache).await,
             batches.concat()
         );
+        assert_eq!(log.stats().indexes_rebuilt, 0);
     });
 }
 
 #[test]
-fn a_sealed_segment_cut_back_to_a_batch_boundary_stops_the_log_opening() {
+fn a_sealed_segment_cut_back_to_a_batch_boundary_is_reported_as_damage() {
     let fs = partition_fs();
     let mut cache = TailCache::new(1 << 16);
     block_on(async {
         let mut log = create(&fs, small(), &mut cache).await;
         let batches = fill(&mut log, 40, &mut cache).await;
+        let next = log.next_offset();
         drop(log);
-        assert!(segment_bases(&fs).await.len() >= 3);
+        let bases = segment_bases(&fs).await;
+        assert!(bases.len() >= 3);
         // The oldest segment loses its last batches, cut at a batch boundary.
         let cut = 4096 + batches[0].len() + batches[1].len();
         let file = fs
@@ -937,17 +955,73 @@ fn a_sealed_segment_cut_back_to_a_batch_boundary_stops_the_log_opening() {
         file.set_len(cut as u64).await.unwrap();
         file.sync_data().await.unwrap();
         drop(file);
-        let err = open(&fs, small(), &mut cache).await.unwrap_err();
+        // The log opens: the damage is not taken for the end of the log.
+        let (mut log, _) = open(&fs, small(), &mut cache).await.unwrap();
+        assert_eq!(log.next_offset(), next);
+        let mut out = Vec::new();
+        let err = log
+            .read(
+                Offset::new(0),
+                1 << 20,
+                &mut out,
+                &mut cache,
+                &mut segment_cache(64),
+            )
+            .await
+            .unwrap_err();
+        let StorageError::Damaged(damage) = err else {
+            panic!("expected damage, got {err}");
+        };
+        let damage = *damage;
+        assert_eq!(damage.first, Offset::new(0));
+        assert_eq!(damage.resume, Offset::new(bases[1]));
         assert!(
-            matches!(
-                &err,
-                StorageError::Corrupt {
-                    position,
-                    corruption: Corruption::Seal(SealError::Missing),
-                } if position.get() as usize == cut - SEAL_LEN
-            ),
+            matches!(damage.corruption, Corruption::Seal(SealError::Missing)),
+            "{damage}"
+        );
+        assert_eq!(damage.start.get() as usize, cut - SEAL_LEN);
+        // Its timestamps cannot be read, so a lookup by time that it may
+        // answer is refused too, not answered from a later segment.
+        let err = log.offset_for_time(i64::MIN).await.unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Damaged(d) if **d == damage),
             "{err}"
         );
+        // Everything past the damaged segment is still served.
+        let read = log
+            .read(
+                damage.resume,
+                1 << 20,
+                &mut out,
+                &mut cache,
+                &mut segment_cache(64),
+            )
+            .await
+            .unwrap();
+        assert!(read.count > 0);
+        assert_eq!(log.damages(), vec![damage]);
+        // Its timestamps cannot be read, so retention by time keeps it;
+        // retention by size removes it.
+        let mut budget = IoBudget::new(NonZeroU32::MAX, NonZeroU32::MAX);
+        let by_time = Retention::new(NonZeroU64::new(1), None);
+        let kept = log
+            .retain(&by_time, i64::MAX, Instant::ZERO, &mut budget)
+            .await
+            .unwrap();
+        assert_eq!(kept, Retained::Done);
+        assert_eq!(log.start_offset(), Offset::ZERO);
+        let by_size = Retention::new(None, NonZeroU64::new(1));
+        let removed = log
+            .retain(&by_size, 0, Instant::ZERO, &mut budget)
+            .await
+            .unwrap();
+        let Retained::Removed(removed) = removed else {
+            panic!("expected a removal, got {removed:?}");
+        };
+        assert_eq!(removed.reason, RetentionReason::Size);
+        assert_eq!(removed.next_offset, damage.resume);
+        assert_eq!(log.start_offset(), damage.resume);
+        assert!(log.damages().is_empty(), "the damage went with the segment");
     });
 }
 
@@ -1133,6 +1207,106 @@ fn a_roll_that_fails_leaves_the_log_poisoned() {
         assert!(matches!(
             log.close(&mut cache).await,
             Err(StorageError::Poisoned)
+        ));
+    });
+}
+
+/// A Raft state write that fails for any reason but a full disk fails the
+/// close: only a full disk leaves the last recovery point standing.
+#[test]
+fn a_raft_state_write_that_fails_fails_the_close() {
+    let fs = partition_fs();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut config = with_policy(FsyncPolicy::PerBatch);
+        config.checkpoint_bytes = 1;
+        let mut log = create(&fs, config, &mut cache).await;
+        log.append(&mut produced(1, 10, 0, 0), T1, 0, &mut cache)
+            .await
+            .unwrap();
+        // The commit's point writes the batch and its index entries, so
+        // the closing point's state copy is the next write.
+        log.commit(Instant::ZERO).await.unwrap();
+        assert_eq!(log.stats().checkpoints, 2);
+        fs.faults().fail_next_write(io::ErrorKind::Other);
+        let result = log.close(&mut cache).await;
+        assert!(
+            matches!(
+                result,
+                Err(StorageError::Io {
+                    op: "write raft state",
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    });
+}
+
+/// A batch whose header checks out but claims to run past the end of the
+/// segment ends a read as damage, so the read records it instead of
+/// stopping without a word.
+#[test]
+fn a_batch_that_claims_to_run_past_the_end_is_damage_mid_read() {
+    let fs = partition_fs();
+    let config = small();
+    let mut cache = TailCache::new(1 << 20);
+    let mut lens = Vec::new();
+    block_on(async {
+        let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        for wall in 0..3 {
+            let mut batch = produced(2, 100, wall, 1);
+            lens.push(batch.len());
+            log.append(&mut batch, T1, wall, &mut cache).await.unwrap();
+            log.commit(Instant::ZERO).await.unwrap();
+        }
+        log.close(&mut cache).await.unwrap();
+        // The third batch's header now claims 1 KiB more, with its header
+        // checksum made to match.
+        let file = fs
+            .open(
+                &Path::new(DIR).join(file_name(Offset::ZERO, FileKind::Log)),
+                OpenMode::Existing,
+            )
+            .await
+            .unwrap();
+        let third = 4096 + (lens[0] + lens[1]) as u64;
+        let (result, mut header) = file.read_at(Vec::with_capacity(64), third).await;
+        result.unwrap();
+        assert_eq!(header.len(), 64);
+        let claimed = u32::try_from(lens[2] + 1024).unwrap();
+        header[8..12].copy_from_slice(&claimed.to_le_bytes());
+        let crc = crc32c::crc32c(&header[..12]);
+        let crc = crc32c::crc32c_append(crc, &[0; 4]);
+        let crc = crc32c::crc32c_append(crc, &header[16..]);
+        header[12..16].copy_from_slice(&crc.to_le_bytes());
+        file.write_at(header, third).await.0.unwrap();
+        file.sync_data().await.unwrap();
+
+        let mut cache = TailCache::new(1 << 20);
+        let (mut log, _) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        let read = log
+            .read(
+                Offset::ZERO,
+                1 << 20,
+                &mut out,
+                &mut cache,
+                &mut segment_cache(64),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read.count, 2);
+        let damages = log.damages();
+        assert_eq!(damages.len(), 1, "{damages:?}");
+        assert_eq!(damages[0].first, Offset::new(4));
+        assert!(matches!(
+            damages[0].corruption,
+            Corruption::Truncated { .. }
         ));
     });
 }

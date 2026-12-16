@@ -26,6 +26,8 @@ pub(crate) enum Op {
     SetLen,
     /// Syncing a directory; the extension is that of the directory's name.
     SyncDir,
+    /// Opening a file, whatever the mode.
+    Open,
 }
 
 /// What goes wrong next.
@@ -153,10 +155,20 @@ impl Fs for Faulty {
     type File = FaultyFile;
 
     async fn open(&self, path: &Path, mode: OpenMode) -> io::Result<FaultyFile> {
-        let file = self.mem.open(path, mode).await?;
         let extension = path
             .extension()
             .map_or_else(String::new, |e| e.to_string_lossy().into_owned());
+        {
+            let mut plan = self.plan.borrow_mut();
+            if plan
+                .fail
+                .is_some_and(|(op, ext)| op == Op::Open && ext == extension)
+            {
+                plan.fail = None;
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+        }
+        let file = self.mem.open(path, mode).await?;
         Ok(FaultyFile {
             file,
             extension,

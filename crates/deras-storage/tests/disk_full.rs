@@ -22,8 +22,8 @@ use deras_io::{Fs, Instant};
 use deras_proto::Offset;
 use deras_proto::batch::{self, Decoded};
 use deras_storage::{
-    DiskFull, FsyncPolicy, FullCause, LogConfig, PartitionLog, SpaceConfig, SpaceGuard,
-    StorageError, TailCache,
+    DiskFull, FsyncPolicy, FullCause, LogConfig, OFFSET_ENTRY_LEN, PartitionLog, STATE_FILE_LEN,
+    SpaceConfig, SpaceGuard, StorageError, TailCache,
 };
 use support::{PARTITION, partition_fs, produced, segment_cache};
 
@@ -482,6 +482,11 @@ fn a_segment_that_cannot_be_created_waits_for_the_next_append() {
         assert_eq!(log.stats().commits, stats.commits + 1);
         assert_eq!(log.stats().fsyncs, stats.fsyncs, "nothing was left to sync");
         same(&read_all(&mut log, &mut cache).await, &first, "reads");
+        // A scrub pass ends at the sealed segment: the newest one is unborn.
+        let passes = log.stats().scrub_passes;
+        let scrubbed = log.scrub(1 << 20).await.unwrap();
+        assert!(scrubbed.pass_finished);
+        assert_eq!(log.stats().scrub_passes, passes + 1);
 
         fs.set_capacity(None);
         let appended = log
@@ -498,6 +503,162 @@ fn a_segment_that_cannot_be_created_waits_for_the_next_append() {
             &read_all(&mut log, &mut cache).await,
             &[first, second].concat(),
             "reads after reopening",
+        );
+    });
+}
+
+#[test]
+fn a_full_disk_skips_a_recovery_point_and_keeps_the_last_one() {
+    let fs = partition_fs();
+    let mut config = small(FsyncPolicy::PerBatch);
+    config.checkpoint_bytes = 1;
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        // Creating the log writes the first Raft state copy; the point after
+        // the first commit is the first write of the second, which needs
+        // space the disk no longer has once the batch is on it.
+        let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let written = log.stats().checkpoints;
+        let point = log.recovery_offset();
+        let mut batch = batch_for(0);
+        let len = batch.len();
+        log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+        // Room for the batch, which writes whole blocks, and less than the
+        // copy, which is a whole state file.
+        let room = u64::try_from(len.next_multiple_of(512) + 512).unwrap();
+        assert!(room < STATE_FILE_LEN as u64);
+        fs.set_capacity(Some(fs.used_bytes() + room));
+        let committed = log.commit(Instant::ZERO).await;
+        let stats = log.stats();
+        assert_eq!(
+            committed.unwrap(),
+            log.next_offset(),
+            "the batch is committed"
+        );
+        assert!(
+            !log.is_poisoned(),
+            "a skipped point does not poison the log"
+        );
+        assert_eq!(stats.checkpoints, written, "no point was written");
+        assert_eq!(stats.checkpoints_skipped, 1);
+        assert_eq!(log.recovery_offset(), point, "the last point stands");
+        let next = log.next_offset();
+        drop(log);
+        fs.crash();
+        fs.set_capacity(None);
+        let (mut log, _) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.next_offset(), next, "recovery read past the last point");
+        assert_eq!(read_all(&mut log, &mut cache).await.len(), len);
+    });
+}
+
+#[test]
+fn a_full_disk_that_holds_back_index_entries_skips_the_recovery_point() {
+    let fs = partition_fs();
+    let mut config = small(FsyncPolicy::PerBatch);
+    config.checkpoint_bytes = 1;
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let written = log.stats().checkpoints;
+        let point = log.recovery_offset();
+        let mut first = batch_for(0);
+        log.append(&mut first, T1, 0, &mut cache).await.unwrap();
+        // Room for the block the batch is written in, none for its index
+        // entries, which a point vouches for.
+        let room = u64::try_from(first.len().next_multiple_of(512)).unwrap();
+        fs.set_capacity(Some(fs.used_bytes() + room));
+        let next = last_offset(&first).next().unwrap();
+        assert_eq!(log.commit(Instant::ZERO).await.unwrap(), next);
+        let stats = log.stats();
+        assert!(!log.is_poisoned());
+        assert_eq!(stats.checkpoints, written, "no point was written");
+        assert_eq!(stats.checkpoints_skipped, 1);
+        assert_eq!(log.recovery_offset(), point, "the last point stands");
+
+        // With room again, the next point writes the held-back entries.
+        fs.set_capacity(None);
+        let mut second = batch_for(1);
+        log.append(&mut second, T1, 0, &mut cache).await.unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        assert_eq!(log.stats().checkpoints, written + 1);
+        assert_eq!(log.recovery_offset(), log.next_offset());
+        let next = log.next_offset();
+        drop(log);
+        fs.crash();
+        let (mut log, _) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.next_offset(), next);
+        same(
+            &read_all(&mut log, &mut cache).await,
+            &[first, second].concat(),
+            "reads after the crash",
+        );
+    });
+}
+
+#[test]
+fn a_full_disk_that_holds_back_either_index_skips_the_recovery_point() {
+    for newer in [false, true] {
+        either_index_held_back(newer);
+    }
+}
+
+/// The second batch starts more than an index interval after the first, so
+/// it gets an offset entry, and a time entry only if its timestamp is
+/// `newer`. The disk has room for the offset entry only when there is a
+/// time entry to hold back: either way one index lags, and a point vouches
+/// for both.
+fn either_index_held_back(newer: bool) {
+    let fs = partition_fs();
+    let mut config = small(FsyncPolicy::PerBatch);
+    config.checkpoint_bytes = 1;
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        let mut first = produced(1, 400, 0, 1);
+        assert!(first.len() > config.segment.index_interval_bytes as usize);
+        log.append(&mut first, T1, 0, &mut cache).await.unwrap();
+        log.commit(Instant::ZERO).await.unwrap();
+        let written = log.stats().checkpoints;
+        let point = log.recovery_offset();
+        assert_eq!(point, log.next_offset());
+        let mut second = produced(1, 40, if newer { 10 } else { 0 }, 1);
+        log.append(&mut second, T1, 0, &mut cache).await.unwrap();
+        // The second batch fits in the block the first was written in.
+        let room = if newer { OFFSET_ENTRY_LEN as u64 } else { 0 };
+        fs.set_capacity(Some(fs.used_bytes() + room));
+        let next = log.next_offset();
+        assert_eq!(
+            log.commit(Instant::ZERO).await.unwrap(),
+            next,
+            "newer {newer}"
+        );
+        let stats = log.stats();
+        assert!(!log.is_poisoned());
+        assert_eq!(stats.checkpoints, written, "newer {newer}: no point");
+        assert_eq!(stats.checkpoints_skipped, 1, "newer {newer}");
+        assert_eq!(log.recovery_offset(), point, "newer {newer}");
+        drop(log);
+        fs.crash();
+        fs.set_capacity(None);
+        let (mut log, _) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.next_offset(), next, "newer {newer}");
+        same(
+            &read_all(&mut log, &mut cache).await,
+            &[first, second].concat(),
+            "reads after the crash",
         );
     });
 }

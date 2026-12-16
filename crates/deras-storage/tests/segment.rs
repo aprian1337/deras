@@ -20,9 +20,9 @@ use deras_io::{File, Fs, OpenMode};
 use deras_proto::batch::{BatchError, Link, MIN_BATCH_LEN};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    ActiveSegment, AppendError, Corruption, FileKind, HeaderError, Position, SEAL_LEN,
-    SEGMENT_HEADER_LEN, SealError, SealedSegment, SegmentConfig, SegmentHeader, StorageError,
-    file_name,
+    ActiveSegment, AppendError, BatchLocation, Corruption, Damage, FileKind, HeaderError, Position,
+    SEAL_LEN, SEGMENT_HEADER_LEN, SealError, SealedSegment, SegmentConfig, SegmentHeader,
+    StorageError, file_name,
 };
 use proptest::prelude::*;
 use support::faulty::{Faulty, Op};
@@ -211,6 +211,316 @@ proptest! {
             assert!(!again.index_rebuilt());
         });
     }
+
+    /// With several batches damaged, by a changed byte or by a copy of
+    /// another batch written over them, and lookups made in any order, a
+    /// sealed segment never gives a wrong answer; the damages it records
+    /// are whole batches that do not overlap, each starting at a damaged
+    /// batch; and an intact batch counts as damage only if nothing intact
+    /// joins it to the next place known to be right.
+    #[test]
+    fn lookups_around_several_damages_never_give_a_wrong_answer(
+        interval in prop_oneof![Just(1u32), Just(600), Just(2000), Just(1 << 20)],
+        batches in prop::collection::vec((1usize..4, 60usize..400), 2..20),
+        damages in prop::collection::vec((any::<prop::sample::Index>(), any::<Option<prop::sample::Index>>()), 1..5),
+        rebuild in any::<bool>(),
+        order in any::<u64>(),
+    ) {
+        let fs = partition_fs();
+        let config = config(interval, 512, 2, 4);
+        block_on(async {
+            let base = Offset::new(1000);
+            let mut segment = create(&fs, base, config).await;
+            let mut chain = Chain::new(base, Link::genesis(PARTITION));
+            let specs: Vec<_> = batches
+                .iter()
+                .enumerate()
+                .map(|(i, &(records, len))| (spec(records, len, i64::try_from(i).unwrap()), false))
+                .collect();
+            let model = fill(&mut segment, &mut chain, &specs).await;
+            let end = segment.seal().await.unwrap().end().get();
+            let bounds: Vec<(u32, u32)> = model
+                .iter()
+                .map(|w| (w.position, w.position + u32::try_from(w.bytes.len()).unwrap()))
+                .collect();
+            let log = file(&fs, base, FileKind::Log).await;
+            let mut hit = vec![false; model.len()];
+            for &(at, copy) in &damages {
+                let h = at.index(model.len());
+                if hit[h] {
+                    // A second change could undo the first.
+                    continue;
+                }
+                // A whole other batch written over this one, as a misdirected
+                // write leaves, cut short at the end, or else one flipped bit.
+                let copy = copy.map(|c| c.index(model.len())).filter(|&c| c != h);
+                let (from, to) = if let Some(c) = copy {
+                    let len = model[c].bytes.len().min(usize::try_from(end - bounds[h].0).unwrap());
+                    log.write_at(model[c].bytes[..len].to_vec(), u64::from(bounds[h].0)).await.0.unwrap();
+                    (bounds[h].0, bounds[h].0 + u32::try_from(len).unwrap())
+                } else {
+                    let at = u64::from(bounds[h].1 - 1);
+                    let byte = log.read_at(Vec::with_capacity(1), at).await.1;
+                    log.write_at(vec![byte[0] ^ 0x20], at).await.0.unwrap();
+                    (bounds[h].1 - 1, bounds[h].1)
+                };
+                for (i, &(start, stop)) in bounds.iter().enumerate() {
+                    hit[i] |= start < to && from < stop;
+                }
+            }
+            if rebuild {
+                for kind in [FileKind::OffsetIndex, FileKind::TimeIndex] {
+                    fs.remove(&Path::new(DIR).join(file_name(base, kind))).await.unwrap();
+                }
+            }
+            // Index entries as written: the first batch, then each batch at
+            // least an interval after the last entry.
+            let mut entries = vec![bounds[0].0];
+            for &(start, _) in &bounds[1..] {
+                if start - entries.last().unwrap() >= interval {
+                    entries.push(start);
+                }
+            }
+            let batch_at = |position: u32| bounds.iter().position(|&(start, _)| start == position);
+            let boundary = |position: u32| position == end || batch_at(position).is_some();
+            let mut offsets: Vec<Offset> = model.iter().flat_map(|w| [w.base, w.last]).collect();
+            let mut state = order | 1;
+            for i in (1..offsets.len()).rev() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                offsets.swap(i, usize::try_from(state % (i as u64 + 1)).unwrap());
+            }
+            let Ok(mut opened) = open(&fs, base, config).await else {
+                // A copy can leave batches the segment's end disagrees
+                // with, which no read can step over: refused, not answered.
+                return;
+            };
+            // Opening rebuilds the index when one is missing or a batch
+            // after its last entry is damaged; the rebuild finds damage
+            // with no index to check against.
+            let rebuilt = opened.index_rebuilt();
+            assert!(rebuilt || !rebuild);
+            let mut refused = Vec::new();
+            for offset in offsets {
+                let holder = model.iter().position(|w| w.base <= offset && offset <= w.last).unwrap();
+                match opened.find_offset(offset).await {
+                    Ok(Some(found)) => {
+                        assert!(!hit[holder] && model[holder].matches(&found), "offset {offset}: {found:?}");
+                    }
+                    Ok(None) => panic!("offset {offset} not found"),
+                    Err(StorageError::Damaged(d)) => {
+                        assert!(d.first <= offset && offset < d.resume, "offset {offset}: {d}");
+                        refused.push(*d);
+                    }
+                    Err(StorageError::Corrupt { .. }) => {}
+                    Err(err) => panic!("offset {offset}: {err}"),
+                }
+            }
+            let damages = opened.damages();
+            for d in &refused {
+                assert!(damages.contains(d), "{d} refused a lookup but is not recorded");
+            }
+            for pair in damages.windows(2) {
+                assert!(pair[0].end <= pair[1].start, "{damages:#?}");
+            }
+            for d in damages {
+                let start = batch_at(d.start.get());
+                assert!(start.is_some_and(|i| hit[i] && model[i].base == d.first), "{d}");
+                assert!(d.start < d.end && boundary(d.end.get()), "{d}");
+                let resume = batch_at(d.end.get()).map_or(chain.next, |i| model[i].base);
+                assert_eq!(d.resume, resume, "{d}");
+                for (j, &(position, _)) in bounds.iter().enumerate() {
+                    if hit[j] || position < d.start.get() || position >= d.end.get() {
+                        continue;
+                    }
+                    // An intact batch inside the damage: something damaged
+                    // lies between it and the next index entry or the end,
+                    // or is the batch that entry places, whose link to it
+                    // cannot be checked.
+                    let anchor = if rebuilt {
+                        end
+                    } else {
+                        entries.iter().copied().find(|&e| e > position).unwrap_or(end)
+                    };
+                    let broken = (j..model.len()).any(|k| hit[k] && bounds[k].0 <= anchor);
+                    assert!(broken, "intact batch {j} at {position} counted in {d}");
+                }
+            }
+        });
+    }
+
+    /// With a byte changed in one batch, every lookup and read of a sealed
+    /// segment gives the answer a linear scan of the intact batches gives,
+    /// or refuses with the exact damage that may hold it: never a wrong
+    /// answer, and never a refusal an intact batch can answer.
+    #[test]
+    fn lookups_around_damaged_batches_agree_with_a_linear_scan(
+        config in arb_config(),
+        base in 0u64..1 << 40,
+        batches in prop::collection::vec((1usize..6, 60usize..700, 0i64..40), 1..24),
+        damaged in any::<prop::sample::Index>(),
+        rebuild in any::<bool>(),
+    ) {
+        let fs = partition_fs();
+        block_on(async {
+            let base = Offset::new(base);
+            let mut segment = create(&fs, base, config).await;
+            let mut chain = Chain::new(base, Link::genesis(PARTITION));
+            let specs: Vec<_> = batches
+                .iter()
+                .scan(0i64, |ts, &(records, len, jitter)| {
+                    *ts += jitter;
+                    Some((spec(records, len, *ts), false))
+                })
+                .collect();
+            let model = fill(&mut segment, &mut chain, &specs).await;
+            let sealed = segment.seal().await.unwrap();
+            let end = sealed.end().get();
+            drop(sealed);
+            // Intact batches between two damages link on to nothing known
+            // to be right unless an index entry sits between them, so they
+            // count as damage too; one damaged batch keeps the answer exact.
+            let mut hit = vec![false; model.len()];
+            hit[damaged.index(model.len())] = true;
+            let log = file(&fs, base, FileKind::Log).await;
+            for w in model.iter().zip(&hit).filter_map(|(w, &h)| h.then_some(w)) {
+                let at = u64::from(w.position) + w.bytes.len() as u64 - 1;
+                let byte = log.read_at(Vec::with_capacity(1), at).await.1;
+                log.write_at(vec![byte[0] ^ 0x20], at).await.0.unwrap();
+            }
+            if rebuild {
+                for kind in [FileKind::OffsetIndex, FileKind::TimeIndex] {
+                    fs.remove(&Path::new(DIR).join(file_name(base, kind))).await.unwrap();
+                }
+            }
+            // Damage is not built outside the crate: compare its fields.
+            let same = |found: &Damage, i: usize| {
+                let next = model.get(i + 1);
+                (found.segment, found.first, found.resume, found.start, found.end)
+                    == (
+                        base,
+                        model[i].base,
+                        next.map_or(chain.next, |w| w.base),
+                        Position::new(model[i].position),
+                        Position::new(next.map_or(end, |w| w.position)),
+                    )
+                    && matches!(found.corruption, Corruption::Batch(BatchError::BodyChecksum { .. }))
+            };
+            let mut opened = open(&fs, base, config).await.unwrap();
+            // Opening reads the batches from the last one indexed, and
+            // rebuilds the index if one of them is damaged.
+            let mut last_indexed = 0;
+            for (i, w) in model.iter().enumerate() {
+                if w.position - model[last_indexed].position >= config.index_interval_bytes {
+                    last_indexed = i;
+                }
+            }
+            let last_hit = hit[last_indexed..].contains(&true);
+            assert_eq!(opened.index_rebuilt(), rebuild || last_hit);
+            assert_eq!((opened.next_offset(), opened.last_link()), (chain.next, chain.link));
+
+            // Reads one batch at a time step over each damage. A read that
+            // starts at damage not found yet cannot tell its offsets, so it
+            // reports the failed check instead.
+            let header_end = u32::try_from(SEGMENT_HEADER_LEN).unwrap();
+            let read_all = async |opened: &mut SealedSegment<_>, known: bool| {
+                let mut from = Position::new(header_end);
+                for (i, w) in model.iter().enumerate() {
+                    assert_eq!(from, Position::new(w.position));
+                    let mut out = vec![7];
+                    match opened.read(from, 1, &mut out).await {
+                        Ok(read) => {
+                            assert!(!hit[i], "batch {i} is damaged but was read");
+                            assert_eq!((read.count, &out[1..]), (1, &w.bytes[..]));
+                            from = read.next;
+                            continue;
+                        }
+                        Err(StorageError::Damaged(d)) => assert!(hit[i] && same(&d, i), "batch {i}: {d}"),
+                        Err(StorageError::Corrupt { position, corruption }) => assert!(
+                            !known
+                                && hit[i]
+                                && position == Position::new(w.position)
+                                && matches!(corruption, Corruption::Batch(BatchError::BodyChecksum { .. })),
+                            "batch {i}: corrupt at {position}"
+                        ),
+                        Err(err) => panic!("batch {i}: {err}"),
+                    }
+                    assert_eq!(out, [7], "a refused read adds nothing");
+                    from = Position::new(model.get(i + 1).map_or(end, |w| w.position));
+                }
+                assert_eq!(from.get(), end);
+            };
+            read_all(&mut opened, rebuild || last_hit).await;
+            // A long read stops at the first damage after its start, and
+            // records it.
+            for (i, w) in model.iter().enumerate().filter(|&(i, _)| !hit[i]) {
+                let mut out = Vec::new();
+                let read = opened.read(Position::new(w.position), 1 << 20, &mut out).await.unwrap();
+                let stop = (i..model.len()).find(|&j| hit[j]).unwrap_or(model.len());
+                assert_eq!(read.count, stop - i);
+                assert_eq!(read.next.get(), model.get(stop).map_or(end, |w| w.position));
+            }
+            let all: Vec<usize> = (0..model.len()).filter(|&i| hit[i]).collect();
+            let noted = |opened: &SealedSegment<_>, expected: &[usize]| {
+                let damages = opened.damages();
+                assert_eq!(damages.len(), expected.len(), "{damages:?}");
+                for (d, &i) in damages.iter().zip(expected) {
+                    assert!(same(d, i), "{d}");
+                }
+            };
+            // Every damage after an intact batch is found by the long reads.
+            let after_intact: Vec<usize> = all.iter().copied().filter(|&i| i > 0 || rebuild || last_hit).collect();
+            noted(&opened, &after_intact);
+
+            // Offset lookups, on a fresh open so that each finds damage itself.
+            let mut opened = open(&fs, base, config).await.unwrap();
+            let mut offsets: Vec<u64> = model.iter().flat_map(|w| [w.base.get(), w.last.get()]).collect();
+            offsets.extend([base.get().saturating_sub(1), chain.next.get(), u64::MAX]);
+            for offset in offsets {
+                let found = opened.find_offset(Offset::new(offset)).await;
+                let holder = model.iter().position(|w| w.base.get() <= offset && offset <= w.last.get());
+                match (found, holder) {
+                    (Ok(None), None) => {}
+                    (Ok(Some(found)), Some(i)) if !hit[i] => {
+                        assert!(model[i].matches(&found), "offset {offset}: {found:?}");
+                    }
+                    (Err(StorageError::Damaged(d)), Some(i)) if hit[i] => {
+                        assert!(same(&d, i), "offset {offset}: {d}");
+                    }
+                    (found, holder) => panic!("offset {offset}: {found:?}, batch {holder:?}"),
+                }
+            }
+            noted(&opened, &all);
+            read_all(&mut opened, true).await;
+
+            // Time lookups: the first batch at or after a time, or a refusal
+            // naming damage before it, which may hold an earlier answer.
+            let mut opened = open(&fs, base, config).await.unwrap();
+            let mut stamps = vec![i64::MIN, i64::MAX];
+            stamps.extend(model.iter().flat_map(|w| [w.max_timestamp_ms - 1, w.max_timestamp_ms, w.max_timestamp_ms + 1]));
+            for ts in stamps {
+                let found = opened.find_time(ts).await;
+                let answer = model.iter().position(|w| w.max_timestamp_ms >= ts);
+                let limit = answer.unwrap_or(model.len());
+                match found {
+                    Ok(found) => {
+                        assert!(answer.is_none_or(|i| !hit[i]), "time {ts}: {found:?}");
+                        match (found, answer) {
+                            (None, None) => {}
+                            (Some(found), Some(i)) => assert!(model[i].matches(&found), "time {ts}: {found:?}"),
+                            (found, answer) => panic!("time {ts}: {found:?}, batch {answer:?}"),
+                        }
+                    }
+                    Err(StorageError::Damaged(d)) => {
+                        let i = (0..model.len()).find(|&i| hit[i] && d.start.get() == model[i].position);
+                        assert!(i.is_some_and(|i| i <= limit && same(&d, i)), "time {ts}: {d}");
+                    }
+                    Err(err) => panic!("time {ts}: {err}"),
+                }
+            }
+        });
+    }
 }
 
 #[test]
@@ -241,7 +551,7 @@ fn appended_batches_stay_hidden_until_a_flush_and_never_show_in_part() {
 }
 
 #[test]
-fn a_sealed_log_cut_inside_a_batch_fails_even_behind_a_seal_trailer() {
+fn a_sealed_log_cut_inside_a_batch_is_damage_even_behind_a_seal_trailer() {
     let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
@@ -258,15 +568,30 @@ fn a_sealed_log_cut_inside_a_batch_fails_even_behind_a_seal_trailer() {
             .await
             .0
             .unwrap();
-        let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
+        // The cut batch is damage, never a shorter log: its offsets are
+        // refused, and every batch before it is served.
+        let mut opened = open(&fs, Offset::ZERO, small()).await.unwrap();
+        let [damage] = *opened.damages() else {
+            panic!("{:?}", opened.damages());
+        };
+        assert_eq!(damage.first, last.base);
+        assert_eq!(damage.resume, chain.next);
+        assert_eq!(damage.start, Position::new(last.position));
         assert!(
-            matches!(
-                err,
-                StorageError::Corrupt { position, corruption: Corruption::Truncated { .. } }
-                    if position == Position::new(last.position)
-            ),
+            matches!(damage.corruption, Corruption::Truncated { .. }),
+            "{damage}"
+        );
+        let err = opened.find_offset(last.base).await.unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Damaged(d) if **d == damage),
             "{err}"
         );
+        let (whole, _) = model.split_at(model.len() - 1);
+        for w in whole {
+            let found = opened.find_offset(w.base).await.unwrap().unwrap();
+            assert!(w.matches(&found), "{found:?} vs {w:?}");
+        }
+        assert_eq!(opened.next_offset(), chain.next);
     });
 }
 
@@ -586,7 +911,7 @@ fn an_index_of_another_segment_is_not_trusted() {
 }
 
 #[test]
-fn damaged_logs_are_reported_where_they_go_wrong() {
+fn damaged_batches_are_reported_where_they_go_wrong() {
     let fs = partition_fs();
     block_on(async {
         let mut segment = create(&fs, Offset::ZERO, small()).await;
@@ -595,29 +920,68 @@ fn damaged_logs_are_reported_where_they_go_wrong() {
         drop(segment.seal().await.unwrap());
         let log = file(&fs, Offset::ZERO, FileKind::Log).await;
         // A flipped byte in the body of the fifth batch: the index is fine,
-        // so the open succeeds and the lookup that reads the batch fails.
+        // so the open succeeds and the lookup that reads the batch finds
+        // the damage, whose offsets it refuses from then on.
         let hit = &model[4];
         let at = u64::from(hit.position) + 80;
         let byte = log.read_at(Vec::with_capacity(1), at).await.1;
         log.write_at(vec![byte[0] ^ 0x40], at).await.0.unwrap();
+        let expect = |damage: &Damage| {
+            assert_eq!(damage.first, hit.base);
+            assert_eq!(damage.resume, model[5].base);
+            assert_eq!(damage.start, Position::new(hit.position));
+            assert_eq!(damage.end, Position::new(model[5].position));
+            assert!(
+                matches!(
+                    damage.corruption,
+                    Corruption::Batch(BatchError::BodyChecksum { .. })
+                ),
+                "{damage}"
+            );
+        };
         let mut opened = open(&fs, Offset::ZERO, small()).await.unwrap();
+        assert!(opened.damages().is_empty(), "nothing was read yet");
         let err = opened.find_offset(hit.base).await.unwrap_err();
+        let StorageError::Damaged(damage) = err else {
+            panic!("{err}");
+        };
+        expect(&damage);
+        for w in model.iter().filter(|w| w.base != hit.base) {
+            let found = opened.find_offset(w.base).await.unwrap().unwrap();
+            assert!(w.matches(&found), "{found:?} vs {w:?}");
+        }
+        // A read from the damaged batch is refused; one from before it
+        // stops at the damage.
+        let mut out = Vec::new();
+        let err = opened
+            .read(Position::new(hit.position), 1 << 20, &mut out)
+            .await
+            .unwrap_err();
         assert!(
-            matches!(err, StorageError::Corrupt { position, corruption: Corruption::Batch(BatchError::BodyChecksum { .. }) }
-                if position == Position::new(hit.position)),
+            matches!(&err, StorageError::Damaged(d) if *d == damage),
             "{err}"
         );
-        // With the index gone, the rebuild reads every batch and fails there too.
+        let start = Position::new(model[0].position);
+        let read = opened.read(start, 1 << 20, &mut out).await.unwrap();
+        assert_eq!(read.count, 4);
+        assert_eq!(read.next, Position::new(hit.position));
+        // With the index gone, the rebuild reads every batch, records the
+        // damage, and indexes the rest.
         file(&fs, Offset::ZERO, FileKind::OffsetIndex)
             .await
             .set_len(0)
             .await
             .unwrap();
-        let err = open(&fs, Offset::ZERO, small()).await.unwrap_err();
-        assert!(
-            matches!(err, StorageError::Corrupt { position, .. } if position == Position::new(hit.position)),
-            "{err}"
-        );
+        let mut opened = open(&fs, Offset::ZERO, small()).await.unwrap();
+        assert!(opened.index_rebuilt());
+        let [damage] = opened.damages() else {
+            panic!("{:?}", opened.damages());
+        };
+        expect(damage);
+        for w in model.iter().filter(|w| w.base != hit.base) {
+            let found = opened.find_offset(w.base).await.unwrap().unwrap();
+            assert!(w.matches(&found), "{found:?} vs {w:?}");
+        }
     });
 }
 
@@ -1246,10 +1610,18 @@ fn logs_past_the_offsets_a_segment_can_hold_are_refused() {
 fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
     let genesis = Link::genesis(PARTITION);
     let recover = |fs: MemFs, base: Offset| async move {
-        ActiveSegment::recover(&fs, Path::new(DIR), PARTITION, base, Some(genesis), small())
-            .await
-            .unwrap()
-            .1
+        ActiveSegment::recover(
+            &fs,
+            Path::new(DIR),
+            PARTITION,
+            base,
+            Some(genesis),
+            None,
+            small(),
+        )
+        .await
+        .unwrap()
+        .1
     };
     let fs = partition_fs();
     block_on(async {
@@ -1307,6 +1679,7 @@ fn recovery_reads_the_log_in_large_chunks() {
             PARTITION,
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
+            None,
             config,
         )
         .await
@@ -1385,20 +1758,42 @@ fn reads_check_the_chain_a_lookup_cannot() {
         assert!(!opened.index_rebuilt());
         // A lookup starts at an index entry and knows no link to check.
         assert!(opened.find_offset(Offset::new(1)).await.unwrap().is_some());
+        // A read checks the chain: it serves the batch before the break,
+        // and the break is damage from then on, so reading on from there
+        // is refused rather than served unchecked.
         let mut out = b"kept".to_vec();
-        let err = opened
+        let read = opened
             .read(Position::new(4096), usize::MAX, &mut out)
             .await
-            .unwrap_err();
-        assert_corrupt(
-            &err,
-            u32::try_from(at).unwrap(),
+            .unwrap();
+        assert_eq!(read.count, 1);
+        assert_eq!(read.next, Position::new(u32::try_from(at).unwrap()));
+        assert_eq!(out, [b"kept".as_slice(), &a].concat());
+        let [damage] = *opened.damages() else {
+            panic!("{:?}", opened.damages());
+        };
+        assert_eq!(damage.first, Offset::new(1));
+        assert_eq!(damage.start, Position::new(u32::try_from(at).unwrap()));
+        assert_eq!(
+            damage.corruption,
             Corruption::ChainBroken {
                 expected: link,
                 found: genesis,
-            },
+            }
         );
-        assert_eq!(out, b"kept", "a failed read adds nothing");
+        let err = opened
+            .read(read.next, usize::MAX, &mut out)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Damaged(d) if **d == damage),
+            "{err}"
+        );
+        let err = opened.find_offset(Offset::new(1)).await.unwrap_err();
+        assert!(
+            matches!(&err, StorageError::Damaged(d) if **d == damage),
+            "{err}"
+        );
     });
 }
 
@@ -1435,6 +1830,120 @@ fn a_time_index_promising_a_batch_the_log_lacks_is_corruption() {
                 if offset == Offset::new(12)),
             "{err:?}"
         );
+    });
+}
+
+/// Seals batches at offsets 10 to 13 with largest timestamps 10, 20, 30 and
+/// 40, one index entry each, then changes a byte inside the second batch.
+/// Returns its log position.
+async fn sealed_with_second_batch_damaged(fs: &MemFs, rebuild_index: bool) -> u32 {
+    let base = Offset::new(10);
+    let mut segment = create(fs, base, config(1, 512, 2, 4)).await;
+    let mut link = Link::genesis(PARTITION);
+    let mut at = SEGMENT_HEADER_LEN;
+    let mut second = 0;
+    for (i, ts) in [10, 20, 30, 40].into_iter().enumerate() {
+        let (batch, next) = raw_batch(Offset::new(10 + i as u64), link, 0, ts);
+        if i == 1 {
+            second = at;
+        }
+        at += batch.len();
+        segment.append(&batch).await.unwrap();
+        link = next;
+    }
+    drop(segment.seal().await.unwrap());
+    let log = file(fs, base, FileKind::Log).await;
+    let inside = u64::try_from(second + 70).unwrap();
+    let (_, byte) = log.read_at(Vec::with_capacity(1), inside).await;
+    log.write_at(vec![byte[0] ^ 1], inside).await.0.unwrap();
+    if rebuild_index {
+        for kind in [FileKind::OffsetIndex, FileKind::TimeIndex] {
+            fs.remove(&Path::new(DIR).join(file_name(base, kind)))
+                .await
+                .unwrap();
+        }
+    }
+    u32::try_from(second).unwrap()
+}
+
+#[track_caller]
+fn assert_damaged_at(result: Result<Option<BatchLocation>, StorageError>, start: u32) {
+    match result {
+        Err(StorageError::Damaged(damage)) => assert_eq!(damage.start.get(), start),
+        other => panic!("expected damage at {start}, found {other:?}"),
+    }
+}
+
+#[test]
+fn a_time_lookup_that_damage_may_answer_is_refused() {
+    let fs = partition_fs();
+    block_on(async {
+        let base = Offset::new(10);
+        let second = sealed_with_second_batch_damaged(&fs, false).await;
+        let mut opened = open(&fs, base, config(1, 512, 2, 4)).await.unwrap();
+        assert!(!opened.index_rebuilt());
+        // The damaged batch may be the first at 15 or later; its time
+        // cannot be read, so the answer is not given.
+        assert_damaged_at(opened.find_time(15).await, second);
+        // The first batch answers before the damage is reached.
+        let found = opened.find_time(i64::MIN).await.unwrap().unwrap();
+        assert_eq!(found.base_offset, base);
+        // The index was written with the damaged batch's time, so lookups
+        // that start after it are still answered.
+        let found = opened.find_time(35).await.unwrap().unwrap();
+        assert_eq!(found.base_offset, Offset::new(13));
+        assert_eq!(opened.find_time(i64::MAX).await.unwrap(), None);
+    });
+}
+
+#[test]
+fn an_index_rebuilt_around_damage_answers_no_time_past_it() {
+    let fs = partition_fs();
+    block_on(async {
+        let base = Offset::new(10);
+        let second = sealed_with_second_batch_damaged(&fs, true).await;
+        let mut opened = open(&fs, base, config(1, 512, 2, 4)).await.unwrap();
+        assert!(opened.index_rebuilt());
+        assert_eq!(opened.damages().len(), 1);
+        let found = opened.find_time(5).await.unwrap().unwrap();
+        assert_eq!(found.base_offset, base);
+        // The rebuilt index never saw the damaged batch's time, which may
+        // be later than any other.
+        for ts in [15, 30, 35, 40, i64::MAX] {
+            assert_damaged_at(opened.find_time(ts).await, second);
+        }
+        // Offsets are known on both sides of the damage.
+        let found = opened.find_offset(Offset::new(13)).await.unwrap().unwrap();
+        assert_eq!(found.base_offset, Offset::new(13));
+    });
+}
+
+#[test]
+fn a_time_lookup_with_no_batch_indexed_is_refused_when_damage_may_answer() {
+    let fs = partition_fs();
+    block_on(async {
+        // The only batch is damaged, so an index rebuilt around it holds
+        // no batch at all.
+        let base = Offset::new(10);
+        let mut segment = create(&fs, base, config(1, 512, 2, 4)).await;
+        let (batch, _) = raw_batch(base, Link::genesis(PARTITION), 0, 10);
+        segment.append(&batch).await.unwrap();
+        drop(segment.seal().await.unwrap());
+        let log = file(&fs, base, FileKind::Log).await;
+        let inside = u64::try_from(SEGMENT_HEADER_LEN + 70).unwrap();
+        let (_, byte) = log.read_at(Vec::with_capacity(1), inside).await;
+        log.write_at(vec![byte[0] ^ 1], inside).await.0.unwrap();
+        for kind in [FileKind::OffsetIndex, FileKind::TimeIndex] {
+            fs.remove(&Path::new(DIR).join(file_name(base, kind)))
+                .await
+                .unwrap();
+        }
+        let mut opened = open(&fs, base, config(1, 512, 2, 4)).await.unwrap();
+        assert!(opened.index_rebuilt());
+        let start = u32::try_from(SEGMENT_HEADER_LEN).unwrap();
+        for ts in [i64::MIN, 10, i64::MAX] {
+            assert_damaged_at(opened.find_time(ts).await, start);
+        }
     });
 }
 
@@ -1543,6 +2052,62 @@ fn the_log_grows_only_when_a_write_needs_room() {
 }
 
 #[test]
+fn a_rebuild_around_damage_reads_in_large_chunks() {
+    let fs = Faulty::default();
+    block_on(async {
+        let config = config(4096, 4096, 256, 16);
+        let mut segment = ActiveSegment::create(&fs, Path::new(DIR), header(Offset::ZERO), config)
+            .await
+            .unwrap();
+        let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+        let specs: Vec<_> = (0..200).map(|i| (spec(1, 1000, i), false)).collect();
+        let model = fill(&mut segment, &mut chain, &specs).await;
+        let end = segment.end().get();
+        drop(segment.seal().await.unwrap());
+        let log = fs
+            .open(
+                &Path::new(DIR).join(file_name(Offset::ZERO, FileKind::Log)),
+                OpenMode::Existing,
+            )
+            .await
+            .unwrap();
+        // A flipped bit, and then 100 KiB of zeros a resync reads past.
+        let at = u64::from(model[1].position) + 100;
+        let byte = log.read_at(Vec::with_capacity(1), at).await.1;
+        log.write_at(vec![byte[0] ^ 0x01], at).await.0.unwrap();
+        let zeros = model[20].position..model[120].position;
+        log.write_at(vec![0; zeros.len()], u64::from(zeros.start))
+            .await
+            .0
+            .unwrap();
+        fs.remove(&Path::new(DIR).join(file_name(Offset::ZERO, FileKind::OffsetIndex)))
+            .await
+            .unwrap();
+        // With no index, the batches after the damage are checked to the
+        // end before reading goes on from them: 64 KiB at a time too, so
+        // the rebuild reads the log about twice, besides its header, its
+        // trailer and the chunk the damage sits in.
+        fs.reset_counts();
+        let opened = SealedSegment::open(&fs, Path::new(DIR), PARTITION, Offset::ZERO, config)
+            .await
+            .unwrap();
+        assert!(opened.index_rebuilt());
+        // With no index entry between them, the batches between the two
+        // damages cannot be shown to link on, so one damage covers both.
+        let [damage] = opened.damages() else {
+            panic!("{:?}", opened.damages());
+        };
+        assert_eq!(damage.resume, model[120].base);
+        let chunks = (end as usize - SEGMENT_HEADER_LEN).div_ceil(64 * 1024);
+        let reads = fs.reads("log");
+        assert!(
+            reads.calls <= 2 * chunks + 6,
+            "{reads:?} for {chunks} chunks"
+        );
+    });
+}
+
+#[test]
 fn scans_read_in_large_chunks() {
     let fs = Faulty::default();
     block_on(async {
@@ -1644,6 +2209,7 @@ fn preallocation_never_grows_a_log_past_the_largest_end() {
             PARTITION,
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
+            None,
             config,
         )
         .await
@@ -1678,6 +2244,7 @@ fn recovery_reports_a_sealed_segment_whose_batches_fill_it() {
             PARTITION,
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
+            None,
             config,
         )
         .await
@@ -1721,5 +2288,467 @@ fn a_full_disk_discards_the_unflushed_batches_and_names_the_first() {
             panic!("a segment was sealed on a full disk");
         };
         assert_eq!(discarded_from(error), None);
+    });
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Stray {
+    /// A whole copy of a later batch, as a misdirected write leaves.
+    LaterBatch,
+    /// An older copy of the same batch whose link the next batch does not
+    /// follow, as a write lost before a crash leaves.
+    StaleCopy,
+}
+
+#[test]
+fn a_valid_batch_out_of_place_after_damage_is_damage_too() {
+    for stray in [Stray::LaterBatch, Stray::StaleCopy] {
+        let fs = partition_fs();
+        block_on(async {
+            let mut segment = create(&fs, Offset::ZERO, small()).await;
+            let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+            let mut model = fill(&mut segment, &mut chain, &[(spec(1, 50, 2), false); 5]).await;
+            let stale = chain.encode(spec(1, 50, 9));
+            model.extend(fill(&mut segment, &mut chain, &[(spec(1, 50, 2), false); 7]).await);
+            drop(segment.seal().await.unwrap());
+            let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+            // The fifth batch fails its checksum, and the sixth holds a
+            // batch that is valid on its own but does not belong there.
+            let hit = &model[4];
+            let at = u64::from(hit.position) + 80;
+            let byte = log.read_at(Vec::with_capacity(1), at).await.1;
+            log.write_at(vec![byte[0] ^ 0x40], at).await.0.unwrap();
+            let bytes = match stray {
+                Stray::LaterBatch => model[8].bytes.clone(),
+                Stray::StaleCopy => stale.clone(),
+            };
+            assert_eq!(bytes.len(), model[5].bytes.len());
+            log.write_at(bytes, u64::from(model[5].position))
+                .await
+                .0
+                .unwrap();
+            let expect = |damage: &Damage| {
+                assert_eq!(damage.first, hit.base, "{stray:?}");
+                assert_eq!(damage.resume, model[6].base, "{stray:?}");
+                assert_eq!(damage.start, Position::new(hit.position), "{stray:?}");
+                assert_eq!(damage.end, Position::new(model[6].position), "{stray:?}");
+            };
+            for rebuild in [false, true] {
+                if rebuild {
+                    file(&fs, Offset::ZERO, FileKind::OffsetIndex)
+                        .await
+                        .set_len(0)
+                        .await
+                        .unwrap();
+                }
+                let mut opened = open(&fs, Offset::ZERO, small()).await.unwrap();
+                assert_eq!(opened.index_rebuilt(), rebuild);
+                for w in &model[4..6] {
+                    let err = opened.find_offset(w.base).await.unwrap_err();
+                    let StorageError::Damaged(damage) = err else {
+                        panic!("{stray:?}: {err}");
+                    };
+                    expect(&damage);
+                }
+                let [damage] = opened.damages() else {
+                    panic!("{stray:?}: {:?}", opened.damages());
+                };
+                expect(damage);
+                for w in model[..4].iter().chain(&model[6..]) {
+                    let found = opened.find_offset(w.base).await.unwrap().unwrap();
+                    assert!(w.matches(&found), "{stray:?}: {found:?} vs {w:?}");
+                }
+                // Reading on from the damage serves the batches after it,
+                // never the stray one.
+                let mut out = Vec::new();
+                let read = opened
+                    .read(Position::new(model[6].position), 1 << 20, &mut out)
+                    .await
+                    .unwrap();
+                assert_eq!(read.count, 6, "{stray:?}");
+                let rest: Vec<u8> = model[6..].iter().flat_map(|w| w.bytes.clone()).collect();
+                assert_eq!(out, rest, "{stray:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn damage_that_follows_damage_is_recorded_once() {
+    let fs = partition_fs();
+    let config = config(1, 512, 2, 4);
+    block_on(async {
+        let base = Offset::new(1000);
+        let mut segment = create(&fs, base, config).await;
+        let mut chain = Chain::new(base, Link::genesis(PARTITION));
+        let specs = [
+            (spec(1, 60, 0), false),
+            (spec(1, 61, 1), false),
+            (spec(1, 60, 2), false),
+        ];
+        let model = fill(&mut segment, &mut chain, &specs).await;
+        drop(segment.seal().await.unwrap());
+        // A copy of the second batch, one byte longer than the first, was
+        // written over the first: it takes the second batch's first byte.
+        let log = file(&fs, base, FileKind::Log).await;
+        log.write_at(model[1].bytes.clone(), u64::from(model[0].position))
+            .await
+            .0
+            .unwrap();
+        let mut opened = open(&fs, base, config).await.unwrap();
+        // The second batch is found damaged first, then the first, whose
+        // damage ends where the second's starts.
+        for _ in 0..3 {
+            for w in model[..2].iter().rev() {
+                let err = opened.find_offset(w.last).await.unwrap_err();
+                assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+            }
+        }
+        let damages: Vec<_> = opened
+            .damages()
+            .iter()
+            .map(|d| (d.first, d.resume, d.start.get(), d.end.get()))
+            .collect();
+        assert_eq!(
+            damages,
+            [
+                (
+                    model[0].base,
+                    model[1].base,
+                    model[0].position,
+                    model[1].position
+                ),
+                (
+                    model[1].base,
+                    model[2].base,
+                    model[1].position,
+                    model[2].position
+                ),
+            ]
+        );
+        let found = opened.find_offset(model[2].base).await.unwrap().unwrap();
+        assert!(model[2].matches(&found));
+    });
+}
+
+/// Seven batches of one size, with index entries at the first, fourth and
+/// seventh, sealed: what the next two tests damage.
+async fn seven_indexed_at_thirds(fs: &MemFs) -> (Vec<Written>, SegmentConfig) {
+    let probe = Chain::new(Offset::ZERO, Link::genesis(PARTITION))
+        .encode(spec(1, 60, 0))
+        .len();
+    let config = config(u32::try_from(2 * probe + 1).unwrap(), 512, 2, 4);
+    let mut segment = create(fs, Offset::ZERO, config).await;
+    let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+    let specs: Vec<_> = (0..7).map(|i| (spec(1, 60, i), false)).collect();
+    let model = fill(&mut segment, &mut chain, &specs).await;
+    assert!(model.iter().all(|w| w.bytes.len() == probe));
+    drop(segment.seal().await.unwrap());
+    (model, config)
+}
+
+async fn flip_last_byte(fs: &MemFs, w: &Written) {
+    let log = file(fs, Offset::ZERO, FileKind::Log).await;
+    let at = u64::from(w.position) + w.bytes.len() as u64 - 1;
+    let byte = log.read_at(Vec::with_capacity(1), at).await.1;
+    log.write_at(vec![byte[0] ^ 0x01], at).await.0.unwrap();
+}
+
+fn spans(damages: &[Damage]) -> Vec<(Offset, Offset, u32, u32)> {
+    damages
+        .iter()
+        .map(|d| (d.first, d.resume, d.start.get(), d.end.get()))
+        .collect()
+}
+
+#[test]
+fn a_batch_that_links_on_to_known_damage_is_read() {
+    let fs = partition_fs();
+    block_on(async {
+        let (model, config) = seven_indexed_at_thirds(&fs).await;
+        // The fourth batch, which an index entry places, and the second are
+        // damaged; the third links on to where the fourth's damage starts.
+        flip_last_byte(&fs, &model[1]).await;
+        flip_last_byte(&fs, &model[3]).await;
+        let mut opened = open(&fs, Offset::ZERO, config).await.unwrap();
+        assert!(!opened.index_rebuilt());
+        for w in [&model[3], &model[1]] {
+            let err = opened.find_offset(w.base).await.unwrap_err();
+            assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+        }
+        let found = opened.find_offset(model[2].base).await.unwrap().unwrap();
+        assert!(model[2].matches(&found));
+        let edge = |i: usize| (model[i].base, model[i + 1].base);
+        assert_eq!(
+            spans(opened.damages()),
+            [1, 3].map(|i| (
+                edge(i).0,
+                edge(i).1,
+                model[i].position,
+                model[i + 1].position
+            ))
+        );
+    });
+}
+
+#[test]
+fn a_stray_copy_of_a_batch_past_the_damage_is_damage_too() {
+    let fs = partition_fs();
+    block_on(async {
+        let (model, config) = seven_indexed_at_thirds(&fs).await;
+        // The second batch is damaged and the third holds a copy of the
+        // fourth, which is damaged too and found first.
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        log.write_at(model[3].bytes.clone(), u64::from(model[2].position))
+            .await
+            .0
+            .unwrap();
+        flip_last_byte(&fs, &model[1]).await;
+        flip_last_byte(&fs, &model[3]).await;
+        let mut opened = open(&fs, Offset::ZERO, config).await.unwrap();
+        assert!(!opened.index_rebuilt());
+        for w in [&model[3], &model[1], &model[2]] {
+            let err = opened.find_offset(w.base).await.unwrap_err();
+            assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+        }
+        // The copy is no place to read on from: the second batch's damage
+        // runs to the fourth's.
+        assert_eq!(
+            spans(opened.damages()),
+            [
+                (
+                    model[1].base,
+                    model[3].base,
+                    model[1].position,
+                    model[3].position
+                ),
+                (
+                    model[3].base,
+                    model[4].base,
+                    model[3].position,
+                    model[4].position
+                ),
+            ]
+        );
+        for w in model[..1].iter().chain(&model[4..]) {
+            let found = opened.find_offset(w.base).await.unwrap().unwrap();
+            assert!(w.matches(&found));
+        }
+    });
+}
+
+#[test]
+fn damage_stops_at_a_batch_the_index_places() {
+    let fs = partition_fs();
+    block_on(async {
+        let (model, config) = seven_indexed_at_thirds(&fs).await;
+        // The batches before and after the fourth, which an index entry
+        // places, are damaged: the fourth stands between two damages.
+        flip_last_byte(&fs, &model[2]).await;
+        flip_last_byte(&fs, &model[4]).await;
+        let mut opened = open(&fs, Offset::ZERO, config).await.unwrap();
+        assert!(!opened.index_rebuilt());
+        for w in [&model[2], &model[4]] {
+            let err = opened.find_offset(w.base).await.unwrap_err();
+            assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+        }
+        let edge = |i: usize| (model[i].base, model[i + 1].base);
+        assert_eq!(
+            spans(opened.damages()),
+            [2, 4].map(|i| (
+                edge(i).0,
+                edge(i).1,
+                model[i].position,
+                model[i + 1].position
+            ))
+        );
+        for i in [0, 1, 3, 5, 6] {
+            let found = opened.find_offset(model[i].base).await.unwrap().unwrap();
+            assert!(model[i].matches(&found), "batch {i}");
+        }
+    });
+}
+
+#[test]
+fn a_shifted_chain_that_meets_an_indexed_place_with_another_offset_is_damage() {
+    let fs = partition_fs();
+    block_on(async {
+        let (model, config) = seven_indexed_at_thirds(&fs).await;
+        // The second and third batches are copied one batch further on, so
+        // the fourth batch, which an index entry places, is overwritten by
+        // a copy of the third that links on to the copy of the second. The
+        // second batch itself is damaged.
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        let mut shifted = model[1].bytes.clone();
+        shifted.extend_from_slice(&model[2].bytes);
+        log.write_at(shifted, u64::from(model[2].position))
+            .await
+            .0
+            .unwrap();
+        flip_last_byte(&fs, &model[1]).await;
+        let mut opened = open(&fs, Offset::ZERO, config).await.unwrap();
+        for w in &model[1..4] {
+            let err = opened.find_offset(w.base).await.unwrap_err();
+            assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+        }
+        // The copies lead to the indexed place, but with the wrong offset:
+        // no place to read on from, so the damage runs to the fifth batch.
+        assert_eq!(
+            spans(opened.damages()),
+            [(
+                model[1].base,
+                model[4].base,
+                model[1].position,
+                model[4].position
+            )]
+        );
+        for w in model[..1].iter().chain(&model[4..]) {
+            let found = opened.find_offset(w.base).await.unwrap().unwrap();
+            assert!(w.matches(&found));
+        }
+    });
+}
+
+#[test]
+fn bytes_past_the_last_batch_behind_a_seal_trailer_are_damage_that_refuses_no_read() {
+    let fs = partition_fs();
+    block_on(async {
+        let mut segment = create(&fs, Offset::ZERO, small()).await;
+        let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+        let model = fill(&mut segment, &mut chain, &[(spec(2, 300, 1), false); 8]).await;
+        drop(segment.seal().await.unwrap());
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        let last = model.last().unwrap();
+        // Bytes that hold no batch, after the last one and before a trailer
+        // that agrees with the batches on everything but where they end.
+        let end = last.position + u32::try_from(last.bytes.len()).unwrap();
+        let stray = 100;
+        log.set_len(u64::from(end)).await.unwrap();
+        let mut tail = vec![0x5a; stray as usize];
+        tail.extend_from_slice(&seal_trailer(
+            Offset::ZERO,
+            end + stray,
+            chain.next,
+            chain.link,
+        ));
+        log.write_at(tail, u64::from(end)).await.0.unwrap();
+        let mut opened = open(&fs, Offset::ZERO, small()).await.unwrap();
+        let [damage] = *opened.damages() else {
+            panic!("{:?}", opened.damages());
+        };
+        assert_eq!(
+            (damage.first, damage.resume, damage.start, damage.end),
+            (
+                chain.next,
+                chain.next,
+                Position::new(end),
+                Position::new(end + stray)
+            ),
+            "{damage}"
+        );
+        for w in &model {
+            let found = opened.find_offset(w.base).await.unwrap().unwrap();
+            assert!(w.matches(&found), "{found:?} vs {w:?}");
+        }
+        assert_eq!(opened.next_offset(), chain.next);
+    });
+}
+
+#[test]
+fn a_copy_of_a_later_batch_inside_damage_hides_no_batch_after_it() {
+    let fs = partition_fs();
+    block_on(async {
+        let probe = Chain::new(Offset::ZERO, Link::genesis(PARTITION))
+            .encode(spec(1, 60, 0))
+            .len();
+        // Only the first and last batches are indexed, so between them
+        // nothing but known damage bounds a damage.
+        let config = config(u32::try_from(9 * probe).unwrap(), 512, 2, 4);
+        let mut segment = create(&fs, Offset::ZERO, config).await;
+        let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+        let specs: Vec<_> = (0..10).map(|i| (spec(1, 60, i), false)).collect();
+        let model = fill(&mut segment, &mut chain, &specs).await;
+        assert!(model.iter().all(|w| w.bytes.len() == probe));
+        drop(segment.seal().await.unwrap());
+        // The seventh batch is damaged; the second is too, and the third
+        // holds a copy of the eighth, as a misdirected write leaves.
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        log.write_at(model[7].bytes.clone(), u64::from(model[2].position))
+            .await
+            .0
+            .unwrap();
+        flip_last_byte(&fs, &model[1]).await;
+        flip_last_byte(&fs, &model[6]).await;
+        let mut opened = open(&fs, Offset::ZERO, config).await.unwrap();
+        // A read from the sixth batch finds the seventh's damage first,
+        // then a lookup finds the second's.
+        let mut out = Vec::new();
+        let read = opened
+            .read(Position::new(model[5].position), 1 << 20, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(read.count, 1);
+        let err = opened.find_offset(model[1].base).await.unwrap_err();
+        assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+        // The copy is passed over: the batches after it link on to the
+        // seventh batch's damage and are served.
+        let edge = |i: usize, j: usize| {
+            (
+                model[i].base,
+                model[j].base,
+                model[i].position,
+                model[j].position,
+            )
+        };
+        assert_eq!(spans(opened.damages()), [edge(1, 3), edge(6, 7)]);
+        for i in [0, 3, 4, 5, 7, 8, 9] {
+            let found = opened.find_offset(model[i].base).await.unwrap().unwrap();
+            assert!(model[i].matches(&found), "batch {i}");
+        }
+    });
+}
+
+#[test]
+fn an_older_copy_of_the_last_batch_after_damage_is_never_served() {
+    let fs = partition_fs();
+    block_on(async {
+        // Only the first batch is indexed, so the end of the segment is the
+        // only place known to be right after the damage.
+        let config = config(1 << 20, 512, 2, 4);
+        let mut segment = create(&fs, Offset::ZERO, config).await;
+        let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+        let specs: Vec<_> = (0..5).map(|i| (spec(1, 60, i), false)).collect();
+        let mut model = fill(&mut segment, &mut chain, &specs).await;
+        let stale = chain.encode(spec(1, 60, 99));
+        model.extend(fill(&mut segment, &mut chain, &[(spec(1, 60, 5), false)]).await);
+        assert_eq!(stale.len(), model[5].bytes.len());
+        drop(segment.seal().await.unwrap());
+        // The last batch holds the copy a lost write leaves: its offset and
+        // the link it follows are right, its own link is not the one the
+        // trailer records. The second batch is damaged.
+        let log = file(&fs, Offset::ZERO, FileKind::Log).await;
+        log.write_at(stale, u64::from(model[5].position))
+            .await
+            .0
+            .unwrap();
+        flip_last_byte(&fs, &model[1]).await;
+        let mut opened = open(&fs, Offset::ZERO, config).await.unwrap();
+        // No batch after the damage leads on to the end the trailer records,
+        // so the damage runs to it and the copy is never served.
+        assert_eq!(
+            spans(opened.damages()),
+            [(
+                model[1].base,
+                chain.next,
+                model[1].position,
+                model[5].position + u32::try_from(model[5].bytes.len()).unwrap()
+            )]
+        );
+        for w in &model[1..] {
+            let err = opened.find_offset(w.base).await.unwrap_err();
+            assert!(matches!(err, StorageError::Damaged(_)), "{err}");
+        }
+        let found = opened.find_offset(model[0].base).await.unwrap().unwrap();
+        assert!(model[0].matches(&found));
     });
 }

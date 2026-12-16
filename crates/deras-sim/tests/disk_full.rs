@@ -45,18 +45,18 @@ fn fixed_seeds_hold_every_invariant_and_fill_the_disk() {
     assert!(total.discarded > 1000, "{total:?}");
     assert!(total.resumes > 1000, "{total:?}");
     assert!(total.crashes > 100, "{total:?}");
-    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     DiskTally {
-        appends: 44506,
-        refused_by_guard: 98444,
-        refused_by_disk: 16597,
-        discarded: 9528,
-        times_full: 17025,
-        resumes: 17025,
-        reads: 60396,
+        appends: 43368,
+        refused_by_guard: 101431,
+        refused_by_disk: 14560,
+        discarded: 9342,
+        times_full: 14993,
+        resumes: 14993,
+        reads: 59694,
         crashes: 265,
     }
-    digest f76e1abba24cf73d
+    digest 251af1956303baec
     ");
 }
 
