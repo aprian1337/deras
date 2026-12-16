@@ -25,6 +25,7 @@ mod catalog;
 pub mod codec;
 mod name;
 mod partition_meta;
+mod producers;
 #[cfg(test)]
 mod reference;
 pub mod settings;
@@ -37,6 +38,11 @@ pub use catalog::{
 };
 pub use name::{DEFAULT_NAMESPACE, MAX_NAME_LEN, NameError, StreamName};
 pub use partition_meta::{PARTITION_META, PartitionFile, PartitionFileError};
+pub use producers::{
+    ID_BLOCK, InitPlan, MAX_PRODUCER_NAME_LEN, NamedProducer, ProducerApplyError, ProducerChange,
+    ProducerIdError, ProducerIdLimits, ProducerIdSnapshot, ProducerIds, ProducerName,
+    ProducerNameError,
+};
 pub use settings::{Explicit, Source, StreamSettings, TimestampType};
 pub use shards::ShardMap;
 pub use store::{NodeStore, Outcome, Recovery, StoreError, StoreOptions};

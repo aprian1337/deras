@@ -193,6 +193,7 @@ Codes are grouped by range: 1-19 connection and request, 20-39 streams, partitio
 | 40 | `out_of_order_sequence` | fatal | A sequence number gap; the producer must re-initialize |
 | 41 | `producer_fenced` | fatal | A newer instance with the same producer name took over |
 | 42 | `unknown_producer` | fatal | The producer ID expired or was never issued; call `InitProducerId` again |
+| 43 | `too_many_producers` | throttled | The partition, or the node's list of named producers, holds as many producers as it may, none idle long enough to drop; retry later (#86) |
 | 60 | `unknown_subscription` | fatal | `Credit` or `Cancel` named no live subscription |
 
 The SDK retries only `retryable`, `refresh_and_retry`, and `throttled` errors, and retries writes only when they are idempotent (PLAN 16.3). Codes marked M5 or M4 are reserved now so their numbers are stable.

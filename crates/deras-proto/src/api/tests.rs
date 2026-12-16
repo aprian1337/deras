@@ -517,6 +517,31 @@ fn producer_ids_and_epochs_stay_in_the_signed_range() {
 }
 
 #[test]
+fn sequences_stay_in_the_signed_range_and_wrap_to_zero() {
+    assert_eq!(Sequence::MAX.get(), 0x7fff_ffff);
+    assert_eq!(Sequence::new(0x7fff_ffff), Some(Sequence::MAX));
+    assert_eq!(Sequence::new(0x8000_0000), None);
+    assert_eq!(Sequence::default(), Sequence::ZERO);
+    assert_eq!(Sequence::MAX.next(), Sequence::ZERO);
+    assert_eq!(Sequence::ZERO.next().get(), 1);
+    assert_eq!(
+        Sequence::MAX.add(Sequence::MAX.get()),
+        Sequence::new(0x7fff_fffe).unwrap()
+    );
+    assert_eq!(Sequence::new(5).unwrap().add(0).get(), 5);
+    assert_eq!(Sequence::new(4).unwrap().to_string(), "sequence 4");
+}
+
+proptest! {
+    #[test]
+    fn adding_to_a_sequence_counts_modulo_two_to_the_31(start in 0..=0x7fff_ffff_u32, count in 0..=0x7fff_ffff_u32) {
+        let expected = (u64::from(start) + u64::from(count)) % (1 << 31);
+        let sum = Sequence::new(start).unwrap().add(count);
+        prop_assert_eq!(u64::from(sum.get()), expected);
+    }
+}
+
+#[test]
 fn enums_round_trip_through_their_bytes() {
     for (i, acks) in Acks::ALL.iter().enumerate() {
         assert_eq!(usize::from(acks.to_u8()), i);

@@ -21,6 +21,7 @@ use deras_proto::{PartitionUid, RequestToken, StreamUid};
 
 use crate::codec::Snapshot;
 use crate::name::{NameError, StreamName};
+use crate::producers::ProducerIdSnapshot;
 use crate::settings::{Explicit, SettingError};
 
 /// Request tokens remembered for retries, most recent first out.
@@ -802,6 +803,7 @@ impl Catalog {
         Snapshot {
             streams: self.streams().cloned().collect(),
             tokens: self.tokens.iter().copied().collect(),
+            producers: ProducerIdSnapshot::default(),
         }
     }
 

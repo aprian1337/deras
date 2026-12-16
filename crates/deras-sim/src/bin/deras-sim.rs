@@ -78,13 +78,17 @@ fn parse(args: &[String]) -> Result<Mode, Diagnostic> {
 }
 
 /// Every scenario's run for `seed`, by name.
-fn runs(seed: u64) -> [(&'static str, scenario::Outcome); 5] {
+fn runs(seed: u64) -> [(&'static str, scenario::Outcome); 6] {
     [
         ("counter", scenario::counter(seed)),
         ("partition log", scenario::partition_log(seed).outcome),
         ("disk full", scenario::disk_full(seed).outcome),
         ("stream catalog", scenario::stream_catalog(seed).outcome),
         ("cold reads", scenario::cold_reads(seed).outcome),
+        (
+            "idempotent producer",
+            scenario::idempotent_producer(seed).outcome,
+        ),
     ]
 }
 

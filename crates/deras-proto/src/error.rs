@@ -166,6 +166,8 @@ codes! {
     PRODUCER_FENCED = 41, "producer_fenced", Some(ErrorClass::Fatal);
     /// The producer ID expired or was never issued; call `InitProducerId` again.
     UNKNOWN_PRODUCER = 42, "unknown_producer", Some(ErrorClass::Fatal);
+    /// The partition, or the node's list of named producers, holds as many producers as it may, none idle long enough to drop; retry later.
+    TOO_MANY_PRODUCERS = 43, "too_many_producers", Some(ErrorClass::Throttled);
     /// `Credit` or `Cancel` named no live subscription.
     UNKNOWN_SUBSCRIPTION = 60, "unknown_subscription", Some(ErrorClass::Fatal);
 }
@@ -301,6 +303,7 @@ mod tests {
             (40, "out_of_order_sequence", Some(Fatal)),
             (41, "producer_fenced", Some(Fatal)),
             (42, "unknown_producer", Some(Fatal)),
+            (43, "too_many_producers", Some(Throttled)),
             (60, "unknown_subscription", Some(Fatal)),
         ];
         assert_eq!(ErrorCode::ALL.len(), adr.len());
@@ -315,7 +318,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_are_fatal_and_keep_their_number() {
-        for number in [17, 19, 36, 43, 61, 999, u16::MAX] {
+        for number in [17, 19, 36, 44, 61, 999, u16::MAX] {
             let code = ErrorCode::from(number);
             assert_eq!(code.name(), None);
             assert_eq!(code.meaning(), None);

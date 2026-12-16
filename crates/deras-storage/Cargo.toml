@@ -32,5 +32,9 @@ harness = false
 name = "log"
 harness = false
 
+[[bench]]
+name = "partition"
+harness = false
+
 [lints]
 workspace = true

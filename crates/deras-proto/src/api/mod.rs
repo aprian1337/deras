@@ -64,6 +64,7 @@ pub use produce::{
 };
 pub use producer::{
     InitProducerIdRequest, InitProducerIdResponse, ProducerEpoch, ProducerId, ProducerIdentity,
+    Sequence,
 };
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
