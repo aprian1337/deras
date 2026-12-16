@@ -741,3 +741,52 @@ proptest! {
         })?;
     }
 }
+
+/// A full disk can leave the log with no active segment: the roll sealed
+/// the newest one but found no room for the next. That sealed segment then
+/// holds where the log ends, so retention keeps it, and a restart still
+/// knows the next offset.
+#[test]
+fn the_last_segment_stays_while_a_full_disk_keeps_the_next_one_unborn() {
+    let fs = partition_fs();
+    let config = small();
+    block_on(async {
+        let mut f = Fixture::create(fs.clone(), config).await;
+        for _ in 0..12 {
+            f.append(4, 300, 0, 0).await;
+        }
+        assert!(f.log.segment_count() >= 3, "{}", f.log.segment_count());
+        let next = f.log.next_offset();
+        // Old enough to roll; the seal fits, the next segment's header
+        // does not.
+        let later = i64::try_from(config.segment_ms).unwrap();
+        fs.set_capacity(Some(fs.used_bytes()));
+        let mut batch = produced(1, 10, later, 0);
+        let error = f
+            .log
+            .append(&mut batch, T1, later, &mut f.cache)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StorageError::DiskFull { .. }), "{error}");
+        assert_eq!(f.log.next_offset(), next);
+
+        // Every segment is sealed and over the limits; the newest stays.
+        let removed = f.retain_all(&Retention::new(ms(1), ms(1)), i64::MAX).await;
+        assert_ne!(removed, NOTHING);
+        assert_eq!(f.log.segment_count(), 1);
+        assert!(f.log.start_offset() < next);
+        assert_eq!(f.log.next_offset(), next);
+        assert_eq!(bases(&fs).await.len(), 1);
+
+        // After a restart the log goes on from the same offset.
+        drop(f.log);
+        fs.set_capacity(None);
+        let mut cache = TailCache::new(1 << 16);
+        let (mut log, _) = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(log.next_offset(), next);
+        let appended = log.append(&mut batch, T1, later, &mut cache).await.unwrap();
+        assert_eq!(appended.base_offset, next);
+    });
+}

@@ -896,7 +896,9 @@ impl<S: Fs> PartitionLog<S> {
     /// A step deletes at most one segment, so a shard runs retention between
     /// its foreground work and calls again while segments are removed. The
     /// active segment is never deleted, nor any batch at or past the
-    /// committed offset. Reads below the new start offset fail with
+    /// committed offset. While a full disk keeps the next segment from
+    /// being created, the newest sealed segment stands in for the active
+    /// one and stays too. Reads below the new start offset fail with
     /// [`StorageError::OffsetOutOfRange`], which names it.
     ///
     /// The segment's log file is removed first: from then on it is gone,
@@ -923,6 +925,13 @@ impl<S: Fs> PartitionLog<S> {
     ) -> Result<Retained, StorageError> {
         if self.is_poisoned() {
             return Err(StorageError::Poisoned);
+        }
+        // While a full disk keeps the next segment unborn, the newest
+        // sealed segment is the last file that says where the log ends:
+        // without it a restart would lose the next offset and the link
+        // the next segment follows.
+        if self.active.is_none() && self.sealed.len() == 1 {
+            return Ok(Retained::Done);
         }
         let total = self.size_bytes();
         let committed = self.committed;
