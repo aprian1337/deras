@@ -3,7 +3,9 @@
 
 //! The node store keeps its streams across restarts and crashes, keeps the
 //! partition directories in line with its log, and never deletes what its
-//! log does not account for (issue #85).
+//! log does not account for (issue #85). It issues producer IDs that are
+//! never issued twice and fences older instances of a named producer, across
+//! restarts and crashes (issue #86).
 
 #![allow(
     clippy::unwrap_used,
@@ -19,9 +21,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use deras_io::mem::{MemFs, block_on};
 use deras_io::{File, Fs, OpenMode, Rng, SeededRng, write_all_at};
 use deras_meta::{
-    AlterStream, Catalog, CreateStream, NodeStore, Outcome, PARTITION_META, PartitionFile,
-    Recovery, StoreError, StoreOptions,
+    AlterStream, Catalog, CreateStream, ID_BLOCK, NodeStore, Outcome, PARTITION_META,
+    PartitionFile, ProducerIdError, Recovery, StoreError, StoreOptions,
 };
+use deras_proto::api::ProducerIdentity;
 use deras_proto::route::{Router, even_starts};
 use deras_proto::{RequestToken, StreamUid};
 
@@ -362,6 +365,8 @@ fn the_log_compacts_and_reopens_to_the_same_streams() {
         .map(|i| format!("{i:02}.{}", "s".repeat(240)))
         .collect();
     let subjects: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let named = init(&mut store, Some("app:orders"), None).unwrap();
+    let unnamed = init(&mut store, None, None).unwrap();
     let mut largest = 0;
     for i in 0..1000_u128 {
         let mut request = CreateStream::new(&name, subjects.clone());
@@ -397,8 +402,161 @@ fn the_log_compacts_and_reopens_to_the_same_streams() {
     ));
     drop(store);
     fs.crash();
-    let (store, _) = open(&fs).unwrap();
+    let (mut store, _) = open(&fs).unwrap();
     assert_eq!(store.catalog().snapshot(), snapshot);
+    // So do producer IDs: the name keeps its ID, and no ID is issued twice.
+    let again = init(&mut store, Some("app:orders"), Some(named)).unwrap();
+    assert_eq!((again.id, again.epoch.get()), (named.id, 1));
+    let fresh = init(&mut store, None, None).unwrap();
+    assert!(fresh.id > unnamed.id && fresh.id != named.id, "{fresh:?}");
+}
+
+fn init(
+    store: &mut NodeStore<MemFs>,
+    name: Option<&str>,
+    current: Option<ProducerIdentity>,
+) -> Result<ProducerIdentity, StoreError> {
+    block_on(store.init_producer(name, current, WALL_MS))
+}
+
+#[test]
+fn producer_ids_are_never_issued_twice_across_restarts_and_crashes() {
+    let fs = fs();
+    let mut seen = std::collections::BTreeSet::new();
+    for round in 0..4 {
+        let (mut store, _) = open(&fs).unwrap();
+        for _ in 0..(ID_BLOCK + 7) {
+            let producer = init(&mut store, None, None).unwrap();
+            assert_eq!(producer.epoch.get(), 0);
+            assert!(seen.insert(producer.id), "{producer:?} issued twice");
+        }
+        drop(store);
+        if round % 2 == 0 {
+            fs.crash();
+        }
+    }
+    // A restart skips the rest of the block it was in, and no more.
+    let last = seen.last().unwrap().get();
+    assert!(last < 8 * ID_BLOCK, "issued up to {last}");
+}
+
+#[test]
+fn a_named_producer_keeps_its_id_and_fences_older_instances_after_a_crash() {
+    let fs = fs();
+    let (mut store, _) = open(&fs).unwrap();
+    let first = init(&mut store, Some("app:orders"), None).unwrap();
+    let second = init(&mut store, Some("app:orders"), Some(first)).unwrap();
+    assert_eq!((second.id, second.epoch.get()), (first.id, 1));
+    drop(store);
+    fs.crash();
+
+    let (mut store, _) = open(&fs).unwrap();
+    // The client that bumped lost the answer and asks again: same answer.
+    assert_eq!(
+        init(&mut store, Some("app:orders"), Some(first)).unwrap(),
+        second
+    );
+    // A new instance starts without the identity and takes the name over.
+    let third = init(&mut store, Some("app:orders"), None).unwrap();
+    assert_eq!((third.id, third.epoch.get()), (first.id, 2));
+    drop(store);
+    fs.crash();
+
+    let (mut store, _) = open(&fs).unwrap();
+    for stale in [first, second] {
+        let err = init(&mut store, Some("app:orders"), Some(stale)).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Producer(ProducerIdError::Fenced { .. })),
+            "{stale:?}: {err}"
+        );
+    }
+    // A refusal changes nothing and does not stop the store.
+    let fourth = init(&mut store, Some("app:orders"), Some(third)).unwrap();
+    assert_eq!((fourth.id, fourth.epoch.get()), (first.id, 3));
+    let other = init(&mut store, Some("app:audit"), None).unwrap();
+    assert_ne!(other.id, first.id);
+    let err = init(&mut store, Some("has space"), None).unwrap_err();
+    assert!(
+        matches!(err, StoreError::Producer(ProducerIdError::Name(_))),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_failed_producer_write_refuses_changes_until_the_store_is_opened_again() {
+    let fs = fs();
+    let (mut store, _) = open(&fs).unwrap();
+    let before = init(&mut store, None, None).unwrap();
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    assert!(init(&mut store, Some("app"), None).is_err());
+    assert!(matches!(
+        init(&mut store, None, None),
+        Err(StoreError::Poisoned)
+    ));
+    drop(store);
+    fs.crash();
+    let (mut store, _) = open(&fs).unwrap();
+    let after = init(&mut store, None, None).unwrap();
+    assert!(after.id > before.id);
+}
+
+/// For every point a crash can come while a producer ID is issued or a
+/// name is bumped, the store reopens to the state before or after, and
+/// never issues an ID it issued before the crash.
+#[test]
+fn a_crash_while_issuing_producer_ids_never_issues_one_twice() {
+    let base = || {
+        let fs = fs();
+        let (mut store, _) = open(&fs).unwrap();
+        let named = init(&mut store, Some("app"), None).unwrap();
+        // Use up the first block, so the next ID reserves another.
+        for _ in 1..ID_BLOCK {
+            init(&mut store, None, None).unwrap();
+        }
+        (fs, named)
+    };
+    for bump in [false, true] {
+        let step = |store: &mut NodeStore<MemFs>, named| {
+            if bump {
+                init(store, Some("app"), Some(named))
+            } else {
+                init(store, None, None)
+            }
+        };
+        let (fs, named) = base();
+        let (mut store, _) = open(&fs).unwrap();
+        let before = store.producer_ids().snapshot();
+        let issued = step(&mut store, named).unwrap();
+        let after = store.producer_ids().snapshot();
+        drop(store);
+        let mut points = 0;
+        for halt in 0.. {
+            assert!(halt < 100, "never finished");
+            let (fs, named) = base();
+            let (mut store, _) = open(&fs).unwrap();
+            fs.faults().halt_after(halt);
+            if step(&mut store, named).is_ok() {
+                break;
+            }
+            points += 1;
+            drop(store);
+            fs.crash();
+            let (mut store, _) = open(&fs).unwrap();
+            let now = store.producer_ids().snapshot();
+            assert!(now == before || now == after, "bump {bump} at {halt}");
+            let again = step(&mut store, named).unwrap();
+            if bump {
+                // The client asks again and gets the bumped epoch either way.
+                assert_eq!(again, issued, "at {halt}");
+            } else {
+                assert!(
+                    again.id >= issued.id,
+                    "at {halt}: {again:?} after {issued:?}"
+                );
+            }
+        }
+        assert!(points >= 2, "bump {bump}: crashed at {points} points");
+    }
 }
 
 /// A step that changes the streams, retried with the same token after a

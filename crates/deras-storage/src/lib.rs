@@ -92,7 +92,9 @@ mod index;
 mod io;
 mod log;
 mod meta;
+mod partition;
 mod policy;
+mod producer;
 mod retention;
 mod scan;
 mod seal;
@@ -119,7 +121,16 @@ pub use meta::{
     META_MAGIC, META_RECORD_HEADER_LEN, META_RECORD_MAGIC, MetaCorruption, MetaError, MetaLog,
     Replay,
 };
+pub use partition::{
+    Partition, PartitionConfig, PartitionError, PartitionRecovery, PartitionStats, Produced,
+    snapshot_dir,
+};
 pub use policy::{FsyncPolicy, LogConfig, ParsePolicyError};
+pub use producer::{
+    BATCHES_PER_PRODUCER, MAX_PRODUCERS_LIMIT, ProducerConfig, ProducerConfigError, ProducerEntry,
+    ProducerError, ProducerState, ProducerStats, Verdict, WrittenBatch,
+    snapshot::{ProducerSnapshot, SnapshotError},
+};
 pub use retention::{
     IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
 };
