@@ -199,7 +199,10 @@ pub enum StorageError {
     },
     /// A read or lookup asked for an offset the partition does not hold:
     /// below its first offset, or past its committed offset.
-    #[error("offset {offset} is outside the partition's offsets, from {start} up to {end}")]
+    #[error(
+        "offset {offset} is outside the partition's readable offsets, \
+         from {start} (the earliest it still holds) up to {end}"
+    )]
     OffsetOutOfRange {
         /// The offset asked for.
         offset: Offset,

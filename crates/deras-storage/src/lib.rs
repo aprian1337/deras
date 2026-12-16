@@ -5,7 +5,8 @@
 //! offset and time indexes, sealing, and opening sealed segments (ADR 0006),
 //! and over them the [`PartitionLog`] with group commit, fsync policies,
 //! segment rolling, a per-shard [`TailCache`] for the newest batches and
-//! [`SegmentCache`] for older ones, and crash recovery (PLAN 5.4).
+//! [`SegmentCache`] for older ones, crash recovery, and [`Retention`] by
+//! time and size under an [`IoBudget`] (PLAN 4.1, 5.4).
 //!
 //! A segment is a log file of batches behind a 4 KiB header, with two sparse
 //! index files beside it. Sealing ends the log with a 64-byte trailer that
@@ -94,6 +95,7 @@ mod meta;
 mod partition;
 mod policy;
 mod producer;
+mod retention;
 mod scan;
 mod seal;
 mod segment;
@@ -128,6 +130,9 @@ pub use producer::{
     BATCHES_PER_PRODUCER, MAX_PRODUCERS_LIMIT, ProducerConfig, ProducerConfigError, ProducerEntry,
     ProducerError, ProducerState, ProducerStats, Verdict, WrittenBatch,
     snapshot::{ProducerSnapshot, SnapshotError},
+};
+pub use retention::{
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
 };
 pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};

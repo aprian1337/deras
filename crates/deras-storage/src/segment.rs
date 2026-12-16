@@ -865,6 +865,12 @@ impl<F: File> ActiveSegment<F> {
         self.poisoned
     }
 
+    /// Marks the segment unusable until the partition recovers it from
+    /// disk: what the log does when a sync of its directory fails.
+    pub(crate) fn poison(&mut self) {
+        self.poisoned = true;
+    }
+
     const fn check(&self) -> Result<(), StorageError> {
         if self.poisoned {
             Err(StorageError::Poisoned)
@@ -1587,6 +1593,58 @@ impl<F: File> SealedSegment<F> {
     #[must_use]
     pub const fn index_rebuilt(&self) -> bool {
         self.index_rebuilt
+    }
+
+    /// The largest record timestamp of the segment's batches, or `None` if
+    /// it holds none: what retention by time goes by.
+    ///
+    /// The time index holds the largest timestamp up to its last entry,
+    /// which sits on the last offset entry; only the batches from that entry
+    /// on are read, at most `index_interval_bytes` and one batch, and each is
+    /// checked.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Io`] if a read fails, and [`StorageError::Corrupt`] if
+    /// a batch fails a check.
+    pub async fn max_timestamp(&mut self) -> Result<Option<i64>, StorageError> {
+        let Some(&last) = self.index.offsets().last() else {
+            return Ok(None);
+        };
+        // A time entry is added at an offset entry whenever the largest
+        // timestamp has grown, so the last one holds the largest timestamp
+        // up to the last offset entry.
+        let mut max = self
+            .index
+            .times()
+            .last()
+            .map_or(i64::MIN, |entry| entry.timestamp_ms);
+        let start = Expect {
+            offset: Some(self.reader.at(last.rel)),
+            link: None,
+        };
+        let mut scratch = core::mem::take(&mut self.reader.scratch);
+        let walked = scan::walk(
+            self.reader.bounds(self.tail.end),
+            last.position,
+            start,
+            &mut scratch,
+            |meta| {
+                max = max.max(meta.max_timestamp_ms);
+                ControlFlow::Continue(())
+            },
+        )
+        .await;
+        self.reader.scratch = scratch;
+        match walked? {
+            Walked::Finished(Some(meta)) if meta.end() == self.tail.end => Ok(Some(max)),
+            Walked::Finished(_) | Walked::Stopped(_) => Err(StorageError::corrupt(
+                u64::from(last.position),
+                Corruption::OffsetMissing {
+                    offset: self.reader.at(last.rel),
+                },
+            )),
+        }
     }
 
     /// The batch holding `offset`, if any.
