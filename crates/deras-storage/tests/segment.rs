@@ -1688,3 +1688,38 @@ fn recovery_reports_a_sealed_segment_whose_batches_fill_it() {
         assert_eq!((recovered.sealed, recovered.torn), (true, None));
     });
 }
+
+/// A full disk discards what was appended since the last flush, says from
+/// which offset, and leaves the segment usable; a refused trailer
+/// discards no batch.
+#[test]
+fn a_full_disk_discards_the_unflushed_batches_and_names_the_first() {
+    let fs = partition_fs();
+    let config = small();
+    block_on(async {
+        let mut segment = create(&fs, Offset::ZERO, config).await;
+        let mut chain = Chain::new(Offset::ZERO, Link::genesis(PARTITION));
+        let kept = fill(&mut segment, &mut chain, &[(spec(2, 100, 5), true)]).await;
+        let discarded_from = |error: StorageError| match error {
+            StorageError::DiskFull { discarded_from, .. } => discarded_from,
+            other => panic!("{other:?}"),
+        };
+        fs.set_capacity(Some(fs.used_bytes()));
+        let lost = chain.next(spec(3, 100, 6));
+        segment.append(&lost.bytes).await.unwrap();
+        let error = segment.flush().await.unwrap_err();
+        assert_eq!(discarded_from(error), Some(lost.base));
+        assert!(!segment.is_poisoned());
+        assert_eq!(segment.next_offset(), lost.base);
+        check(&mut segment, Offset::ZERO, &kept).await;
+
+        // The cut gave back the preallocated space; take it again. With
+        // nothing appended since the flush, the refused write is the
+        // trailer.
+        fs.set_capacity(Some(fs.used_bytes()));
+        let Err(error) = segment.seal().await else {
+            panic!("a segment was sealed on a full disk");
+        };
+        assert_eq!(discarded_from(error), None);
+    });
+}

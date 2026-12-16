@@ -26,7 +26,7 @@ mod time;
 
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use direct::{DIRECT_ALIGN, DirectBuf};
-pub use fs::{BufResult, File, Fs, OpenMode, write_all_at};
+pub use fs::{BufResult, File, Fs, OpenMode, Space, is_no_space, write_all_at};
 pub use net::{Listener, Network, Stream, write_all};
 pub use rng::{Rng, SeededRng};
 pub use sm::StateMachine;

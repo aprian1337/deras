@@ -27,7 +27,10 @@ compio = { version = "0.19.2", default-features = false, features = [
 getrandom = { version = "0.4.3", optional = true }
 socket2 = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
+# Already in the tree through compio, and pure Rust on Linux: free space on
+# the data disk (`statvfs`) for the disk-full reserve, and `statx` and
+# `O_DIRECT` for direct reads.
 rustix = { workspace = true, optional = true }
 
 [features]

@@ -99,6 +99,21 @@ impl<T> PendingAppends<T> {
         }
     }
 
+    /// The newest waiter whose batch the log discarded, if there is one: a
+    /// full disk refused a write and the log dropped every batch from
+    /// `discarded_from` on ([`StorageError::DiskFull`]). Each such waiter
+    /// gets the retryable error as its answer; older waiters keep waiting
+    /// for the next commit.
+    ///
+    /// [`StorageError::DiskFull`]: crate::StorageError::DiskFull
+    pub fn pop_discarded(&mut self, discarded_from: Offset) -> Option<T> {
+        if self.queue.back()?.0 >= discarded_from {
+            self.queue.pop_back().map(|(_, waiter)| waiter)
+        } else {
+            None
+        }
+    }
+
     /// Takes every waiter, oldest first: when the partition fails, each gets
     /// the failure as its answer.
     pub fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
@@ -136,6 +151,26 @@ mod tests {
         pending.push(Offset::new(4), 2).unwrap();
         assert_eq!(pending.drain().collect::<Vec<_>>(), [1, 2]);
         assert_eq!(pending.len(), 0);
+    }
+
+    #[test]
+    fn a_discard_answers_the_newest_waiters_only() {
+        let mut pending = PendingAppends::new(4);
+        pending.push(Offset::new(2), 'a').unwrap();
+        pending.push(Offset::new(6), 'b').unwrap();
+        pending.push(Offset::new(9), 'c').unwrap();
+        // The log discarded every batch from offset 4 on: the batches of b
+        // and c end there or later.
+        assert_eq!(pending.pop_discarded(Offset::new(4)), Some('c'));
+        assert_eq!(pending.pop_discarded(Offset::new(4)), Some('b'));
+        assert_eq!(pending.pop_discarded(Offset::new(4)), None);
+        assert_eq!(pending.len(), 1);
+        // A batch ending exactly at the first discarded offset was discarded.
+        assert_eq!(pending.pop_discarded(Offset::new(2)), Some('a'));
+        assert_eq!(pending.pop_discarded(Offset::ZERO), None);
+        // Waiters pushed after a discard queue up as before.
+        pending.push(Offset::new(4), 'd').unwrap();
+        assert_eq!(pending.pop_committed(Offset::new(5)), Some('d'));
     }
 
     #[test]

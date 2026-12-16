@@ -141,6 +141,15 @@ pub enum ConfigError {
     /// A partition's `segment_ms` is zero.
     #[error("segment_ms is 0; use at least 1 (the default is 604800000, 7 days)")]
     SegmentMs,
+    /// The disk reserve is over [`MAX_RESERVE_PERCENT`](crate::MAX_RESERVE_PERCENT).
+    #[error("the disk reserve is {found}%; use 0 to 50 (the default is 5)")]
+    ReservePercent {
+        /// The value given.
+        found: u8,
+    },
+    /// Free space would never be read.
+    #[error("the free-space check interval is 0; use at least 1 ms (the default is 1 s)")]
+    CheckInterval,
     /// The segment cache's `block_bytes` is not a power of two of at least
     /// 4096, the alignment of direct reads.
     #[error("segment cache block_bytes is {found}; use a power of two of at least 4096")]

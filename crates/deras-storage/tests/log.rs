@@ -1098,3 +1098,41 @@ mod model {
         }
     }
 }
+
+#[test]
+fn a_roll_that_fails_leaves_the_log_poisoned() {
+    let fs = partition_fs();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let config = small();
+        let mut log = create(&fs, config, &mut cache).await;
+        log.append(&mut produced(1, 10, 0, 0), T1, 0, &mut cache)
+            .await
+            .unwrap();
+        // Old enough to roll: the seal's flush of the first batch fails.
+        let later = i64::try_from(config.segment_ms).unwrap();
+        fs.faults().fail_next_write(io::ErrorKind::Other);
+        let result = log
+            .append(&mut produced(1, 10, later, 0), T1, later, &mut cache)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(StorageError::Io {
+                    op: "write log",
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(log.is_poisoned());
+        assert!(matches!(
+            log.commit(Instant::ZERO).await,
+            Err(StorageError::Poisoned)
+        ));
+        assert!(matches!(
+            log.close(&mut cache).await,
+            Err(StorageError::Poisoned)
+        ));
+    });
+}

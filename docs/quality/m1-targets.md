@@ -80,6 +80,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Sync before acknowledging, by default | Redpanda can only run with `acks=all` and an fsync after every batch; BookKeeper defaults to `journalSyncData=true`. Kafka never flushes by default (`log.flush.interval.messages` is Long.MAX_VALUE) and relies on replication; NATS syncs every two minutes and lost 131,418 of 930,005 acknowledged messages in a simulated power failure | Done: `per-batch` default (#79) |
 | Group commit without an added wait | Redpanda debounces writes for a couple of milliseconds; BookKeeper waits up to 2 ms | Done: batches that arrive during a flush share the next one (#79) |
 | A failed fsync is fatal for the replica | PLAN 5.18 item 1 | Done: the log is poisoned until reopened (#79) |
+| A full disk refuses writes and keeps serving reads | PLAN 5.18 item 5. etcd raises a `NOSPACE` alarm and accepts only reads and deletes until space is freed; Kafka marks a log directory offline on an `IOException` and the broker stops when every directory is offline | Done in storage (#81): writes stop under a 5% reserve, or when the file system refuses one, with a retryable error naming the disk; the unflushed batch is discarded and the segment stays whole. Server wiring, metrics and the `storage_full` code: #155, after #85 and #88 |
 | Tested against power loss on a real file system | LazyFS (VLDB '24) found lost and torn writes in etcd, ZooKeeper, LevelDB, and Redis | Gap: #121 |
 
 ### Subject matching

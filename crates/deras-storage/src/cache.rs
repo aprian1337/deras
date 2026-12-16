@@ -168,6 +168,22 @@ impl TailCache {
         }
     }
 
+    /// Drops a partition's batches from offset `from` on, which the log
+    /// discarded; the batches before them stay.
+    pub(crate) fn truncate(&mut self, slot: CacheSlot, from: Offset) {
+        if let Some(partition) = self.partition_mut(slot) {
+            // Their bytes stay in the ring until eviction reaches them, which
+            // then finds them gone from the partition and skips them.
+            while partition
+                .entries
+                .back()
+                .is_some_and(|entry| entry.last >= from)
+            {
+                partition.entries.pop_back();
+            }
+        }
+    }
+
     fn partition_mut(&mut self, slot: CacheSlot) -> Option<&mut Partition> {
         self.partitions
             .get_mut(slot.index as usize)
@@ -479,6 +495,29 @@ mod tests {
         assert_eq!(cache.used(), 100);
         let read = cache.read(new, o(10), o(20), 1000, &mut out).unwrap();
         assert_eq!(read.count, 10);
+    }
+
+    #[test]
+    fn a_truncate_drops_the_discarded_batches_only() {
+        let mut cache = TailCache::new(100);
+        let slot = cache.register();
+        let other = cache.register();
+        cache.insert(slot, o(0), o(1), &bytes(1, 10));
+        cache.insert(slot, o(2), o(4), &bytes(2, 10));
+        cache.insert(slot, o(5), o(5), &bytes(3, 10));
+        cache.insert(other, o(3), o(3), &bytes(4, 10));
+        cache.truncate(slot, o(3));
+        let mut out = Vec::new();
+        let read = cache.read(slot, o(0), o(6), 100, &mut out).unwrap();
+        assert_eq!((read.count, read.last_offset), (1, o(1)));
+        assert_eq!(cache.read(slot, o(2), o(6), 100, &mut out), None);
+        assert_eq!(cache.read(slot, o(5), o(6), 100, &mut out), None);
+        assert!(
+            cache.read(other, o(3), o(4), 100, &mut out).is_some(),
+            "other partitions keep their batches"
+        );
+        cache.truncate(slot, o(2));
+        assert!(cache.read(slot, o(0), o(2), 100, &mut out).is_some());
     }
 
     #[test]

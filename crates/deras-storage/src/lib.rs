@@ -98,6 +98,7 @@ mod scan;
 mod seal;
 mod segment;
 mod segment_cache;
+mod space;
 mod stage;
 mod state;
 
@@ -126,4 +127,8 @@ pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
 pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
 pub use segment_cache::{SegmentCache, SegmentCacheConfig, SegmentCacheStats};
+pub use space::{
+    DiskFull, FullCause, MAX_RESERVE_PERCENT, SpaceConfig, SpaceEvent, SpaceGauges, SpaceGuard,
+    SpaceStats,
+};
 pub use state::Appended;

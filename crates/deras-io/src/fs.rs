@@ -95,6 +95,66 @@ pub trait Fs {
     /// created, removed, or renamed in it since the last sync survive a
     /// crash from now on (ADR 0006).
     async fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+
+    /// Returns the size and free space of the file system that holds `path`,
+    /// as an unprivileged process sees them: space reserved for the
+    /// administrator does not count as free.
+    ///
+    /// A node reads this to stop writes before the disk is full (PLAN 5.18
+    /// item 5). It is a snapshot: other writers change it at any time, so a
+    /// write can still fail with [`io::ErrorKind::StorageFull`] (see
+    /// [`is_no_space`]).
+    async fn space(&self, path: &Path) -> io::Result<Space>;
+}
+
+/// The size and free space of a file system, from [`Fs::space`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    total_bytes: u64,
+    available_bytes: u64,
+}
+
+impl Space {
+    /// A file system of `total_bytes`, of which `available_bytes` are free.
+    /// Free space past the total is counted as the total.
+    #[must_use]
+    pub const fn new(total_bytes: u64, available_bytes: u64) -> Self {
+        let available_bytes = if available_bytes > total_bytes {
+            total_bytes
+        } else {
+            available_bytes
+        };
+        Self {
+            total_bytes,
+            available_bytes,
+        }
+    }
+
+    /// The size of the file system in bytes.
+    #[must_use]
+    pub const fn total_bytes(self) -> u64 {
+        self.total_bytes
+    }
+
+    /// The bytes an unprivileged process can still write.
+    #[must_use]
+    pub const fn available_bytes(self) -> u64 {
+        self.available_bytes
+    }
+}
+
+/// Whether `error` says the file system has no room for a write: no space
+/// left on the device (`ENOSPC`) or a disk quota exceeded (`EDQUOT`).
+///
+/// Such a write failed for lack of room, not because the device is broken,
+/// so a caller can undo it and try again once space is freed (PLAN 5.18 item
+/// 5). A failed sync is never one of these to retry, whatever its error.
+#[must_use]
+pub fn is_no_space(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
 }
 
 /// An open file with positional reads and writes.
@@ -272,6 +332,36 @@ mod tests {
                 assert_eq!(back.filled(), &[] as &[u8], "{what} reads nothing");
             }
         });
+    }
+
+    #[test]
+    fn free_space_never_passes_the_total() {
+        let space = Space::new(100, 40);
+        assert_eq!((space.total_bytes(), space.available_bytes()), (100, 40));
+        let space = Space::new(100, 101);
+        assert_eq!((space.total_bytes(), space.available_bytes()), (100, 100));
+        assert_eq!(Space::new(0, 0).available_bytes(), 0);
+    }
+
+    #[test]
+    fn no_space_means_a_full_device_or_quota_only() {
+        assert!(is_no_space(&io::ErrorKind::StorageFull.into()));
+        assert!(is_no_space(&io::ErrorKind::QuotaExceeded.into()));
+        for kind in [
+            io::ErrorKind::WriteZero,
+            io::ErrorKind::FileTooLarge,
+            io::ErrorKind::Other,
+            io::ErrorKind::PermissionDenied,
+        ] {
+            assert!(!is_no_space(&kind.into()), "{kind:?}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // ENOSPC and EDQUOT, as the kernel reports them.
+            assert!(is_no_space(&io::Error::from_raw_os_error(28)));
+            assert!(is_no_space(&io::Error::from_raw_os_error(122)));
+            assert!(!is_no_space(&io::Error::from_raw_os_error(5)));
+        }
     }
 
     #[test]
