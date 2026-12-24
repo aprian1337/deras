@@ -1,0 +1,50 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The tokens from DESIGN.md, "Color", "Type", "Shape and layout" and "Motion". Change them
+   there first. */
+:root {
+  /* One slate ramp, tinted toward water like the river in the hero. The page is the "Dark Mode
+     (OLED)" background ui-ux-pro-max gives developer tools; the other steps follow unslop's
+     ink ramp. The orange is the logo's own and the only accent; green only means "held". */
+  --deep: #0a1120;
+  --page: #0f172a;
+  --card: #151e31;
+  --raised: #1d2740;
+  --text: #f1f5f9;
+  --text-2: #b6c0cf;
+  --text-3: #8a96a9;
+  --line: rgb(241 245 249 / 0.09);
+  --line-strong: rgb(241 245 249 / 0.16);
+  --accent: #f26b21;
+  --accent-text: #ff9a5c;
+  --on-accent: #0f172a;
+  --held: #4ade80;
+
+  --font-text: 'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --s9: 96px;
+  --s10: 128px;
+
+  --r-key: 6px;
+  --r-control: 8px;
+  --r-card: 12px;
+  --r-panel: 16px;
+
+  --width: 1200px;
+  --gutter: clamp(20px, 4vw, 40px);
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --press: 140ms;
+  --change: 200ms;
+  --enter: 400ms;
+}

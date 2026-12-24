@@ -1,0 +1,183 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The docs: Starlight in the landing page's slate ramp and type (DESIGN.md, "Docs"). Starlight
+   maps "white" to the brightest text and "black" to the page. Reading text is IBM Plex Sans;
+   headings are JetBrains Mono, as on the landing page. */
+
+:root,
+:root[data-theme='dark'] {
+  --sl-color-white: var(--text);
+  --sl-color-gray-1: #e2e8f0;
+  --sl-color-gray-2: var(--text-2);
+  --sl-color-gray-3: var(--text-3);
+  --sl-color-gray-4: #5f6b80;
+  --sl-color-gray-5: #2a3550;
+  --sl-color-gray-6: var(--raised);
+  --sl-color-black: var(--page);
+  --sl-color-accent-low: #3b1d0c;
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: #ffd0b3;
+  --sl-color-text-accent: var(--accent-text);
+  --sl-color-bg-nav: var(--page);
+  --sl-color-bg-sidebar: var(--page);
+  --sl-color-bg-inline-code: var(--raised);
+  --sl-color-hairline-light: rgb(241 245 249 / 0.06);
+  --sl-color-hairline: var(--line);
+  --sl-color-hairline-shade: var(--deep);
+  --sl-font: var(--font-text);
+  --sl-font-mono: var(--font-mono);
+  --sl-text-body: 1rem;
+  --sl-line-height: 1.7;
+  --sl-content-width: 44rem;
+  --sl-nav-height: 4rem;
+  color-scheme: dark;
+}
+
+body { font-variant-numeric: tabular-nums; }
+header.header { border-bottom: 1px solid var(--line); background: rgb(15 23 42 / 0.92); }
+.site-title img { height: 1.5rem; width: auto; }
+
+/* Headings in JetBrains Mono at weight 500, as on the landing page. */
+h1#_top,
+.sl-markdown-content :is(h2, h3) { font-family: var(--font-mono); font-weight: 500; color: var(--text); }
+h1#_top { font-size: clamp(2rem, 1.5rem + 1.6vw, 2.75rem); line-height: 1.1; letter-spacing: -0.025em; }
+.sl-markdown-content h2 { font-size: 1.5rem; line-height: 1.25; letter-spacing: -0.015em; }
+.sl-markdown-content h3 { font-size: 1.1875rem; line-height: 1.3; letter-spacing: -0.01em; }
+.sl-markdown-content h4 { font-size: 1rem; font-weight: 500; }
+.content-panel + .content-panel { border-top-color: var(--line); }
+.sl-markdown-content p,
+.sl-markdown-content li { color: var(--text-2); }
+.sl-markdown-content strong { color: var(--text); font-weight: 600; }
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--accent-text);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover { text-decoration-thickness: 2px; }
+/* Links that stand alone in a list get a taller box, so they are easy to tap. */
+.sl-markdown-content li > a,
+.sl-markdown-content li > strong > a { padding-block: 4px; }
+.meta a { padding-block: 4px; }
+
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+/* The sidebar: section names quiet, the current page marked with the accent on the left. */
+.sidebar-content summary .group-label span { font-size: 0.8125rem; font-weight: 500; color: var(--text-3); }
+.sidebar-content a { font-size: 0.9375rem; color: var(--text-2); border-radius: var(--r-key); }
+.sidebar-content a:hover { color: var(--text); }
+.sidebar-content a[aria-current='page'] {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The table of contents on the right. */
+starlight-toc h2, mobile-starlight-toc h2 { font-size: 0.8125rem; font-weight: 500; color: var(--text-3); }
+starlight-toc a[aria-current='true'] { color: var(--accent-text); }
+
+/* Code: one dark theme, the card surface, the control radius. */
+.expressive-code { --ec-brdRad: 12px; }
+.sl-markdown-content :not(pre) > code { border-radius: 4px; padding: 0.1em 0.35em; font-size: 0.875em; color: var(--text); }
+
+/* Tables: hairline rows, no zebra, numbers in one column. */
+.sl-markdown-content table { display: block; overflow-x: auto; font-size: 0.9375rem; border-collapse: collapse; }
+.sl-markdown-content :is(th, td) { border: 0; border-bottom: 1px solid var(--line); padding: 0.625rem 1rem 0.625rem 0; }
+.sl-markdown-content th { background: transparent; font-weight: 500; color: var(--text); }
+.sl-markdown-content tr:nth-child(2n) { background: transparent; }
+
+/* Asides: a raised surface and the accent only for cautions. */
+.starlight-aside { border-radius: var(--r-card); border-inline-start-width: 2px; background: var(--card); }
+
+/* The front page: search first, then the sections, then the first questions. */
+.docs-search { display: grid; gap: var(--s3); margin-bottom: var(--s7); }
+.docs-search__button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  width: 100%;
+  min-height: 52px;
+  padding: 0 var(--s4) 0 var(--s5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  background: var(--card);
+  color: var(--text-3);
+  font: inherit;
+  font-size: 1rem;
+  text-align: left;
+  cursor: text;
+  transition: border-color var(--press) var(--ease), background-color var(--press) var(--ease);
+}
+.docs-search__button:hover { border-color: rgb(241 245 249 / 0.28); background: var(--raised); color: var(--text-2); }
+.docs-search kbd { min-width: 1.75rem; padding: 2px 8px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--r-key); background: var(--raised); font: 500 0.8125rem/1.4 var(--font-mono); color: var(--text-2); text-align: center; }
+.docs-search p { margin: 0; font-size: 0.875rem; color: var(--text-3); }
+
+.docs-sections, .docs-faq { margin-top: var(--s8); }
+:is(.docs-sections, .docs-faq, .section-pages) h2 { margin: 0 0 var(--s4); font: 500 1.25rem/1.3 var(--font-mono); letter-spacing: -0.01em; color: var(--text); }
+.docs-sections ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); margin: 0; padding: 0; list-style: none; }
+.docs-sections li {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--s2);
+  margin: 0;
+  padding: var(--s4) var(--s5) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--card);
+  transition: border-color var(--press) var(--ease), background-color var(--press) var(--ease);
+}
+.docs-sections li:hover { border-color: var(--line-strong); background: var(--raised); }
+.docs-sections a { color: var(--text); font-weight: 500; text-decoration: none; }
+.docs-sections a::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.docs-sections p { margin: 0; font-size: 0.875rem; line-height: 1.55; color: var(--text-3); }
+.docs-sections span { font-size: 0.8125rem; color: var(--text-3); }
+
+.docs-faq details { border-bottom: 1px solid var(--line); }
+.docs-faq details:first-of-type { border-top: 1px solid var(--line); }
+.docs-faq summary {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: var(--s4) 0;
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+.docs-faq summary::-webkit-details-marker { display: none; }
+.docs-faq summary::after { content: '+'; font-family: var(--font-mono); color: var(--text-3); }
+.docs-faq details[open] summary::after { content: '\2212'; }
+.docs-faq details p { margin: 0 0 var(--s4); max-width: 40rem; font-size: 0.9375rem; line-height: 1.65; color: var(--text-2); }
+.docs-faq a, .docs-faq__more a { color: var(--accent-text); text-underline-offset: 0.2em; }
+.docs-faq__more { margin-top: var(--s5); font-size: 0.875rem; color: var(--text-3); }
+
+/* A section's page lists the pages in it, each with its description. */
+.section-pages { margin-top: var(--s7); }
+.section-pages ul { list-style: none; margin: 0; padding: 0; }
+.section-pages li { margin: 0; padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.section-pages li:last-child { border-bottom: 1px solid var(--line); }
+.section-pages a { display: inline-block; padding-block: 2px; color: var(--text); font-weight: 500; text-decoration: none; }
+.section-pages a::after { content: ' \2192'; color: var(--accent-text); }
+.section-pages a:hover { color: var(--accent-text); }
+.section-pages p { margin: var(--s1) 0 0; font-size: 0.875rem; color: var(--text-3); }
+
+.pagination-links a { box-shadow: none; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
+.pagination-links a:hover { border-color: var(--line-strong); }
+
+@media (max-width: 50rem) {
+  .docs-sections ul { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The repository link in the header is a quiet icon, not an accent. */
+.social-icons a { color: var(--text-2); }
+.social-icons a:hover { color: var(--text); }
+
+/* The phone menu button: a raised surface, not a white disc. */
+.sl-menu-button { background-color: var(--raised) !important; color: var(--text) !important; box-shadow: none !important; border: 1px solid var(--line-strong) !important; }
+
+/* Links in a table cell get a taller box, so they are easy to tap. */
+.sl-markdown-content :is(td, th) a { display: inline-block; padding-block: 4px; }

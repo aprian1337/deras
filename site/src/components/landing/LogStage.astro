@@ -1,0 +1,115 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The live diagram (DESIGN.md, "Picture"): one partition as a row of records, with rain falling
+// into the head, a stream reader under it and a share group's workers below. The first frame is
+// the model in sim.ts after WARMUP_STEPS, drawn here on the server; stage.ts plays on from the
+// same seed, so the diagram is complete without a script and identical with one.
+import { LogSim } from '../../scripts/logsim/sim.ts';
+import {
+  CELL,
+  CELLS,
+  DEAD,
+  NUMBER_Y,
+  READER_Y,
+  ROW_Y,
+  SEED,
+  VIEW,
+  WARMUP_STEPS,
+  WORKER,
+  WORKERS,
+  cellMid,
+  cellX,
+  pad,
+  readerTagAt,
+  scene,
+  workerRoute,
+  workerTags,
+} from '../../scripts/logsim/flat.ts';
+
+const sim = new LogSim(SEED);
+for (let i = 0; i < WARMUP_STEPS; i += 1) sim.step();
+const now = scene(sim);
+const tagAt = (slot: number) => {
+  const at = readerTagAt(slot);
+  return { x: at.x, 'text-anchor': at.anchor };
+};
+const tags = now.workers.map((w, i) => workerTags(w.state, w.offset, i));
+---
+
+<figure class="stage" data-stage>
+  <svg class="stage__svg" viewBox={`0 0 ${VIEW.width} ${VIEW.height}`} role="img" aria-labelledby="stage-title stage-desc">
+    <title id="stage-title">Partition 0, simulated in your browser from seed {SEED}</title>
+    <desc id="stage-desc">
+      A row of twelve records, oldest on the left. New records fall into the head on the right. A stream reader
+      reads them in order, and three workers each take one record, acknowledge it or fail. A record that fails
+      four times moves to the dead letters.
+    </desc>
+    <text class="stage__note" x={cellMid(CELLS - 1) - 160} y="18" text-anchor="end">new records</text>
+    <g data-drops></g>
+    <g data-row>
+      {
+        now.slots.map((slot, i) => (
+          <g data-slot class={`cell cell--${slot.state}`}>
+            <rect x={cellX(i)} y={ROW_Y} width={CELL.w} height={CELL.h} rx={CELL.radius} />
+            <text class="cell__n" x={cellMid(i)} y={NUMBER_Y} text-anchor="middle">
+              {pad(slot.offset)}
+            </text>
+          </g>
+        ))
+      }
+    </g>
+
+    <g data-reader transform={`translate(${cellMid(now.readerSlot)} 0)`}>
+      <path class="reader__mark" d={`M0 ${READER_Y - 8} l7 11 h-14 z`} />
+      <text class="reader__tag" {...tagAt(now.readerSlot)} y={READER_Y + 3} data-text="reader-tag">stream reader · {pad(now.reader)}</text>
+    </g>
+
+    {
+      now.workers.map((w, i) => (
+        <path
+          class={`route${w.slot === null ? ' is-off' : ''}`}
+          data-worker-route={i}
+          d={w.slot === null ? workerRoute(i, 0) : workerRoute(i, w.slot)}
+        />
+      ))
+    }
+    {
+      WORKERS.map((x, i) => (
+        <g class={`worker is-${now.workers[i].state}`} data-worker-node={i}>
+          <rect x={x} y={WORKER.y} width={WORKER.w} height={WORKER.h} rx="6" />
+          <text class="worker__long" x={x + WORKER.w / 2} y={WORKER.y + 25} text-anchor="middle" data-worker-tag={i}>
+            {tags[i].long}
+          </text>
+          <text class="worker__short" x={x + WORKER.w / 2} y={WORKER.y + 27} text-anchor="middle" data-worker-short={i}>
+            {tags[i].short}
+          </text>
+        </g>
+      ))
+    }
+    <text class="stage__note" x={WORKERS[0]} y={WORKER.y + WORKER.h + 24}>share group</text>
+
+    <g class="dead">
+      <rect x={DEAD.x} y={DEAD.y} width={DEAD.w} height={DEAD.h} rx="6" />
+      <text x={DEAD.x + 16} y={DEAD.y + 24}>dead letters</text>
+      <text class="dead__sub" x={DEAD.x + 16} y={DEAD.y + 42}>after 4 tries</text>
+      <text class="dead__n" x={DEAD.x + DEAD.w - 16} y={DEAD.y + 38} text-anchor="end" data-text="dead">{now.dead}</text>
+    </g>
+  </svg>
+
+  <figcaption class="stage__panel">
+    <div class="stage__controls" data-needs-js>
+      <button type="button" class="key" data-worker="0">Stop worker 1</button>
+      <button type="button" class="key" data-worker="1">Stop worker 2</button>
+      <button type="button" class="key" data-worker="2">Stop worker 3</button>
+      <button type="button" class="key key--quiet" data-action="play">Pause</button>
+    </div>
+    <p class="stage__counts">
+      <span><b data-text="acked">{now.acked}</b> acknowledged</span>
+      <span><b data-text="redelivered">{now.redelivered}</b> delivered again</span>
+      <span><b data-text="dead">{now.dead}</b> in dead letters</span>
+    </p>
+    <ol class="stage__log" data-log aria-label="Latest events"></ol>
+  </figcaption>
+</figure>

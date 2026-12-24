@@ -1,10 +1,7 @@
 +++
-title = "Get started"
-template = "docs-section.html"
-page_template = "docs-page.html"
-sort_by = "weight"
+title = "Start here"
 weight = 1
-description = "Tutorials from install to a working setup."
+description = "Running Deras: from source today, and from a release once 0.0.2 ships."
 +++
 
 There is nothing to install yet. The first release, 0.0.2, ships at the end of milestone M1 with a single node you can run, and these tutorials arrive with it:
@@ -16,4 +13,4 @@ There is nothing to install yet. The first release, 0.0.2, ships at the end of m
 
 [Self-hosting](@/docs/get-started/self-hosting.md) explains what running Deras on your own machines takes and which ways to deploy it arrive with which milestone.
 
-Until then, [Try it before the first release](@/docs/get-started/try-it.md) runs the simulator and the test suite in a few minutes, [How it works](@/docs/how-it-works/_index.md) explains the design, and [Internals](@/docs/internals/_index.md) covers the code and its tests.
+Until then, [Run from source](@/docs/get-started/try-it.md) runs the simulator and the test suite, [Concepts](@/docs/how-it-works/_index.md) explains the design, and [Contributing](@/docs/internals/_index.md) covers the code and its tests.
