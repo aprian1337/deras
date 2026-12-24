@@ -61,13 +61,33 @@ jobs:
         with:
           fail-on-severity: low
           comment-summary-in-pr: on-failure
+          # OFL-1.1 covers the website's bundled fonts, which it allows with any
+          # software. BlueOak-1.0.0 and 0BSD are permissive licenses of the site's
+          # build tools.
           allow-licenses: >-
             Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, CC0-1.0,
-            MPL-2.0, BSL-1.0, OpenSSL
-          # Actions only run on CI runners and are never shipped with Deras, so their
-          # license does not bind the project. rust-cache (LGPL-3.0) is already used by
-          # ci.yml; without this, every new workflow that uses it fails here.
-          allow-dependencies-licenses: pkg:githubactions/Swatinem/rust-cache
+            MPL-2.0, BSL-1.0, OpenSSL, OFL-1.1, BlueOak-1.0.0, 0BSD
+          # These run only on CI runners or while the website builds, and nothing of
+          # them is shipped, so their licenses do not bind the project. rust-cache
+          # (LGPL-3.0) is used by ci.yml. sharp and its libvips builds (LGPL-3.0) are
+          # an optional dependency of Astro for image processing; the site serves its
+          # one picture as a file and never runs them.
+          allow-dependencies-licenses: >-
+            pkg:githubactions/Swatinem/rust-cache,
+            pkg:npm/%40img/sharp-libvips-darwin-arm64,
+            pkg:npm/%40img/sharp-libvips-darwin-x64,
+            pkg:npm/%40img/sharp-libvips-linux-arm,
+            pkg:npm/%40img/sharp-libvips-linux-arm64,
+            pkg:npm/%40img/sharp-libvips-linux-ppc64,
+            pkg:npm/%40img/sharp-libvips-linux-riscv64,
+            pkg:npm/%40img/sharp-libvips-linux-s390x,
+            pkg:npm/%40img/sharp-libvips-linux-x64,
+            pkg:npm/%40img/sharp-libvips-linuxmusl-arm64,
+            pkg:npm/%40img/sharp-libvips-linuxmusl-x64,
+            pkg:npm/%40img/sharp-wasm32,
+            pkg:npm/%40img/sharp-win32-arm64,
+            pkg:npm/%40img/sharp-win32-ia32,
+            pkg:npm/%40img/sharp-win32-x64
 
   scorecard:
     name: OpenSSF Scorecard
