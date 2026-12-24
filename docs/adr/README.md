@@ -24,3 +24,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0010](0010-crash-recovery-and-storage-faults.md) | Recover from a recovery point, and report damage instead of cutting it | Accepted |
 | [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Accepted |
 | [0012](0012-serving-requests-across-shards.md) | Serving requests across shards: sessions ask, shards answer over bounded rings | Accepted |
+| [0013](0013-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |
