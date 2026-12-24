@@ -14,6 +14,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+deras-core = { path = "../crates/deras-core" }
 deras-io = { path = "../crates/deras-io" }
 deras-meta = { path = "../crates/deras-meta" }
 deras-proto = { path = "../crates/deras-proto" }
