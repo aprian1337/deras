@@ -1,6 +1,6 @@
 # 0012. Serving requests across shards: sessions ask, shards answer over bounded rings
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Issue: #88
 - Amends: the produce path in [0007](0007-native-protocol-v0.md), which now changes a produced body in one case, and the subject filter of 0007, whose syntax this ADR fixes

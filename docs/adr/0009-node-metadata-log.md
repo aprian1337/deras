@@ -1,6 +1,6 @@
 # 0009. A mirrored metadata log on each node
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 - Issue: #85
 - Amends: the directory layout in [0006](0006-on-disk-format-v1.md), which gains a `meta/` directory
