@@ -34,7 +34,7 @@ export function docsSidebar(dir) {
       return {
         label: String(field(index, 'title')),
         weight: Number(field(index, 'weight') ?? 0),
-        items: [{ slug: `docs/${entry.name}`, label: 'Overview' }, ...pages.map(({ slug }) => ({ slug }))],
+        items: [{ slug: `docs/${entry.name}`, label: 'Section overview' }, ...pages.map(({ slug }) => ({ slug }))],
       };
     })
     .sort((a, b) => a.weight - b.weight);

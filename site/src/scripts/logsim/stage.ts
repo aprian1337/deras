@@ -217,14 +217,14 @@ export class Stage {
     // Falling drops: streaks that brighten toward their head, falling faster as they go.
     for (const drop of sim.drops) {
       const p = Math.min(1, Math.max(0, (now - drop.bornAt) / (drop.landsAt - drop.bornAt)));
-      const length = 34 + drop.lane * 30;
+      const length = 48 + ((drop.id * 37) % 40);
       const x = this.dropX(drop.lane);
       const y = -length + (this.surfaceY + length) * p ** 1.7;
       const gradient = g.createLinearGradient(x, y - length, x, y);
       gradient.addColorStop(0, 'rgb(255 205 160 / 0)');
       gradient.addColorStop(1, 'rgb(255 170 100 / 0.9)');
       g.strokeStyle = gradient;
-      g.lineWidth = 1.5;
+      g.lineWidth = 2;
       g.lineCap = 'round';
       g.beginPath();
       g.moveTo(x, y - length);

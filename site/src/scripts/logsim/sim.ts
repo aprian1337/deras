@@ -185,7 +185,7 @@ export class LogSim {
   private produce(events: SimEvent[]): void {
     // Producers come in waves: a slow swell with bursts on top, so the log is never steady.
     const swell = 0.5 + 0.5 * Math.sin(this.now / 5200 + this.seed);
-    const chance = 0.06 + 0.1 * swell;
+    const chance = 0.07 + 0.12 * swell;
     if (this.random() < chance) {
       const fall = 650 + this.random() * 450;
       this.drops.push({ id: this.nextDrop, bornAt: this.now, landsAt: this.now + fall, lane: this.random() });

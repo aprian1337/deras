@@ -133,3 +133,7 @@ h1#_top {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Borders separate surfaces; only the open mobile menu floats (DESIGN.md, Shape and depth). */
+.pagination-links a { box-shadow: none; border-color: var(--divider); }
+.pagination-links a:hover { border-color: var(--control); }

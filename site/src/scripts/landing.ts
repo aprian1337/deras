@@ -17,21 +17,30 @@ const ease = [0.23, 1, 0.32, 1] as const;
 function revealCards() {
   const cards = [...document.querySelectorAll<HTMLElement>('[data-reveal]')];
   if (cards.length === 0 || reduce()) return;
-  // Hide only cards still below the fold, so nothing already on screen blinks.
+  // Hide only cards still below the fold, so nothing already on screen blinks. Cards that
+  // come into view together enter one after another.
   const hidden = cards.filter((card) => card.getBoundingClientRect().top > window.innerHeight);
-  if (hidden.length === 0) return;
   hidden.forEach((card) => (card.style.opacity = '0'));
-  inView(
-    hidden[0].parentElement!,
-    () => {
-      animate(
-        hidden,
-        { opacity: [0, 1], transform: ['translateY(16px)', 'translateY(0)'] },
-        { duration: 0.5, delay: stagger(0.07), ease },
-      ).then(() => hidden.forEach((card) => card.style.removeProperty('opacity')));
-    },
-    { amount: 0.15 },
-  );
+  let batch: HTMLElement[] = [];
+  const flush = () => {
+    const entering = batch;
+    batch = [];
+    animate(
+      entering,
+      { opacity: [0, 1], transform: ['translateY(16px)', 'translateY(0)'] },
+      { duration: 0.5, delay: stagger(0.07), ease },
+    ).then(() => entering.forEach((card) => card.style.removeProperty('opacity')));
+  };
+  for (const card of hidden) {
+    inView(
+      card,
+      () => {
+        if (batch.length === 0) requestAnimationFrame(flush);
+        batch.push(card);
+      },
+      { amount: 0.1 },
+    );
+  }
 }
 
 function playAcks() {
