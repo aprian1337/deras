@@ -90,8 +90,9 @@ message! {
         pub max_wait_ms: u32,
         /// Answer as soon as this many bytes are ready.
         pub min_bytes: u32,
-        /// A subject filter; only batches with a matching record are
-        /// returned. `None` returns every batch.
+        /// A subject filter: one or more subject patterns, separated by
+        /// commas, such as `orders.eu.*,orders.us.>`. Only records matching
+        /// a pattern are returned. `None` returns every batch.
         pub filter: Option<&'a str>,
         /// The partitions to read.
         pub partitions: List<'a, FetchPartition>,

@@ -57,6 +57,14 @@ pub enum SubjectFilterError {
         /// Patterns in the filter.
         count: usize,
     },
+    /// A pattern of the filter breaks the naming rules.
+    #[error("pattern {position} of the subject filter is not valid: {source}")]
+    Pattern {
+        /// Its place in the filter, from 1.
+        position: usize,
+        /// The rule it breaks.
+        source: SubjectError,
+    },
 }
 
 /// What a filter did with a batch.
@@ -118,6 +126,44 @@ impl SubjectFilter {
             }),
             count => Err(SubjectFilterError::TooMany { count }),
         }
+    }
+
+    /// Reads a filter as the protocol carries it (ADR 0012): patterns
+    /// separated by commas, with any spaces around them ignored, such as
+    /// `orders.*.created, orders.eu.>`.
+    ///
+    /// ```
+    /// use deras_core::subject::SubjectFilter;
+    /// use deras_proto::subject::Subject;
+    ///
+    /// let filter = SubjectFilter::parse("orders.*.created, orders.eu.>").unwrap();
+    /// assert_eq!(filter.patterns().len(), 2);
+    /// assert!(filter.matches(Subject::new("orders.eu.paid")?));
+    /// assert!(SubjectFilter::parse("orders.*,").is_err());
+    /// # Ok::<(), deras_proto::subject::SubjectError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`SubjectFilterError`] if a pattern breaks the naming rules, or there
+    /// are none or too many.
+    pub fn parse(text: &str) -> Result<Self, SubjectFilterError> {
+        // Bound the work before it is done: a longer filter is refused anyway.
+        let count = text.split(',').count();
+        if count > MAX_FILTER_PATTERNS {
+            return Err(SubjectFilterError::TooMany { count });
+        }
+        let patterns = text
+            .split(',')
+            .enumerate()
+            .map(|(index, pattern)| {
+                Pattern::new(pattern.trim()).map_err(|source| SubjectFilterError::Pattern {
+                    position: index + 1,
+                    source,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::new(patterns)
     }
 
     /// The filter's patterns, in the order they were given.

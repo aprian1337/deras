@@ -459,6 +459,53 @@ fn writes_records_uncompressed_when_they_alone_compress_too_well() {
 
 const SUBJECTS: [&str; 6] = ["a", "b", "a.a", "a.b", "b.a", "a.b.c"];
 
+#[test]
+fn a_filter_reads_patterns_separated_by_commas() {
+    let filter = SubjectFilter::parse(" orders.*.created ,orders.eu.>").unwrap();
+    let names: Vec<&str> = filter.patterns().iter().map(Pattern::as_str).collect();
+    assert_eq!(names, ["orders.*.created", "orders.eu.>"]);
+    assert!(matches!(
+        SubjectFilter::parse(""),
+        Err(SubjectFilterError::Pattern { position: 1, .. })
+    ));
+    assert!(matches!(
+        SubjectFilter::parse("a,,b"),
+        Err(SubjectFilterError::Pattern { position: 2, .. })
+    ));
+    let most = vec!["a"; MAX_FILTER_PATTERNS].join(",");
+    assert_eq!(
+        SubjectFilter::parse(&most).unwrap().patterns().len(),
+        MAX_FILTER_PATTERNS
+    );
+    let many = vec!["a"; MAX_FILTER_PATTERNS + 1].join(",");
+    assert_eq!(
+        SubjectFilter::parse(&many),
+        Err(SubjectFilterError::TooMany {
+            count: MAX_FILTER_PATTERNS + 1
+        })
+    );
+}
+
+proptest! {
+    /// A filter written out with commas reads back as the same patterns,
+    /// and any text is read or refused without a panic.
+    #[test]
+    fn a_written_filter_reads_back(
+        names in proptest::collection::vec(
+            proptest::sample::select(vec!["a", "b", "*", ">", "a.*", "*.b", "a.>", "orders.eu.created"]),
+            1..MAX_FILTER_PATTERNS,
+        ),
+        spaced in any::<bool>(),
+        noise in ".{0,64}",
+    ) {
+        let text = names.join(if spaced { ", " } else { "," });
+        let filter = SubjectFilter::parse(&text).unwrap();
+        let read: Vec<&str> = filter.patterns().iter().map(Pattern::as_str).collect();
+        prop_assert_eq!(read, names);
+        let _ = SubjectFilter::parse(&noise);
+    }
+}
+
 proptest! {
     #[test]
     fn keeps_exactly_the_records_that_match(
