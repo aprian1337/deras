@@ -235,6 +235,24 @@ fn set_position_rewrites_only_the_header() {
 }
 
 #[test]
+fn log_append_time_stamps_the_batch_and_keeps_it_valid() {
+    let mut wire = encoded(&info(Compression::Zstd), &RECORDS);
+    let before = decoded(&wire).raw_records().to_vec();
+    set_log_append_time(&mut wire, 1_800_000_000_000);
+    let view = decoded(&wire);
+    assert!(view.attributes().is_log_append_time());
+    assert_eq!(view.attributes().compression().unwrap(), Compression::Zstd);
+    assert_eq!(view.max_timestamp(), 1_800_000_000_000);
+    assert_eq!(
+        view.base_timestamp(),
+        1_700_000_000_000,
+        "only the maximum moves"
+    );
+    assert_eq!(view.raw_records(), before, "the records are untouched");
+    view.validate(&mut Vec::new(), &Limits::DEFAULT).unwrap();
+}
+
+#[test]
 fn queue_fields_set_flag_bit_0() {
     let at = reserved::timestamp_value(1_700_000_060_000);
     let headers = [

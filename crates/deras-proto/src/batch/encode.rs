@@ -155,8 +155,42 @@ pub fn set_position(
     Link::of_header(header)
 }
 
-fn put(header: &mut [u8; HEADER_LEN], at: usize, bytes: &[u8]) {
-    header[at..at + bytes.len()].copy_from_slice(bytes);
+/// Marks a whole, checked batch as timestamped by the node at `wall_ms`:
+/// sets the log-append-time attribute and `max_timestamp`, then recomputes
+/// `body_crc` and `header_crc`. Every record then carries `wall_ms` as its
+/// timestamp, as in Kafka's `LogAppendTime`.
+///
+/// The server does this to a produced batch for a stream whose
+/// `timestamp_type` is `append`; it is the one change it makes to a body.
+///
+/// # Panics
+///
+/// If `batch` is shorter than [`MIN_BATCH_LEN`](super::MIN_BATCH_LEN): the
+/// caller passes a batch it has decoded.
+pub fn set_log_append_time(batch: &mut [u8], wall_ms: i64) {
+    assert!(
+        batch.len() >= super::MIN_BATCH_LEN,
+        "a decoded batch holds its header and fixed body fields"
+    );
+    let (header, body) = batch.split_at_mut(HEADER_LEN);
+    let fixed: &mut [u8; BODY_FIXED_LEN] = body
+        .first_chunk_mut()
+        .unwrap_or_else(|| unreachable!("the batch holds its fixed body fields"));
+    let attributes = super::field(fixed, at::body::ATTRIBUTES);
+    let attributes = super::Attributes::new(i16::from_be_bytes(attributes)).with_log_append_time();
+    put(fixed, at::body::ATTRIBUTES, &attributes.get().to_be_bytes());
+    put(fixed, at::body::MAX_TIMESTAMP, &wall_ms.to_be_bytes());
+    let crc = crc32c::crc32c(body);
+    let header: &mut [u8; HEADER_LEN] = header
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("the split is HEADER_LEN bytes"));
+    put(header, at::BODY_CRC, &crc.to_le_bytes());
+    let header_crc = header_crc(header);
+    put(header, at::HEADER_CRC, &header_crc.to_le_bytes());
+}
+
+fn put<const N: usize>(block: &mut [u8; N], at: usize, bytes: &[u8]) {
+    block[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
 fn write_body_fixed(out: &mut Vec<u8>, info: &BatchInfo, count: i32) {

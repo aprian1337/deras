@@ -87,7 +87,7 @@ mod tests;
 mod varint;
 mod view;
 
-pub use encode::{BatchEncoder, set_position};
+pub use encode::{BatchEncoder, set_log_append_time, set_position};
 pub use producer::{ProducerBatch, producer_of};
 pub use record::{Header, Headers, Record, RecordView, Records};
 pub use view::{BatchView, Decoded, decode};
@@ -293,6 +293,12 @@ impl Attributes {
     #[must_use]
     pub const fn is_log_append_time(self) -> bool {
         self.0 & Self::LOG_APPEND_TIME != 0
+    }
+
+    /// The same attributes with bit 3 set: the broker set the timestamps.
+    #[must_use]
+    pub const fn with_log_append_time(self) -> Self {
+        Self(self.0 | Self::LOG_APPEND_TIME)
     }
 
     /// Bit 4: the batch belongs to a transaction.
@@ -586,6 +592,13 @@ mod unit_tests {
             );
         }
         assert!(Attributes::new(0b1000).is_log_append_time());
+        let stamped = Attributes::new(0b0100).with_log_append_time();
+        assert_eq!(stamped.get(), 0b1100, "only bit 3 is added");
+        assert_eq!(
+            stamped.with_log_append_time(),
+            stamped,
+            "stamping twice changes nothing"
+        );
         assert!(Attributes::new(0b1_0000).is_transactional());
         assert!(Attributes::new(0b10_0000).is_control());
         let none = Attributes::default();
