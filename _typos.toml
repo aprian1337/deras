@@ -6,7 +6,6 @@ extend-exclude = [
   "Cargo.lock",
   "assets/*.svg",
   "site/src/assets/*.svg",
-  "site/public/fonts/*",
   "site/package-lock.json",
   ".claude/skills/**",
   "skills-lock.json",

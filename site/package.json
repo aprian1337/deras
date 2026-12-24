@@ -12,6 +12,9 @@
   "dependencies": {
     "@astrojs/markdown-satteri": "^0.4.10",
     "@astrojs/starlight": "^0.43.4",
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "astro": "^7.5.3",
     "motion": "^15.0.3"
   },

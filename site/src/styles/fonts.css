@@ -1,11 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 The Deras Authors
    SPDX-License-Identifier: Apache-2.0 */
 
-/* Unbounded, the display face: self-hosted, Latin subset, variable weight. */
-@font-face {
-  font-family: 'Unbounded';
-  src: url('/fonts/unbounded-latin.woff2') format('woff2');
-  font-weight: 200 900;
-  font-style: normal;
-  font-display: swap;
-}
+/* Barlow and Barlow Condensed (signage lettering) and JetBrains Mono, Latin only, bundled
+   from Fontsource so the site loads no font from another host. */
+@import '@fontsource/barlow/latin-400.css';
+@import '@fontsource/barlow/latin-500.css';
+@import '@fontsource/barlow/latin-600.css';
+@import '@fontsource/barlow/latin-400-italic.css';
+@import '@fontsource/barlow-condensed/latin-700.css';
+@import '@fontsource/barlow-condensed/latin-800.css';
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-600.css';

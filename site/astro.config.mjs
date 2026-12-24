@@ -35,9 +35,6 @@ export default defineConfig({
       components: {
         MarkdownContent: './src/components/starlight/MarkdownContent.astro',
       },
-      head: [
-        { tag: 'link', attrs: { rel: 'preload', href: '/fonts/unbounded-latin.woff2', as: 'font', type: 'font/woff2', crossorigin: '' } },
-      ],
       expressiveCode: {
         themes: ['github-dark', 'github-light'],
         styleOverrides: { borderRadius: '8px' },

@@ -1,27 +1,29 @@
 /* SPDX-FileCopyrightText: 2026 The Deras Authors
    SPDX-License-Identifier: Apache-2.0 */
 
-/* The design tokens from DESIGN.md. Change them there first. */
-:root,
-:root[data-theme='dark'] {
-  --ground: #0e0c0b;
-  --surface: #171412;
-  --raised: #211d1a;
-  --divider: #2e2925;
-  --control: #6f655d;
-  --text: #f5efe9;
-  --text-2: #cbc2b9;
-  --text-3: #a69b91;
-  --accent: #e8590c;
-  --on-accent: #1c1917;
-  --link: #ff8a4c;
-  --glass: rgb(23 20 18 / 0.58);
-  --glass-edge: rgb(255 236 220 / 0.12);
-  --glass-shine: rgb(255 255 255 / 0.06);
+/* The tokens from DESIGN.md, "Color", "Type" and "Shape and layout". Change them there first. */
+:root {
+  --gauge: #f2c230;
+  --gauge-deep: #d9a815;
+  --ink: #1b1a10;
+  --ink-2: #4d4731;
+  --water: #173b33;
+  --water-deep: #0e2621;
+  --surface: #4f9a82;
+  --water-mark: #2b5246;
+  --foam: #d5e6da;
+  --concrete: #e8e4d8;
+  --paper: #fbfaf5;
+  --spark: #e8590c;
+  --link-light: #6b4e00;
+  --night: #0e1714;
+  --night-raised: #15211d;
+  --night-line: #27362f;
+  --foam-2: #a7b5ac;
 
-  --font-display: 'Unbounded', var(--font-body);
-  --font-body: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --font-body: 'Barlow', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --s1: 4px;
   --s2: 8px;
@@ -31,25 +33,18 @@
   --s6: 32px;
   --s7: 48px;
   --s8: 72px;
-  --s9: 112px;
+  --s9: 120px;
 
-  --radius-card: 16px;
-  --radius-small: 8px;
-  /* One curve for every entrance and state change: a strong ease-out. */
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-}
+  --r-sheet: 2px;
+  --r-control: 6px;
+  --r-panel: 10px;
 
-:root[data-theme='light'] {
-  --ground: #faf7f4;
-  --surface: #ffffff;
-  --raised: #f1ece7;
-  --divider: #e2dbd4;
-  --control: #8f857c;
-  --text: #1c1917;
-  --text-2: #4f4842;
-  --text-3: #635a53;
-  --link: #b4430b;
-  --glass: rgb(250 247 244 / 0.78);
-  --glass-edge: rgb(28 25 23 / 0.1);
-  --glass-shine: rgb(255 255 255 / 0.7);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 120ms;
+  --move: 260ms;
+  --change: 320ms;
+
+  /* The E-scale ruler: a mark every 8px, a long mark every 40px, like 2 cm marks in 10 cm groups. */
+  --ruler: repeating-linear-gradient(to right, var(--ink) 0 2px, transparent 2px 8px);
+  --ruler-long: repeating-linear-gradient(to right, var(--ink) 0 2px, transparent 2px 40px);
 }
