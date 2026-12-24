@@ -1,8 +1,5 @@
 +++
-title = "Get started"
-template = "docs-section.html"
-page_template = "docs-page.html"
-sort_by = "weight"
+title = "Install and run"
 weight = 1
 description = "Tutorials from install to a working setup."
 +++

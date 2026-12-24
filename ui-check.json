@@ -1,0 +1,8 @@
+{
+  "allow": [
+    {
+      "rule": "colorless",
+      "reason": "Docs articles are reading pages, set like rustdoc: color is kept for links, code and the current page. The landing page and the docs front page carry the rain gauges and pass this check."
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The tokens from DESIGN.md, "Color", "Type", "Shape and layout" and "Motion". Change them
+   there first. */
+:root {
+  /* Aluminium grey and black ink, as on teenage engineering's product pages; the orange is the
+     logo's own, and the water blue is taken from the rain gauges in the hero picture. */
+  --canvas: #d0d1d3;
+  --raised: #e4e5e7;
+  --muted: #c3c5c8;
+  --ink: #141516;
+  --ink-2: #45484d;
+  --line: #a9acb1;
+  --accent: #e8590c;
+  --accent-ink: #8a3406;
+  --water: #5193ba;
+  --water-deep: #2a6a93;
+  --settled: #b4b7bb;
+
+  /* The dark theme, for the docs only. */
+  --night: #141516;
+  --night-2: #1d1f21;
+  --night-ink: #e8e9ea;
+  --night-ink-2: #aab0b8;
+  --accent-night: #ff8a4c;
+
+  --font-head: 'Fira Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-read: 'Source Serif 4 Variable', 'Iowan Old Style', Georgia, serif;
+  --font-code: 'Source Code Pro Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 80px;
+  --s9: 128px;
+
+  --r-key: 6px;
+  --r-panel: 14px;
+  --r-tag: 999px;
+
+  --page: 1240px;
+  --gutter: clamp(20px, 4vw, 40px);
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --press: 120ms;
+  --change: 240ms;
+}

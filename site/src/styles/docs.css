@@ -1,0 +1,135 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The docs: Starlight in the landing page's palette and type (DESIGN.md, "Docs"). Starlight's
+   dark theme maps "white" to the lightest text and "black" to the page; the light theme flips
+   them. Like rustdoc, the interface is in Fira Sans and the reading text in Source Serif. */
+
+:root,
+:root[data-theme='dark'] {
+  --sl-color-white: var(--night-ink);
+  --sl-color-gray-1: #dcdee0;
+  --sl-color-gray-2: #c3c7cc;
+  --sl-color-gray-3: var(--night-ink-2);
+  --sl-color-gray-4: #6f757d;
+  --sl-color-gray-5: #2f3235;
+  --sl-color-gray-6: var(--night-2);
+  --sl-color-black: var(--night);
+  --sl-color-accent-low: #3a1c0b;
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: #ffc7a6;
+  --sl-color-text-accent: var(--accent-night);
+  --sl-color-bg-nav: var(--night);
+  --sl-color-bg-sidebar: var(--night);
+  --sl-color-bg-inline-code: var(--night-2);
+  --sl-color-hairline-light: #26292c;
+  --sl-color-hairline: #2f3235;
+  --sl-font: var(--font-head);
+  --sl-font-mono: var(--font-code);
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.6;
+  --sl-content-width: 46rem;
+  --sl-nav-height: 4rem;
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: #222427;
+  --sl-color-gray-2: var(--ink-2);
+  --sl-color-gray-3: #55595f;
+  --sl-color-gray-4: #7d8187;
+  --sl-color-gray-5: var(--line);
+  --sl-color-gray-6: var(--muted);
+  --sl-color-gray-7: var(--raised);
+  --sl-color-black: var(--canvas);
+  --sl-color-accent-low: #f3c9b1;
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: #5c2304;
+  --sl-color-text-accent: var(--accent-ink);
+  --sl-color-bg-nav: var(--canvas);
+  --sl-color-bg-sidebar: var(--canvas);
+  --sl-color-bg-inline-code: var(--raised);
+  --sl-color-hairline-light: #bfc1c4;
+  --sl-color-hairline: var(--line);
+}
+
+header.header { border-bottom: 1px solid var(--sl-color-hairline); }
+.site-title img { height: 1.6rem; width: auto; }
+
+/* Reading text in Source Serif; the interface around it stays in Fira Sans. */
+.sl-markdown-content { font-family: var(--font-read); font-optical-sizing: auto; }
+.sl-markdown-content :is(h2, h3, h4, th, figcaption) { font-family: var(--font-head); }
+.sl-markdown-content h1,
+h1#_top {
+  font-family: var(--font-head);
+  font-weight: 300;
+  font-size: clamp(2.25rem, 1.6rem + 2vw, 3.25rem);
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+}
+.sl-markdown-content :is(h2, h3) { font-weight: 500; letter-spacing: -0.005em; line-height: 1.25; }
+.sl-markdown-content h2 { font-size: 1.625rem; font-weight: 400; }
+.sl-markdown-content h3 { font-size: 1.25rem; }
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--sl-color-text-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover { text-decoration-thickness: 2px; }
+/* Links that stand alone in a list get a taller box, so they are easy to tap. */
+.sl-markdown-content li > a,
+.sl-markdown-content li > strong > a { padding-block: 3px; }
+.meta a { padding-block: 4px; }
+
+:focus-visible { outline: 2px solid var(--sl-color-white); outline-offset: 2px; }
+
+/* The current page in the sidebar: a tick on the left, like the roadmap's scale. */
+.sidebar-content a[aria-current='page'] {
+  position: relative;
+  background: transparent;
+  color: var(--sl-color-white);
+  font-weight: 500;
+}
+.sidebar-content a[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: -0.75rem;
+  top: 50%;
+  width: 0.5rem;
+  height: 2px;
+  background: var(--accent);
+}
+.sidebar-content summary .group-label span { font-weight: 500; font-size: 0.9375rem; }
+
+.sl-markdown-content table { display: block; overflow-x: auto; font-family: var(--font-head); font-size: 0.9375rem; }
+.sl-markdown-content th { background: var(--sl-color-gray-6); font-weight: 500; }
+.sl-markdown-content :not(pre) > code { border-radius: 4px; }
+
+/* The rain gauges on the docs' front page. */
+.docs-picture { margin: 0 0 var(--s6); }
+.docs-picture img { display: block; width: 100%; max-width: 40rem; height: auto; }
+.docs-picture figcaption { margin-top: var(--s2); max-width: 34rem; font: 400 0.875rem/1.45 var(--font-head); color: var(--sl-color-gray-3); }
+
+/* A section's page lists the pages in it. */
+.section-pages {
+  list-style: none;
+  margin: var(--s7) 0 0;
+  padding: 0;
+  font-family: var(--font-head);
+}
+.section-pages li { margin: 0; border-top: 1px solid var(--sl-color-hairline); }
+.section-pages li:last-child { border-bottom: 1px solid var(--sl-color-hairline); }
+.section-pages a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--s3) 0;
+  color: var(--sl-color-white);
+  font-weight: 500;
+  text-decoration: none;
+}
+.section-pages a::after { content: '\2192'; color: var(--sl-color-text-accent); }
+.section-pages a:hover { color: var(--sl-color-text-accent); }
+
+.pagination-links a { box-shadow: none; border-radius: var(--r-key); }
