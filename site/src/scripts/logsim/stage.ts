@@ -61,11 +61,22 @@ class Stage {
   private slideAt = -Infinity;
 
   constructor(private readonly root: HTMLElement) {
-    for (let i = 0; i < WARMUP_STEPS; i += 1) this.sim.step();
+    this.list = root.querySelector('[data-log]')!;
+    // Play the warm-up the server drew, keeping its last events for the list.
+    const seen: { kind: string; text: string }[] = [];
+    let lastDead = '';
+    for (let i = 0; i < WARMUP_STEPS; i += 1) {
+      for (const e of this.sim.step()) {
+        const line = describe(e);
+        if (line) seen.push(line);
+        if (e.kind === 'dead') lastDead = `Offset ${pad(e.offset)} moved to the dead letters: ${e.reason}.`;
+      }
+    }
+    for (const line of seen.slice(-LOG_LINES)) this.log(line.kind, line.text, false);
+    if (lastDead) this.text('last-dead', lastDead);
     this.tiles = [...root.querySelectorAll<SVGGElement>('[data-slot]')];
     this.faces = this.tiles.map((g) => [...g.querySelectorAll('polygon')]);
     this.routes = [...root.querySelectorAll<SVGPathElement>('[data-producer-route]')];
-    this.list = root.querySelector('[data-log]')!;
     const layer = root.querySelector('[data-packets]')!;
     for (let i = 0; i < PACKETS; i += 1) {
       const c = document.createElementNS(SVG, 'circle');
@@ -210,9 +221,9 @@ class Stage {
     });
   }
 
-  private log(kind: string, text: string) {
+  private log(kind: string, text: string, fresh = true) {
     const li = document.createElement('li');
-    li.className = `log__line log__line--${kind}`;
+    li.className = `log__line log__line--${kind}${fresh ? ' is-fresh' : ''}`;
     const tag = document.createElement('span');
     tag.className = 'log__kind';
     tag.textContent = kind;

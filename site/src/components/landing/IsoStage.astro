@@ -38,10 +38,10 @@ const now = scene(sim);
 const readerNode = node(0, READER_Y);
 const [rdx, rdy] = along(slotX(now.readerSlot));
 const readerLabel = nodeTop(0, READER_Y + 26);
-const headLabel = project(slotX(TILES - 1) + 30, -60, 22);
-const producerLabel = nodeTop(PRODUCERS[0].x + 10, PRODUCERS[0].y - 40, 34);
-const groupLabel = project(WORKERS[0].x - 40, WORKERS[0].y + 70, 0);
-const deadLabel = project(DEAD.x - 30, DEAD.y + 46, 0);
+const headLabel = project(slotX(TILES - 1) - 10, -60, 26);
+const producerLabel = project(PRODUCERS[2].x + 44, PRODUCERS[2].y + 30, 0);
+const groupLabel = project(WORKERS[1].x + 10, WORKERS[1].y + 56, 0);
+const deadLabel = project(DEAD.x - 4, DEAD.y + 40, 0);
 const deadStack = [0, 1, 2].map((i) => box(DEAD.x - 22, DEAD.y - 16, i * 9, 44, 32, 7));
 const workerLabels = WORKERS.map((w) => nodeTop(w.x, w.y, 30));
 const fmt = (n: number) => n.toString().padStart(3, '0');
@@ -168,8 +168,8 @@ const t = ([x, y]: readonly [number, number]) => ({ x: x.toFixed(1), y: y.toFixe
         <g class="iso__labels">
           <text class="iso__label iso__label--spark" {...t(headLabel)}>// head <tspan data-text="head">{fmt(now.head)}</tspan></text>
           <text class="iso__label" {...t(producerLabel)}>// producers</text>
-          <text class="iso__label" {...t(groupLabel)}>// share group, 3 workers</text>
-          <text class="iso__label" {...t(deadLabel)}>// dead letters <tspan data-text="dead">{now.dead}</tspan></text>
+          <text class="iso__label" {...t(groupLabel)} text-anchor="middle">// share group, 3 workers</text>
+          <text class="iso__label" {...t(deadLabel)} text-anchor="middle">// dead letters <tspan data-text="dead">{now.dead}</tspan></text>
           {
             workerLabels.map(([x, y], i) => (
               <text class="iso__tag" x={x.toFixed(1)} y={(y - 14).toFixed(1)} text-anchor="middle" data-worker-tag={i}>

@@ -13,13 +13,13 @@ import type { LogSim, RecordState, WorkerState } from './sim.ts';
 const COS = Math.cos(Math.PI / 6);
 const SIN = 0.5;
 
-export const VIEW = { width: 960, height: 540 } as const;
-const ORIGIN = { x: 300, y: 150 } as const;
+export const VIEW = { width: 980, height: 430 } as const;
+const ORIGIN = { x: 330, y: 92 } as const;
 
 /** Records on the slab: the newest TILES offsets of the log. */
-export const TILES = 14;
+export const TILES = 12;
 /** Distance between two records along the log. */
-export const PITCH = 34;
+export const PITCH = 32;
 const TILE = { w: 28, d: 44, h: 12 } as const;
 const PLATE = { z: 10 } as const;
 
@@ -71,9 +71,9 @@ export function tile(i: number, lift = 0): Box {
 export const tileTop = PLATE.z + TILE.h;
 
 export const PRODUCERS = [
-  { x: TILES * PITCH + 150, y: -150 },
-  { x: TILES * PITCH + 150, y: -70 },
-  { x: TILES * PITCH + 150, y: 10 },
+  { x: TILES * PITCH + 120, y: -130 },
+  { x: TILES * PITCH + 120, y: -60 },
+  { x: TILES * PITCH + 120, y: 10 },
 ] as const;
 const NODE = 30;
 
@@ -91,8 +91,8 @@ export const producerRoutes = PRODUCERS.map((p) =>
   route(
     [
       [p.x - NODE / 2, p.y],
-      [TILES * PITCH + 60, p.y],
-      [TILES * PITCH + 60, 0],
+      [TILES * PITCH + 50, p.y],
+      [TILES * PITCH + 50, 0],
       [slotX(TILES - 1), 0],
     ],
     tileTop,
@@ -101,20 +101,20 @@ export const producerRoutes = PRODUCERS.map((p) =>
 
 /** The share group's workers, in front of the oldest part of the slab. */
 export const WORKERS = [
-  { x: 40, y: 190 },
-  { x: 120, y: 190 },
-  { x: 200, y: 190 },
+  { x: 30, y: 176 },
+  { x: 100, y: 176 },
+  { x: 170, y: 176 },
 ] as const;
 
 /** The stream reader sits in front of the slab and moves along it with its position. */
-export const READER_Y = 108;
+export const READER_Y = 104;
 /** The dead letters, to the left of the slab. */
-export const DEAD = { x: -110, y: 150 } as const;
+export const DEAD = { x: -120, y: 96 } as const;
 
 /** A worker's line to the record it holds in slot `i`. */
 export function workerRoute(worker: number, i: number, dx = 0): string {
   const w = WORKERS[worker];
-  const lane = 70 + worker * 8;
+  const lane = 62 + worker * 7;
   const x = slotX(i) + dx;
   return route(
     [
