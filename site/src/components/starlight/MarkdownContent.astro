@@ -1,0 +1,61 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// A section's page ends with the pages in it, from the sidebar, each with its description, so
+// a reader who lands on "How it works" sees what the section holds without opening the menu.
+// The docs' own front page opens with the rain gauges from the landing page (DESIGN.md,
+// "Picture").
+import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+import { getCollection } from 'astro:content';
+
+const route = Astro.locals.starlightRoute;
+const here = `/${route.id}/`;
+type Entry = (typeof route.sidebar)[number];
+const group = route.sidebar.find(
+  (entry: Entry) => entry.type === 'group' && entry.entries.some((child) => child.type === 'link' && child.href === here),
+);
+const links =
+  group?.type === 'group' && route.id.split('/').length === 2
+    ? group.entries.filter((child) => child.type === 'link' && child.href !== here)
+    : [];
+const docs = links.length > 0 ? await getCollection('docs') : [];
+const pages = links.flatMap((link) => {
+  if (link.type !== 'link') return [];
+  const entry = docs.find((doc) => `/${doc.id}/` === link.href);
+  return [{ href: link.href, label: link.label, description: entry?.data.description }];
+});
+---
+
+{
+  route.id === 'docs' && (
+    <figure class="docs-picture">
+      <img
+        src="/img/gauges-front.webp"
+        width="1400"
+        height="996"
+        alt="Three rain gauges on one tray, labelled p0, p1 and p2, filled to different levels, each with an orange ring on its scale."
+      />
+      <figcaption>
+        A stream with three partitions, each a log that fills at its own pace. The orange ring is the committed
+        offset: everything below it is on disk and acknowledged.
+      </figcaption>
+    </figure>
+  )
+}
+<Default><slot /></Default>
+{
+  pages.length > 0 && (
+    <section class="section-pages" aria-labelledby="section-pages-title" data-pagefind-ignore>
+      <h2 id="section-pages-title">In this section</h2>
+      <ul>
+        {pages.map((page) => (
+          <li>
+            <a href={page.href}>{page.label}</a>
+            {page.description && <p>{page.description}</p>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

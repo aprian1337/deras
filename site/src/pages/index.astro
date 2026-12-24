@@ -1,0 +1,366 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The landing page (DESIGN.md). Every claim is true today or names the milestone that builds
+// it, and numbers appear only with their source.
+import '../styles/fonts.css';
+import '../styles/tokens.css';
+import '../styles/landing.css';
+import Logo from '../assets/logo-light.svg';
+import LogStage from '../components/landing/LogStage.astro';
+import GitHubMark from '../components/landing/GitHubMark.astro';
+
+const repository = 'https://github.com/aprian1337/deras';
+const site = Astro.site;
+const canonical = site ? new URL('/', site).href : undefined;
+const title = 'Deras: one log for streams and queues';
+const description =
+  'Deras is an open source message broker written in Rust. Every message is written once to a durable log that you read as a stream, work through as a queue, or follow live.';
+const firstIssues = `${repository}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22`;
+
+// `cargo xtask sim --seed 7` on main, 24 December 2026.
+const simOutput = [
+  ['counter', '2064', 'ec0b91b18817083a'],
+  ['partition log', '350', 'efec4380fc9b1606'],
+  ['retention', '439', '34ae8f4e4699613e'],
+  ['disk full', '665', '334efbd289de367e'],
+  ['stream catalog', '239', 'bfc6c4e38eae0125'],
+  ['cold reads', '619', '06b512cd2f8cbb85'],
+  ['idempotent producer', '286', '9622cfc96a7d7517'],
+  ['storage faults', '87', '12df7672d7b917b8'],
+];
+
+const reasons = [
+  {
+    name: 'One copy, many readers',
+    text: 'Streams, consumer groups and queues all read the same stored records. Nothing is copied into a second system to get queue semantics.',
+    link: '/docs/how-it-works/overview/',
+    more: 'The log and its readers',
+  },
+  {
+    name: 'Nothing acknowledged is lost',
+    text: 'A write is acknowledged after fsync. A failed fsync stops the replica, and a message that is not delivered goes to the dead letters with its reason.',
+    link: '/docs/how-it-works/delivery-semantics/',
+    more: 'Delivery semantics',
+  },
+  {
+    name: 'Proven under faults',
+    text: 'The core never touches a clock, a socket or a disk, so a simulator can drive it through faults and replay any failure from its seed.',
+    link: '/docs/internals/simulation/',
+    more: 'How the simulator works',
+  },
+  {
+    name: 'Fast by construction',
+    text: 'One shard per core owns its connections, partitions and memory. Produce and fetch borrow from buffer pools, on io_uring or polling.',
+    link: '/docs/how-it-works/performance/',
+    more: 'Performance targets',
+  },
+];
+
+const modes = [
+  { name: 'Stream', when: '0.0.2', text: 'Fetch in order from any offset, as often as you like. Each reader keeps its own position, and replaying history costs the log nothing.' },
+  { name: 'Consumer group', when: 'M2', text: 'The partitions are split across the members of a group, and each member commits the offset it has reached.' },
+  { name: 'Share group', when: 'M2', text: 'A queue on the log. Each record goes to one worker, which acknowledges it or hands it back. A lease brings back the records of a worker that stopped.' },
+  { name: 'Key-shared', when: 'M2', text: 'A queue that keeps records with the same key in order, by giving each key to one worker at a time.' },
+  { name: 'Failover', when: 'M2', text: 'One active consumer reads everything. A standby waits and takes over when the active one goes.' },
+  { name: 'Push', when: 'M3', text: 'Records delivered to an HTTPS endpoint as signed webhooks, retried with backoff, with dead letters for what never lands.' },
+];
+
+// What every pull request runs, from .github/workflows/ci.yml.
+const checks = [
+  ['Tests', 'on Linux, x86 and Arm, and macOS, with the io_uring and the polling driver'],
+  ['Miri', 'for undefined behaviour in the crates that need it'],
+  ['Fuzzing', 'each fuzz target for 60 seconds'],
+  ['Mutation testing', 'on the changed code, so a missing test shows up'],
+  ['Instruction counts', 'for the hot paths, compared with the base branch'],
+  ['API checks', 'semver, the minimum Rust version, licences and spelling'],
+];
+
+const rules = [
+  { name: 'No I/O in the core', text: 'Raft, storage and metadata take inputs and return requests. Time, randomness and disks come from outside.' },
+  { name: 'Durable by default', text: 'Acknowledged after fsync, and on a quorum once replication lands. Faster modes are opt-in and visible.' },
+  { name: 'Bounded everything', text: 'Every queue, buffer and cache has a limit and a way to push back, enforced before the work starts.' },
+  { name: 'Every miss has a reason', text: 'A message that is not delivered is logged and counted with the reason, never dropped in silence.' },
+  { name: 'Secrets are write-only', text: 'A stored secret is never returned, logged or exported, and debug bundles redact it.' },
+  { name: 'Pure Rust', text: 'No C or C++ in the default build, apart from the TLS crypto provider, which has a pure-Rust option.' },
+];
+
+const milestones = [
+  { id: 'M0', name: 'Foundations', state: 'done', text: 'Workspace, CI, the I/O seam, the deterministic simulator and this website.' },
+  { id: 'M1', name: 'Single node', state: 'now', text: 'Storage engine, native protocol, streams, the Rust SDK and CLI, packages and a container image. Ships as 0.0.2.' },
+  { id: 'M2', name: 'Queues and groups', text: 'Share groups with acknowledgements, retries and dead letters; subscription modes; consumer groups.' },
+  { id: 'M3', name: 'Console', text: 'Admin and HTTP APIs, the web console with sign-in, signed webhooks, metrics and tracing.' },
+  { id: 'M4', name: 'Cluster', text: 'Raft replication per partition, failover, placement across nodes, partitions that split.' },
+  { id: 'M5', name: 'Hardening', text: 'TLS, authentication, single sign-on, access rules, quotas and the first benchmark report.' },
+  { id: 'M6 to M9', name: 'Reach', text: 'Gateways for existing clients, transactions, tiered storage, WebAssembly transforms.' },
+  { id: '0.1.0', name: 'Stability', text: 'The first release that promises compatibility, after an external review and an audit.' },
+];
+
+const contribute = [
+  { name: 'Good first issues', href: firstIssues, text: 'Each one says what done looks like and where to start.' },
+  { name: 'Contributing guide', href: `${repository}/blob/main/CONTRIBUTING.md`, text: 'Commits, pull requests and how CI judges them.' },
+  { name: 'Architecture decisions', href: `${repository}/tree/main/docs/adr`, text: 'Why the design is the way it is, one record per decision.' },
+  { name: 'The plan', href: `${repository}/blob/main/PLAN.md`, text: 'Scope, milestones and the benchmarks Deras has to meet.' },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#d0d1d3" />
+    {canonical && <link rel="canonical" href={canonical} />}
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/img/gauges.webp" as="image" type="image/webp" />
+  </head>
+  <body class="landing">
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="top">
+      <a class="top__brand" href="/" aria-label="Deras home"><Logo class="top__logo" aria-hidden="true" /></a>
+      <nav class="top__nav" aria-label="Site">
+        <a href="/docs/">Docs</a>
+        <a href="/docs/how-it-works/overview/">How it works</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#contribute">Contribute</a>
+      </nav>
+      <a class="top__repo" href={repository}><GitHubMark /><span>GitHub</span></a>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero__text">
+          <h1 id="hero-title">One log for streams and queues.</h1>
+          <p class="hero__lede">
+            Deras is an open source message broker written in Rust. Every message is written once, to a durable log. Read it
+            in order as a stream, hand it out one message at a time as a queue, or follow it live as it lands.
+          </p>
+          <div class="hero__actions">
+            <a class="button" href="/docs/get-started/try-it/">Run it from source</a>
+            <a class="button button--quiet" href="/docs/">Read the docs</a>
+          </div>
+          <div class="cmd" aria-labelledby="cmd-title">
+            <p class="cmd__title" id="cmd-title">Replay a simulated cluster under faults, with Git and <a href="https://rustup.rs">rustup</a>:</p>
+            <pre><code data-copy-source>git clone https://github.com/aprian1337/deras.git
+cd deras && cargo xtask sim --seed 7</code></pre>
+            <button type="button" class="key key--quiet" data-copy hidden>Copy</button>
+          </div>
+          <p class="hero__status">Pre-release. The first version, 0.0.2, ships with milestone M1. Apache-2.0.</p>
+        </div>
+        <figure class="hero__picture">
+          <img
+            src="/img/gauges.webp"
+            width="1501"
+            height="1600"
+            alt="Three clear rain gauges on one aluminium tray, labelled p0, p1 and p2 and filled to different levels, each with an orange ring on its scale."
+          />
+          <figcaption>
+            A stream with three partitions, each filling at its own pace. The orange ring is the committed offset: everything
+            below it is on disk and acknowledged.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="reasons" aria-labelledby="reasons-title">
+        <h2 id="reasons-title">Why another broker.</h2>
+        <p class="section__lede">
+          Most teams run one system for event streams and another for work queues, and copy messages between them. Deras
+          keeps one log and gives it every way of reading.
+        </p>
+        <ul class="reasons__list">
+          {
+            reasons.map((r) => (
+              <li class="reason">
+                <h3>{r.name}</h3>
+                <p>{r.text}</p>
+                <a class="link" href={r.link}>{r.more}</a>
+              </li>
+            ))
+          }
+        </ul>
+      </section>
+
+      <section class="explore" aria-labelledby="explore-title">
+        <div class="explore__text">
+          <h2 id="explore-title">Watch one log serve a stream and a queue.</h2>
+          <p>
+            This is one partition, simulated in your browser by the same rules as the design. Records fall into the head on the
+            right and are kept in order, each at its own offset.
+          </p>
+          <p>
+            The stream reader goes through them in order and keeps its own position, so it can jump back and replay history
+            whenever it likes.
+          </p>
+          <p>
+            The workers below form a share group, a queue on the same records. Each takes one record and acknowledges it or
+            fails. Stop a worker and its record comes back once the lease runs out. A record that fails four times moves to the
+            dead letters, with the reason.
+          </p>
+          <p class="explore__note">
+            Streams ship in 0.0.2; share groups arrive in milestone M2. The model is about 300 lines of TypeScript in{' '}
+            <a href={`${repository}/tree/main/site/src/scripts/logsim`}>site/src/scripts/logsim</a>, seeded like the real simulator.
+          </p>
+        </div>
+        <LogStage />
+      </section>
+
+      <section class="modes" aria-labelledby="modes-title">
+        <h2 id="modes-title">Six ways to read the same records.</h2>
+        <p class="section__lede">Every subscription reads the stored log. None of them keeps a copy of a message.</p>
+        <ul class="modes__list">
+          {
+            modes.map((m) => (
+              <li class="mode">
+                <h3>{m.name}</h3>
+                <p>{m.text}</p>
+                <span class:list={['when', { 'when--now': m.when === '0.0.2' }]}>{m.when === '0.0.2' ? 'In 0.0.2' : `From ${m.when}`}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </section>
+
+      <section class="proof" aria-labelledby="proof-title">
+        <div class="proof__text">
+          <h2 id="proof-title">Tested like the data matters.</h2>
+          <p>
+            The simulator drives the real code through dropped, delayed and reordered messages and a disk that fails, and
+            checks every invariant after each step. The same seed replays the same run on any machine, so a failure found in CI
+            replays exactly on your laptop.
+          </p>
+          <dl class="checks">
+            {
+              checks.map(([k, v]) => (
+                <div class="checks__row">
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))
+            }
+          </dl>
+          <p class="proof__note">Every pull request runs all of these before it can merge.</p>
+        </div>
+        <figure class="term">
+          <figcaption>cargo xtask sim --seed 7, on main, 24 December 2026</figcaption>
+          <pre><code>{simOutput.map(([name, steps, hash]) => `${name.padEnd(20)}${steps.padStart(5)} steps  ${hash}\n`)}<span class="term__ok">all invariants held</span></code></pre>
+        </figure>
+      </section>
+
+      <section class="rules" aria-labelledby="rules-title">
+        <h2 id="rules-title">Rules the code keeps.</h2>
+        <p class="section__lede">
+          Written down in the repository and checked in review and in CI. Breaking one is a bug, even when the tests pass.
+        </p>
+        <dl class="rules__list">
+          {
+            rules.map((r) => (
+              <div class="rule">
+                <dt>{r.name}</dt>
+                <dd>{r.text}</dd>
+              </div>
+            ))
+          }
+        </dl>
+      </section>
+
+      <section class="road" id="roadmap" aria-labelledby="roadmap-title">
+        <h2 id="roadmap-title">Where it stands.</h2>
+        <p class="section__lede">Built in milestones. From M1 on, each one ships as the next 0.0.x release.</p>
+        <ol class="scale">
+          {
+            milestones.map((m) => (
+              <li class:list={['scale__step', `scale__step--${m.state ?? 'later'}`]}>
+                <span class="scale__id">{m.id}</span>
+                <div>
+                  <h3>
+                    {m.name}
+                    {m.state === 'done' && <span class="scale__state">Done</span>}
+                    {m.state === 'now' && <span class="scale__state">In progress</span>}
+                  </h3>
+                  <p>{m.text}</p>
+                </div>
+              </li>
+            ))
+          }
+        </ol>
+        <p class="road__note">
+          The 0.0 line may change between releases; 0.1.0 is the first that promises compatibility.
+          <a class="link" href={`${repository}/milestone/2`}>Follow M1 on GitHub</a>
+        </p>
+      </section>
+
+      <section class="join" id="contribute" aria-labelledby="join-title">
+        <div class="join__text">
+          <h2 id="join-title">Build it with us.</h2>
+          <p class="section__lede">
+            Deras is built in the open under the Apache License 2.0. The checks CI runs work on your machine too, so a pull
+            request that passes locally passes there.
+          </p>
+          <div class="cmd">
+            <pre><code data-copy-source>cargo xtask ci</code></pre>
+            <button type="button" class="key key--quiet" data-copy hidden>Copy</button>
+          </div>
+        </div>
+        <ul class="join__list">
+          {
+            contribute.map((c) => (
+              <li>
+                <a href={c.href}>{c.name}</a>
+                <p>{c.text}</p>
+              </li>
+            ))
+          }
+        </ul>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="foot__brand">
+        <a href="/" aria-label="Deras home"><Logo class="foot__logo" aria-hidden="true" /></a>
+        <p>An open source message broker, written in Rust. Apache License 2.0.</p>
+      </div>
+      <nav class="foot__col" aria-labelledby="foot-docs">
+        <h2 id="foot-docs">Docs</h2>
+        <ul>
+          <li><a href="/docs/">Introduction</a></li>
+          <li><a href="/docs/get-started/try-it/">Run from source</a></li>
+          <li><a href="/docs/how-it-works/overview/">Architecture</a></li>
+          <li><a href="/docs/reference/configuration/">Configuration</a></li>
+        </ul>
+      </nav>
+      <nav class="foot__col" aria-labelledby="foot-internals">
+        <h2 id="foot-internals">Contributors</h2>
+        <ul>
+          <li><a href="/docs/internals/crates/">Crates</a></li>
+          <li><a href="/docs/internals/simulation/">Simulation</a></li>
+          <li><a href="/docs/internals/testing/">Testing</a></li>
+          <li><a href="/docs/internals/releases/">Releases</a></li>
+        </ul>
+      </nav>
+      <nav class="foot__col" aria-labelledby="foot-project">
+        <h2 id="foot-project">Project</h2>
+        <ul>
+          <li><a href={repository}>Source code</a></li>
+          <li><a href={`${repository}/blob/main/CONTRIBUTING.md`}>Contributing</a></li>
+          <li><a href={`${repository}/blob/main/SECURITY.md`}>Security policy</a></li>
+          <li><a href={`${repository}/blob/main/CODE_OF_CONDUCT.md`}>Code of conduct</a></li>
+        </ul>
+      </nav>
+    </footer>
+
+    <script>
+      import { mountLanding } from '../scripts/landing.ts';
+      import { mountStage } from '../scripts/logsim/stage.ts';
+      mountLanding();
+      mountStage();
+    </script>
+  </body>
+</html>

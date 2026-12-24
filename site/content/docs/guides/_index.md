@@ -1,8 +1,5 @@
 +++
 title = "Guides"
-template = "docs-section.html"
-page_template = "docs-page.html"
-sort_by = "weight"
 weight = 3
 description = "One task per page."
 +++

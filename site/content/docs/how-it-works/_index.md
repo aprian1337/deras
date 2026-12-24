@@ -1,8 +1,5 @@
 +++
 title = "How it works"
-template = "docs-section.html"
-page_template = "docs-page.html"
-sort_by = "weight"
 weight = 2
 description = "The design of Deras: what it guarantees and how."
 +++
