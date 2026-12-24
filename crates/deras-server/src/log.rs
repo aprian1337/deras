@@ -12,3 +12,9 @@ pub(crate) fn line(message: &str) {
     let name = thread.name().unwrap_or("main");
     let _ = writeln!(std::io::stderr().lock(), "[{name}] {message}");
 }
+
+/// Writes one warning line to stderr, as [`line`] does, marked so that it
+/// stands out from progress lines.
+pub(crate) fn warn(message: &str) {
+    line(&format!("warning: {message}"));
+}

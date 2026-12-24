@@ -411,12 +411,15 @@ fn a_fetch_reads_from_every_position_and_long_polls_for_new_data() {
     assert!(client.take().is_empty());
     let started = client.now;
     assert_eq!(client.node.next_deadline(), Some(at(started + 50)));
+    // The watch is owed an answer, so the node is not idle.
+    assert_eq!(client.node.next_request_deadline(), Some(at(started + 50)));
     client.advance(49);
     assert!(client.take().is_empty());
     client.advance(1);
     let got = client.one();
     assert_eq!(fetched(&got), (0, Offset::new(4)));
     assert!(client.node.next_deadline().is_none(), "no watch is left");
+    assert!(client.node.next_request_deadline().is_none());
 }
 
 #[test]

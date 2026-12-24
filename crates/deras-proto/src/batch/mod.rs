@@ -79,6 +79,7 @@ use crate::{Offset, PartitionUid, Term};
 
 mod compression;
 mod encode;
+mod lz4;
 mod producer;
 mod record;
 pub mod reserved;

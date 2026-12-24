@@ -921,7 +921,9 @@ impl State {
     /// Reads every partition from the start and checks each producer's
     /// batches are there once each, in order, with no gap.
     async fn finish(&mut self) -> Result<(), Violation> {
-        if self.node.next_deadline().is_some() {
+        // Retention looks again on its own; anything else would be work
+        // nobody asked for.
+        if self.node.next_request_deadline().is_some() {
             return Err(self.fail(String::from(
                 "the node still waits on work nobody asked for",
             )));

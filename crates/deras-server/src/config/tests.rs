@@ -69,6 +69,7 @@ fn defaults_need_no_input() {
             cores: cores(8),
             driver: Driver::Auto,
             drain_timeout: Duration::from_secs(5),
+            space: deras_storage::SpaceConfig::DEFAULT,
         }
     );
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
@@ -610,4 +611,40 @@ fn names_and_paths_from_outside_stay_on_one_line() {
         headline.contains("file\\nname exists and is not a directory"),
         "{headline}"
     );
+}
+
+#[test]
+fn the_disk_reserve_is_checked_by_the_storage_layer() {
+    let error = run(None, &[("DERAS_STORAGE_DISK_RESERVE_PERCENT", "60")], &[]).unwrap_err();
+    let expected = deras_storage::ConfigError::ReservePercent { found: 60 }.to_string();
+    let problem = &error.problems[0];
+    assert_eq!(
+        problem.option.as_deref(),
+        Some("storage.disk_reserve_percent")
+    );
+    assert_eq!(problem.what, expected);
+    assert_eq!(
+        problem.fix,
+        "set it to a whole number of percent from 0 to 50"
+    );
+
+    let error = run(None, &[("DERAS_STORAGE_DISK_CHECK_INTERVAL_MS", "0")], &[]).unwrap_err();
+    let expected = deras_storage::ConfigError::CheckInterval.to_string();
+    assert_eq!(error.problems[0].what, expected);
+    assert_eq!(
+        error.problems[0].option.as_deref(),
+        Some("storage.disk_check_interval_ms")
+    );
+
+    let loaded = run(
+        None,
+        &[
+            ("DERAS_STORAGE_DISK_RESERVE_PERCENT", "10"),
+            ("DERAS_STORAGE_DISK_CHECK_INTERVAL_MS", "250"),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(loaded.node.space.reserve_percent, 10);
+    assert_eq!(loaded.node.space.check_interval, Duration::from_millis(250));
 }

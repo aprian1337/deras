@@ -17,5 +17,7 @@
 mod filter;
 mod index;
 
-pub use filter::{FilterError, Filtered, MAX_FILTER_PATTERNS, SubjectFilter, SubjectFilterError};
+pub use filter::{
+    FilterBuffers, FilterError, Filtered, MAX_FILTER_PATTERNS, SubjectFilter, SubjectFilterError,
+};
 pub use index::{Overlap, SubjectIndex};

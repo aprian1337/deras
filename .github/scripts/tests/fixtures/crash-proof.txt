@@ -1,0 +1,2 @@
+deras-crash: 50 power-loss cycles on the polling driver, seed 9, in /tmp/crash/proof
+deras-crash: 50 cycles passed, but this run was expected to lose acknowledged data: the checks no longer see a missing sync

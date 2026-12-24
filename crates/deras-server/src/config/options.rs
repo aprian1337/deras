@@ -26,6 +26,11 @@ pub(crate) const SHARED_CORES_UP_TO: usize = 4;
 
 /// The key of `runtime.shards`, which `config show --effective` explains.
 pub(crate) const SHARDS: &str = "runtime.shards";
+/// The keys of the free-space settings, which the storage layer checks.
+pub(crate) const DISK_RESERVE_PERCENT: &str = "storage.disk_reserve_percent";
+pub(crate) const DISK_CHECK_INTERVAL: &str = "storage.disk_check_interval_ms";
+/// Longest time between two readings of free space.
+pub(crate) const MAX_DISK_CHECK_INTERVAL_MS: u64 = 3_600_000;
 
 /// The TOML type an option takes in the configuration file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +115,7 @@ impl Spec {
 
 /// Every option, top-level keys first, then each table's keys together, in the
 /// order the reference and `config show` list them.
-pub(crate) static OPTIONS: [Spec; 6] = [
+pub(crate) static OPTIONS: [Spec; 8] = [
     Spec {
         key: "data_dir",
         env: "DERAS_DATA_DIR",
@@ -290,6 +295,63 @@ pub(crate) static OPTIONS: [Spec; 6] = [
             (Value::Integer(ms), &timeout.source)
         },
     },
+    Spec {
+        key: DISK_RESERVE_PERCENT,
+        env: "DERAS_STORAGE_DISK_RESERVE_PERCENT",
+        flag: None,
+        metavar: "PERCENT",
+        help: "share of the data disk kept free",
+        kind: Kind::Integer,
+        default: "5",
+        expected: "a whole number of percent from 0 to 50",
+        doc: "Share of the data disk, in percent, kept free. When free space falls \
+              under it, the node refuses produces with the throttled error \
+              `storage_full`, which names the disk and the free space needed to \
+              resume, and goes on serving reads. Writes resume once free space is \
+              one percent above the reserve, so a disk at the line does not flap. \
+              Only retention frees space. `0` keeps no reserve: writes stop only \
+              when the file system refuses one.",
+        set: |config, text, source| {
+            // Values past 50 parse, so that the check names the limit.
+            let percent: u8 = text.parse().map_err(|_| Rejected)?;
+            config.disk_reserve_percent.set(percent, source);
+            Ok(())
+        },
+        get: |config| {
+            let percent = &config.disk_reserve_percent;
+            (Value::Integer(u64::from(percent.value)), &percent.source)
+        },
+    },
+    Spec {
+        key: DISK_CHECK_INTERVAL,
+        env: "DERAS_STORAGE_DISK_CHECK_INTERVAL_MS",
+        flag: None,
+        metavar: "MS",
+        help: "time between readings of free space",
+        kind: Kind::Integer,
+        default: "1000",
+        expected: "a whole number of milliseconds from 1 to 3600000",
+        doc: "Longest time between two readings of the data disk's free space. Each \
+              shard also reads it sooner when the bytes it wrote since the last \
+              reading may have used a share of the room above the reserve, and on \
+              every produce while the disk is full, so a fast writer cannot run past \
+              the reserve between readings.",
+        set: |config, text, source| {
+            let ms: u64 = text.parse().map_err(|_| Rejected)?;
+            if ms > MAX_DISK_CHECK_INTERVAL_MS {
+                return Err(Rejected);
+            }
+            config
+                .disk_check_interval
+                .set(Duration::from_millis(ms), source);
+            Ok(())
+        },
+        get: |config| {
+            let interval = &config.disk_check_interval;
+            let ms = u64::try_from(interval.value.as_millis()).unwrap_or(u64::MAX);
+            (Value::Integer(ms), &interval.source)
+        },
+    },
 ];
 
 /// The option with this key.
@@ -459,6 +521,21 @@ mod tests {
         assert_eq!(accepts(drain, "600000"), Ok("600000".into()));
         assert_eq!(accepts(drain, "600001"), Err(Rejected));
         assert_eq!(accepts(drain, "1.5"), Err(Rejected));
+
+        // Up to 255 parses, so that the storage check can name the limit.
+        assert_eq!(accepts(DISK_RESERVE_PERCENT, "0"), Ok("0".into()));
+        assert_eq!(accepts(DISK_RESERVE_PERCENT, "50"), Ok("50".into()));
+        assert_eq!(accepts(DISK_RESERVE_PERCENT, "60"), Ok("60".into()));
+        assert_eq!(accepts(DISK_RESERVE_PERCENT, "256"), Err(Rejected));
+        assert_eq!(accepts(DISK_RESERVE_PERCENT, "5%"), Err(Rejected));
+
+        assert_eq!(accepts(DISK_CHECK_INTERVAL, "1"), Ok("1".into()));
+        assert_eq!(
+            accepts(DISK_CHECK_INTERVAL, "3600000"),
+            Ok("3600000".into())
+        );
+        assert_eq!(accepts(DISK_CHECK_INTERVAL, "3600001"), Err(Rejected));
+        assert_eq!(accepts(DISK_CHECK_INTERVAL, "1s"), Err(Rejected));
     }
 
     #[test]

@@ -9,10 +9,16 @@
 //! The first byte picks a mode. In odd modes the target sets `batch_len` and
 //! both checksums to match the rest of the input, so the fuzzer reaches the
 //! records and the decompressors instead of stopping at a checksum.
+//!
+//! LZ4 records are read by the crate's own frame reader, which writes into
+//! the caller's buffer; whatever it accepts must read the same through
+//! `lz4_flex`'s frame reader, the reference.
 
 #![no_main]
 
 use deras_proto::PartitionUid;
+use std::io::Read;
+
 use deras_proto::batch::{
     BatchEncoder, BatchInfo, BatchView, Compression, Decoded, HEADER_LEN, Header, Limits,
     MIN_BATCH_LEN, Record, RecordView, decode, set_position,
@@ -125,6 +131,23 @@ fn check_re_encoding(view: &BatchView<'_>, bytes: &[u8]) {
     assert_eq!(again_records, records);
 }
 
+/// Records the crate's LZ4 reader accepts read the same through `lz4_flex`.
+fn check_lz4(view: &BatchView<'_>, compressed: &[u8]) {
+    if view.attributes().compression() != Ok(Compression::Lz4) {
+        return;
+    }
+    let mut ours = Vec::new();
+    // Records that do not decompress, or not within the limits, fail here
+    // and are not compared.
+    if view.records(&mut ours, &LIMITS).is_err() {
+        return;
+    }
+    let mut reference = Vec::new();
+    let read = lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut reference);
+    assert!(read.is_ok(), "the reference refuses records the crate accepts");
+    assert_eq!(ours, reference, "the two LZ4 readers disagree");
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, rest)) = data.split_first() else {
         return;
@@ -141,6 +164,7 @@ fuzz_target!(|data: &[u8]| {
         Ok(Decoded::Batch(view, used)) => {
             assert!((MIN_BATCH_LEN..=bytes.len()).contains(&used));
             let _ = view.validate(&mut Vec::new(), &LIMITS);
+            check_lz4(&view, &bytes[MIN_BATCH_LEN..used]);
             check_re_encoding(&view, &bytes[..used]);
         }
         Ok(Decoded::Incomplete { needed }) => assert!(needed > bytes.len()),

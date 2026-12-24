@@ -6,34 +6,39 @@
 //! LZ4 uses the frame format with Kafka's defaults: independent 64 KiB blocks
 //! and no checksums, since `body_crc` covers the records. Zstandard writes one
 //! frame at the fastest level the pure-Rust encoder has.
+//!
+//! Decompressing allocates nothing once the caller's buffer has grown
+//! (architecture rule 4): LZ4 frames are read straight into it, and each
+//! thread keeps one Zstandard decoder whose tables and window are reused,
+//! at most [`MAX_ZSTD_WINDOW`] of memory. A shard runs on one thread, so
+//! this is one decoder per shard.
 
-use std::io::{Read, Write};
+use std::cell::RefCell;
+use std::io::Read;
 
-use super::{BatchError, Compression, EncodeError};
+use super::lz4::{self, Lz4Encoder, Lz4Error};
+use super::{BatchError, Compression};
 
 /// Largest Zstandard window a batch may ask a reader to keep. Producers
 /// compressing at level 19 or below use at most this much.
 const MAX_ZSTD_WINDOW: u64 = 8 * 1024 * 1024;
 
-/// Appends `input` compressed with `codec` to `out`.
-pub(super) fn compress(
-    codec: Compression,
-    input: &[u8],
-    out: &mut Vec<u8>,
-) -> Result<(), EncodeError> {
-    let failed = EncodeError::Compression { codec };
+thread_local! {
+    /// This thread's Zstandard decoder, made on first use. Each frame starts
+    /// it afresh, so a frame that failed leaves nothing behind for the next.
+    static ZSTD: RefCell<Option<ruzstd::decoding::FrameDecoder>> = const { RefCell::new(None) };
+}
+
+/// Appends `input` compressed with `codec` to `out`. `lz4` holds what LZ4
+/// reuses between batches.
+pub(super) fn compress(codec: Compression, input: &[u8], out: &mut Vec<u8>, lz4: &mut Lz4Encoder) {
     match codec {
         Compression::None => out.extend_from_slice(input),
-        Compression::Lz4 => {
-            let mut encoder = lz4_flex::frame::FrameEncoder::new(out);
-            encoder.write_all(input).map_err(|_| failed)?;
-            encoder.finish().map_err(|_| failed)?;
-        }
+        Compression::Lz4 => lz4.compress(input, out),
         Compression::Zstd => {
             ruzstd::encoding::compress(input, out, ruzstd::encoding::CompressionLevel::Fastest);
         }
     }
-    Ok(())
 }
 
 /// Replaces the contents of `out` with `input` decompressed, reading at most
@@ -50,18 +55,25 @@ pub(super) fn decompress(
     let bound = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
     match codec {
         Compression::None => out.extend_from_slice(input),
-        Compression::Lz4 => {
-            lz4_flex::frame::FrameDecoder::new(input)
-                .take(bound)
-                .read_to_end(out)
+        Compression::Lz4 => match lz4::decompress(input, out, max) {
+            Ok(()) => {}
+            Err(Lz4Error::TooLong) => {
+                out.clear();
+                return Err(BatchError::DecompressedTooLong { max });
+            }
+            Err(Lz4Error::Malformed) => {
+                out.clear();
+                return Err(failed);
+            }
+        },
+        Compression::Zstd => ZSTD.with_borrow_mut(|frames| {
+            let frames = frames.get_or_insert_with(|| {
+                let mut frames = ruzstd::decoding::FrameDecoder::new();
+                frames.set_max_window_size(MAX_ZSTD_WINDOW);
+                frames
+            });
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_decoder(input, frames)
                 .map_err(|_| failed)?;
-        }
-        Compression::Zstd => {
-            let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
-                input,
-                MAX_ZSTD_WINDOW,
-            )
-            .map_err(|_| failed)?;
             (&mut decoder)
                 .take(bound)
                 .read_to_end(out)
@@ -70,7 +82,8 @@ pub(super) fn decompress(
             if out.len() <= max && !decoder.get_ref().is_empty() {
                 return Err(failed);
             }
-        }
+            Ok(())
+        })?,
     }
     if out.len() > max {
         out.clear();
@@ -85,7 +98,7 @@ mod tests {
 
     fn compressed(codec: Compression, input: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        compress(codec, input, &mut out).unwrap();
+        compress(codec, input, &mut out, &mut Lz4Encoder::new());
         out
     }
 
@@ -112,7 +125,7 @@ mod tests {
     fn appends_after_what_is_already_there() {
         for codec in Compression::ALL {
             let mut out = b"head".to_vec();
-            compress(codec, b"tail", &mut out).unwrap();
+            compress(codec, b"tail", &mut out, &mut Lz4Encoder::new());
             assert!(out.starts_with(b"head"), "{codec}");
             let mut inflated = Vec::new();
             decompress(codec, &out[4..], &mut inflated, 4).unwrap();

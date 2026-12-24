@@ -15,6 +15,48 @@ use deras_proto::subject::{Pattern, Subject, SubjectError};
 /// The most patterns one subscription filter may have.
 pub const MAX_FILTER_PATTERNS: usize = 32;
 
+/// What [`SubjectFilter::apply`] reuses to cut a batch down to its matching
+/// records: the encoder and the lists of the records kept. A reader keeps
+/// one for every filter it applies, so that once its lists have grown to
+/// the largest batch, cutting one allocates nothing (architecture rule 4).
+#[derive(Debug, Default)]
+pub struct FilterBuffers {
+    encoder: BatchEncoder,
+    /// Each list is empty between calls; only its room is kept.
+    headers: Vec<Header<'static>>,
+    kept: Vec<(RecordView<'static>, Range<usize>)>,
+    records: Vec<Record<'static>>,
+}
+
+impl FilterBuffers {
+    /// Empty buffers, which grow on first use.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Empty buffers that write cut batches with `encoder` and its limits.
+    #[must_use]
+    pub fn with_encoder(encoder: BatchEncoder) -> Self {
+        Self {
+            encoder,
+            ..Self::default()
+        }
+    }
+}
+
+/// An empty list of `U` in the room of `list`, which is emptied: the room
+/// of a list of records borrowed from one batch is reused for the next.
+fn reuse<T, U>(mut list: Vec<T>) -> Vec<U> {
+    list.clear();
+    // Collecting an emptied list's iterator into one of another type of the
+    // same size and alignment keeps its allocation (the standard library
+    // collects in place); the hot path check in the benchmarks counts it.
+    list.into_iter()
+        .map(|_| unreachable!("the list is empty"))
+        .collect()
+}
+
 /// The subjects a subscription reads: those that match any of its patterns.
 ///
 /// A filter is checked against each record when a batch is read, so it is
@@ -191,7 +233,9 @@ impl SubjectFilter {
     /// A batch of control records, such as transaction markers, has no
     /// subjects and is sent unchanged.
     ///
-    /// `scratch` holds decompressed records, as in [`BatchView::records`].
+    /// `scratch` holds decompressed records, as in [`BatchView::records`],
+    /// and `buffers` what cutting a batch needs; both are reused from one
+    /// call to the next.
     ///
     /// # Errors
     ///
@@ -202,7 +246,7 @@ impl SubjectFilter {
         batch: &BatchView<'_>,
         scratch: &mut Vec<u8>,
         limits: &Limits,
-        encoder: &mut BatchEncoder,
+        buffers: &mut FilterBuffers,
         out: &mut Vec<u8>,
     ) -> Result<Filtered, FilterError> {
         if batch.attributes().is_control() {
@@ -223,10 +267,39 @@ impl SubjectFilter {
             return Ok(Filtered::Skipped);
         }
 
-        // Some match: collect them, then write them as a new batch. This is the
-        // one case that allocates, and it is bounded by the batch.
-        let mut headers: Vec<Header<'_>> = Vec::new();
-        let mut kept: Vec<(RecordView<'_>, Range<usize>)> = Vec::with_capacity(matched);
+        // Some match: collect them, then write them as a new batch, in lists
+        // that reuse the room of the last batch cut.
+        let mut headers: Vec<Header<'_>> = reuse(core::mem::take(&mut buffers.headers));
+        let mut views: Vec<(RecordView<'_>, Range<usize>)> =
+            reuse(core::mem::take(&mut buffers.kept));
+        let collected = self.collect(records, base, &mut headers, &mut views);
+        let mut kept: Vec<Record<'_>> = reuse(core::mem::take(&mut buffers.records));
+        kept.extend(views.iter().map(|(record, range)| Record {
+            attributes: record.attributes,
+            timestamp_delta: record.timestamp_delta,
+            offset_delta: record.offset_delta,
+            key: record.key,
+            value: record.value,
+            headers: &headers[range.clone()],
+        }));
+        let result = collected.and_then(|()| {
+            encode_kept(batch, base, &kept, &mut buffers.encoder, out)?;
+            Ok(Filtered::Reencoded { records: matched })
+        });
+        buffers.records = reuse(kept);
+        buffers.kept = reuse(views);
+        buffers.headers = reuse(headers);
+        result
+    }
+
+    /// The matching records of `records`, with their headers.
+    fn collect<'a>(
+        &self,
+        records: deras_proto::batch::Records<'a>,
+        base: Offset,
+        headers: &mut Vec<Header<'a>>,
+        kept: &mut Vec<(RecordView<'a>, Range<usize>)>,
+    ) -> Result<(), FilterError> {
         for record in records {
             let record = record?;
             if self.matches(subject(&record, base)?) {
@@ -235,44 +308,44 @@ impl SubjectFilter {
                 kept.push((record, start..headers.len()));
             }
         }
-        let kept: Vec<Record<'_>> = kept
-            .iter()
-            .map(|(record, range)| Record {
-                attributes: record.attributes,
-                timestamp_delta: record.timestamp_delta,
-                offset_delta: record.offset_delta,
-                key: record.key,
-                value: record.value,
-                headers: &headers[range.clone()],
-            })
-            .collect();
-        let info = BatchInfo {
-            base_offset: base,
-            term: batch.term(),
-            prev_link: batch.prev_link(),
-            partition_uid: batch.partition_uid(),
-            attributes: batch.attributes(),
-            last_offset_delta: batch.last_offset_delta(),
-            base_timestamp: batch.base_timestamp(),
-            max_timestamp: batch.max_timestamp(),
-            producer_id: batch.producer_id(),
-            producer_epoch: batch.producer_epoch(),
-            base_sequence: batch.base_sequence(),
-        };
-        match encoder.encode(&info, &kept, out) {
-            Err(EncodeError::CompressionRatio { .. }) => {
-                let info = BatchInfo {
-                    attributes: info.attributes.with_compression(Compression::None),
-                    ..info
-                };
-                encoder.encode(&info, &kept, out)?;
-            }
-            result => {
-                result?;
-            }
-        }
-        Ok(Filtered::Reencoded { records: matched })
+        Ok(())
     }
+}
+
+/// Writes the kept records of `batch` as a batch of their own.
+fn encode_kept(
+    batch: &BatchView<'_>,
+    base: Offset,
+    kept: &[Record<'_>],
+    encoder: &mut BatchEncoder,
+    out: &mut Vec<u8>,
+) -> Result<(), FilterError> {
+    let info = BatchInfo {
+        base_offset: base,
+        term: batch.term(),
+        prev_link: batch.prev_link(),
+        partition_uid: batch.partition_uid(),
+        attributes: batch.attributes(),
+        last_offset_delta: batch.last_offset_delta(),
+        base_timestamp: batch.base_timestamp(),
+        max_timestamp: batch.max_timestamp(),
+        producer_id: batch.producer_id(),
+        producer_epoch: batch.producer_epoch(),
+        base_sequence: batch.base_sequence(),
+    };
+    match encoder.encode(&info, kept, out) {
+        Err(EncodeError::CompressionRatio { .. }) => {
+            let info = BatchInfo {
+                attributes: info.attributes.with_compression(Compression::None),
+                ..info
+            };
+            encoder.encode(&info, kept, out)?;
+        }
+        result => {
+            result?;
+        }
+    }
+    Ok(())
 }
 
 /// The subject of a stored record.

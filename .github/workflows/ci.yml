@@ -98,6 +98,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its first parent, to list what the pull request changes.
+          fetch-depth: 2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -108,11 +110,11 @@ jobs:
       # this pull request changes, which may be the cause, and is a suggestion otherwise.
       - name: List the changed paths
         if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
-          git diff --name-only "${BASE_SHA}" HEAD > "${RUNNER_TEMP}/changed.txt"
+        # A pull request is checked out as its merge into the newest base branch, whose first
+        # parent is that base: the diff against it is exactly what the pull request changes. The
+        # base SHA in the event can be older than the base it is merged with, and diffing against
+        # it would count other merged work as this pull request's.
+        run: git diff --name-only HEAD^1 HEAD > "${RUNNER_TEMP}/changed.txt"
       - name: Tests
         env:
           # The compio driver tests run on io_uring and polling; on Linux a missing
@@ -499,6 +501,102 @@ jobs:
         with:
           name: fuzz
 
+  # Kill-and-recover and power-loss runs of the partition log on a real file system (#121):
+  # 300 SIGKILL cycles, then 200 under LazyFS, which drops unsynced writes and tears some, on
+  # ext4 and XFS with both compio drivers. A last run with the data syncs removed must lose
+  # data, which shows the checks can see the bug they exist for. Pull requests that touch
+  # neither the storage path nor these tests skip the runs; pushes to main always run them.
+  # The nightly runs thousands of cycles per pair (nightly.yml).
+  crash:
+    name: Crash tests (${{ matrix.fs }}, ${{ matrix.driver }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [ext4, xfs]
+        driver: [io_uring, polling]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, to list what the pull request changes.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Does this change touch the storage path?
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          paths='^(crates/(deras-storage|deras-io|deras-proto|deras-server|deras-crash)/|Cargo\.lock$|\.github/workflows/ci\.yml$|\.github/scripts/crash-setup\.sh$)'
+          if [ "${EVENT}" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -Eq "${paths}"; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::This pull request changes nothing the crash tests cover; they did not run."
+          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
+        with:
+          shared-key: crash
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.fs == 'ext4' && matrix.driver == 'io_uring' }}
+      - name: Build the crash tester
+        if: steps.scope.outputs.run == 'true'
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser cargo --
+          cargo build --release --locked -p deras-crash --message-format=json-diagnostic-rendered-ansi
+      - name: Build LazyFS and mount a fresh ${{ matrix.fs }}
+        id: setup
+        if: steps.scope.outputs.run == 'true'
+        env:
+          FS: ${{ matrix.fs }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser generic
+          --step "Build LazyFS and mount ${FS}" --fix "Run .github/scripts/crash-setup.sh on Ubuntu with sudo and read its output." --
+          .github/scripts/crash-setup.sh "${FS}" /mnt/crash "${RUNNER_TEMP}/lazyfs"
+      # The runs need the mount; each runs even if the one before failed.
+      - name: Kill and recover, 300 cycles
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash run --work /mnt/crash/kill --driver "${DRIVER}" --cycles 300
+      - name: Power loss under LazyFS, 200 cycles
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash run --work /mnt/crash/power-loss --driver "${DRIVER}" --cycles 200
+          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs"
+      - name: A run with the data syncs removed loses data
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash run --work /mnt/crash/proof --driver "${DRIVER}" --cycles 50
+          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" --drop-data-sync --expect-loss
+      - name: Keep the logs of a failed run
+        if: ${{ failure() && steps.scope.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-logs-${{ matrix.fs }}-${{ matrix.driver }}
+          path: |
+            /mnt/crash/kill/
+            /mnt/crash/power-loss/root/
+            /mnt/crash/power-loss/acks.log
+            /mnt/crash/power-loss/lazyfs.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: crash-${{ matrix.fs }}-${{ matrix.driver }}
+
   miri:
     name: Miri
     runs-on: ubuntu-latest
@@ -538,18 +636,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: typos@1.53.0,zizmor@1.33.1
+      # These checks read the whole tree. On a pull request, a finding in a file it does not
+      # change is the base branch's, so it is shown as already on main and never blocks.
+      - name: List the changed paths
+        if: github.event_name == 'pull_request'
+        # A pull request is checked out as its merge into the newest base branch, whose first
+        # parent is that base: the diff against it is exactly what the pull request changes. The
+        # base SHA in the event can be older than the base it is merged with, and diffing against
+        # it would count other merged work as this pull request's.
+        run: git diff --name-only HEAD^1 HEAD > "${RUNNER_TEMP}/changed.txt"
       # A misspelling is a Suggestion; it never blocks.
       - name: Spelling
-        run: python3 .github/scripts/collect.py --check "${CHECK}" --parser typos -- typos --format json
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser typos --changed "${RUNNER_TEMP}/changed.txt" --
+          typos --format json
       # The REUSE tool's own image, pinned by digest. Run as a container rather than installed
       # from PyPI, so its GPL dependencies never appear in this repository's dependency graph.
       - name: REUSE compliance
         if: ${{ !cancelled() }}
         run: >-
-          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --changed "${RUNNER_TEMP}/changed.txt" --
           docker run --rm --volume "${GITHUB_WORKSPACE}:/data"
           fsfe/reuse:6.3.0@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6 lint --json
       # Online audits look up pinned actions for known vulnerabilities and impostor commits;
@@ -559,7 +669,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --changed "${RUNNER_TEMP}/changed.txt" --
           zizmor --persona=pedantic --format=json .github
       - name: Tests of the CI scripts
         if: ${{ !cancelled() }}
@@ -741,7 +851,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd, budgets, release-paths, release]
+    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, systemd, budgets, release-paths, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -379,6 +379,9 @@ pub(crate) struct StateFiles<F> {
     /// Whether the files' directory is known to be synced since they were
     /// created.
     linked: bool,
+    /// The block each write is built in, kept between writes: a recovery
+    /// point is taken on the append path (architecture rule 4).
+    scratch: Vec<u8>,
 }
 
 impl<F: File> StateFiles<F> {
@@ -440,6 +443,7 @@ impl<F: File> StateFiles<F> {
                 sequence,
                 next,
                 linked,
+                scratch: Vec::new(),
             },
             load,
         ))
@@ -463,10 +467,13 @@ impl<F: File> StateFiles<F> {
             state,
             point,
         };
-        let mut block = vec![0; STATE_FILE_LEN];
+        let mut block = core::mem::take(&mut self.scratch);
+        block.clear();
+        block.resize(STATE_FILE_LEN, 0);
         block[..STATE_RECORD_LEN].copy_from_slice(&record.encode());
         let file = &self.files[self.next];
-        let (result, _) = write_all_at(file, block, 0, self.block).await;
+        let (result, block) = write_all_at(file, block, 0, self.block).await;
+        self.scratch = block;
         result.map_err(StorageError::io(WRITE_OP))?;
         file.sync_data()
             .await

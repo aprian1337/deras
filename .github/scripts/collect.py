@@ -229,10 +229,27 @@ def crate_dir(path):
     return match[1] if match else None
 
 
-def changed_crates(opts):
+def changed_paths(opts):
+    """The paths this pull request changes, or None when no list was given (a push to main)."""
     if not opts.changed or not Path(opts.changed).is_file():
-        return set()
-    return {crate_dir(line.strip()) for line in Path(opts.changed).read_text().splitlines()} - {None}
+        return None
+    return {line.strip() for line in Path(opts.changed).read_text().splitlines() if line.strip()}
+
+
+def changed_crates(opts):
+    return {crate_dir(path) for path in changed_paths(opts) or ()} - {None}
+
+
+def file_origin(path, opts):
+    """"main" for a finding in a file this pull request leaves as it is on the base branch.
+
+    Checks that read every file of the tree (spelling, licenses, workflows) report the base
+    branch's problems on every pull request too; those are not the pull request's to fix.
+    """
+    changed = changed_paths(opts)
+    if changed is None or not path:
+        return "new"
+    return "new" if path in changed else "main"
 
 
 def parse_junit(check, text, code, opts):
@@ -754,9 +771,10 @@ def parse_typos(check, text, code, opts):
         typo = event.get("typo") or "?"
         corrections = event.get("corrections") or []
         better = " or ".join(f"`{c}`" for c in corrections[:3]) or "a correct spelling"
+        path = relative(event.get("path"))
         found.append(
             F.make(check, "suggestion", f"`{typo}` should be {better}", rule="typo",
-                   path=relative(event.get("path")), line=event.get("line_num"),
+                   path=path, line=event.get("line_num"), origin=file_origin(path, opts),
                    reproduce="typos", fix="Fix it with `typos --write-changes`, or add the word to _typos.toml if it is right.")
         )
     return Result(found, understood=bool(found) and code in (0, 2))
@@ -795,7 +813,7 @@ def parse_reuse(check, text, code, opts):
         what = " and ".join(sorted({"license" if "licensing" in k else "copyright" for k in kinds}))
         found.append(
             F.make(check, "must-fix", f"{path} has no SPDX {what} header", rule="reuse", path=path, line=1,
-                   reproduce="reuse lint",
+                   reproduce="reuse lint", origin=file_origin(path, opts),
                    fix=REUSE_FIX)
         )
     for kind in ("bad_licenses", "deprecated_licenses", "licenses_without_extension", "missing_licenses", "unused_licenses", "read_errors"):
@@ -834,7 +852,7 @@ def parse_zizmor(check, text, code, opts):
         ident = item.get("ident") or "zizmor"
         found.append(
             F.make(check, level, f"{item.get('desc') or ident}" + (f": {annotation}" if annotation else ""),
-                   rule=f"zizmor/{ident}", path=path, line=line,
+                   rule=f"zizmor/{ident}", path=path, line=line, origin=file_origin(path, opts),
                    detail="\n".join(((location.get("concrete") or {}).get("feature") or "").splitlines()[:12]) or None,
                    reproduce="zizmor --persona=pedantic .github/workflows",
                    fix=f"See {item.get('url') or 'https://docs.zizmor.sh/audits/'} for the fix, or add a "
@@ -1021,6 +1039,44 @@ def plural(count, word):
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+CRASH_CYCLE = re.compile(r"^deras-crash: cycle (?P<cycle>\d+) (?P<kind>failed|could not run); (?P<point>.+)$")
+CRASH_REPLAY = re.compile(r"^\s+replay: (?P<command>.+)$")
+CRASH_LINE = re.compile(r"^deras-crash: (?P<message>.+)$")
+
+
+def parse_crash(check, text, code, opts):
+    """deras-crash: a cycle that lost or corrupted acknowledged data, or a run expected to lose
+    data that lost none, is Critical; a run that could not go on is a broken check, Must fix."""
+    if code == 0:
+        return Result()
+    lines = strip(text).splitlines()
+    messages = [m["message"] for m in map(CRASH_LINE.match, lines) if m]
+    cycle = next((m for m in map(CRASH_CYCLE.match, lines) if m), None)
+    replay = next((m["command"] for m in map(CRASH_REPLAY.match, lines) if m), None)
+    message = messages[-1] if messages else None
+    if message is None:
+        return Result()
+    if cycle is None and "was expected to lose acknowledged data" in message:
+        return Result([F.make(check, "critical", message, rule="crash-proof", reproduce=opts.command_text,
+                              fix="The run with data syncs removed must lose data, or the crash tests cannot "
+                                  "see a missing sync: check that the power-loss runs still drop unsynced writes.")],
+                      understood=True)
+    if cycle is None or cycle["kind"] == "could not run":
+        where = f"cycle {cycle['cycle']}: " if cycle else ""
+        return Result([F.make(check, "must-fix", f"The crash tests could not run: {where}{message}",
+                              rule="crash-harness", reproduce=replay or opts.command_text,
+                              detail="\n".join(lines[-12:]),
+                              fix="The test setup broke, not the storage code: fix what the message names.")],
+                      understood=True)
+    return Result([F.make(check, "critical", f"Crash cycle {cycle['cycle']} lost or corrupted data: {message}",
+                          rule="crash-loss", reproduce=replay or opts.command_text,
+                          detail="\n".join([cycle.string, *lines[-12:]]),
+                          fix="Run the replay command on Linux (with LazyFS for a power-loss run) and read the "
+                              "log kept in the crash-logs artifact. The bug is in what the storage code writes "
+                              "or syncs before it acknowledges a batch; never loosen the check.")],
+                  understood=True)
+
+
 def parse_generic(check, text, code, opts):
     return Result()
 
@@ -1042,6 +1098,7 @@ PARSERS = {
     "zizmor": parse_zizmor,
     "commits": parse_commits,
     "budgets": parse_budgets,
+    "crash": parse_crash,
     "generic": parse_generic,
 }
 

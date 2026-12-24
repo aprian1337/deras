@@ -39,7 +39,13 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         }
     }
 
-    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    thread_local! {
+        // One waker per thread, made on its first use: a blocked-on future
+        // costs no allocation, so allocation counts measure the code under
+        // test and not this executor.
+        static WAKER: Waker = Waker::from(Arc::new(Unpark(thread::current())));
+    }
+    let waker = WAKER.with(Waker::clone);
     let mut cx = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {

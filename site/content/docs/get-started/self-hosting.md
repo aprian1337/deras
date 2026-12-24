@@ -60,6 +60,17 @@ Environment=DERAS_DATA_DIR=/srv/deras
 ReadWritePaths=/srv/deras
 ```
 
+## When the disk fills up
+
+A full data disk is a normal condition, not a crash. Each shard keeps `storage.disk_reserve_percent` of the disk free, 5% by default, and reads the free space at least every `storage.disk_check_interval_ms` and sooner while it writes fast. Under the reserve, or as soon as the file system refuses a write:
+
+- **Produces are refused** with the throttled error `storage_full`. Its message names the disk and the free space needed to resume, and clients retry after a second. A batch the file system refused is discarded whole, so the log never holds half a batch, and every producer whose batch was discarded gets the same answer.
+- **Reads go on.** Fetches and subscriptions keep serving everything already written.
+- **The node says so once,** with a warning line such as `warning: the disk holding /var/lib/deras is full: 1.9 GiB of 100.0 GiB free, under the 5% reserve; writes resume once 6.0 GiB are free; writes are refused and reads go on`, and a second line when writes resume.
+- **Writes resume by themselves** once free space is one percent above the reserve, so a disk at the line does not switch back and forth.
+
+Only retention frees space: shorten `retention_ms` or `retention_bytes` on the streams that hold the most, or give the disk more room. Each shard also keeps the disk's total, free and reserved bytes, whether it is full, and how many writes it refused; the metrics endpoint that exports them, with an alert on the full gauge, arrives with the admin API in M3.
+
 ## From one node to a cluster
 
 A second and third node join with a token printed by the first, and the cluster spreads partitions across them on its own. [Scaling](@/docs/how-it-works/scaling.md) explains how partitions are placed on nodes and on the cores of each node, and what happens when you add or remove a node.

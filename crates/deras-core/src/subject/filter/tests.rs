@@ -109,7 +109,7 @@ fn run(filter: &SubjectFilter, wire: &[u8]) -> (Result<Filtered, FilterError>, V
         &view(wire),
         &mut Vec::new(),
         &Limits::DEFAULT,
-        &mut BatchEncoder::new(),
+        &mut FilterBuffers::new(),
         &mut out,
     );
     (result, out)
@@ -288,7 +288,7 @@ fn appends_to_the_output() {
         &view(&wire),
         &mut Vec::new(),
         &Limits::DEFAULT,
-        &mut BatchEncoder::new(),
+        &mut FilterBuffers::new(),
         &mut out,
     );
     assert_eq!(result, Ok(Filtered::Reencoded { records: 1 }));
@@ -351,7 +351,7 @@ fn reports_records_it_cannot_read() {
         &view(&wire),
         &mut Vec::new(),
         &tight,
-        &mut BatchEncoder::new(),
+        &mut FilterBuffers::new(),
         &mut out,
     );
     assert_eq!(
@@ -375,7 +375,7 @@ fn reports_matching_records_it_cannot_encode() {
         &view(&wire),
         &mut Vec::new(),
         &Limits::DEFAULT,
-        &mut BatchEncoder::with_limits(small),
+        &mut FilterBuffers::with_encoder(BatchEncoder::with_limits(small)),
         &mut out,
     );
     assert!(
@@ -434,7 +434,7 @@ fn writes_records_uncompressed_when_they_alone_compress_too_well() {
         &view(&wire),
         &mut Vec::new(),
         &limits,
-        &mut BatchEncoder::with_limits(limits),
+        &mut FilterBuffers::with_encoder(BatchEncoder::with_limits(limits)),
         &mut out,
     );
     assert_eq!(result, Ok(Filtered::Reencoded { records: 1 }));
