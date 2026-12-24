@@ -1,0 +1,25 @@
+{
+  "name": "deras-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && node scripts/postbuild.mjs",
+    "preview": "astro preview",
+    "check": "astro check",
+    "test": "node --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@astrojs/markdown-satteri": "^0.4.10",
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.3",
+    "motion": "^15.0.3"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0"
+  },
+  "devDependencies": {
+    "htmlparser2": "^12.0.0"
+  }
+}

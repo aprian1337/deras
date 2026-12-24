@@ -1,0 +1,62 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// One node, four cores. The section's steps light the parts they explain (data-step on the
+// figure); with no script every part is shown at once.
+const shards = [
+  { core: 0, partitions: 'p0 p4' },
+  { core: 1, partitions: 'p1 p5' },
+  { core: 2, partitions: 'p2 p6' },
+  { core: 3, partitions: 'p3 p7' },
+];
+const x = (i: number) => 120 + i * 97;
+---
+
+<svg class="node-diagram" viewBox="0 0 520 430" role="img" aria-labelledby="node-title-svg node-desc-svg">
+  <title id="node-title-svg">A Deras node with one shard per core</title>
+  <desc id="node-desc-svg">
+    Three clients connect to a node with four cores. Each core runs one shard that owns its connections, two of the
+    eight partitions, and its own memory. Shards pass messages to each other instead of sharing data. Inside each shard
+    is a state machine with no I/O; it runs on the real runtime in production and on a simulated clock, network, and
+    disk in tests.
+  </desc>
+  <rect class="diag-node" x="96" y="16" width="416" height="332" rx="16" />
+  <text class="diag-label" x="114" y="42">deras node</text>
+  {
+    shards.map((s, i) => (
+      <g class="diag-shard">
+        <rect class="diag-shard__box" x={x(i)} y="58" width="88" height="226" rx="10" />
+        <text class="diag-label" x={x(i) + 44} y="80" text-anchor="middle">core {s.core}</text>
+        <g class="diag-own">
+          <rect class="diag-chip" x={x(i) + 10} y="92" width="68" height="26" rx="6" />
+          <text class="diag-small" x={x(i) + 44} y="109" text-anchor="middle">connections</text>
+          <rect class="diag-chip diag-chip--accent" x={x(i) + 10} y="124" width="68" height="26" rx="6" />
+          <text class="diag-small" x={x(i) + 44} y="141" text-anchor="middle">{s.partitions}</text>
+          <rect class="diag-chip" x={x(i) + 10} y="156" width="68" height="26" rx="6" />
+          <text class="diag-small" x={x(i) + 44} y="173" text-anchor="middle">memory</text>
+        </g>
+        <g class="diag-machine">
+          <rect class="diag-machine__box" x={x(i) + 10} y="196" width="68" height="44" rx="8" />
+          <text class="diag-small" x={x(i) + 44} y="215" text-anchor="middle">state</text>
+          <text class="diag-small" x={x(i) + 44} y="229" text-anchor="middle">machine</text>
+        </g>
+        <text class="diag-small diag-muted" x={x(i) + 44} y="266" text-anchor="middle">I/O</text>
+        <path class="diag-mail" d={`M${x(i) + 44} 284 V300`} />
+        <circle class="diag-mail-dot" cx={x(i) + 44} cy="304" r="4" />
+      </g>
+    ))
+  }
+  <path class="diag-mail" d="M164 304 H455" />
+  <text class="diag-small diag-mail-label" x="304" y="332" text-anchor="middle">messages between shards, no shared data</text>
+  <g class="diag-clients">
+    {[0, 1, 2].map((i) => <rect class="diag-client" x="6" y={88 + i * 64} width="62" height="34" rx="8" />)}
+    {[0, 1, 2].map((i) => <text class="diag-small" x="37" y={110 + i * 64} text-anchor="middle">client</text>)}
+    <path class="diag-route" d="M68 105 H130 M68 169 C 110 169, 194 105, 227 105 M68 233 C 120 233, 290 105, 324 105" />
+  </g>
+  <g class="diag-runtime">
+    <rect class="diag-runtime__box" x="96" y="364" width="416" height="52" rx="12" />
+    <text class="diag-label diag-runtime__real" x="304" y="395" text-anchor="middle">production: the compio runtime, io_uring or polling</text>
+    <text class="diag-label diag-runtime__sim" x="304" y="395" text-anchor="middle">tests: a simulated clock, network, and disk</text>
+  </g>
+</svg>

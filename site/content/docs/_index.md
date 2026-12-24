@@ -1,7 +1,5 @@
 +++
 title = "Documentation"
-template = "docs-section.html"
-sort_by = "weight"
 description = "What Deras is, how it works, and how to build and test it."
 +++
 

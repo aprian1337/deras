@@ -152,8 +152,9 @@ cargo xtask sim --seed 42       # replay one seed
 cargo bench -p deras-core --bench counter  # Gungraun instruction counts (needs valgrind and gungraun-runner)
 cargo bench -p deras-proto --bench protocol -- --tools=dhat  # protocol hot paths, with allocation counts
 cargo xtask bench run W1  # macro benchmark workload, see PLAN.md section 9
-cargo xtask site          # build the documentation website (Zola + Pagefind)
+cargo xtask site          # build the documentation website (Astro, Starlight, Pagefind; needs Node.js)
 cargo xtask site serve    # serve it locally with live reload
+cargo xtask site check    # test the landing page's model, build, and check every internal link
 cargo mutants --in-diff <(git diff main)   # mutation testing on changed code
 reuse lint                # license headers
 sudo packaging/systemd/test-unit.sh target/debug/deras-server  # the systemd unit; disposable machines only

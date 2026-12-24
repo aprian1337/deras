@@ -2,15 +2,17 @@
 
 The design system for the documentation site and, from M3, the web console. Read this before any UI work; it is the direction, not a suggestion. When a choice here conflicts with a request, raise it instead of picking one silently.
 
-`site/static/css/site.css` holds the tokens below as CSS custom properties. A change to a token changes this file in the same pull request.
+`site/src/styles/tokens.css` holds the tokens below as CSS custom properties. A change to a token changes this file in the same pull request.
 
-Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
+Dial: ENERGY 3 / RHYTHM 3 / MOTION 3 on the landing page; ENERGY 1 / RHYTHM 2 / MOTION 1 in the docs
 
 ## Thesis
 
-Deras is Indonesian for a downpour. The design is rain at night under a streetlight: a warm charcoal ground, vertical streaks of amber light falling through it, and the logo's orange as the one accent where the light lands. The palette comes from the logo, so the mark and the interface read as one brand.
+Deras is Indonesian for a downpour. The design is rain at night under a streetlight: a warm charcoal ground, streaks of amber light falling through it, and the logo's orange as the one accent where the light lands. The palette comes from the logo, so the mark and the interface read as one brand.
 
-It avoids the default developer-tool page: a centered headline over a gradient glow, a fake terminal, a row of identical feature cards, and invented numbers. Deras has no release yet, so the pages explain the design and show the real state of the project instead of selling a finished product.
+On the landing page the rain is the product: every drop is a record. It falls onto the log, runs to the head, and lands at the next offset, while a stream reader, a share group, and a live tail read the same log underneath. The page shows the idea working instead of describing it.
+
+It avoids the default developer-tool page: a centered headline over a gradient glow, a gradient headline, a row of big numbers with small labels, a fake terminal, a row of identical feature cards, and invented numbers. Deras has no release yet, so the pages explain the design and show the real state of the project instead of selling a finished product.
 
 ## Design read
 
@@ -18,19 +20,29 @@ A documentation and project site for engineers who evaluate and run a message br
 
 | Dial | Value | Meaning here |
 |---|---|---|
-| ENERGY | 2 | The landing page says hello once, in the hero. Docs pages stay calm for long reading |
-| RHYTHM | 2 | Landing sections change composition: diagram beside text, a weighted grid, a timeline. Docs pages share one layout on purpose, because readers move between them |
-| MOTION | 1 | Hover and focus states only. The rain is still and nothing loops |
+| ENERGY | 3 landing, 1 docs | The landing page opens on a live model and changes pace section by section. Docs pages stay calm for long reading |
+| RHYTHM | 3 landing, 2 docs | Landing sections each have their own composition: a live stage, a weighted grid, a diagram that follows the reader, numbered steps, a timeline. Docs pages share one layout on purpose |
+| MOTION | 3 landing, 1 docs | Motion explains: records landing, an acknowledgement in four steps, the part of a diagram a paragraph is about. Every animation has one purpose, and `prefers-reduced-motion` turns all of it off. Docs have hover and focus states only |
 
 ## Authority
 
-- **Mode: create.** The project had no visual system before this file.
-- **Preserved:** the logo in `assets/` (wordmark and mark), unchanged. Its colors set the palette: orange `#E8590C` is the accent, cream `#F5EFE9` is the dark theme's text, stone `#1C1917` is the light theme's text.
-- **References:** five images the maintainer chose (dark grounds, a light-streak curtain behind the hero, a wide geometric display face, dark cards with thin borders, a bright primary button beside an outlined one). They set the model: dark, quiet, one bright action. Their navy, purple, and pink are not used, because the logo already owns a color.
-- **Departures from the references, on purpose:**
+- **Mode: replace, 2026-12-24.** The maintainer asked for the website to be rebuilt with motion, modern tools, and a look that is clearly not generated filler ([#181](https://github.com/aprian1337/deras/issues/181), [ADR 0012](docs/adr/0012-website-on-astro-and-starlight.md)). The first design (December 2026, MOTION 1, a static hero diagram) is the baseline it replaces.
+- **Preserved:** the logo in `assets/` (wordmark and mark), unchanged. Its colors set the palette: orange `#E8590C` is the accent, cream `#F5EFE9` is the dark theme's text, stone `#1C1917` is the light theme's text. The tokens, type, shape, and glass rules below carry over.
+- **References, and what each one gave:**
+
+| Reference | Taken | Left out |
+|---|---|---|
+| [TigerBeetle](https://tigerbeetle.com) | An interactive explainer that teaches the design (its Amdahl's-law sliders); claims that link to their source | Customer logos and big-number rows; Deras has neither |
+| [Ghostty](https://ghostty.org) | A hero animation made of the product's own material (its ASCII ghost in a terminal) | The near-empty page: Deras has a story to tell under the hero |
+| [Apache Iggy](https://iggy.apache.org), a Rust streaming broker | Benchmark numbers only with the machine and a link to the run | The centered gradient headline and the stat row, the pattern this site avoids |
+| ["Monochrome rectangles"](https://dribbble.com/shots/22155360-Monochrome-rectangles) by Oğuz Yağız Kara on Dribbble | A bento grid where every card holds a fragment of the real thing, not an icon | Its monochrome palette; the logo owns a color |
+| ["Nucleus Cloud"](https://dribbble.com/shots/21619987-Nucleus-Cloud-Dark-Mode-UI-Illustration-Redesign) by Bejamas on Dribbble | A counter-example: a glowing orb centerpiece says nothing about the product | All of it |
+| The first design's five images (dark grounds, a light-streak curtain, a wide geometric display face, dark cards with thin borders, one bright action beside an outlined one) | The mood: dark, quiet, one bright action | Their navy, purple, and pink |
+
+- **Departures, on purpose:**
   - No pill badge above the headline. The project status is a sentence under the actions, because it is a fact the visitor needs, not a label.
-  - Cards only where content has different weights. Equal cards in a mosaic say nothing about which promise matters most.
-  - No orbiting icons or world map. Deras has no customers or regions to show; the hero diagram shows the product's actual idea instead.
+  - Cards only where content has different weights, each with a real fragment: the acknowledgement path, the subscription kinds, the simulator's actual output, the crates in the workspace.
+  - No orbiting icons, world map, or glow. The hero shows the product's actual idea.
 
 ## Visual world
 
@@ -107,9 +119,9 @@ Frosted glass makes the light feel like it passes through the page. It is used o
 | Element | What shows through |
 |---|---|
 | Header, every page | Content scrolling under it |
-| Hero log panel | The rain |
+| Hero stage (the live log) | The rain |
 | Closing panel on the landing page | The rain, which returns there |
-| Open mobile docs menu | The page under it |
+| Docs header | Content scrolling under it |
 
 Cards, the sidebar, and code blocks stay solid.
 
@@ -123,14 +135,15 @@ Blur is 10px with 160% saturation. Browsers without `backdrop-filter` get the so
 
 ### Motif
 
-Vertical streaks of amber light, thin and uneven, brighter at the top and fading downward. They appear in these places only:
+Streaks of amber light, thin and uneven, brighter in the middle and fading at both ends. They appear in these places only:
 
-1. The landing hero, as a curtain behind the diagram, and again behind the closing panel, so the page opens and ends in the rain.
-2. A narrow band of fine streaks hanging from the header on every docs page.
+1. The landing hero, where moving drops are records falling onto the log, over faint still streaks.
+2. Behind the closing panel on the landing page, as still rain drawn at build time from a fixed seed (`Rain.astro`), so the page opens and ends in the rain.
+3. A narrow fringe of fine streaks hanging from the docs header.
 
 ### Icons and imagery
 
-- No icon set. Text labels carry every control except the theme toggle, whose sun and moon are understood without words and keep the crowded header short on phones. Its two icons are hand-drawn in the diagrams' style (`currentColor`, 1.75 stroke, round caps), and the button keeps its name in `aria-label` and a tooltip. Any later icon needs the same kind of reason.
+- No icon set on the landing page: text labels carry every control. The docs use Starlight's own icons for its chrome (search, GitHub, menu, the theme select, chevrons), each with an accessible name. Any other icon needs a reason as strong.
 - No emoji in interface text.
 - No stock illustrations or people. Imagery is diagrams of how Deras works.
 
@@ -150,10 +163,12 @@ Numbers appear only with a source: benchmark figures come from a published repor
 
 ## First viewport (landing)
 
-- **Header:** the logo on the left; Docs, Roadmap, search, and the theme toggle on the right. Glass, fixed over the hero.
-- **Left column, on the ground:** the headline in Unbounded, one paragraph saying what Deras is, then two actions: "Read how it works" (pill, accent fill) and "See the roadmap" (pill, outlined). Under them, one line of status: no release yet, and what the first release will contain.
-- **Right column, over the rain:** the log diagram. One row of numbered log entries, and three readers below it: a stream reader at an offset, a share group taking single messages and acknowledging them, and a live tail at the head.
-- **Below 960px:** the diagram moves under the text and the curtain shortens to fit it.
+- **Header:** the logo on the left; Docs, Roadmap, and GitHub on the right. Glass, sticky.
+- **Left column, on the ground:** the headline in Unbounded, one paragraph saying what Deras is, then two actions: "Read how it works" (pill, accent fill) and "Try it today" (pill, outlined). Under them, one line of status: no release yet, and what the first release will contain.
+- **Right column, the stage:** a glass panel. On top, a canvas where drops fall onto the log and land at the next offset; under the log, markers for the stream reader and the live tail and a worker label on each record in flight. Under the canvas, in HTML: what each subscription is doing now, the share group's workers as buttons that stop a worker, the last dead letter with its reason, and Pause, Replay seed, and New seed.
+- **Below 1080px:** the stage moves under the text.
+
+The landing page is dark in both themes: the rain and the stage only read on a dark ground. The docs follow the reader's theme.
 
 ## Layout
 
@@ -162,16 +177,17 @@ Numbers appear only with a source: benchmark figures come from a published repor
 Sections size to their content; none is a full viewport tall. Order:
 
 1. Hero (above).
-2. **Why Deras:** a weighted grid. "No acknowledged message is lost" takes the large cell; the other four promises share the rest.
-3. **Inside a node:** a shard diagram beside a short explanation of thread per core.
-4. **Check it yourself:** a short intro, then three numbered steps a visitor can run today (replay a simulated cluster, run the CI checks, pick a first issue), in three columns from 960px. Commands show their real output. Performance is a link to the targets page, never a number on the landing page until a published report backs it.
-5. **Where it stands:** the milestones as a vertical timeline, with the finished ones marked done in text.
-6. **Close:** the rain returns behind a glass panel with one sentence and the link to the docs, then the footer with the project links that exist.
+2. **What Deras promises:** a weighted grid. "No acknowledged message is lost" spans the full width, with the acknowledgement path played in four steps; then the subscription kinds beside the simulator's real output; then thread per core beside the crates in the workspace.
+3. **Inside a node:** the shard diagram stays in view while three steps scroll past it, and each step lights the part it describes.
+4. **Check it yourself:** three numbered steps a visitor can run today, with a Copy button on each command.
+5. **Where it stands:** the milestones as a vertical timeline. The finished stretch of the line fills in as it scrolls into view.
+6. **Close:** still rain behind a glass panel with one sentence and the link to the docs, then the footer with the project links that exist.
 
 ### Docs
 
-- Sidebar with Get started, How it works, Guides, Reference, and Internals; reading column; on-page table of contents.
-- Every page ends with previous and next links within its section.
+- Starlight: sidebar with Introduction, Get started, How it works, Guides, Reference, and Internals, each section's own page first; reading column; on-page table of contents; search with `Ctrl K` or `/`.
+- Every page ends with previous and next links and a link to edit it on GitHub.
+- A section's page ends with cards for the pages in it.
 
 ### Breakpoints
 
@@ -198,19 +214,34 @@ Scale: 4, 8, 12, 16, 24, 32, 48, 72, 112px. Section padding is 112px on desktop 
 | Focus | 2px `--link` outline with 2px offset, on every interactive element |
 | Code block | `--raised`, 8px radius, scrolls inside itself, never the page |
 | Table | Header row on `--raised`, rows separated by `--divider`, wrapped in a scroll box on narrow screens |
-| Theme toggle | A 44px round button whose icon shows the theme it switches to: a sun on dark, a moon on light. `aria-label` and `title` say "Switch to light theme" or "Switch to dark theme" |
-| Search | Opens from the header, `/` focuses it, results grouped by section |
-| Mobile menu | A native disclosure (`<details>`), works without JavaScript, labeled "Menu" |
+| Theme select (docs) | Starlight's select: Dark, Light, or Auto, which follows the system |
+| Worker button (landing) | A 44px pill per share-group worker: its name and what it holds; pressing it stops the worker. Disabled and dashed while stopped |
+| Copy button | In the command's title bar, never over the command; says "Copied" for 1.6 seconds |
+| Search | Starlight's Pagefind search: opens from the header, `Ctrl K` or `/` opens it |
+| Mobile menu | Starlight's menu button on the docs; the landing header's three links fit on a phone without one |
 
 ### States
 
 - **Search:** while the index loads it says "Loading search". With no match it says so and suggests the docs index. If the index fails to load it says search is unavailable and links to the docs index.
 - **Missing page (404):** says the page does not exist, links to the docs index and the home page.
-- **No JavaScript:** every page reads and navigates; only search and the theme toggle need scripts.
+- **No JavaScript:** every page reads and navigates; search, the theme select, and the landing page's live model need scripts.
 
 ## Motion
 
-Hover and focus only, under 150ms, ease-out. Buttons change fill or border on hover. Nothing fades in on scroll, floats, or pulses. With `prefers-reduced-motion`, transitions are removed.
+Each animation names one purpose. Anything that cannot is cut.
+
+| Where | What moves | Purpose | How |
+|---|---|---|---|
+| Hero stage | Drops fall, splash, and run to the head; the log slides as records land; records glow briefly when new | Explanation: how a write lands and who reads it | Canvas, driven by the seeded model in `logsim/sim.ts`. Pauses when off screen or in a background tab |
+| Promise cards | Each card fades up 16px the first time it scrolls into view, one after another | Spatial continuity | `motion`, 500ms, the shared ease-out |
+| Acknowledgement card | Its four steps light in order, once | Explanation: the order of an acknowledged write | Data attribute steps, 300ms transitions |
+| Inside a node | The diagram part for the step being read lights up | Explanation | IntersectionObserver, 300ms transitions |
+| Roadmap | The done stretch of the timeline fills | State | CSS scroll-driven animation where supported; elsewhere the line is static |
+| Buttons, links, chips | Fill or border on hover; scale 0.97 on press | Feedback | CSS, 120 to 150ms |
+
+- One curve everywhere: `cubic-bezier(0.23, 1, 0.32, 1)`. Nothing eases in, nothing bounces, nothing loops except the live model, which a visitor can pause.
+- **Reduced motion:** the stage draws one still frame and waits for Play, cards appear in place, the acknowledgement shows its final step, and transitions are removed.
+- **No script:** every section reads; the stage's text says what the model shows, and its controls are hidden because they need the model.
 
 ## Voice
 
@@ -231,8 +262,8 @@ The console is a working surface, so it uses the same tokens, type, and shape at
 
 ## Target and verification
 
-- **Target:** the reference images set the mood only. No generated UI image was made, because no image tool is set up, so there is no 1:1 target and no claim of one.
-- **Each UI pull request** includes screenshots at 1440px and 390px wide in both themes, the antislop delivery gate with the reason for each visual choice, and a keyboard pass: Tab in visual order, visible focus, Escape closes what opens.
+- **Target:** the references set structure and mood only. No generated UI image was made, because no image tool is set up, so there is no 1:1 target and no claim of one.
+- **Each UI pull request** includes screenshots at 1440px and 390px wide, from the Cloudflare preview of its branch, the antislop delivery gate with the reason for each visual choice, and a keyboard pass: Tab in visual order, visible focus, Escape closes what opens.
 - **Contrast** for any new pair is computed and added to the table above.
 - **From M3**, automated accessibility checks run in the console's browser tests (PLAN 16.10).
 
@@ -246,8 +277,12 @@ The console is a working surface, so it uses the same tokens, type, and shape at
 | Unbounded for display | Continues the logo's round geometry |
 | System faces for body and code | Comfortable reading, no extra download |
 | Both themes | Docs are read in daylight as well as at night |
-| Hero stays dark in light theme | The streaks only read on dark |
 | Glass on four elements | The maintainer asked for more glass. It goes only where light or content shows through; this is above the antislop cap of one or two elements, kept as an owner decision |
 | Weighted grid for "why" | Durability is the promise the others rest on |
 | Diagrams instead of illustrations | They explain the product; decoration would not |
-| Motion 1 | Docs are for reading; nothing should compete with the text |
+| Motion 1 in the docs | Docs are for reading; nothing should compete with the text |
+| Rain as data on the landing page | The name means downpour and the product is a log of arriving records; the motif and the mechanism are one image |
+| A live, seeded model in the hero | A visitor can stop a worker and watch the lease run out, which a diagram can only describe. Seeding it matches how the project tests itself |
+| Landing page dark only | The stage and the rain only read on dark; the docs keep both themes for reading |
+| Motion 3 on the landing page only | The maintainer asked for motion; it is spent where it explains, and the docs stay at 1 |
+| Astro and Starlight | [ADR 0012](docs/adr/0012-website-on-astro-and-starlight.md) |
