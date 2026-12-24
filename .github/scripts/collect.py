@@ -229,10 +229,27 @@ def crate_dir(path):
     return match[1] if match else None
 
 
-def changed_crates(opts):
+def changed_paths(opts):
+    """The paths this pull request changes, or None when no list was given (a push to main)."""
     if not opts.changed or not Path(opts.changed).is_file():
-        return set()
-    return {crate_dir(line.strip()) for line in Path(opts.changed).read_text().splitlines()} - {None}
+        return None
+    return {line.strip() for line in Path(opts.changed).read_text().splitlines() if line.strip()}
+
+
+def changed_crates(opts):
+    return {crate_dir(path) for path in changed_paths(opts) or ()} - {None}
+
+
+def file_origin(path, opts):
+    """"main" for a finding in a file this pull request leaves as it is on the base branch.
+
+    Checks that read every file of the tree (spelling, licenses, workflows) report the base
+    branch's problems on every pull request too; those are not the pull request's to fix.
+    """
+    changed = changed_paths(opts)
+    if changed is None or not path:
+        return "new"
+    return "new" if path in changed else "main"
 
 
 def parse_junit(check, text, code, opts):
@@ -754,9 +771,10 @@ def parse_typos(check, text, code, opts):
         typo = event.get("typo") or "?"
         corrections = event.get("corrections") or []
         better = " or ".join(f"`{c}`" for c in corrections[:3]) or "a correct spelling"
+        path = relative(event.get("path"))
         found.append(
             F.make(check, "suggestion", f"`{typo}` should be {better}", rule="typo",
-                   path=relative(event.get("path")), line=event.get("line_num"),
+                   path=path, line=event.get("line_num"), origin=file_origin(path, opts),
                    reproduce="typos", fix="Fix it with `typos --write-changes`, or add the word to _typos.toml if it is right.")
         )
     return Result(found, understood=bool(found) and code in (0, 2))
@@ -795,7 +813,7 @@ def parse_reuse(check, text, code, opts):
         what = " and ".join(sorted({"license" if "licensing" in k else "copyright" for k in kinds}))
         found.append(
             F.make(check, "must-fix", f"{path} has no SPDX {what} header", rule="reuse", path=path, line=1,
-                   reproduce="reuse lint",
+                   reproduce="reuse lint", origin=file_origin(path, opts),
                    fix=REUSE_FIX)
         )
     for kind in ("bad_licenses", "deprecated_licenses", "licenses_without_extension", "missing_licenses", "unused_licenses", "read_errors"):
@@ -834,7 +852,7 @@ def parse_zizmor(check, text, code, opts):
         ident = item.get("ident") or "zizmor"
         found.append(
             F.make(check, level, f"{item.get('desc') or ident}" + (f": {annotation}" if annotation else ""),
-                   rule=f"zizmor/{ident}", path=path, line=line,
+                   rule=f"zizmor/{ident}", path=path, line=line, origin=file_origin(path, opts),
                    detail="\n".join(((location.get("concrete") or {}).get("feature") or "").splitlines()[:12]) or None,
                    reproduce="zizmor --persona=pedantic .github/workflows",
                    fix=f"See {item.get('url') or 'https://docs.zizmor.sh/audits/'} for the fix, or add a "

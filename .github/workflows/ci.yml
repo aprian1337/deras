@@ -98,6 +98,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its first parent, to list what the pull request changes.
+          fetch-depth: 2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -108,11 +110,11 @@ jobs:
       # this pull request changes, which may be the cause, and is a suggestion otherwise.
       - name: List the changed paths
         if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
-          git diff --name-only "${BASE_SHA}" HEAD > "${RUNNER_TEMP}/changed.txt"
+        # A pull request is checked out as its merge into the newest base branch, whose first
+        # parent is that base: the diff against it is exactly what the pull request changes. The
+        # base SHA in the event can be older than the base it is merged with, and diffing against
+        # it would count other merged work as this pull request's.
+        run: git diff --name-only HEAD^1 HEAD > "${RUNNER_TEMP}/changed.txt"
       - name: Tests
         env:
           # The compio driver tests run on io_uring and polling; on Linux a missing
@@ -538,18 +540,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: typos@1.53.0,zizmor@1.33.1
+      # These checks read the whole tree. On a pull request, a finding in a file it does not
+      # change is the base branch's, so it is shown as already on main and never blocks.
+      - name: List the changed paths
+        if: github.event_name == 'pull_request'
+        # A pull request is checked out as its merge into the newest base branch, whose first
+        # parent is that base: the diff against it is exactly what the pull request changes. The
+        # base SHA in the event can be older than the base it is merged with, and diffing against
+        # it would count other merged work as this pull request's.
+        run: git diff --name-only HEAD^1 HEAD > "${RUNNER_TEMP}/changed.txt"
       # A misspelling is a Suggestion; it never blocks.
       - name: Spelling
-        run: python3 .github/scripts/collect.py --check "${CHECK}" --parser typos -- typos --format json
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser typos --changed "${RUNNER_TEMP}/changed.txt" --
+          typos --format json
       # The REUSE tool's own image, pinned by digest. Run as a container rather than installed
       # from PyPI, so its GPL dependencies never appear in this repository's dependency graph.
       - name: REUSE compliance
         if: ${{ !cancelled() }}
         run: >-
-          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --changed "${RUNNER_TEMP}/changed.txt" --
           docker run --rm --volume "${GITHUB_WORKSPACE}:/data"
           fsfe/reuse:6.3.0@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6 lint --json
       # Online audits look up pinned actions for known vulnerabilities and impostor commits;
@@ -559,7 +573,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --changed "${RUNNER_TEMP}/changed.txt" --
           zizmor --persona=pedantic --format=json .github
       - name: Tests of the CI scripts
         if: ${{ !cancelled() }}

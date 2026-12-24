@@ -286,6 +286,32 @@ class Parsers(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual({f["title"].split("`")[3] for f in found}, {"receive", "the"})
 
+    def test_typos_in_files_the_pull_request_leaves_alone_are_mains(self):
+        # Spelling reads the whole tree, so a typo already on main shows on every pull
+        # request; it is reported as main's, not blamed on the change (as on #111).
+        with tempfile.TemporaryDirectory() as directory:
+            changed = Path(directory) / "changed.txt"
+            changed.write_text("crates/other.rs\n")
+            _, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"),
+                                    "--changed", str(changed))
+            self.assertEqual({f["origin"] for f in found}, {"main"})
+            changed.write_text("docs-typo.md\n")
+            _, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"),
+                                    "--changed", str(changed))
+            self.assertEqual({f["origin"] for f in found}, {"new"})
+        # A push to main has no list: everything counts.
+        _, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"))
+        self.assertEqual({f["origin"] for f in found}, {"new"})
+
+    def test_a_missing_license_header_on_main_does_not_block_a_pull_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            changed = Path(directory) / "changed.txt"
+            changed.write_text("README.md\n")
+            code, found, _ = collected("--check", "Licenses", "--parser", "reuse", "--input", fixture("reuse.json"),
+                                       "--changed", str(changed))
+        self.assertEqual(code, 0)
+        self.assertEqual(found[0]["origin"], "main")
+
     def test_reuse_missing_header_is_must_fix(self):
         code, found, _ = collected("--check", "Licenses", "--parser", "reuse", "--input", fixture("reuse.json"))
         self.assertEqual(code, 1)
