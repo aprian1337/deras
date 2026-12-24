@@ -378,6 +378,7 @@ dependencies = [
  "deras-io",
  "deras-meta",
  "deras-proto",
+ "deras-server",
  "deras-storage",
  "deras-term",
  "insta",

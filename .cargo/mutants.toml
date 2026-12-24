@@ -9,15 +9,16 @@
 all_features = true
 
 # Repository tooling is exercised by running it in CI, not by unit tests. The fuzz checks in
-# deras-server and the storage fault scenario in deras-sim are test code: a mutant there changes
-# which inputs are tried or weakens a check, and only a test of the tests could catch it. The
-# code they check is mutated as usual, and the scenario's own test plants a bug to show that its
-# checks still fail one.
+# deras-server and the storage fault and serving scenarios in deras-sim are test code: a mutant
+# there changes which inputs are tried or weakens a check, and only a test of the tests could
+# catch it. The code they check is mutated as usual, and each scenario's own test plants a bug to
+# show that its checks still fail one.
 exclude_globs = [
   "xtask/**",
   "crates/deras-server/src/fuzzing.rs",
   "crates/deras-server/src/fuzzing/**",
   "crates/deras-sim/src/scenario/storage_faults.rs",
+  "crates/deras-sim/src/scenario/serving.rs",
 ]
 
 # Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
@@ -47,6 +48,34 @@ exclude_re = [
   'replace > with >= in together',
   # The high half is shifted clear of the low half, so | and ^ give the same id.
   'replace \| with \^ in random_u128',
+  # Each part of a watch or subscription id is masked and shifted into bits of its own, so
+  # | and ^ give the same id.
+  'replace \| with \^ in (subscription_id|watch_id)',
+  # A timer is only replaced for an earlier time; one for the instant it already fires at wakes
+  # the connection at the same moment.
+  'replace < with <= in Timer::rearm',
+  # A fetch part at exactly its limit that reads again keeps nothing past the limit and is then
+  # full, so < and <= return the same bytes.
+  'replace < with <= in Part::can_take_more',
+  # Nothing in a running node moves a partition's start yet (retention is #168), so the start
+  # it reports is always zero.
+  'replace Served<S, R>::start -> Offset with Default::default\(\)',
+  # `newest.last_offset < last` in produce (column 53) picks the queue a produce waits in: the
+  # waiters, in offset order, or the late retries. A commit answers both, in offset order, once
+  # it writes their last offset, so the choice changes how much a commit scans, never what it
+  # answers.
+  'data\.rs:\d+:53: replace < with (<=|==|>) in Partitions<S, R>::produce',
+  # The range check in read (column 36): the log refuses an offset outside it with the same
+  # code, so either check answers OFFSET_OUT_OF_RANGE.
+  'data\.rs:\d+:36: replace \|\| with && in Partitions<S, R>::read',
+  # The skip in commit (column 39): a failed partition is never dirty, since its produces are
+  # refused before an append, and a sync it was due fails again as Poisoned and keeps it
+  # failed, so skipping it or not ends the same.
+  'data\.rs:\d+:39: replace \|\| with && in Partitions<S, R>::commit',
+  # The release of waiters and late retries in commit (columns 58 and 61): a commit either
+  # makes every appended batch written or answers the ones a full disk discarded, so no waiter
+  # is left whose last offset is the committed offset, and < and <= release the same ones.
+  'data\.rs:\d+:(58|61): replace < with <= in Partitions<S, R>::commit',
   # The stream catalog scenario plants a stray only once `streams/` exists; the NotFound arm
   # covers a first start whose crash lost that directory, which no CI seed reaches. Treating
   # another error as NotFound would hide a planting failure, not a node bug.

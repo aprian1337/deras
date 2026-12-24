@@ -21,6 +21,7 @@ deras-core = { path = "crates/deras-core" }
 deras-storage = { path = "crates/deras-storage" }
 deras-meta = { path = "crates/deras-meta" }
 deras-term = { path = "crates/deras-term" }
+deras-server = { path = "crates/deras-server" }
 crc32c = "0.6.9"
 # Lock-free bounded queues for the rings between shards; already in the tree
 # through compio.

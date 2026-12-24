@@ -80,7 +80,7 @@ fn parse(args: &[String]) -> Result<Mode, Diagnostic> {
 /// Every scenario's run for `seed`, by name. The storage fault scenario
 /// runs with the fault the seed picks, so every fault gets a fifth of the
 /// seeds and a seed costs one run of it.
-fn runs(seed: u64) -> [(String, Outcome); 8] {
+fn runs(seed: u64) -> [(String, Outcome); 9] {
     let faults = scenario::storage_faults(seed);
     [
         ("counter".to_owned(), scenario::counter(seed)),
@@ -99,6 +99,7 @@ fn runs(seed: u64) -> [(String, Outcome); 8] {
             "idempotent producer".to_owned(),
             scenario::idempotent_producer(seed).outcome,
         ),
+        ("serving".to_owned(), scenario::serving(seed).outcome),
         (format!("storage faults ({})", faults.fault), faults.outcome),
     ]
 }
