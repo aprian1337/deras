@@ -24,7 +24,7 @@
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use deras_core::subject::SubjectFilter;
@@ -38,7 +38,7 @@ use deras_proto::subject::Subject;
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     LogConfig, Partition, PartitionConfig, Produced, ProducerConfig, SegmentCache,
-    SegmentCacheConfig, StorageError, TailCache,
+    SegmentCacheConfig, SpaceConfig, SpaceEvent, SpaceGuard, StorageError, TailCache,
 };
 
 use super::error::{partition_failure, storage_failure};
@@ -72,6 +72,8 @@ pub struct DataConfig {
     pub segment_cache: SegmentCacheConfig,
     /// Bounds on each partition's producer state.
     pub producers: ProducerConfig,
+    /// The free space kept on the data disk, and how often it is read.
+    pub space: SpaceConfig,
     /// The term written into every batch until replication arrives (M4).
     pub term: Term,
 }
@@ -87,6 +89,7 @@ impl DataConfig {
         tail_cache_bytes: 64 * 1024 * 1024,
         segment_cache: SegmentCacheConfig::DEFAULT,
         producers: ProducerConfig::DEFAULT,
+        space: SpaceConfig::DEFAULT,
         term: Term::new(1),
     };
 }
@@ -469,6 +472,14 @@ pub struct Partitions<S: Fs + Clone, R> {
     /// Where each produced batch starts and ends, reused.
     bounds: Vec<(usize, usize)>,
     encoder: batch::BatchEncoder,
+    /// Admits writes while the data disk has room above its reserve.
+    space: SpaceGuard,
+    /// Changes in whether writes are admitted, for the driver to log.
+    space_events: Vec<SpaceEvent>,
+    /// Whether the last reading of free space failed, and the failure when
+    /// it is new, for the driver to log once.
+    space_unreadable: bool,
+    space_error: Option<String>,
 }
 
 impl<S: Fs + Clone, R> core::fmt::Debug for Partitions<S, R> {
@@ -483,12 +494,16 @@ impl<S: Fs + Clone, R> core::fmt::Debug for Partitions<S, R> {
 impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// No partitions yet, on `fs`.
     ///
+    /// The data disk is watched at the root of `fs` until
+    /// [`watch_disk`](Self::watch_disk) names it.
+    ///
     /// # Errors
     ///
-    /// [`StorageError::Config`] if the segment cache settings are out of
-    /// range.
+    /// [`StorageError::Config`] if the segment cache or free-space
+    /// settings are out of range.
     pub fn new(fs: S, config: DataConfig) -> Result<Self, StorageError> {
         let segments = SegmentCache::new(config.segment_cache)?;
+        let space = SpaceGuard::new(Path::new(""), config.space)?;
         Ok(Self {
             fs,
             config,
@@ -504,7 +519,69 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             unfiltered: Vec::new(),
             bounds: Vec::new(),
             encoder: batch::BatchEncoder::new(),
+            space,
+            space_events: Vec::new(),
+            space_unreadable: false,
+            space_error: None,
         })
+    }
+
+    /// Watches the free space of the disk holding `path`, which `fs`
+    /// resolves and every refusal names: the node's data directory.
+    #[must_use]
+    pub fn watch_disk(mut self, path: &Path) -> Self {
+        // The settings were checked in `new`.
+        if let Ok(space) = SpaceGuard::new(path, self.config.space) {
+            self.space = space;
+        }
+        self
+    }
+
+    /// The guard of the data disk: its gauges and counts.
+    #[must_use]
+    pub const fn space(&self) -> &SpaceGuard {
+        &self.space
+    }
+
+    /// Takes the changes in whether writes are admitted since the last
+    /// call, each to be logged once.
+    pub fn take_space_events(&mut self) -> std::vec::Drain<'_, SpaceEvent> {
+        self.space_events.drain(..)
+    }
+
+    /// Takes why free space could not be read, once each time readings
+    /// start failing.
+    pub fn take_space_error(&mut self) -> Option<String> {
+        self.space_error.take()
+    }
+
+    /// Reads free space if the guard asks for it. A failed reading changes
+    /// nothing: writes go on being admitted or refused as before, and the
+    /// next produce reads again. The first failure in a row is reported.
+    async fn measure_space(&mut self, now: Instant) {
+        match self.space.check(&self.fs, now).await {
+            Ok(event) => {
+                self.space_unreadable = false;
+                self.space_events.extend(event);
+            }
+            Err(error) => {
+                if !self.space_unreadable {
+                    self.space_unreadable = true;
+                    self.space_error = Some(format!(
+                        "cannot read the free space of the disk holding {}: {error}; writes go on \
+                         without the reserve until a reading succeeds",
+                        self.space.path().display()
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Notes that the file system refused a write for lack of space.
+    fn no_space(&mut self) {
+        if let Some(event) = self.space.no_space() {
+            self.space_events.push(event);
+        }
     }
 
     /// The shard's buffer pool.
@@ -735,6 +812,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
 
     async fn produce(&mut self, mut op: ProduceOp, reply: R, now: Instant, wall_ms: i64) {
         let term = self.config.term;
+        if self.space.measure_due(now) && self.served.contains_key(&op.partition) {
+            self.measure_space(now).await;
+        }
         let Some(served) = self.served.get_mut(&op.partition) else {
             let done = failed_produce(Failure::unknown(op.partition), op.batches);
             self.done.push((reply, Done::Produced(done)));
@@ -746,6 +826,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             Some(Failure::busy(
                 "the partition has as many produces waiting for a commit as it takes",
             ))
+        } else if let Err(full) = self.space.admit(op.batches.len() as u64) {
+            Some(storage_failure(&StorageError::DiskFull {
+                full,
+                discarded_from: None,
+            }))
         } else {
             check_batches(&op, &served.stream, &mut self.scratch, &mut self.bounds).err()
         };
@@ -771,13 +856,24 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             answer_discarded(served, *from, failure, &mut self.done);
         }
         let failure = failure.map(|(failure, _)| failure);
+        let start = served.start();
+        if failure
+            .as_ref()
+            .is_some_and(|failure| failure.code == ErrorCode::STORAGE_FULL)
+        {
+            self.no_space();
+        }
         op.batches.clear();
         let done = ProduceDone {
             failure,
             base_offset: first.unwrap_or_default(),
             log_append_time: if append_time { wall_ms } else { -1 },
-            log_start_offset: served.start(),
+            log_start_offset: start,
             batches: op.batches,
+        };
+        let Some(served) = self.served.get_mut(&op.partition) else {
+            self.done.push((reply, Done::Produced(done)));
+            return;
         };
         // A refused batch answers at once. So does a request whose batches
         // were all committed already: retries of batches written long ago.
@@ -983,6 +1079,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 Ok(_) => {}
                 Err(error) => {
                     let failure = storage_failure(&error);
+                    if error.is_retryable()
+                        && let Some(event) = self.space.no_space()
+                    {
+                        self.space_events.push(event);
+                    }
                     if let StorageError::DiskFull {
                         discarded_from: Some(from),
                         ..

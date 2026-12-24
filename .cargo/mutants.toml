@@ -25,6 +25,9 @@ exclude_globs = [
 # regex over the mutant's name as cargo-mutants prints it, with a comment saying why it is
 # accepted. Prefer a better test; add an entry only when the reviewer agrees.
 exclude_re = [
+  # Writes one line to standard error and nothing else; the line itself is space_line's,
+  # which the hub's tests check.
+  'replace log_space with \(\)',
   # Durability is invisible until power is lost; the crash tests in M1 (PLAN 10.1) cover it.
   'replace <impl File for CompioFile>::sync_data -> io::Result<\(\)> with Ok\(\(\)\)',
   # The codec bits are cleared before the codec id is put in, so | and ^ give the same value.

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deras_io::compio::Driver;
+use deras_storage::SpaceConfig;
 use deras_term::Diagnostic;
 
 pub(crate) use options::{OPTIONS, Spec, by_flag};
@@ -109,6 +110,8 @@ pub(crate) struct Config {
     pub(crate) control_plane_cores: Setting<usize>,
     pub(crate) driver: Setting<Driver>,
     pub(crate) drain_timeout: Setting<Duration>,
+    pub(crate) disk_reserve_percent: Setting<u8>,
+    pub(crate) disk_check_interval: Setting<Duration>,
 }
 
 impl Default for Config {
@@ -120,6 +123,8 @@ impl Default for Config {
             control_plane_cores: Setting::default(2),
             driver: Setting::default(Driver::Auto),
             drain_timeout: Setting::default(Duration::from_millis(5000)),
+            disk_reserve_percent: Setting::default(SpaceConfig::DEFAULT.reserve_percent),
+            disk_check_interval: Setting::default(SpaceConfig::DEFAULT.check_interval),
         }
     }
 }
@@ -148,6 +153,8 @@ pub(crate) struct Node {
     pub(crate) cores: NonZeroUsize,
     pub(crate) driver: Driver,
     pub(crate) drain_timeout: Duration,
+    /// Free space kept on the data disk, and how often it is read.
+    pub(crate) space: SpaceConfig,
 }
 
 /// A configuration file read from disk.
@@ -296,6 +303,13 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<Loaded, Invalid> {
     let shards = config.shard_count(inputs.cores);
     problems.extend(check_ports(&config, shards));
     problems.extend(check_data_dir(&config));
+    let space = match space_config(&config) {
+        Ok(space) => space,
+        Err(problem) => {
+            problems.push(problem);
+            SpaceConfig::DEFAULT
+        }
+    };
     if !problems.is_empty() {
         return Err(Invalid { problems, warnings });
     }
@@ -306,6 +320,7 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<Loaded, Invalid> {
         cores: inputs.cores,
         driver: config.driver.value,
         drain_timeout: config.drain_timeout.value,
+        space,
     };
     Ok(Loaded {
         config,
@@ -394,6 +409,35 @@ fn check_ports(config: &Config, shards: usize) -> Option<Problem> {
             usize::from(u16::MAX) - shards
         ),
     })
+}
+
+/// The free-space settings, checked by the storage layer that runs them, so
+/// that the message is the one it would give.
+fn space_config(config: &Config) -> Result<SpaceConfig, Problem> {
+    let mut space = SpaceConfig::DEFAULT;
+    space.reserve_percent = config.disk_reserve_percent.value;
+    space.check_interval = config.disk_check_interval.value;
+    space.validate().map_err(|error| {
+        let (key, source) = match error {
+            deras_storage::ConfigError::CheckInterval => (
+                options::DISK_CHECK_INTERVAL,
+                &config.disk_check_interval.source,
+            ),
+            _ => (
+                options::DISK_RESERVE_PERCENT,
+                &config.disk_reserve_percent.source,
+            ),
+        };
+        let fix = options::by_key(key)
+            .map_or_else(String::new, |spec| format!("set it to {}", spec.expected));
+        Problem {
+            option: Some(key.to_owned()),
+            source: Some(source.clone()),
+            what: error.to_string(),
+            fix,
+        }
+    })?;
+    Ok(space)
 }
 
 /// The data directory may be missing, since the node creates it, but if the

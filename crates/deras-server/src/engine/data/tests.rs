@@ -1001,14 +1001,12 @@ fn value_at(shard: &mut Partitions<MemFs, u32>, offset: Offset) -> Vec<u8> {
 #[test]
 fn a_full_disk_fails_only_the_produces_it_discarded() {
     let mut discards = 0;
+    // No reserve: the file system's own refusals are what this checks.
+    let mut config = DataConfig::small();
+    config.space.reserve_percent = 0;
     for extra in (0..6_000).step_by(97) {
         let fs = MemFs::new();
-        let mut shard = shard_on(
-            &fs,
-            DataConfig::small(),
-            StreamSettings::default(),
-            small_log(),
-        );
+        let mut shard = shard_on(&fs, config, StreamSettings::default(), small_log());
         fs.set_capacity(Some(fs.used_bytes() + extra));
         // Each produce that succeeded, with the value it wrote.
         let mut written: Vec<(Offset, Vec<u8>)> = Vec::new();
@@ -1099,4 +1097,134 @@ fn a_failed_sync_leaves_no_work_behind() {
     shard.submit(produce(&[orders(1)]), 2).unwrap();
     let done = step(&mut shard, 1_000);
     assert_eq!(code(&done[0].1), Some(ErrorCode::STORAGE_ERROR));
+}
+
+/// A disk under its reserve refuses produces with `storage_full` and goes on
+/// serving reads; writes resume once retention or the operator frees space.
+#[test]
+fn a_disk_under_its_reserve_refuses_produces_and_serves_reads() {
+    let fs = MemFs::new();
+    let mut config = DataConfig::small();
+    config.space.check_interval = Duration::from_millis(100);
+    let mut shard =
+        shard_on(&fs, config, StreamSettings::default(), small_log()).watch_disk(Path::new("p"));
+    // Room for this produce, which also takes the guard's first reading.
+    fs.set_capacity(Some(1_000_000));
+    shard.submit(produce(&[orders(2)]), 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(code(&done[0].1), None, "{done:?}");
+    assert_eq!(shard.take_space_events().count(), 0);
+    assert!(!shard.space().gauges().full);
+
+    // 2% free of the disk, under the 5% reserve: the next reading stops writes.
+    let used = fs.used_bytes();
+    fs.set_capacity(Some(used + used / 49));
+    shard.submit(produce(&[orders(1)]), 2).unwrap();
+    let done = step(&mut shard, 200);
+    let failure = produced(&done[0].1).failure.as_ref().expect("refused");
+    assert_eq!(failure.code, ErrorCode::STORAGE_FULL);
+    assert_eq!(failure.retry_after_ms, Some(1_000));
+    assert!(
+        failure.message.starts_with("the disk holding p is full")
+            && failure
+                .message
+                .contains("under the 5% reserve; writes resume once"),
+        "{}",
+        failure.message
+    );
+    let events: Vec<String> = shard.take_space_events().map(|e| e.to_string()).collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        events[0].starts_with("the disk holding p is full")
+            && events[0].ends_with("writes are refused and reads go on"),
+        "{events:?}"
+    );
+    let gauges = shard.space().gauges();
+    assert!(gauges.full);
+    assert_eq!(gauges.total_bytes, used + used / 49);
+    assert_eq!(gauges.reserve_bytes, gauges.total_bytes * 5 / 100);
+    let stats = shard.space().stats();
+    assert_eq!((stats.times_full, stats.refused_writes), (1, 1));
+    assert!(stats.refused_bytes > 0);
+
+    // Reads go on.
+    shard
+        .submit(read(Position::Offset(Offset::ZERO)), 3)
+        .unwrap();
+    let done = step(&mut shard, 300);
+    let read = read_done(&done[0].1);
+    assert_eq!(read.failure, None);
+    assert_eq!(read.batch_count, 1);
+
+    // A second refusal logs nothing new.
+    shard.submit(produce(&[orders(1)]), 4).unwrap();
+    let done = step(&mut shard, 400);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::STORAGE_FULL));
+    assert_eq!(shard.take_space_events().count(), 0);
+
+    // Space comes back: the next produce reads it and is written.
+    fs.set_capacity(Some(used * 2));
+    shard.submit(produce(&[orders(1)]), 5).unwrap();
+    let done = step(&mut shard, 500);
+    assert_eq!(code(&done[0].1), None, "{done:?}");
+    let events: Vec<String> = shard.take_space_events().map(|e| e.to_string()).collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        events[0].starts_with("the disk holding p has")
+            && events[0].ends_with("free again; writes resume"),
+        "{events:?}"
+    );
+    assert!(!shard.space().gauges().full);
+    assert_eq!(shard.space().stats().times_full, 1);
+}
+
+/// When the file system refuses a write before the reserve is reached, the
+/// guard stops admitting writes until a reading shows room again.
+#[test]
+fn a_refused_write_stops_writes_until_space_returns() {
+    let fs = MemFs::new();
+    let mut config = DataConfig::small();
+    config.space.reserve_percent = 0;
+    let mut shard = shard_on(&fs, config, StreamSettings::default(), small_log());
+    let mut refused = None;
+    for round in 1..200 {
+        fs.set_capacity(Some(fs.used_bytes() + 600));
+        shard.submit(produce(&[orders(4)]), round).unwrap();
+        let done = step(&mut shard, round.into());
+        if code(&done[0].1) == Some(ErrorCode::STORAGE_FULL) {
+            refused = Some(round);
+            break;
+        }
+    }
+    assert!(refused.is_some(), "the disk never filled");
+    let events: Vec<String> = shard.take_space_events().map(|e| e.to_string()).collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0].contains("no space left"), "{events:?}");
+    assert!(shard.space().stats().no_space_errors >= 1);
+    fs.set_capacity(None);
+    shard.submit(produce(&[orders(1)]), 900).unwrap();
+    let done = step(&mut shard, 900);
+    assert_eq!(code(&done[0].1), None, "{done:?}");
+    assert_eq!(shard.take_space_events().count(), 1, "writes resumed");
+}
+
+/// A disk whose free space cannot be read is said once, and writes go on.
+#[test]
+fn an_unreadable_disk_is_reported_once_and_writes_go_on() {
+    let mut shard = default_shard().watch_disk(Path::new("missing"));
+    for round in 1..=3 {
+        shard.submit(produce(&[orders(1)]), round).unwrap();
+        let done = step(&mut shard, u64::from(round) * 2_000);
+        assert_eq!(code(&done[0].1), None, "{done:?}");
+        let error = shard.take_space_error();
+        if round == 1 {
+            let error = error.expect("reported");
+            assert!(
+                error.starts_with("cannot read the free space of the disk holding missing"),
+                "{error}"
+            );
+        } else {
+            assert_eq!(error, None, "reported once");
+        }
+    }
 }

@@ -54,6 +54,10 @@ shards = "auto"
 control_plane_cores = 2
 driver = "auto"
 drain_timeout_ms = 5000
+
+[storage]
+disk_reserve_percent = 5
+disk_check_interval_ms = 1000
 ```
 
 ## `data_dir`
@@ -127,6 +131,30 @@ How long SIGTERM waits for open connections to finish before the node exits anyw
 | Accepts | a whole number of milliseconds from 0 to 600000 |
 | Environment | `DERAS_RUNTIME_DRAIN_TIMEOUT_MS` |
 | Flag | `--drain-timeout MS` |
+
+## `storage.disk_reserve_percent`
+
+Share of the data disk, in percent, kept free. When free space falls under it, the node refuses produces with the throttled error `storage_full`, which names the disk and the free space needed to resume, and goes on serving reads. Writes resume once free space is one percent above the reserve, so a disk at the line does not flap. Only retention frees space. `0` keeps no reserve: writes stop only when the file system refuses one.
+
+| | |
+|---|---|
+| Type | integer |
+| Default | `5` |
+| Accepts | a whole number of percent from 0 to 50 |
+| Environment | `DERAS_STORAGE_DISK_RESERVE_PERCENT` |
+| Flag | none |
+
+## `storage.disk_check_interval_ms`
+
+Longest time between two readings of the data disk's free space. Each shard also reads it sooner when the bytes it wrote since the last reading may have used a share of the room above the reserve, and on every produce while the disk is full, so a fast writer cannot run past the reserve between readings.
+
+| | |
+|---|---|
+| Type | integer |
+| Default | `1000` |
+| Accepts | a whole number of milliseconds from 1 to 3600000 |
+| Environment | `DERAS_STORAGE_DISK_CHECK_INTERVAL_MS` |
+| Flag | none |
 
 ## Limits
 

@@ -685,6 +685,26 @@ fn answer_all(hub: &Hub, data: &mut Partitions<CompioFs, Reply>) {
     for (reply, done) in data.take_done() {
         hub.answer(reply, Completion::Data(done));
     }
+    for event in data.take_space_events() {
+        log_space(&event);
+    }
+    if let Some(error) = data.take_space_error() {
+        log::warn(&error);
+    }
+}
+
+/// Logs a change in whether the data disk takes writes, once: a warning
+/// when writes stop, a plain line when they resume.
+fn log_space(event: &deras_storage::SpaceEvent) {
+    log::line(&space_line(event));
+}
+
+/// The log line of a space event: marked as a warning when writes stop.
+fn space_line(event: &deras_storage::SpaceEvent) -> String {
+    match event {
+        deras_storage::SpaceEvent::Full(_) => format!("warning: {event}"),
+        _ => event.to_string(),
+    }
 }
 
 async fn apply(
