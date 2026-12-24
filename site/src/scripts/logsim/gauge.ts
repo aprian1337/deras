@@ -360,7 +360,8 @@ export class Gauge {
     if (read < 0) return;
     g.save();
     g.globalAlpha = this.alpha('reader');
-    let y = this.rowTop(read) + ROW / 2;
+    // The reader can catch the head before the water has risen to it; keep its mark below the surface.
+    let y = Math.max(this.rowTop(read) + ROW / 2, this.surfaceY + ROW / 2);
     let text = `stream · ${read}`;
     if (y > this.height - 16) {
       y = this.height - 16;
