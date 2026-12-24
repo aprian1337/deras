@@ -2,7 +2,7 @@
 
 The design system for the documentation site and, from M3, the web console. Read this before any UI work; it is the direction, not a suggestion. When a choice here conflicts with a request, raise it instead of picking one silently.
 
-`site/static/css/site.css` holds the tokens below as CSS custom properties. A change to a token changes this file in the same pull request.
+`site/src/styles/tokens.css` holds the tokens below as CSS custom properties. A change to a token changes this file in the same pull request.
 
 Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
 

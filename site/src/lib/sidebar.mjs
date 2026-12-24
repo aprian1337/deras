@@ -31,10 +31,13 @@ export function docsSidebar(dir) {
           return { slug: `docs/${entry.name}/${name.slice(0, -3)}`, weight: field(text, 'weight') ?? 0 };
         })
         .sort((a, b) => a.weight - b.weight || a.slug.localeCompare(b.slug));
+      const label = String(field(index, 'title'));
       return {
-        label: String(field(index, 'title')),
+        label,
         weight: Number(field(index, 'weight') ?? 0),
-        items: [{ slug: `docs/${entry.name}`, label: 'Section overview' }, ...pages.map(({ slug }) => ({ slug }))],
+        // The section's own page, under the section's name, so "Next" and "Previous" say
+        // where they lead.
+        items: [{ slug: `docs/${entry.name}`, label }, ...pages.map(({ slug }) => ({ slug }))],
       };
     })
     .sort((a, b) => a.weight - b.weight);

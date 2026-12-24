@@ -5,8 +5,9 @@
 extend-exclude = [
   "Cargo.lock",
   "assets/*.svg",
-  "site/static/img/*.svg",
-  "site/static/fonts/*",
+  "site/src/assets/*.svg",
+  "site/public/fonts/*",
+  "site/package-lock.json",
   ".claude/skills/**",
   "skills-lock.json",
   # Real tool output, misspellings included, that the CI scripts are tested against.
