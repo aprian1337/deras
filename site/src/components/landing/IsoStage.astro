@@ -1,0 +1,213 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The hero's picture (DESIGN.md, "Picture"): one partition as an isometric slab of records,
+// with producers writing at the head and three kinds of reader in front. The first frame is
+// the model in sim.ts after WARMUP_STEPS, drawn here on the server; stage.ts plays it on from
+// the same seed, so the picture is complete without a script and identical with one.
+import { LogSim } from '../../scripts/logsim/sim.ts';
+import {
+  DEAD,
+  PRODUCERS,
+  READER_Y,
+  SEED,
+  TILES,
+  VIEW,
+  WARMUP_STEPS,
+  WORKERS,
+  along,
+  node,
+  nodeTop,
+  plate,
+  plateGrid,
+  producerRoutes,
+  project,
+  readerRoute,
+  scene,
+  slotX,
+  tile,
+  workerRoute,
+  box,
+} from '../../scripts/logsim/iso.ts';
+
+const sim = new LogSim(SEED);
+for (let i = 0; i < WARMUP_STEPS; i += 1) sim.step();
+const now = scene(sim);
+
+const readerNode = node(0, READER_Y);
+const [rdx, rdy] = along(slotX(now.readerSlot));
+const readerLabel = nodeTop(0, READER_Y + 26);
+const headLabel = project(slotX(TILES - 1) + 30, -60, 22);
+const producerLabel = nodeTop(PRODUCERS[0].x + 10, PRODUCERS[0].y - 40, 34);
+const groupLabel = project(WORKERS[0].x - 40, WORKERS[0].y + 70, 0);
+const deadLabel = project(DEAD.x - 30, DEAD.y + 46, 0);
+const deadStack = [0, 1, 2].map((i) => box(DEAD.x - 22, DEAD.y - 16, i * 9, 44, 32, 7));
+const workerLabels = WORKERS.map((w) => nodeTop(w.x, w.y, 30));
+const fmt = (n: number) => n.toString().padStart(3, '0');
+const t = ([x, y]: readonly [number, number]) => ({ x: x.toFixed(1), y: y.toFixed(1) });
+---
+
+<figure class="stage" data-stage aria-labelledby="stage-title">
+  <div class="stage__frame">
+    <div class="stage__bar">
+      <span class="stage__dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span id="stage-title" class="stage__title">partition 0 <span class="stage__sub">simulated in your browser, seed {SEED}</span></span>
+      <span class="stage__live" data-needs-js><span class="stage__pulse" aria-hidden="true"></span><span data-state-text>live</span></span>
+    </div>
+    <div class="stage__body">
+      <svg class="iso" viewBox={`0 0 ${VIEW.width} ${VIEW.height}`} role="img" aria-labelledby="iso-title iso-desc">
+        <title id="iso-title">One partition of the log</title>
+        <desc id="iso-desc">
+          Producers on the right write records to the head of the log, a slab of numbered records. In front of it a
+          stream reader reads them in order, three share group workers each hold one record until they acknowledge it,
+          and records that fail too often move to the dead letters on the left.
+        </desc>
+        <defs>
+          <linearGradient id="iso-edge" x1="0" x2="1" y1="0" y2="0">
+            <stop offset="0" stop-color="#ff6a1f" stop-opacity="0.15"></stop>
+            <stop offset="0.7" stop-color="#ff6a1f" stop-opacity="0.75"></stop>
+            <stop offset="1" stop-color="#ffb07a"></stop>
+          </linearGradient>
+          <radialGradient id="iso-glow" cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stop-color="#ff6a1f" stop-opacity="0.32"></stop>
+            <stop offset="1" stop-color="#ff6a1f" stop-opacity="0"></stop>
+          </radialGradient>
+        </defs>
+
+        <ellipse class="iso__glow" cx={project(slotX(TILES - 1), 0, 0)[0]} cy={project(slotX(TILES - 1), 0, 0)[1]} rx="210" ry="120" fill="url(#iso-glow)"></ellipse>
+
+        <g class="iso__plate">
+          <polygon class="face-top" points={plate.top}></polygon>
+          <polygon class="face-left" points={plate.left}></polygon>
+          <polygon class="face-right" points={plate.right}></polygon>
+          <path class="iso__grid" d={plateGrid}></path>
+        </g>
+
+        <g class="iso__routes">
+          {producerRoutes.map((d) => <path class="route route--producer" d={d} data-producer-route></path>)}
+        </g>
+
+        <g class="iso__dead">
+          {
+            deadStack.map((b, i) => (
+              <g class:list={['dead-slab', { 'is-on': i < Math.min(3, now.dead) }]} data-dead-slab={i}>
+                <polygon class="face-top" points={b.top}></polygon>
+                <polygon class="face-left" points={b.left}></polygon>
+                <polygon class="face-right" points={b.right}></polygon>
+              </g>
+            ))
+          }
+        </g>
+
+        <g class="iso__lines">
+          <path class="route route--reader" d={readerRoute(now.readerSlot)} data-reader-route></path>
+          {
+            now.workers.map((w, i) => (
+              <path
+                class:list={['route', 'route--worker', { 'is-off': w.slot === null }]}
+                d={workerRoute(i, w.slot ?? 0)}
+                data-worker-route={i}
+              ></path>
+            ))
+          }
+        </g>
+
+        <g class="iso__tiles" data-tiles>
+          {
+            now.slots.map((s, i) => {
+              const b = tile(i);
+              return (
+                <g class={`tile tile--${s.state}`} data-slot={i}>
+                  <polygon class="face-top" points={b.top}></polygon>
+                  <polygon class="face-left" points={b.left}></polygon>
+                  <polygon class="face-right" points={b.right}></polygon>
+                </g>
+              );
+            })
+          }
+        </g>
+
+        <g class="iso__packets" data-packets></g>
+
+        <g class="iso__nodes">
+          {
+            PRODUCERS.map((p) => {
+              const b = node(p.x, p.y);
+              return (
+                <g class="node node--producer">
+                  <polygon class="face-top" points={b.top}></polygon>
+                  <polygon class="face-left" points={b.left}></polygon>
+                  <polygon class="face-right" points={b.right}></polygon>
+                </g>
+              );
+            })
+          }
+          {
+            WORKERS.map((w, i) => {
+              const b = node(w.x, w.y);
+              return (
+                <g class={`node node--worker is-${now.workers[i].state}`} data-worker-node={i}>
+                  <polygon class="face-top" points={b.top}></polygon>
+                  <polygon class="face-left" points={b.left}></polygon>
+                  <polygon class="face-right" points={b.right}></polygon>
+                </g>
+              );
+            })
+          }
+          <g class="node node--reader" data-reader-node transform={`translate(${rdx.toFixed(1)} ${rdy.toFixed(1)})`}>
+            <polygon class="face-top" points={readerNode.top}></polygon>
+            <polygon class="face-left" points={readerNode.left}></polygon>
+            <polygon class="face-right" points={readerNode.right}></polygon>
+            <text class="iso__label iso__label--strong" {...t(readerLabel)} text-anchor="end" dx="-22">
+              // stream reader <tspan data-text="reader">{fmt(now.reader)}</tspan>
+            </text>
+          </g>
+        </g>
+
+        <g class="iso__labels">
+          <text class="iso__label iso__label--spark" {...t(headLabel)}>// head <tspan data-text="head">{fmt(now.head)}</tspan></text>
+          <text class="iso__label" {...t(producerLabel)}>// producers</text>
+          <text class="iso__label" {...t(groupLabel)}>// share group, 3 workers</text>
+          <text class="iso__label" {...t(deadLabel)}>// dead letters <tspan data-text="dead">{now.dead}</tspan></text>
+          {
+            workerLabels.map(([x, y], i) => (
+              <text class="iso__tag" x={x.toFixed(1)} y={(y - 14).toFixed(1)} text-anchor="middle" data-worker-tag={i}>
+                w{i + 1}
+              </text>
+            ))
+          }
+        </g>
+      </svg>
+
+      <div class="log" data-needs-js>
+        <div class="log__head">
+          <span>events</span>
+          <span class="log__totals"><span data-text="acked">{now.acked}</span> acked · <span data-text="redelivered">{now.redelivered}</span> redelivered</span>
+        </div>
+        <ol class="log__list" data-log aria-hidden="true"></ol>
+        <p class="log__dead" aria-live="polite" data-text="last-dead">Records that keep failing move to the dead letters with a reason.</p>
+      </div>
+    </div>
+    <div class="stage__foot" data-needs-js>
+      <div class="stage__workers" role="group" aria-label="Share group workers">
+        {
+          WORKERS.map((_, i) => (
+            <button type="button" class="chip" data-worker={i}>
+              <span class="chip__dot" aria-hidden="true"></span>Stop w{i + 1}
+            </button>
+          ))
+        }
+      </div>
+      <button type="button" class="chip chip--ghost" data-action="play">Pause</button>
+    </div>
+  </div>
+  <figcaption class="stage__caption">
+    The same model the docs describe, running in this page. Streams ship in 0.0.2; share groups and dead letters arrive in M2.
+  </figcaption>
+</figure>
+
+<script>
+  import { mountStage } from '../../scripts/logsim/stage.ts';
+  mountStage();
+</script>
