@@ -364,7 +364,7 @@ body.landing {
   color: var(--foam);
   border-radius: var(--r-panel);
 }
-.terminal__out { overflow-x: auto; font-size: 0.875rem; line-height: 1.75; }
+.terminal__out { font-size: 0.8125rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
 .terminal__prompt { color: var(--gauge); }
 .terminal__links { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 1rem; }
 

@@ -21,7 +21,7 @@ const x = (i: number) => 120 + i * 97;
     disk in tests.
   </desc>
   <rect class="diag-node" x="96" y="16" width="416" height="332" rx="2" />
-  <text class="diag-label" x="114" y="42">deras node</text>
+  <text class="diag-label" x="496" y="40" text-anchor="end">deras node</text>
   {
     shards.map((s, i) => (
       <g class="diag-shard">
@@ -51,7 +51,7 @@ const x = (i: number) => 120 + i * 97;
   <g class="diag-clients">
     {[0, 1, 2].map((i) => <rect class="diag-client" x="6" y={88 + i * 64} width="62" height="34" rx="2" />)}
     {[0, 1, 2].map((i) => <text class="diag-small" x="37" y={110 + i * 64} text-anchor="middle">client</text>)}
-    <path class="diag-route" d="M68 105 H130 M68 169 C 110 169, 194 105, 227 105 M68 233 C 120 233, 290 105, 324 105" />
+    <path class="diag-route" d="M68 105 H130 M68 169 H80 V48 H261 V58 M68 233 H86 V36 H358 V58" />
   </g>
   <g class="diag-runtime">
     <rect class="diag-runtime__box" x="96" y="364" width="416" height="76" rx="2" />
