@@ -334,6 +334,38 @@ class Parsers(unittest.TestCase):
         self.assertEqual(len(found), 8)
         self.assertTrue(all(f["rule"].startswith("zizmor/") for f in found))
 
+    def crash_run(self, name, exit_code):
+        script = f"import sys; sys.stdout.write(open({fixture(name)!r}).read()); sys.exit({exit_code})"
+        return collected("--check", "Crash tests", "--parser", "crash", "--", sys.executable, "-c", script)
+
+    def test_a_crash_cycle_that_lost_data_is_critical_with_its_replay(self):
+        code, found, _ = self.crash_run("crash-loss.txt", 1)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["level"], "critical")
+        self.assertEqual(found[0]["rule"], "crash-loss")
+        self.assertIn("Crash cycle 17", found[0]["title"])
+        self.assertIn("offsets 32 to 35 is lost", found[0]["title"])
+        self.assertTrue(found[0]["reproduce"].startswith("deras-crash run "))
+        self.assertIn("--seed 5028404937097724941 --cycles 18", found[0]["reproduce"])
+
+    def test_a_crash_run_that_could_not_start_is_a_broken_check(self):
+        code, found, _ = self.crash_run("crash-harness.txt", 2)
+        self.assertEqual(code, 1)
+        self.assertEqual(found[0]["level"], "must-fix")
+        self.assertEqual(found[0]["rule"], "crash-harness")
+        self.assertIn("LazyFS did not mount", found[0]["title"])
+
+    def test_a_crash_proof_that_lost_nothing_is_critical(self):
+        code, found, _ = self.crash_run("crash-proof.txt", 1)
+        self.assertEqual(code, 1)
+        self.assertEqual(found[0]["level"], "critical")
+        self.assertEqual(found[0]["rule"], "crash-proof")
+
+    def test_a_crash_run_that_passed_finds_nothing(self):
+        code, found, _ = self.crash_run("crash-proof.txt", 0)
+        self.assertEqual((code, found), (0, []))
+
     def test_a_failure_no_parser_understands_still_blocks(self):
         code, found, _ = collected("--check", "Documentation site", "--parser", "generic",
                                    "--fix", "Run the site check.", "--", sys.executable, "-c",

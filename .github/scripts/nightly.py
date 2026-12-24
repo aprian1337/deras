@@ -9,6 +9,7 @@ nightly.yml calls one subcommand per job:
     nightly.py sim             run a range of seeds, after replaying the seeds of open issues
     nightly.py fuzz            fuzz one target, after replaying the inputs of open issues
     nightly.py mutants-result  turn a cargo-mutants output directory into a result
+    nightly.py crash           kill-and-recover and power-loss runs of one file system and driver
     nightly.py report          open, update, or close one issue per failure
 
 Each check job writes a result file. The report job reads them all and keeps one
@@ -63,7 +64,8 @@ MAX_REPLAYS = 25  # new crash files run again to find out what they are
 MAX_MUTANTS = 100  # surviving mutants listed per crate
 MAX_BODY = 60_000
 
-KEY = re.compile(r"^(sim|fuzz/[a-z0-9_-]{1,64}/[0-9a-f]{12}|mutants/[a-z0-9-]{1,64}|broken/[a-z0-9_-]{1,80})$")
+KEY = re.compile(r"^(sim|fuzz/[a-z0-9_-]{1,64}/[0-9a-f]{12}|mutants/[a-z0-9-]{1,64}|crash/(ext4|xfs)-(io_uring|polling)"
+                 r"|broken/[a-z0-9_-]{1,80})$")
 STATE = re.compile(r"<!-- deras-nightly (\{.*?\}) -->", re.DOTALL)
 SIM_FAILED = re.compile(r"^seed (?P<seed>\d+) FAILED (?P<what>.*)$")
 SIM_ONE_FAILED = re.compile(r"^FAILED (?P<what>.*)$")
@@ -73,6 +75,14 @@ FUZZ_DONE = re.compile(r"^Done (?P<runs>\d+) runs in (?P<seconds>\d+) second")
 FUZZ_KINDS = ("crash", "timeout", "out of memory", "oom", "leak", "slow-unit")
 TARGET = re.compile(r"^[a-z0-9_-]{1,64}$")
 DIGITS = re.compile(r"\d+")
+# The crash-test cells (#121): every file system with every compio driver.
+CRASH_CELLS = tuple(f"{fs}-{driver}" for fs in ("ext4", "xfs") for driver in ("io_uring", "polling"))
+CRASH_MODES = ("kill", "power-loss")
+CRASH_PASSED = re.compile(r"^deras-crash: (?P<cycles>\d+) cycles passed: (?P<acks>\d+) batches acknowledged, "
+                          r"(?P<checked>\d+) checked after recovery, (?P<opening>\d+) kills while opening, "
+                          r"(?P<torn>\d+) torn writes")
+CRASH_SEED = re.compile(r"--seed (?P<seed>\d+) --cycles (?P<cycles>\d+)")
+MAX_CRASH_ITEMS = 8
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +194,13 @@ def valid_item(key, item):
     if key.startswith("mutants/"):
         name = F.one_line(item.get("name"), 500)
         return {"name": name} if name and collect.MISSED_LINE.match(name) else None
+    if key.startswith("crash/"):
+        seed, cycles, mode = item.get("seed"), item.get("cycles"), item.get("mode")
+        if (isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed < 2**64
+                and isinstance(cycles, int) and not isinstance(cycles, bool) and 0 < cycles <= 10**7
+                and mode in CRASH_MODES):
+            return {"seed": seed, "cycles": cycles, "mode": mode, "what": what}
+        return None
     if key.startswith("broken/"):
         return {"what": what} if what else None
     return None
@@ -316,10 +333,14 @@ def cmd_plan(opts):
     shards = 0
     if mutants:
         shards = max(1, min(opts.max_mutant_shards, math.ceil(opts.mutant_count / opts.mutants_per_shard)))
+    # Each crash cell runs its own seed, derived from the date, so a night can be run again.
+    crash = [{"cell": cell, "seed": (day - dt.date(1970, 1, 1)).days * 16 + i}
+             for i, cell in enumerate(CRASH_CELLS)]
     plan = {
         "schema": SCHEMA,
         "date": day.isoformat(),
         "sim": sim,
+        "crash": crash,
         "fuzz": targets,
         "fuzz_seconds": opts.fuzz_seconds,
         "mutants": list(range(1, shards + 1)),
@@ -332,6 +353,7 @@ def cmd_plan(opts):
     write_json(opts.out, plan)
     write_json(opts.known, {"schema": SCHEMA, "failures": list(known.values())})
     output("sim", sim)
+    output("crash", crash)
     output("fuzz", targets)
     output("mutants", plan["mutants"])
     output("fuzz_seconds", str(opts.fuzz_seconds))
@@ -439,6 +461,63 @@ def cmd_sim(opts):
     print(f"shard {opts.shard}: {plural(seeds, 'seed')} ({opts.seed_from:,} to {opts.seed_from + opts.count - 1:,}), "
           f"{plural(steps, 'step')}, {len(items)} failed" + ("" if complete else "; the simulator did not finish"))
     return 1 if items or not complete else 0
+
+
+# ---------------------------------------------------------------------------
+# crash
+
+
+def crash_run(binary, work, driver, seed, cycles, lazyfs, timeout):
+    """One deras-crash run. Returns (complete, passed cycles, failure item or None, log)."""
+    command = [binary, "run", "--work", str(work), "--driver", driver, "--seed", str(seed), "--cycles", str(cycles)]
+    if lazyfs:
+        command += ["--lazyfs", lazyfs]
+    code, text = run(command, timeout)
+    lines = text.splitlines()
+    if code == 0:
+        passed = next((m for m in map(CRASH_PASSED.match, lines) if m), None)
+        return passed is not None, int(passed["cycles"]) if passed else 0, None, text
+    cycle = next((m for m in map(collect.CRASH_CYCLE.match, lines) if m), None)
+    messages = [m["message"] for m in map(collect.CRASH_LINE.match, lines) if m]
+    if code != 1 or cycle is None or cycle["kind"] != "failed" or not messages:
+        # 2 is a run that could not go on; anything else, the tool itself broke.
+        return False, 0, None, text
+    found = CRASH_SEED.search(text)
+    item = {"seed": int(found["seed"]) if found else seed, "cycles": int(found["cycles"]) if found else cycles,
+            "mode": "power-loss" if lazyfs else "kill", "what": F.one_line(messages[-1], 500)}
+    return True, int(cycle["cycle"]), item, text
+
+
+def cmd_crash(opts):
+    known = load_known(opts.known)
+    key = f"crash/{opts.cell}"
+    driver = opts.cell.split("-", 1)[1]
+    work = Path(opts.work)
+    failures, complete, cycles, replayed = [], True, 0, 0
+    runs = []
+    # The runs of the open issue first. A crash depends on timing as well as the seed, so a
+    # replay that passes proves less than a simulation seed does; tonight's new runs follow.
+    for item in (known.get(key) or {}).get("items", [])[:MAX_CRASH_ITEMS]:
+        runs.append((item["mode"], item["seed"], item["cycles"], True))
+    runs.append(("kill", opts.seed, opts.kill_cycles, False))
+    runs.append(("power-loss", opts.seed, opts.power_loss_cycles, False))
+    for index, (mode, seed, count, replay) in enumerate(runs):
+        lazyfs = opts.lazyfs if mode == "power-loss" else None
+        done, passed, item, log = crash_run(opts.binary, work / f"{index}-{mode}", driver, seed, count, lazyfs,
+                                            opts.timeout)
+        print(log, end="")
+        complete = complete and done
+        cycles += passed
+        replayed += 1 if replay else 0
+        if item:
+            failures.append(dict(item, replayed=True) if replay else item)
+    counts = {"cycles": cycles, "replayed": replayed}
+    data = result("crash", opts.cell, complete, counts,
+                  [{"key": key, "items": failures[:MAX_CRASH_ITEMS], "total": len(failures)}] if failures else [])
+    write_json(opts.out, data)
+    print(f"{opts.cell}: {plural(cycles, 'cycle')}, {len(failures)} failed"
+          + ("" if complete else "; a run did not finish"))
+    return 1 if failures or not complete else 0
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +737,8 @@ def load_results(directory):
         if not isinstance(data, dict) or data.get("schema") != SCHEMA:
             continue
         check = data.get("check")
-        if not (isinstance(check, str) and (check in ("sim", "mutants") or re.fullmatch(r"fuzz/[a-z0-9_-]{1,64}", check))):
+        if not (isinstance(check, str) and (check in ("sim", "mutants", "crash")
+                                            or re.fullmatch(r"fuzz/[a-z0-9_-]{1,64}", check))):
             continue
         failures = []
         for f in data.get("failures") or []:
@@ -698,6 +778,8 @@ def planned_families(plan):
         fams[f"fuzz/{target}"] = 1
     if plan.get("mutants"):
         fams["mutants"] = len(plan["mutants"])
+    if plan.get("crash"):
+        fams["crash"] = len(plan["crash"])
     return fams
 
 
@@ -710,7 +792,7 @@ def completeness(plan, results):
     return {fam: done.get(fam, 0) >= units for fam, units in planned_families(plan).items()}
 
 
-FAMILY_NAMES = {"sim": "simulation", "mutants": "mutation testing", "plan": "planning step"}
+FAMILY_NAMES = {"sim": "simulation", "mutants": "mutation testing", "crash": "crash tests", "plan": "planning step"}
 
 
 def family_name(fam):
@@ -719,7 +801,7 @@ def family_name(fam):
     return FAMILY_NAMES.get(fam, fam)
 
 
-LABELS = {"sim": "area/simulation", "fuzz": "area/fuzz", "mutants": "area/testing"}
+LABELS = {"sim": "area/simulation", "fuzz": "area/fuzz", "mutants": "area/testing", "crash": "area/storage"}
 
 
 def labels_for(key):
@@ -741,6 +823,9 @@ def title_for(key, items):
         return f"Nightly fuzzing: {target} {what}" + (f" in {location}" if location else "")
     if key.startswith("mutants/"):
         return f"Nightly mutation testing: mutants in {key.removeprefix('mutants/')} survive the tests"
+    if key.startswith("crash/"):
+        fs, driver = key.removeprefix("crash/").split("-", 1)
+        return f"Nightly crash tests: acknowledged data lost on {fs} with the {driver} driver"
     return f"Nightly {family_name(family(key))} did not finish"
 
 
@@ -825,6 +910,37 @@ def body_for(key, entry, history, run_url):
             "to `exclude_re` in `.cargo/mutants.toml` with a comment saying why. This issue closes itself after the "
             "first weekly run in which every mutant of the crate is caught.",
         ]
+    elif key.startswith("crash/"):
+        pair = key.removeprefix("crash/")
+        fs, driver = pair.split("-", 1)
+        shown = items[:MAX_CRASH_ITEMS]
+        first = shown[0] if shown else {"seed": 0, "cycles": 1, "mode": "kill"}
+        lazyfs = " --lazyfs lazyfs/lazyfs/build/lazyfs" if first["mode"] == "power-loss" else ""
+        lines += [
+            f"The nightly crash tests lost or corrupted acknowledged data after a crash on {fs} with the "
+            f"{driver} driver. {seen}",
+            "",
+            "Run the same cycles again on a Linux machine, in an empty directory on that file system"
+            + (" (`.github/scripts/crash-setup.sh` builds LazyFS at the commit CI uses)" if lazyfs else "") + ":",
+            "",
+            "```sh",
+            "cargo build --release -p deras-crash",
+            f"target/release/deras-crash run --work /mnt/crash/replay --driver {driver} --seed {first['seed']} "
+            f"--cycles {first['cycles']}{lazyfs}",
+            "```",
+            "",
+            "| Mode | Seed | Cycles | What failed |",
+            "| --- | ---: | ---: | --- |",
+            *[f"| {i['mode']} | {i['seed']} | {i['cycles']} | `{cell(i.get('what'))}` |" for i in shown],
+            "",
+            "A crash depends on timing as well as on the seed, so a replay may need a few tries. The log and the "
+            f"acknowledgements of the failing run are in the `nightly-crash-{pair}` artifact of the [run]({run_url}), "
+            "kept for 30 days.",
+            "",
+            "**To fix it:** the bug is in what the storage code writes or syncs before it acknowledges a batch, or in "
+            f"how it recovers ({guide}); never loosen the check. This issue closes itself on the first night these "
+            "runs and tonight's new ones pass.",
+        ]
     else:
         fam = family(key)
         lines += [
@@ -883,6 +999,8 @@ def report_actions(plan, results, needs, known, date, run_url):
                 why = f"Every seed of this issue passes again, and so do tonight's seeds ([run]({run_url}))."
             elif key.startswith("fuzz/"):
                 why = f"The kept inputs no longer fail, and tonight's fuzzing found nothing like them ([run]({run_url}))."
+            elif key.startswith("crash/"):
+                why = f"The runs of this issue pass again, and so do tonight's crash runs ([run]({run_url}))."
             else:
                 why = f"The weekly mutation run caught every mutant of this crate ([run]({run_url}))."
             actions.append(("close", key, {"number": old["number"], "comment": f"{why} Closing."}))
@@ -913,6 +1031,11 @@ def summary(plan, results, complete, actions, run_url):
         total = {k: sum(r["counts"].get(k, 0) for r in mut) for k in ("total_mutants", "caught", "missed", "timeout", "unviable")}
         rows.append(("Mutation testing", f"{total['total_mutants']:,} mutants: {total['caught']:,} caught, {total['missed']:,} missed, "
                      f"{total['timeout']:,} timed out, {total['unviable']:,} unviable", complete.get("mutants")))
+    if plan.get("crash"):
+        crash = [r for r in results if r["check"] == "crash"]
+        cycles = sum(r["counts"].get("cycles", 0) for r in crash)
+        rows.append(("Crash tests", f"{cycles:,} kill and power-loss cycles over {len(crash)} of "
+                     f"{len(plan['crash'])} file system and driver pairs", complete.get("crash")))
     lines = ["## Nightly long runs", "", "| Check | Ran | Finished |", "| --- | --- | --- |"]
     lines += [f"| {name} | {detail} | {'yes' if ok else 'no'} |" for name, detail, ok in rows]
     verbs = {"open": "Opened", "update": "Updated", "close": "Closed", "keep": "Left open"}
@@ -1026,6 +1149,18 @@ def main(argv=None):
     p.add_argument("--shard", type=int, default=1)
     p.add_argument("--out", required=True)
 
+    p = sub.add_parser("crash")
+    p.add_argument("--binary", required=True)
+    p.add_argument("--cell", required=True, choices=CRASH_CELLS)
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--work", required=True, help="an empty directory on the cell's file system")
+    p.add_argument("--lazyfs", required=True, help="the LazyFS binary, for the power-loss runs")
+    p.add_argument("--kill-cycles", type=int, default=5000)
+    p.add_argument("--power-loss-cycles", type=int, default=2000)
+    p.add_argument("--timeout", type=int, default=3600, help="seconds each run may take")
+    p.add_argument("--known")
+    p.add_argument("--out", required=True)
+
     p = sub.add_parser("report")
     p.add_argument("--plan", required=True)
     p.add_argument("--results", required=True)
@@ -1036,7 +1171,7 @@ def main(argv=None):
     p.add_argument("--known", help="with --dry-run: the known failures the plan wrote")
 
     opts = parser.parse_args(argv)
-    handler = {"plan": cmd_plan, "sim": cmd_sim, "fuzz": cmd_fuzz,
+    handler = {"plan": cmd_plan, "sim": cmd_sim, "fuzz": cmd_fuzz, "crash": cmd_crash,
                "mutants-result": cmd_mutants_result, "report": cmd_report}[opts.command]
     return handler(opts)
 

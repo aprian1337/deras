@@ -1039,6 +1039,44 @@ def plural(count, word):
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+CRASH_CYCLE = re.compile(r"^deras-crash: cycle (?P<cycle>\d+) (?P<kind>failed|could not run); (?P<point>.+)$")
+CRASH_REPLAY = re.compile(r"^\s+replay: (?P<command>.+)$")
+CRASH_LINE = re.compile(r"^deras-crash: (?P<message>.+)$")
+
+
+def parse_crash(check, text, code, opts):
+    """deras-crash: a cycle that lost or corrupted acknowledged data, or a run expected to lose
+    data that lost none, is Critical; a run that could not go on is a broken check, Must fix."""
+    if code == 0:
+        return Result()
+    lines = strip(text).splitlines()
+    messages = [m["message"] for m in map(CRASH_LINE.match, lines) if m]
+    cycle = next((m for m in map(CRASH_CYCLE.match, lines) if m), None)
+    replay = next((m["command"] for m in map(CRASH_REPLAY.match, lines) if m), None)
+    message = messages[-1] if messages else None
+    if message is None:
+        return Result()
+    if cycle is None and "was expected to lose acknowledged data" in message:
+        return Result([F.make(check, "critical", message, rule="crash-proof", reproduce=opts.command_text,
+                              fix="The run with data syncs removed must lose data, or the crash tests cannot "
+                                  "see a missing sync: check that the power-loss runs still drop unsynced writes.")],
+                      understood=True)
+    if cycle is None or cycle["kind"] == "could not run":
+        where = f"cycle {cycle['cycle']}: " if cycle else ""
+        return Result([F.make(check, "must-fix", f"The crash tests could not run: {where}{message}",
+                              rule="crash-harness", reproduce=replay or opts.command_text,
+                              detail="\n".join(lines[-12:]),
+                              fix="The test setup broke, not the storage code: fix what the message names.")],
+                      understood=True)
+    return Result([F.make(check, "critical", f"Crash cycle {cycle['cycle']} lost or corrupted data: {message}",
+                          rule="crash-loss", reproduce=replay or opts.command_text,
+                          detail="\n".join([cycle.string, *lines[-12:]]),
+                          fix="Run the replay command on Linux (with LazyFS for a power-loss run) and read the "
+                              "log kept in the crash-logs artifact. The bug is in what the storage code writes "
+                              "or syncs before it acknowledges a batch; never loosen the check.")],
+                  understood=True)
+
+
 def parse_generic(check, text, code, opts):
     return Result()
 
@@ -1060,6 +1098,7 @@ PARSERS = {
     "zizmor": parse_zizmor,
     "commits": parse_commits,
     "budgets": parse_budgets,
+    "crash": parse_crash,
     "generic": parse_generic,
 }
 

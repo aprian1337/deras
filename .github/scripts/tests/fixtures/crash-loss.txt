@@ -1,0 +1,5 @@
+deras-crash: 200 power-loss cycles on the polling driver, seed 5028404937097724941, in /tmp/crash/ext4-polling
+deras-crash: cycle 17 failed; seed 5028404937097724941, kill point after 31 acknowledgements and 654 µs
+  the log and acks.log are kept in /tmp/crash/ext4-polling
+  replay: deras-crash run --work <empty dir> --driver polling --seed 5028404937097724941 --cycles 18 --lazyfs /tmp/lazyfs/lazyfs/build/lazyfs
+deras-crash: acknowledged batch at offsets 32 to 35 is lost: the log recovered to offset 0
