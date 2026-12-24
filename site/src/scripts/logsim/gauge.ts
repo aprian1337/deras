@@ -197,10 +197,10 @@ export class Gauge {
 
   // Layout: a lane for the reader on the left, the board, and a lane for the workers.
   private get boardX() {
-    return Math.round(Math.max(92, this.width * 0.27));
+    return Math.round(Math.max(92, this.width * 0.38));
   }
   private get boardW() {
-    return Math.round(Math.min(250, Math.max(140, this.width * 0.36)));
+    return Math.round(Math.min(240, Math.max(132, this.width * 0.34)));
   }
   private get surfaceY() {
     const below = Math.floor((this.height * (1 - SURFACE)) / ROW);

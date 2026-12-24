@@ -28,7 +28,7 @@ body.landing {
 
 .landing :is(h1, h2, h3, p, ol, ul, figure, dl, dd, pre) { margin: 0; }
 .landing :is(ol, ul) { padding: 0; list-style: none; }
-.landing a { color: inherit; }
+.landing a:not(.button) { color: inherit; }
 .landing button { font: inherit; }
 .landing code, .landing pre { font-family: var(--font-mono); }
 .landing :focus-visible { outline: 3px solid var(--spark); outline-offset: 2px; }
@@ -139,10 +139,11 @@ body.landing {
 .hero__title {
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: clamp(3.5rem, 2rem + 5vw, 7rem);
+  font-size: clamp(3.5rem, 2.2rem + 4vw, 6.25rem);
   line-height: 0.9;
   letter-spacing: -0.01em;
-  max-width: 9ch;
+  max-width: 11ch;
+  text-wrap: balance;
 }
 .hero__lede { font-size: 1.25rem; line-height: 1.5; max-width: 33em; }
 .hero__actions { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -155,14 +156,17 @@ body.landing {
   grid-template-rows: minmax(360px, 1fr) auto;
   background: var(--gauge);
 }
-.gauge > .fig { position: absolute; top: 18px; right: 24px; z-index: 1; color: var(--ink); }
+.gauge > .fig { position: absolute; top: 18px; left: 20px; z-index: 1; color: var(--ink); }
+.fig__seed { letter-spacing: 0.04em; color: var(--ink-2); }
+.fig__seed code { font-size: 0.75rem; text-transform: none; }
+.js .fig__seed { display: inline; }
 .gauge__canvas { display: block; width: 100%; height: 100%; min-height: 0; }
 
 /* The riverbed under the gauge: the step, the readings, the workers and the controls. */
 .gauge__bed {
   display: grid;
-  gap: 18px;
-  padding: 8px 28px 24px;
+  gap: 14px;
+  padding: 6px 28px 20px;
   background: var(--water);
   color: var(--foam);
   font-size: 0.9375rem;
@@ -195,15 +199,10 @@ body.landing {
 .gauge__read dd { font-weight: 600; }
 .gauge__read div:first-child dd { color: var(--gauge); font-family: var(--font-display); font-size: 1.375rem; line-height: 1; }
 
-.gauge__workers { flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.js .gauge__workers { display: flex; }
-.gauge__dead { color: var(--foam-2); margin-left: 6px; }
-
-.gauge__foot { flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; color: var(--foam-2); font-size: 0.875rem; }
-.js .gauge__foot { display: flex; }
-.gauge__foot p { max-width: 34em; }
-.gauge__foot code { color: var(--foam); font-size: 0.8125rem; }
-.gauge__tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.gauge__controls { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.js .gauge__controls { display: flex; }
+.gauge__workers, .gauge__tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.gauge__dead { flex-basis: 100%; color: var(--foam-2); font-size: 0.875rem; }
 
 .tool,
 .worker {
