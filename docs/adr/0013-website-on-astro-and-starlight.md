@@ -1,4 +1,4 @@
-# 0012. Build the website with Astro and Starlight
+# 0013. Build the website with Astro and Starlight
 
 - Status: Accepted
 - Date: 2026-12-24

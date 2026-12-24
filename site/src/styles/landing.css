@@ -28,8 +28,8 @@ body.landing {
   -moz-osx-font-smoothing: grayscale;
 }
 
-.landing :is(h1, h2, h3, p, ol, ul, figure, pre) { margin: 0; }
-.landing :is(ol, ul) { padding: 0; list-style: none; }
+:where(.landing) :is(h1, h2, h3, p, ol, ul, figure, pre) { margin: 0; }
+:where(.landing) :is(ol, ul) { padding: 0; list-style: none; }
 :where(.landing) a { color: inherit; text-decoration: none; }
 .landing button { font: inherit; color: inherit; }
 .landing code, .landing pre { font-family: var(--font-mono); }
@@ -191,14 +191,12 @@ html:not(.js) [data-needs-js] { display: none !important; }
   font-size: clamp(3.4rem, 1.4rem + 6.4vw, 7.5rem);
   line-height: 0.95;
   letter-spacing: -0.02em;
-  text-wrap: balance;
   background: linear-gradient(180deg, #fff 30%, #9ea1a8);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 .hero__title em { font-style: italic; }
-.hero__title { max-width: 12ch; }
 .hero__side {
   grid-area: side;
   display: grid;
@@ -319,8 +317,8 @@ html:not(.js) [data-needs-js] { display: none !important; }
 .tile--inflight .face-top { fill: var(--lease); }
 .tile--inflight .face-left { fill: #c98a22; }
 .tile--inflight .face-right { fill: #a06c14; }
-.tile--acked .face-top { fill: #26453a; }
-.tile--acked .face-left { fill: #1b3229; }
+.tile--acked .face-top { fill: #2e5a49; }
+.tile--acked .face-left { fill: #214437; }
 .tile--acked .face-right { fill: #14261f; }
 .tile--dead .face-top { fill: var(--dead); }
 .tile--dead .face-left { fill: #c4383e; }

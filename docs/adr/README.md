@@ -23,4 +23,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0009](0009-node-metadata-log.md) | A mirrored metadata log on each node | Proposed |
 | [0010](0010-crash-recovery-and-storage-faults.md) | Recover from a recovery point, and report damage instead of cutting it | Accepted |
 | [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Proposed |
-| [0012](0012-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |
+| [0013](0013-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |

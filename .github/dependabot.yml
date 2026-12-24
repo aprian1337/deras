@@ -30,7 +30,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-  # The website's build (ADR 0012). One grouped pull request a week.
+  # The website's build (ADR 0013). One grouped pull request a week.
   - package-ecosystem: npm
     directory: /site
     schedule:

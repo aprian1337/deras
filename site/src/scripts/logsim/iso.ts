@@ -13,8 +13,8 @@ import type { LogSim, RecordState, WorkerState } from './sim.ts';
 const COS = Math.cos(Math.PI / 6);
 const SIN = 0.5;
 
-export const VIEW = { width: 980, height: 430 } as const;
-const ORIGIN = { x: 330, y: 92 } as const;
+export const VIEW = { width: 880, height: 410 } as const;
+const ORIGIN = { x: 322, y: 84 } as const;
 
 /** Records on the slab: the newest TILES offsets of the log. */
 export const TILES = 12;

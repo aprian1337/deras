@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Documentation site
 
-The Deras website and documentation, built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build) and searched with [Pagefind](https://pagefind.app) ([ADR 0012](../docs/adr/0012-website-on-astro-and-starlight.md)). The visual design follows [DESIGN.md](../DESIGN.md).
+The Deras website and documentation, built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build) and searched with [Pagefind](https://pagefind.app) ([ADR 0013](../docs/adr/0013-website-on-astro-and-starlight.md)). The visual design follows [DESIGN.md](../DESIGN.md).
 
 ## Build and run
 
