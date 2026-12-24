@@ -1,0 +1,173 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use deras_io::Instant;
+use deras_proto::api::ApiKey;
+use deras_proto::{Offset, PartitionUid, ShardId};
+
+use super::*;
+use crate::conn::{Limits, Node};
+use crate::engine::SubscriptionId;
+use crate::ring;
+
+const P: PartitionUid = PartitionUid::new(7);
+
+fn hubs(shards: usize, capacity: usize, max_jobs: usize) -> Vec<Hub> {
+    ring::ports(shards, capacity)
+        .into_iter()
+        .map(|port| {
+            Hub::new(
+                port,
+                Clock::new(),
+                Pool::new(4, 1024),
+                Arc::default(),
+                max_jobs,
+            )
+        })
+        .collect()
+}
+
+fn reply(shard: usize, conn: ConnId) -> Reply {
+    Reply {
+        shard,
+        conn,
+        call: CallRef::NONE,
+    }
+}
+
+fn watch() -> DataOp {
+    DataOp::Watch {
+        partition: P,
+        offset: Offset::ZERO,
+        until: Instant::from_nanos(u64::MAX),
+        id: 1,
+    }
+}
+
+fn credit() -> DataOp {
+    DataOp::Credit {
+        partition: P,
+        id: SubscriptionId(1),
+        records: 1,
+        bytes: 1,
+    }
+}
+
+fn mail(hub: &Hub, conn: ConnId) -> usize {
+    let mailboxes = hub.mailboxes.borrow();
+    mailboxes.slots[conn.index as usize].done.len()
+}
+
+#[test]
+fn a_full_queue_refuses_work_and_drops_credits_past_twice_its_size() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let (conn, _) = hub.open();
+    for _ in 0..4 {
+        assert!(hub.queue_data(watch(), reply(0, conn)).is_ok());
+    }
+    assert!(hub.queue_data(watch(), reply(0, conn)).is_err(), "full");
+    for _ in 0..4 {
+        assert!(hub.queue_data(credit(), reply(0, conn)).is_ok());
+    }
+    assert!(
+        hub.queue_data(credit(), reply(0, conn)).is_err(),
+        "twice full"
+    );
+    assert_eq!(hub.storage.ops.borrow().len(), 8);
+}
+
+#[test]
+fn the_admin_queue_holds_its_limit() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let (conn, _) = hub.open();
+    let request = || AdminRequest {
+        api_key: ApiKey::CREATE_STREAM,
+        api_version: 0,
+        meta: Vec::new(),
+    };
+    for _ in 0..MAX_ADMIN_QUEUE {
+        assert!(hub.queue_admin(request(), reply(0, conn)).is_ok());
+    }
+    assert!(hub.queue_admin(request(), reply(0, conn)).is_err());
+}
+
+#[test]
+fn an_answer_for_a_closed_connection_never_reaches_the_next_one() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let (old, _) = hub.open();
+    hub.close(old);
+    let (new, _) = hub.open();
+    assert_eq!(new.index, old.index, "the slot is reused");
+    hub.deliver_local(
+        old,
+        CallRef::NONE,
+        Completion::Data(Done::Watched { fired: false }),
+    );
+    assert_eq!(mail(&hub, new), 0);
+    hub.deliver_local(
+        new,
+        CallRef::NONE,
+        Completion::Data(Done::Watched { fired: false }),
+    );
+    assert_eq!(mail(&hub, new), 1);
+    hub.close(new);
+    hub.deliver_local(
+        new,
+        CallRef::NONE,
+        Completion::Data(Done::Watched { fired: false }),
+    );
+    let mailboxes = hub.mailboxes.borrow();
+    assert!(mailboxes.slots[new.index as usize].done.is_empty());
+}
+
+#[test]
+fn a_session_is_handed_each_new_view_once() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let (conn, number) = hub.open();
+    let node = Rc::new(Node {
+        version: "0.0.0",
+        shard: ShardId::new(0),
+        port: 7400,
+        shard_ports: vec![7401],
+        limits: Limits::default(),
+    });
+    let mut session = Session::open(
+        node,
+        hub.view(),
+        number,
+        "127.0.0.1",
+        Instant::from_nanos(0),
+    );
+    let mut out = Vec::new();
+    hub.deliver(conn, &mut session, &mut out);
+    assert_eq!(session.view_version(), 0);
+    let mut view = View::default();
+    view.version = 3;
+    hub.publish(Arc::new(view));
+    hub.deliver(conn, &mut session, &mut out);
+    assert_eq!(session.view_version(), 3);
+    assert_eq!(out, b"");
+}
+
+#[test]
+fn answered_calls_free_their_room_on_the_ring() {
+    let mut hubs = hubs(2, 4, 64);
+    let there = hubs.remove(1);
+    let here = hubs.remove(0);
+    let (conn, _) = here.open();
+    for _ in 0..3 * here.ring.capacity() {
+        assert!(here.forward_data(1, watch(), reply(0, conn)).is_ok());
+        let (lane, from, envelope) = there.ring.try_recv().expect("the call arrived");
+        there.take(lane, from, *envelope);
+        let (op, back) = there.storage.ops.borrow_mut().pop_front().expect("queued");
+        assert!(matches!(op, DataOp::Watch { .. }));
+        there.answer(back, Completion::Data(Done::Watched { fired: false }));
+        let (lane, from, envelope) = here.ring.try_recv().expect("the answer came back");
+        here.take(lane, from, *envelope);
+    }
+    assert_eq!(mail(&here, conn), 3 * here.ring.capacity());
+    assert_eq!(here.outstanding[1].get(), 0);
+}

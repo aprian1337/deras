@@ -302,6 +302,12 @@ impl Session {
         self.view = view;
     }
 
+    /// The version of the view the session serves.
+    #[cfg(test)]
+    pub(crate) fn view_version(&self) -> u64 {
+        self.view.version
+    }
+
     /// When the connection is to be closed if no frame arrives before: the
     /// handshake timeout from the accept until `Hello` is answered, then the
     /// idle timeout from the last frame. A live subscription keeps the

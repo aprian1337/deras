@@ -6,28 +6,44 @@
 //! draining its connections.
 
 use std::cell::{Cell, RefCell};
-use std::future::{Future, pending, poll_fn};
+use std::future::{Future, poll_fn};
 use std::net::TcpListener;
+use std::num::NonZeroU16;
+use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use deras_io::compio::{ActiveDriver, CompioListener, Driver, active_driver, pinned_runtime};
+use deras_io::compio::{
+    ActiveDriver, CompioFs, CompioListener, Driver, active_driver, os_seeded_rng, pinned_runtime,
+};
 use deras_io::{Instant, Listener, Stream, write_all};
+use deras_meta::StoreOptions;
 use deras_proto::ShardId;
+use deras_proto::error::ErrorCode;
 
 use crate::config::Node;
 use crate::conn::{self, Limits, Session, Step};
+use crate::engine::{DataConfig, Meta, MetaConfig, OpenPartition, Partitions, Pool, View};
 use crate::listen::Listeners;
 use crate::log;
 use crate::shutdown::{Either, Shutdown, first, poll_once};
 use crate::watchdog::Pulse;
 
+mod hub;
+
+pub(crate) use hub::Ring;
+use hub::{ConnId, Hub};
+
 /// Connections one shard serves at once. Past this, it stops accepting
 /// until one closes, and new clients wait in the listen backlog.
 pub(crate) const MAX_CONNECTIONS: usize = 10_000;
+
+/// How long a stopping connection waits for the work in flight to finish
+/// before it ends what is left with `shutting_down`.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 /// Each connection starts with this much room to read into. It grows to fit
 /// a larger frame as its bytes arrive, and shrinks back once the frame is
@@ -47,6 +63,32 @@ pub(crate) struct Config {
     pub(crate) drain_timeout: Duration,
     /// The heartbeat the watchdog reads, when systemd asked for a watchdog.
     pub(crate) pulse: Option<Pulse>,
+    /// The node's data directory.
+    pub(crate) data_dir: PathBuf,
+    /// When the node's clock starts, the same for every shard: work that
+    /// moves between shards carries its deadlines with it.
+    pub(crate) epoch: std::time::Instant,
+    /// This shard's end of the rings.
+    pub(crate) ring: Ring,
+    /// How this shard learns what it serves at startup.
+    pub(crate) boot: Boot,
+}
+
+/// What a shard serves when it starts.
+#[derive(Debug)]
+pub(crate) struct Start {
+    view: Arc<View>,
+    partitions: Vec<OpenPartition>,
+}
+
+/// How a shard learns what it serves: shard 0 opens the node's metadata
+/// and tells every other shard.
+#[derive(Debug)]
+pub(crate) enum Boot {
+    /// Shard 0, with a sender to each other shard, in shard order.
+    Meta(Vec<mpsc::Sender<Start>>),
+    /// Every other shard.
+    Wait(mpsc::Receiver<Start>),
 }
 
 /// What a shard thread tells the main thread while it runs.
@@ -58,26 +100,53 @@ pub(crate) enum Event {
     Exited { index: usize, clean: bool },
 }
 
+/// What the node gives each shard to start.
+#[derive(Debug)]
+pub(crate) struct Wiring {
+    pub(crate) listeners: Listeners,
+    pub(crate) port: u16,
+    pub(crate) ports: Vec<u16>,
+    pub(crate) pulse: Option<Pulse>,
+    pub(crate) epoch: std::time::Instant,
+    pub(crate) ring: Ring,
+    pub(crate) boot: Boot,
+}
+
 impl Config {
-    pub(crate) fn new(
-        node: &Node,
-        index: usize,
-        listeners: Listeners,
-        port: u16,
-        ports: Vec<u16>,
-        pulse: Option<Pulse>,
-    ) -> Self {
+    pub(crate) fn new(node: &Node, index: usize, wiring: Wiring) -> Self {
         Self {
             index,
             core: index % node.cores,
-            listeners,
-            port,
-            ports,
+            listeners: wiring.listeners,
+            port: wiring.port,
+            ports: wiring.ports,
             driver: node.driver,
             drain_timeout: node.drain_timeout,
-            pulse,
+            pulse: wiring.pulse,
+            data_dir: node.data_dir.clone(),
+            epoch: wiring.epoch,
+            ring: wiring.ring,
+            boot: wiring.boot,
         }
     }
+}
+
+/// The boot channels of `shards` shards, in shard order.
+pub(crate) fn boots(shards: usize) -> Vec<Boot> {
+    let (senders, receivers): (Vec<_>, Vec<_>) = (1..shards).map(|_| mpsc::channel()).unzip();
+    core::iter::once(Boot::Meta(senders))
+        .chain(receivers.into_iter().map(Boot::Wait))
+        .collect()
+}
+
+/// The node's time, as milliseconds since the Unix epoch, for record
+/// timestamps and the metadata log.
+pub(crate) fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /// Runs the shard until SIGTERM and a drain. Sends `Ok(())` on `ready` once it
@@ -108,6 +177,7 @@ struct Shard {
     clock: Clock,
     shutdown: Shutdown,
     connections: Connections,
+    hub: Rc<Hub>,
 }
 
 async fn serve(
@@ -142,8 +212,13 @@ async fn serve(
     if let Err(e) = watch_sigterm(&shutdown, stopping).await {
         return fail(format!("cannot handle SIGTERM: {e}"));
     }
+    let clock = Clock::with_epoch(config.epoch);
+    let (hub, opened) = match start_tasks(&config.data_dir, config.ring, config.boot, clock).await {
+        Ok(started) => started,
+        Err(message) => return fail(message),
+    };
     log::line(&format!(
-        "listening on {own_addr}{}, driver {}, core {}",
+        "listening on {own_addr}{}, driver {}, core {}, {opened} partitions",
         if shared.is_some() {
             " and the shared port"
         } else {
@@ -172,9 +247,10 @@ async fn serve(
             shard_ports: config.ports,
             limits: Limits::default(),
         }),
-        clock: Clock::new(),
+        clock,
         shutdown,
         connections: Connections::default(),
+        hub,
     });
     if let Some((listener, _)) = shared {
         compio::runtime::spawn(accept(listener, Rc::clone(&state))).detach();
@@ -200,6 +276,103 @@ async fn serve(
 
 /// Accepts connections on `listener` until shutdown, serving each in a task
 /// of its own.
+/// Learns what the shard serves, opens its partitions, and starts its
+/// storage task, its task for the rings and, on shard 0, the metadata
+/// task. Returns the hub they share and how many partitions it serves.
+async fn start_tasks(
+    data_dir: &std::path::Path,
+    ring: Ring,
+    boot: Boot,
+    clock: Clock,
+) -> Result<(Rc<Hub>, usize), String> {
+    let shards = ring.shards();
+    let fs = CompioFs::new(data_dir);
+    let pool = Pool::for_shard();
+    let mut data = Partitions::new(fs.clone(), DataConfig::DEFAULT)
+        .map_err(|e| format!("cannot set up its caches: {e}"))?
+        .with_pool(pool.clone());
+    let (start, meta) = match boot {
+        Boot::Meta(others) => {
+            let (start, meta) = open_meta(fs, shards, others).await?;
+            (start, Some(meta))
+        }
+        // Shard 0 opens the metadata first; nothing else runs here meanwhile.
+        Boot::Wait(starts) => {
+            let start = starts
+                .recv()
+                .map_err(|_| String::from("shard 0 could not open the node's streams"))?;
+            (start, None)
+        }
+    };
+    let hub = Rc::new(Hub::new(
+        ring,
+        clock,
+        pool,
+        start.view,
+        DataConfig::DEFAULT.max_jobs,
+    ));
+    let opened = start.partitions.len();
+    hub::open_partitions(&hub, &mut data, start.partitions).await?;
+    let seeded = match meta {
+        Some(meta) => {
+            let seed =
+                os_seeded_rng().map_err(|e| format!("cannot seed its random numbers: {e}"))?;
+            Some((meta, seed))
+        }
+        None => None,
+    };
+    compio::runtime::spawn(hub::storage(Rc::clone(&hub), data)).detach();
+    let receiving = Rc::clone(&hub);
+    compio::runtime::spawn(async move { receiving.receive().await }).detach();
+    if let Some((meta, seed)) = seeded {
+        compio::runtime::spawn(hub::metadata(Rc::clone(&hub), meta, seed)).detach();
+    }
+    Ok((hub, opened))
+}
+
+/// Opens the node's streams on shard 0, and tells every other shard what
+/// it serves.
+async fn open_meta(
+    fs: CompioFs,
+    shards: usize,
+    others: Vec<mpsc::Sender<Start>>,
+) -> Result<(Start, Meta<CompioFs>), String> {
+    let count = u16::try_from(shards)
+        .ok()
+        .and_then(NonZeroU16::new)
+        .ok_or_else(|| format!("{shards} shards is more than the metadata can place"))?;
+    let config = MetaConfig::new(StoreOptions::new(count));
+    // The store keeps `meta/` and `streams/` in the data directory itself.
+    let (meta, _) = Meta::open(fs, PathBuf::new(), config)
+        .await
+        .map_err(|e| format!("cannot open the node's streams: {e}"))?;
+    let mut partitions: Vec<Vec<OpenPartition>> = (0..shards).map(|_| Vec::new()).collect();
+    for (shard, partition) in meta.partitions() {
+        let shard = usize::from(shard.get());
+        if let Some(list) = partitions.get_mut(shard) {
+            list.push(partition);
+        }
+    }
+    let view = Arc::clone(meta.view());
+    let mut partitions = partitions.into_iter();
+    let own = partitions.next().unwrap_or_default();
+    for (sender, partitions) in others.iter().zip(partitions) {
+        let start = Start {
+            view: Arc::clone(&view),
+            partitions,
+        };
+        // A shard that is gone already reports its own failure.
+        let _ = sender.send(start);
+    }
+    Ok((
+        Start {
+            view,
+            partitions: own,
+        },
+        meta,
+    ))
+}
+
 async fn accept<L: Listener<Stream: 'static>>(listener: L, shard: Rc<Shard>) {
     loop {
         if let Either::Right(()) = first(shard.connections.room(), shard.shutdown.wait()).await {
@@ -297,75 +470,236 @@ impl Drop for Open {
 
 /// Serves one connection until the client closes it, the session ends it,
 /// it times out, or the node stops.
-async fn connection<S: Stream>(mut stream: S, host: &str, shard: &Shard) {
+///
+/// One half of the stream always has a read pending, so a request is taken
+/// in while the answers to earlier ones are on their way; the other half
+/// writes. The session's answers come from its mailbox on the hub.
+async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
+    let hub = &shard.hub;
     let clock = shard.clock;
-    let mut session = Session::new(Rc::clone(&shard.node), host, clock.now());
-    let mut timer = Timer::new(clock.to_std(session.expires_at()));
-    let mut buffers = Some((Vec::with_capacity(READ_BUFFER), Vec::new()));
-    // `None` once a buffer was lost to an interrupted operation: the
-    // connection then closes without a drain.
-    while let Some((input, output)) = buffers.take() {
-        match turn(&mut stream, &mut session, &mut timer, shard, input, output).await {
-            Turn::Continue(input, output) => buffers = Some((input, output)),
-            Turn::Close => break,
-            Turn::Drain(input, mut output) => {
-                session.drain(&input, &mut output);
-                let _ = write_all(&mut stream, output).await;
-                break;
+    let (conn, number) = hub.open();
+    let mut session = Session::open(
+        Rc::clone(&shard.node),
+        hub.view(),
+        number,
+        host,
+        clock.now(),
+    )
+    .with_pool(hub.pool().clone());
+    let (reader, mut writer) = stream.split();
+    let mut output = Vec::new();
+    let mut reading = pin!(read_from(reader, Vec::with_capacity(READ_BUFFER)));
+    let mut timer = Timer::new(clock, wake_at(&session));
+    let mut stop = pin!(shard.shutdown.wait());
+    let mut stopping = false;
+    loop {
+        let mut waited = false;
+        // New input comes last: a client that always has more to send must
+        // not hold back answers, deadlines or a shutdown.
+        let event = poll_fn(|cx| {
+            if !stopping && stop.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Wake::Stop);
+            }
+            if hub.poll_mail(conn, cx).is_ready() {
+                return Poll::Ready(Wake::Mail);
+            }
+            if timer.sleep.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Wake::Timer);
+            }
+            if let Poll::Ready(read) = reading.as_mut().poll(cx) {
+                return Poll::Ready(Wake::Read(read));
+            }
+            waited = true;
+            Poll::Pending
+        })
+        .await;
+        // On the polling driver a read or write that the socket can take
+        // finishes without waiting, so a busy client would keep the shard
+        // from its other tasks, its heartbeat among them. A turn that found
+        // its event ready lets them run first, which bounds what one poll
+        // of this task does to one read of input.
+        if !waited {
+            yield_now().await;
+        }
+        let keep = match event {
+            Wake::Read((reader, (result, mut input))) => {
+                let mut open = matches!(result, Ok(n) if n > 0);
+                // The output is written out each time it passes the
+                // session's high-water mark, before more input is taken in.
+                while open {
+                    let next = take_input(&mut session, hub, conn, clock, &mut input, &mut output);
+                    open = next != Step::Close
+                        && write_out(&mut writer, &mut output, &session, &mut timer).await;
+                    if let Step::Read { .. } = next {
+                        break;
+                    }
+                }
+                // The next read is only set up when the connection goes on,
+                // so the finished one is never polled again.
+                if open {
+                    reading.set(read_from(reader, input));
+                }
+                open
+            }
+            Wake::Mail => {
+                hub.deliver(conn, &mut session, &mut output);
+                hub.dispatch(conn, &mut session, &mut output);
+                write_out(&mut writer, &mut output, &session, &mut timer).await
+            }
+            Wake::Timer => {
+                let now = clock.now();
+                if now >= session.expires_at() {
+                    false
+                } else {
+                    session.expire(now, &mut output);
+                    hub.dispatch(conn, &mut session, &mut output);
+                    timer = Timer::new(clock, wake_at(&session));
+                    write_out(&mut writer, &mut output, &session, &mut timer).await
+                }
+            }
+            Wake::Stop => {
+                stopping = true;
+                // What the pending read had is lost; whole frames read before
+                // were taken in already and are answered.
+                session.drain(&[], &mut output);
+                drain(&mut session, hub, conn, clock, &mut writer, &mut output).await;
+                false
+            }
+        };
+        if !keep {
+            break;
+        }
+        timer.rearm(clock, wake_at(&session));
+    }
+    // Nothing more is answered: what is left in flight is ended, which also
+    // cancels its watches and subscriptions on their shards.
+    session.end_all(
+        ErrorCode::CANCELLED,
+        "the connection closed",
+        &mut Vec::new(),
+    );
+    hub.dispatch(conn, &mut session, &mut Vec::new());
+    hub.close(conn);
+    let _ = writer.shutdown().await;
+}
+
+/// Lets the shard's other tasks run before this one goes on.
+async fn yield_now() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
+/// What woke a connection.
+enum Wake<S> {
+    Read((S, deras_io::BufResult<usize>)),
+    Mail,
+    Timer,
+    Stop,
+}
+
+/// Reads into `input` on `reader`, and hands both back.
+async fn read_from<S: Stream>(mut reader: S, input: Vec<u8>) -> (S, deras_io::BufResult<usize>) {
+    let read = reader.read(input).await;
+    (reader, read)
+}
+
+/// Hands what was read to the session, and its work to the hub, until the
+/// session asks to read more, to flush its output, or to close. On a read,
+/// `input` has room for it.
+fn take_input(
+    session: &mut Session,
+    hub: &Hub,
+    conn: ConnId,
+    clock: Clock,
+    input: &mut Vec<u8>,
+    output: &mut Vec<u8>,
+) -> Step {
+    let progress = session.receive(clock.now(), input, output);
+    input.drain(..progress.consumed);
+    hub.dispatch(conn, session, output);
+    if let Step::Read { needed } = progress.step {
+        make_room(input, needed);
+    }
+    progress.step
+}
+
+/// Writes what the session answered. A write is not interrupted by
+/// shutdown, since half a frame would leave the client unable to read the
+/// rest, but a client that stops reading is closed at the session's expiry.
+/// Returns whether the connection stays open.
+async fn write_out<S: Stream>(
+    writer: &mut S,
+    output: &mut Vec<u8>,
+    session: &Session,
+    timer: &mut Timer,
+) -> bool {
+    if output.is_empty() {
+        return true;
+    }
+    let mut write = pin!(write_all(writer, core::mem::take(output)));
+    loop {
+        match first(write.as_mut(), timer.sleep.as_mut()).await {
+            Either::Left((Ok(()), mut written)) => {
+                written.clear();
+                *output = written;
+                return true;
+            }
+            Either::Left((Err(_), _)) => return false,
+            Either::Right(()) => {
+                let now = timer.clock.now();
+                if now >= session.expires_at() {
+                    return false;
+                }
+                *timer = Timer::new(timer.clock, session.expires_at());
             }
         }
     }
-    let _ = stream.shutdown().await;
 }
 
-/// What [`turn`] leaves the connection to do.
-enum Turn {
-    Continue(Vec<u8>, Vec<u8>),
-    Close,
-    /// The node is stopping: answer the whole requests still in the input.
-    Drain(Vec<u8>, Vec<u8>),
-}
-
-/// Handles what the client sent, writes the answers, and reads more.
-async fn turn<S: Stream>(
-    stream: &mut S,
+/// Waits a moment for the work in flight to finish, then ends what is left
+/// and writes the answers.
+async fn drain<S: Stream>(
     session: &mut Session,
-    timer: &mut Timer,
-    shard: &Shard,
-    mut input: Vec<u8>,
-    mut output: Vec<u8>,
-) -> Turn {
-    let clock = shard.clock;
-    let progress = session.receive(clock.now(), &input, &mut output);
-    input.drain(..progress.consumed);
-    if !output.is_empty() {
-        // A write is not interrupted by shutdown: half a frame would leave
-        // the client unable to read the rest.
-        let write = pin!(write_all(stream, output));
-        match guard(write, timer, session, clock, None).await {
-            Ok((Ok(()), written)) => output = written,
-            Ok((Err(_), _)) | Err(_) => return Turn::Close,
+    hub: &Hub,
+    conn: ConnId,
+    clock: Clock,
+    writer: &mut S,
+    output: &mut Vec<u8>,
+) {
+    let mut grace = pin!(compio::time::sleep(DRAIN_GRACE));
+    while session.in_flight() > 0 {
+        let mail = poll_fn(|cx| hub.poll_mail(conn, cx));
+        if let Either::Right(()) = first(mail, grace.as_mut()).await {
+            break;
         }
-        output.clear();
+        hub.deliver(conn, session, output);
+        hub.dispatch(conn, session, output);
     }
-    let needed = match progress.step {
-        Step::Close => return Turn::Close,
-        Step::Flush => return Turn::Continue(input, output),
-        Step::Read { needed } => needed,
-    };
-    if shard.shutdown.is_triggered() {
-        return Turn::Drain(input, output);
-    }
-    make_room(&mut input, needed);
-    let read = pin!(stream.read(input));
-    match guard(read, timer, session, clock, Some(&shard.shutdown)).await {
-        Ok((Ok(n), filled)) if n > 0 => Turn::Continue(filled, output),
-        // The client closed, the connection failed, or it timed out.
-        Ok(_) | Err(Interrupted::Expired) => Turn::Close,
-        // What the read had in flight is lost; whole frames already read are
-        // answered.
-        Err(Interrupted::Shutdown) => Turn::Drain(Vec::new(), output),
-    }
+    session.end_all(
+        ErrorCode::SHUTTING_DOWN,
+        "the node is stopping; reconnect",
+        output,
+    );
+    hub.dispatch(conn, session, output);
+    let mut never = Timer::new(clock, Instant::from_nanos(u64::MAX));
+    let _ = write_out(writer, output, session, &mut never).await;
+}
+
+/// When the connection next has something to do without input: its
+/// expiry, or the deadline of a request in flight.
+fn wake_at(session: &Session) -> Instant {
+    let expires_at = session.expires_at();
+    session
+        .next_deadline()
+        .map_or(expires_at, |at| at.min(expires_at))
 }
 
 /// Makes room in `input` to read towards `needed` bytes. The buffer grows
@@ -381,54 +715,28 @@ fn make_room(input: &mut Vec<u8>, needed: usize) {
     input.reserve(room);
 }
 
-/// Why [`guard`] gave up on an operation.
-enum Interrupted {
-    /// The session's handshake or idle timeout passed.
-    Expired,
-    /// The node is stopping.
-    Shutdown,
-}
-
-/// Runs `op` until it finishes, the session expires, or, when `shutdown`
-/// is given, the node stops. The timer moves only when it fires early, so a
-/// busy connection does not touch the shard's timers per request.
-async fn guard<F: Future>(
-    mut op: Pin<&mut F>,
-    timer: &mut Timer,
-    session: &Session,
-    clock: Clock,
-    shutdown: Option<&Shutdown>,
-) -> Result<F::Output, Interrupted> {
-    loop {
-        let stop = async {
-            match shutdown {
-                Some(shutdown) => shutdown.wait().await,
-                None => pending().await,
-            }
-        };
-        match first(op.as_mut(), first(timer.sleep.as_mut(), stop)).await {
-            Either::Left(out) => return Ok(out),
-            Either::Right(Either::Left(())) => {
-                let expires_at = session.expires_at();
-                if clock.now() >= expires_at {
-                    return Err(Interrupted::Expired);
-                }
-                *timer = Timer::new(clock.to_std(expires_at));
-            }
-            Either::Right(Either::Right(())) => return Err(Interrupted::Shutdown),
-        }
-    }
-}
-
-/// A connection's timeout, armed for the session's expiry.
+/// A connection's timer, armed for when it next has something to do.
 struct Timer {
+    clock: Clock,
+    at: Instant,
     sleep: Pin<Box<dyn Future<Output = ()>>>,
 }
 
 impl Timer {
-    fn new(at: std::time::Instant) -> Self {
+    fn new(clock: Clock, at: Instant) -> Self {
         Self {
-            sleep: Box::pin(compio::time::sleep_until(at)),
+            clock,
+            at,
+            sleep: Box::pin(compio::time::sleep_until(clock.to_std(at))),
+        }
+    }
+
+    /// Arms the timer for `at` if that is sooner than it fires now. A later
+    /// time waits until it fires: a busy connection does not touch the
+    /// shard's timers on every request.
+    fn rearm(&mut self, clock: Clock, at: Instant) {
+        if at < self.at {
+            *self = Self::new(clock, at);
         }
     }
 }
@@ -441,10 +749,13 @@ struct Clock {
 }
 
 impl Clock {
+    #[cfg(test)]
     fn new() -> Self {
-        Self {
-            epoch: std::time::Instant::now(),
-        }
+        Self::with_epoch(std::time::Instant::now())
+    }
+
+    const fn with_epoch(epoch: std::time::Instant) -> Self {
+        Self { epoch }
     }
 
     fn now(self) -> Instant {

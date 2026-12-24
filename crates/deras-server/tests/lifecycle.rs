@@ -18,6 +18,11 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
+#[cfg(target_os = "linux")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -144,7 +149,12 @@ impl Server {
                 }
                 return status;
             }
-            assert!(Instant::now() < end, "server did not exit: {:#?}", self.log);
+            if Instant::now() >= end {
+                while let Ok(line) = self.lines.try_recv() {
+                    self.log.push(line);
+                }
+                panic!("server did not exit: {:#?}", self.log);
+            }
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -234,6 +244,41 @@ fn flood(addr: SocketAddr) -> TcpStream {
         while writer.write_all(&requests).is_ok() {}
     });
     stream
+}
+
+/// Sends requests without pause and reads every answer, so the node can
+/// always read from and write to this connection. Returns the count of
+/// answer bytes read so far.
+#[cfg(target_os = "linux")]
+fn busy(addr: SocketAddr) -> Arc<AtomicUsize> {
+    let stream = open(addr);
+    let mut writer = stream.try_clone().unwrap();
+    thread::spawn(move || {
+        let mut requests = Vec::new();
+        for id in 0..4_096 {
+            let metadata = MetadataRequest::new(List::new(&[]), 0, None);
+            frame::encode(
+                &mut requests,
+                RequestId::new(id),
+                Flags::EMPTY,
+                0,
+                &metadata,
+                0,
+            )
+            .unwrap();
+        }
+        while writer.write_all(&requests).is_ok() {}
+    });
+    let read = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&read);
+    let mut reader = stream;
+    thread::spawn(move || {
+        let mut buffer = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = reader.read(&mut buffer) {
+            counter.fetch_add(n, Ordering::Relaxed);
+        }
+    });
+    read
 }
 
 fn ping(stream: &mut TcpStream, echo: u64) {
@@ -626,11 +671,73 @@ fn a_stuck_shard_stops_the_watchdog_pings() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_shard_that_finished_draining_does_not_stop_the_watchdog_pings() {
-    let notify = NotifySocket::bind("drained");
+    drained_shard_keeps_the_watchdog_fed("drained", "auto");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shard_that_finished_draining_does_not_stop_the_watchdog_pings_on_the_polling_driver() {
+    drained_shard_keeps_the_watchdog_fed("drained-polling", "polling");
+}
+
+/// On the polling driver a socket that can take a read or a write finishes
+/// it without waiting. A client that sends without pause and reads every
+/// answer keeps both ready, and must not keep its shard from beating.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_client_does_not_stall_its_shard_on_the_polling_driver() {
+    let name = "busy-polling";
+    let notify = NotifySocket::bind(name);
     let (mut server, dir) = Server::start(
-        "drained",
+        name,
         2,
-        &[("NOTIFY_SOCKET", notify.var()), ("WATCHDOG_USEC", "200000")],
+        &[
+            ("NOTIFY_SOCKET", notify.var()),
+            ("WATCHDOG_USEC", "200000"),
+            ("DERAS_RUNTIME_DRIVER", "polling"),
+        ],
+    );
+    assert_eq!(notify.next(), "READY=1\nSTATUS=serving on 2 shards");
+    let answered = busy(server.addrs[1]);
+    let end = Instant::now() + Duration::from_secs(1);
+    let mut pings = 0;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let Some(message) = notify.next_within(left) else {
+            break;
+        };
+        assert_eq!(message, "WATCHDOG=1");
+        pings += 1;
+    }
+    let read = answered.load(Ordering::Relaxed);
+    assert!(read > 100_000, "only {read} bytes of answers came back");
+    server.sigterm();
+    let status = server.wait();
+    assert!(status.success(), "{status}: {:#?}", server.log);
+    assert!(
+        !server.log.iter().any(|l| l.contains("made no progress")),
+        "the busy shard was reported stalled: {:#?}",
+        server.log
+    );
+    // One check per 100 ms for a second.
+    assert!(pings >= 8, "{pings} pings while busy: {:#?}", server.log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn drained_shard_keeps_the_watchdog_fed(name: &str, driver: &str) {
+    let notify = NotifySocket::bind(name);
+    let (mut server, dir) = Server::start(
+        name,
+        2,
+        &[
+            ("NOTIFY_SOCKET", notify.var()),
+            ("WATCHDOG_USEC", "200000"),
+            ("DERAS_RUNTIME_DRIVER", driver),
+        ],
     );
     assert_eq!(notify.next(), "READY=1\nSTATUS=serving on 2 shards");
     // Keep shard 1 draining until the 2 s deadline, as in
