@@ -1422,6 +1422,10 @@ pub struct ActiveSegment<F> {
     /// Entries of each index file made durable.
     idx_synced: usize,
     tix_synced: usize,
+    /// The buffer index entries are written from, kept between writes so
+    /// that the append path does not allocate one each time (architecture
+    /// rule 4).
+    index_buf: Vec<u8>,
     poisoned: bool,
 }
 
@@ -1494,6 +1498,7 @@ impl<F: File> ActiveSegment<F> {
             tix_crc: 0,
             idx_synced: 0,
             tix_synced: 0,
+            index_buf: Vec::new(),
             poisoned: false,
         })
     }
@@ -1632,6 +1637,7 @@ impl<F: File> ActiveSegment<F> {
             tix_crc: written.time_crc,
             idx_synced: written.offsets,
             tix_synced: written.times,
+            index_buf: Vec::new(),
             poisoned: false,
         };
         let recovered = Recovered {
@@ -2047,7 +2053,10 @@ impl<F: File> ActiveSegment<F> {
         if (total - written) * kind.entry_len() < min_bytes.max(1) {
             return Ok(());
         }
-        let mut bytes = Vec::with_capacity((total - written) * kind.entry_len());
+        // Reused from write to write: once it has grown to the largest batch
+        // of entries, encoding allocates nothing.
+        let mut bytes = core::mem::take(&mut self.index_buf);
+        bytes.clear();
         match kind {
             IndexKind::Offsets => encode_offsets(&index.offsets()[written..], &mut bytes),
             IndexKind::Times => encode_times(&index.times()[written..], &mut bytes),
@@ -2062,6 +2071,7 @@ impl<F: File> ActiveSegment<F> {
             // crash, which rebuilds it from the log.
             Err(source) if is_no_space(&source) => {
                 self.poisoned = false;
+                self.index_buf = bytes;
                 return Ok(());
             }
             Err(source) => {
@@ -2081,6 +2091,7 @@ impl<F: File> ActiveSegment<F> {
                 self.tix_crc = crc32c::crc32c_append(self.tix_crc, &bytes);
             }
         }
+        self.index_buf = bytes;
         Ok(())
     }
 
