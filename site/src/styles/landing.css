@@ -523,7 +523,7 @@ html:not(.js) [data-needs-js] { display: none !important; }
 .mark--ack { color: var(--ack); border-color: rgb(76 195 138 / 0.45); }
 .mark--lease { color: var(--lease); border-color: rgb(245 181 68 / 0.45); }
 .mark--dim { color: var(--text-3); }
-.mark--at-0 { --at: 0; }
+.mark--at-0 { --at: 0; translate: -18% 0; }
 .mark--at-1 { --at: 1; }
 .mark--at-2 { --at: 2; }
 .mark--at-3 { --at: 3; }
@@ -590,7 +590,7 @@ html:not(.js) [data-needs-js] { display: none !important; }
 
 .cmd { position: relative; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .cmd pre { padding: 14px 76px 14px 16px; font-size: 0.75rem; line-height: 1.7; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
-.cmd__copy { position: absolute; top: 10px; right: 10px; height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel-2); font-size: 0.75rem; cursor: pointer; }
+.cmd__copy { position: absolute; top: 10px; right: 10px; height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel-2); font-family: var(--font-mono); font-size: 0.6875rem; cursor: pointer; }
 .cmd__copy:hover { background: #22242a; }
 
 /* The acknowledgement path: each step lights in turn, as a write moves through it. */
@@ -620,7 +620,7 @@ html:not(.js) [data-needs-js] { display: none !important; }
 /* ---------- Rules: Resend's grid of eight ---------- */
 
 .rules { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 48px 40px; }
-.rule .icon { width: 22px; height: 22px; color: var(--spark); margin-bottom: 16px; }
+.rule .icon { box-sizing: content-box; width: 20px; height: 20px; padding: 9px; margin-bottom: 18px; border: 1px solid var(--line-2); border-radius: 10px; background: linear-gradient(180deg, rgb(255 255 255 / 0.06), rgb(255 255 255 / 0.01)); color: var(--spark); }
 .rule h3 { font-size: 1rem; font-weight: 560; margin-bottom: 8px; letter-spacing: -0.01em; }
 .rule p { color: var(--text-3); font-size: 0.9375rem; line-height: 1.55; }
 
@@ -639,14 +639,14 @@ html:not(.js) [data-needs-js] { display: none !important; }
 .stop__name { margin: 10px 0 6px; font-size: 1.0625rem; font-weight: 560; }
 .stop--later .stop__name { color: var(--text-2); }
 .stop__text { color: var(--text-3); font-size: 0.875rem; line-height: 1.55; }
-.stop--now { background: linear-gradient(180deg, rgb(255 106 31 / 0.06), transparent 70%); padding-left: 16px; }
-.stop--now .stop__mark { left: 16px; }
+.stop--now::after { content: ''; position: absolute; inset: 0 12px 0 -12px; z-index: -1; border-radius: 0 0 12px 12px; background: linear-gradient(180deg, rgb(255 106 31 / 0.08), transparent 75%); }
+.road { isolation: isolate; }
 .road__note { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-top: 28px; color: var(--text-3); font-size: 0.875rem; }
 
 /* ---------- The last call: Raycast's glow under a big line ---------- */
 
 .final { position: relative; padding: 160px 40px 150px; text-align: center; isolation: isolate; }
-.final__glow { position: absolute; left: 50%; bottom: 40px; width: 640px; max-width: 100%; height: 220px; translate: -50% 0; z-index: -1; background: radial-gradient(50% 50% at 50% 50%, rgb(255 106 31 / 0.22), transparent 70%); filter: blur(30px); }
+.final__glow { position: absolute; left: 50%; bottom: 40px; width: 640px; max-width: 100%; height: 220px; translate: -50% 0; z-index: -1; background: radial-gradient(50% 50% at 50% 50%, rgb(255 106 31 / 0.34), transparent 70%); filter: blur(30px); }
 .final__title {
   font-family: var(--font-display);
   font-weight: 400;

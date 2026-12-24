@@ -25,9 +25,9 @@ Or from `site/`: `npm ci`, then `npm run dev`, `npm test`, or `npm run build`.
 |---|---|
 | `content/docs/` | Pages in Markdown, one folder per section: get started, how it works, guides, reference, internals. A section's own page is its `_index.md`. Front matter is TOML (`+++`) and links between pages are written `@/docs/section/page.md`, the format the reference generators in `crates/` write; `src/plugins/zola-links.mjs` turns those links into URLs |
 | `src/pages/index.astro` | The landing page |
-| `src/components/landing/` | The landing page's figures: the hero gauge, the replica gauges, the node diagram, the roadmap gauge |
-| `src/scripts/logsim/` | The landing page's model of one partition (`sim.ts`, seeded and deterministic) and its canvas renderer, the river gauge (`gauge.ts`) |
-| `src/styles/` | `tokens.css` (the tokens in DESIGN.md), `fonts.css` (Barlow, Barlow Condensed and JetBrains Mono from Fontsource), `docs.css` (Starlight in those tokens), `landing.css` |
+| `src/components/landing/` | The landing page's parts: the isometric stage (`IsoStage.astro`), the read-mode tabs (`ReadModes.astro`), the line icons (`Icon.astro`) |
+| `src/scripts/logsim/` | The landing page's model of one partition (`sim.ts`, seeded and deterministic), the isometric geometry shared by the server and the browser (`iso.ts`), and the player that animates it (`stage.ts`) |
+| `src/styles/` | `tokens.css` (the tokens in DESIGN.md), `fonts.css` (Inter, Instrument Serif and JetBrains Mono from Fontsource), `docs.css` (Starlight in those tokens), `landing.css` |
 | `src/lib/sidebar.mjs` | Builds the docs sidebar from the sections and the `weight` in each page's front matter |
 | `tests/` | Tests of the model, run with Node's test runner (`npm test`) |
 | `public/` | Files served as they are: the favicon and `_headers` (security headers and caching) |
