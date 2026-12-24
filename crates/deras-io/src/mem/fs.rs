@@ -269,6 +269,7 @@ impl Contents {
 struct Faults {
     fail_next_write: Option<io::ErrorKind>,
     fail_next_sync: Option<io::ErrorKind>,
+    fail_next_remove: Option<io::ErrorKind>,
     short_next_read: Option<usize>,
     short_next_write: Option<usize>,
     /// The next write lands this many bytes away from where it was aimed.
@@ -627,6 +628,11 @@ impl FsFaults {
         self.inner.borrow_mut().faults.fail_next_sync = Some(kind);
     }
 
+    /// Makes the next removal of a file fail with `kind`, removing nothing.
+    pub fn fail_next_remove(&self, kind: io::ErrorKind) {
+        self.inner.borrow_mut().faults.fail_next_remove = Some(kind);
+    }
+
     /// Limits the next read to at most `max` bytes.
     pub fn short_next_read(&self, max: usize) {
         self.inner.borrow_mut().faults.short_next_read = Some(max);
@@ -763,6 +769,9 @@ impl Fs for MemFs {
             .ok_or(io::ErrorKind::NotFound)?;
         if inner.is_dir(ino) {
             return Err(io::ErrorKind::IsADirectory.into());
+        }
+        if let Some(kind) = inner.faults.fail_next_remove.take() {
+            return Err(kind.into());
         }
         inner.faults.change()?;
         inner.unlink(dir, name)?;
@@ -1356,6 +1365,24 @@ mod tests {
             assert!(file.sync_data().await.is_err());
             fs.crash();
             assert_eq!(file.size().await.unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn a_failed_removal_keeps_the_file_and_fires_once() {
+        let fs = MemFs::new();
+        block_on(async {
+            fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            fs.faults()
+                .fail_next_remove(io::ErrorKind::PermissionDenied);
+            let error = fs.remove(Path::new("a")).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(fs.list(Path::new("")).await.unwrap(), ["a"]);
+            fs.remove(Path::new("a")).await.unwrap();
+            assert_eq!(
+                fs.list(Path::new("")).await.unwrap(),
+                Vec::<std::ffi::OsString>::new()
+            );
         });
     }
 

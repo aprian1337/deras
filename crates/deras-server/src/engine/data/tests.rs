@@ -1228,3 +1228,280 @@ fn an_unreadable_disk_is_reported_once_and_writes_go_on() {
         }
     }
 }
+
+/// A batch of about 1.2 KiB, as producers send them.
+fn kilobyte_batch() -> Vec<u8> {
+    let value = [b'v'; 128];
+    let subjects = vec!["orders.eu.created"; 8];
+    sample::batch(P, &subjects, &value, WALL, None).unwrap()
+}
+
+fn partition_bytes(shard: &Partitions<MemFs, u32>) -> u64 {
+    shard.served[&P].partition.log().size_bytes()
+}
+
+/// With a size limit, a producing partition stays at or just above it: the
+/// shard removes its oldest segment each time the rest still holds the limit.
+#[test]
+fn retention_keeps_a_producing_partition_near_its_size_limit() {
+    const LIMIT: u64 = 32 * 1024;
+    let mut settings = StreamSettings::default();
+    settings.retention_bytes = core::num::NonZeroU64::new(LIMIT);
+    let log = small_log();
+    let segment = u64::from(log.segment.max_segment_bytes);
+    let mut shard = shard_with(DataConfig::small(), settings, log);
+    let batch = kilobyte_batch();
+    let mut peak = 0;
+    for round in 1..=400_u64 {
+        shard
+            .submit(produce(core::slice::from_ref(&batch)), 1)
+            .unwrap();
+        let done = step(&mut shard, round * 10);
+        assert_eq!(code(&done[0].1), None, "{done:?}");
+        let size = partition_bytes(&shard);
+        peak = peak.max(size);
+        // The newest segment fills while the oldest waits its turn.
+        assert!(size < LIMIT + 2 * segment, "round {round}: {size} bytes");
+    }
+    assert!(peak >= LIMIT, "the limit was never reached: {peak}");
+    let removed = shard.removed();
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert_eq!(removed[0].reason, RetentionReason::Size);
+    assert!(removed[0].segments >= 30, "{removed:?}");
+    // Each removed segment held at least one of the batches.
+    assert!(removed[0].bytes >= removed[0].segments * batch.len() as u64);
+    // Readers learn where the partition starts now.
+    let start = shard.served[&P].start();
+    assert!(start > Offset::ZERO);
+    shard
+        .submit(read(Position::Offset(Offset::ZERO)), 2)
+        .unwrap();
+    let done = step(&mut shard, 5_000);
+    let read = read_done(&done[0].1);
+    assert_eq!(
+        read.failure.as_ref().map(|f| f.code),
+        Some(ErrorCode::OFFSET_OUT_OF_RANGE)
+    );
+    assert_eq!(read.log_start_offset, start);
+}
+
+/// Retention by time removes segments whose newest record is older than
+/// the limit, and a change to the stream's limits applies from the next step.
+#[test]
+fn retention_by_time_follows_the_streams_newest_settings() {
+    let log = small_log();
+    let mut shard = shard_with(DataConfig::small(), StreamSettings::default(), log);
+    let batch = kilobyte_batch();
+    for round in 1..=40_u64 {
+        shard
+            .submit(produce(core::slice::from_ref(&batch)), 1)
+            .unwrap();
+        step(&mut shard, round);
+    }
+    let segments = shard.served[&P].partition.log().segment_count();
+    assert!(segments > 3, "{segments} segments");
+    // The default keeps a week: an hour later nothing is due.
+    for ms in [3_600_000, 3_601_000, 3_602_000] {
+        step(&mut shard, ms);
+    }
+    assert!(shard.removed().is_empty(), "{:?}", shard.removed());
+    // The stream now keeps a minute.
+    let mut settings = StreamSettings::default();
+    settings.retention_ms = core::num::NonZeroU64::new(60_000);
+    let changed = stream(settings);
+    shard.update_streams(|_| Some(&changed));
+    for i in 0..200 {
+        step(&mut shard, 3_603_000 + i * 10);
+    }
+    let removed = shard.removed();
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert_eq!(removed[0].reason, RetentionReason::Time);
+    // Every sealed segment is gone; the active one always stays.
+    assert_eq!(shard.served[&P].partition.log().segment_count(), 1);
+    assert_eq!(removed[0].segments, segments as u64 - 1);
+}
+
+/// One budget per shard: removing a backlog of segments spends it at its
+/// rate, however many are due.
+#[test]
+fn retention_spends_the_shards_disk_budget_at_its_rate() {
+    let mut config = DataConfig::small();
+    // Four operations a second, a segment's removal each.
+    config.retention_budget = deras_storage::IoBudget::new(
+        core::num::NonZeroU32::new(4).unwrap(),
+        core::num::NonZeroU32::new(4).unwrap(),
+    );
+    let mut shard = shard_with(config, StreamSettings::default(), small_log());
+    let batch = kilobyte_batch();
+    for round in 1..=60_u64 {
+        shard
+            .submit(produce(core::slice::from_ref(&batch)), 1)
+            .unwrap();
+        step(&mut shard, round);
+    }
+    let mut settings = StreamSettings::default();
+    settings.retention_bytes = core::num::NonZeroU64::new(1);
+    let changed = stream(settings);
+    shard.update_streams(|_| Some(&changed));
+    // Ten seconds, stepped every 10 ms: about ten removals and no more.
+    for i in 1..=1_000_u64 {
+        step(&mut shard, 1_000 + i * 10);
+    }
+    let removed = shard.removed()[0].segments;
+    assert!((9..=12).contains(&removed), "{removed} segments in 10 s");
+}
+
+#[test]
+fn removals_are_counted_per_stream_and_reason() {
+    let mut run = RetentionRun {
+        budget: IoBudget::DEFAULT,
+        next_at: Instant::ZERO,
+        turn: None,
+        idle: 0,
+        removed: Vec::new(),
+        errors: 0,
+    };
+    let (a, b) = (StreamUid::new(1), StreamUid::new(2));
+    run.count(a, RetentionReason::Size, 10);
+    run.count(a, RetentionReason::Time, 20);
+    run.count(b, RetentionReason::Size, 30);
+    run.count(a, RetentionReason::Size, 5);
+    let found: Vec<(StreamUid, RetentionReason, u64, u64)> = run
+        .removed
+        .iter()
+        .map(|r| (r.stream, r.reason, r.segments, r.bytes))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (a, RetentionReason::Size, 2, 15),
+            (a, RetentionReason::Time, 1, 20),
+            (b, RetentionReason::Size, 1, 30),
+        ]
+    );
+}
+
+/// A shard of `small_log` partitions that has written 40 batches, so its
+/// partition has several sealed segments, on `fs`.
+fn shard_with_segments(fs: &MemFs, settings: StreamSettings) -> Partitions<MemFs, u32> {
+    let mut shard = shard_on(fs, DataConfig::small(), settings, small_log());
+    let batch = kilobyte_batch();
+    for round in 1..=40_u64 {
+        shard
+            .submit(produce(core::slice::from_ref(&batch)), 1)
+            .unwrap();
+        step(&mut shard, round);
+    }
+    assert!(shard.served[&P].partition.log().segment_count() > 3);
+    shard
+}
+
+fn keep_a_minute() -> Arc<StreamView> {
+    let mut settings = StreamSettings::default();
+    settings.retention_ms = core::num::NonZeroU64::new(60_000);
+    stream(settings)
+}
+
+/// A pass over the shard's partitions that finds nothing due makes
+/// retention wait its interval before it looks again.
+#[test]
+fn retention_waits_its_interval_after_a_pass_with_nothing_due() {
+    let mut shard = shard_with_segments(&MemFs::new(), StreamSettings::default());
+    // A week's limit: nothing is due an hour later.
+    step(&mut shard, 3_600_000);
+    let changed = keep_a_minute();
+    shard.update_streams(|_| Some(&changed));
+    step(&mut shard, 3_600_500);
+    assert!(shard.removed().is_empty(), "{:?}", shard.removed());
+    step(&mut shard, 3_601_000);
+    assert_eq!(shard.removed()[0].segments, 1);
+}
+
+/// Retention keeps the shard awake only while it can remove something: a
+/// partition with a limit and a sealed segment.
+#[test]
+fn the_next_deadline_counts_retention_only_where_it_can_remove() {
+    let mut idle = default_shard();
+    step(&mut idle, 10);
+    assert_eq!(idle.next_deadline(), None, "one segment: nothing to remove");
+
+    let mut shard = shard_with_segments(&MemFs::new(), StreamSettings::default());
+    step(&mut shard, 3_600_000);
+    assert_eq!(shard.next_deadline(), Some(at(3_601_000)));
+    assert_eq!(
+        shard.next_request_deadline(),
+        None,
+        "no request is owed anything"
+    );
+
+    let mut unlimited = StreamSettings::default();
+    unlimited.retention_ms = None;
+    unlimited.retention_bytes = None;
+    let unlimited = stream(unlimited);
+    shard.update_streams(|_| Some(&unlimited));
+    assert_eq!(shard.next_deadline(), None, "no limit: nothing to remove");
+}
+
+/// Free space is read when the check interval says so, not on every
+/// produce, and never for a produce to a partition the shard does not serve.
+#[test]
+fn free_space_is_read_once_per_interval() {
+    let mut shard = default_shard().watch_disk(Path::new("p"));
+    let DataOp::Produce(mut elsewhere) = produce(&[orders(1)]) else {
+        unreachable!("a produce")
+    };
+    elsewhere.partition = PartitionUid::new(99);
+    shard.submit(DataOp::Produce(elsewhere), 9).unwrap();
+    step(&mut shard, 5);
+    assert_eq!(shard.space().stats().measurements, 0);
+    for (round, ms) in [(1, 10), (2, 20), (3, 30)] {
+        shard.submit(produce(&[orders(1)]), round).unwrap();
+        step(&mut shard, ms);
+    }
+    assert_eq!(shard.space().stats().measurements, 1);
+    shard.submit(produce(&[orders(1)]), 4).unwrap();
+    step(&mut shard, 2_000);
+    assert_eq!(shard.space().stats().measurements, 2);
+}
+
+/// A retention step that fails and leaves the log usable is counted, and
+/// the next step removes the segment.
+#[test]
+fn a_failed_retention_step_is_counted_and_retention_goes_on() {
+    let fs = MemFs::new();
+    let mut shard = shard_with_segments(&fs, StreamSettings::default());
+    let changed = keep_a_minute();
+    shard.update_streams(|_| Some(&changed));
+    fs.faults()
+        .fail_next_remove(std::io::ErrorKind::PermissionDenied);
+    step(&mut shard, 3_600_000);
+    assert_eq!(shard.retention_errors(), 1);
+    assert_eq!(shard.removed(), &[]);
+    assert!(shard.served[&P].failed.is_none(), "the partition goes on");
+    step(&mut shard, 3_601_000);
+    assert_eq!(shard.removed()[0].segments, 1);
+    assert_eq!(shard.retention_errors(), 1);
+}
+
+/// A partition that failed is left alone: retention neither touches its
+/// log nor replaces the reason it failed.
+#[test]
+fn retention_leaves_a_failed_partition_alone() {
+    let fs = MemFs::new();
+    let mut shard = shard_with_segments(&fs, StreamSettings::default());
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    shard.submit(produce(&[kilobyte_batch()]), 2).unwrap();
+    step(&mut shard, 50);
+    let failed = shard.served[&P].failed.clone();
+    assert!(failed.is_some(), "the failed sync is fatal");
+    let segments = shard.served[&P].partition.log().segment_count();
+    let changed = keep_a_minute();
+    shard.update_streams(|_| Some(&changed));
+    for ms in [3_600_000, 3_601_000, 3_602_000] {
+        step(&mut shard, ms);
+    }
+    assert_eq!(shard.removed(), &[]);
+    assert_eq!(shard.served[&P].failed, failed);
+    assert_eq!(shard.served[&P].partition.log().segment_count(), segments);
+    assert_eq!(shard.retention_errors(), 0);
+}

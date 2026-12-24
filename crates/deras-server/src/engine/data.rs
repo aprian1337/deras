@@ -30,6 +30,7 @@ use std::sync::Arc;
 use deras_core::subject::SubjectFilter;
 use deras_io::{Fs, Instant};
 use deras_meta::TimestampType;
+use deras_proto::StreamUid;
 use deras_proto::api::{Acks, Position};
 use deras_proto::batch::{self, Decoded, Limits, reserved::Reserved};
 use deras_proto::error::ErrorCode;
@@ -37,8 +38,9 @@ use deras_proto::frame::Batches;
 use deras_proto::subject::Subject;
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    LogConfig, Partition, PartitionConfig, Produced, ProducerConfig, SegmentCache,
-    SegmentCacheConfig, SpaceConfig, SpaceEvent, SpaceGuard, StorageError, TailCache,
+    IoBudget, LogConfig, Partition, PartitionConfig, Produced, ProducerConfig, Retained, Retention,
+    RetentionReason, SegmentCache, SegmentCacheConfig, SpaceConfig, SpaceEvent, SpaceGuard,
+    StorageError, TailCache,
 };
 
 use super::error::{partition_failure, storage_failure};
@@ -47,6 +49,10 @@ use super::view::{Offsets, StreamView};
 
 /// How long a client waits before it retries work a full queue refused.
 const BUSY_RETRY_MS: u32 = 10;
+
+/// How long a shard waits before it looks for due segments again, once a
+/// look found none on any of its partitions.
+const RETENTION_INTERVAL: core::time::Duration = core::time::Duration::from_secs(1);
 
 /// Where the record count sits in a stored batch: after the 64-byte header
 /// and 36 bytes of the body's fixed fields (ADR 0006).
@@ -74,6 +80,9 @@ pub struct DataConfig {
     pub producers: ProducerConfig,
     /// The free space kept on the data disk, and how often it is read.
     pub space: SpaceConfig,
+    /// The disk operations retention may spend, shared by every partition
+    /// of the shard so that one busy partition cannot take them all.
+    pub retention_budget: IoBudget,
     /// The term written into every batch until replication arrives (M4).
     pub term: Term,
 }
@@ -90,6 +99,7 @@ impl DataConfig {
         segment_cache: SegmentCacheConfig::DEFAULT,
         producers: ProducerConfig::DEFAULT,
         space: SpaceConfig::DEFAULT,
+        retention_budget: IoBudget::DEFAULT,
         term: Term::new(1),
     };
 }
@@ -369,6 +379,62 @@ pub enum Done {
     Ended(Failure),
 }
 
+/// Segments and bytes retention removed from one stream's partitions on a
+/// shard, for one reason, since the shard started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Removed {
+    /// The stream.
+    pub stream: StreamUid,
+    /// Why: the stream's size or time limit.
+    pub reason: RetentionReason,
+    /// Segments removed.
+    pub segments: u64,
+    /// Bytes of batches removed.
+    pub bytes: u64,
+}
+
+/// Where a shard's retention stands: whose turn it is, and when it looks
+/// next.
+#[derive(Debug)]
+struct RetentionRun {
+    budget: IoBudget,
+    /// When the next step may run.
+    next_at: Instant,
+    /// The partition whose turn it is, or the first when `None`.
+    turn: Option<PartitionUid>,
+    /// Partitions in a row that had nothing due: once every partition had
+    /// its turn with nothing due, the shard waits a while.
+    idle: usize,
+    removed: Vec<Removed>,
+    /// Steps that failed with an error that left the log usable.
+    errors: u64,
+}
+
+impl RetentionRun {
+    fn count(&mut self, stream: StreamUid, reason: RetentionReason, bytes: u64) {
+        let entry = if let Some(entry) = self
+            .removed
+            .iter_mut()
+            .find(|entry| entry.stream == stream && entry.reason == reason)
+        {
+            entry
+        } else {
+            self.removed.push(Removed {
+                stream,
+                reason,
+                segments: 0,
+                bytes: 0,
+            });
+            self.removed
+                .last_mut()
+                .unwrap_or_else(|| unreachable!("an entry was just pushed"))
+        };
+        entry.segments += 1;
+        entry.bytes += bytes;
+    }
+}
+
 /// A partition to serve, as the metadata shard describes it.
 #[derive(Clone, Debug)]
 pub struct OpenPartition {
@@ -434,6 +500,9 @@ struct Served<S: Fs + Clone, R> {
     push: bool,
     /// The failure every request gets after the log failed.
     failed: Option<Failure>,
+    /// Segments the log had rolled when retention last looked: a new one
+    /// may take the partition past its size limit.
+    rolls: u64,
 }
 
 impl<S: Fs + Clone, R> Served<S, R> {
@@ -480,6 +549,7 @@ pub struct Partitions<S: Fs + Clone, R> {
     /// it is new, for the driver to log once.
     space_unreadable: bool,
     space_error: Option<String>,
+    retention: RetentionRun,
 }
 
 impl<S: Fs + Clone, R> core::fmt::Debug for Partitions<S, R> {
@@ -523,6 +593,14 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             space_events: Vec::new(),
             space_unreadable: false,
             space_error: None,
+            retention: RetentionRun {
+                budget: config.retention_budget,
+                next_at: Instant::ZERO,
+                turn: None,
+                idle: 0,
+                removed: Vec::new(),
+                errors: 0,
+            },
         })
     }
 
@@ -547,6 +625,18 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// call, each to be logged once.
     pub fn take_space_events(&mut self) -> std::vec::Drain<'_, SpaceEvent> {
         self.space_events.drain(..)
+    }
+
+    /// Segments and bytes retention removed, by stream and reason.
+    #[must_use]
+    pub fn removed(&self) -> &[Removed] {
+        &self.retention.removed
+    }
+
+    /// Retention steps that failed and left the log usable.
+    #[must_use]
+    pub const fn retention_errors(&self) -> u64 {
+        self.retention.errors
     }
 
     /// Takes why free space could not be read, once each time readings
@@ -660,6 +750,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             dirty: false,
             push: false,
             failed: None,
+            rolls: 0,
         };
         served.publish();
         self.served.insert(open.uid, served);
@@ -727,10 +818,20 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     }
 
     /// When the next step is due even if nothing is submitted: the first
-    /// watch to expire, or the first sync due under the `interval` policy
-    /// on a partition that has not failed.
+    /// watch to expire, the first sync due under the `interval` policy on a
+    /// partition that has not failed, or the next look of retention.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
+        let retain = self.retains().then_some(self.retention.next_at);
+        [self.next_request_deadline(), retain]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The same, without retention: when work that requests are owed is due.
+    #[must_use]
+    pub fn next_request_deadline(&self) -> Option<Instant> {
         let watch = self.expiries.peek().map(|Reverse((at, _, _))| *at);
         // A failed partition syncs nothing more (rule 7), so its due sync
         // must not keep the shard busy.
@@ -740,10 +841,18 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             .filter(|served| served.failed.is_none())
             .filter_map(|served| served.partition.log().sync_due())
             .min();
-        match (watch, sync) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [watch, sync].into_iter().flatten().min()
+    }
+
+    /// Whether retention may find work: a partition with a limit and a
+    /// sealed segment, the only kind it removes. A partition gets its first
+    /// sealed segment from a roll, which makes retention look at once.
+    fn retains(&self) -> bool {
+        self.served.values().any(|served| {
+            served.failed.is_none()
+                && served.partition.log().segment_count() > 1
+                && retention_of(served) != Retention::UNLIMITED
+        })
     }
 
     /// Takes the answers produced so far, with their tokens.
@@ -808,6 +917,95 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.commit(now).await;
         self.push().await;
         self.expire(now);
+        // Retention runs between the foreground work: after the step's
+        // commits, at most one segment per step, and only when no new work
+        // came in meanwhile.
+        if self.jobs.is_empty() && now >= self.retention.next_at {
+            self.retain(now, wall_ms).await;
+        }
+    }
+
+    /// Runs one step of retention on the partition whose turn it is: looks
+    /// for a due segment and removes it if the shard's budget allows.
+    async fn retain(&mut self, now: Instant, wall_ms: i64) {
+        let count = self.served.len();
+        // The partition whose turn it is, or the next one after it.
+        let Some((&uid, _)) = self
+            .retention
+            .turn
+            .and_then(|turn| self.served.range(turn..).next())
+            .or_else(|| self.served.iter().next())
+        else {
+            return;
+        };
+        let Some(served) = self.served.get_mut(&uid) else {
+            return;
+        };
+        let retention = retention_of(served);
+        let next = |served: &BTreeMap<PartitionUid, _>| {
+            served
+                .range((core::ops::Bound::Excluded(uid), core::ops::Bound::Unbounded))
+                .next()
+                .map(|(&uid, _): (&PartitionUid, &Served<S, R>)| uid)
+        };
+        if served.failed.is_some() || retention == Retention::UNLIMITED {
+            self.retention.turn = next(&self.served);
+            self.idle(count, now);
+            return;
+        }
+        let result = served
+            .partition
+            .log_mut()
+            .retain(&retention, wall_ms, now, &mut self.retention.budget)
+            .await;
+        match result {
+            Ok(Retained::Removed(segment)) => {
+                self.retention.idle = 0;
+                self.retention
+                    .count(served.stream.uid, segment.reason, segment.bytes);
+                // The partition starts later now: readers learn it from
+                // its offsets, and the same partition goes again next step.
+                served.publish();
+                self.retention.next_at = now;
+            }
+            Ok(Retained::Throttled { ready_at }) => self.retention.next_at = ready_at,
+            Ok(_) => {
+                self.retention.turn = next(&self.served);
+                self.idle(count, now);
+            }
+            Err(error) => {
+                if served.partition.log().is_poisoned() {
+                    // A failed directory sync is fatal for the partition
+                    // (rule 7), like a failed sync of its log.
+                    let failure = storage_failure(&error);
+                    served.failed = Some(failure.clone());
+                    let mut served = self.served.remove(&uid);
+                    if let Some(served) = served.as_mut() {
+                        self.fail_all(served, &failure);
+                    }
+                    if let Some(served) = served {
+                        self.served.insert(uid, served);
+                    }
+                } else {
+                    self.retention.errors += 1;
+                }
+                self.retention.turn = next(&self.served);
+                self.idle(count, now);
+            }
+        }
+    }
+
+    /// Notes a partition with nothing due; once every partition had its
+    /// turn, the next look waits.
+    fn idle(&mut self, count: usize, now: Instant) {
+        self.retention.idle += 1;
+        if self.retention.idle >= count {
+            self.retention.idle = 0;
+            self.retention.turn = None;
+            self.retention.next_at = now.saturating_add(RETENTION_INTERVAL);
+        } else {
+            self.retention.next_at = now;
+        }
     }
 
     async fn produce(&mut self, mut op: ProduceOp, reply: R, now: Instant, wall_ms: i64) {
@@ -1100,6 +1298,13 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 }
             }
             served.publish();
+            let rolls = served.partition.log().stats().rolls;
+            if rolls != served.rolls {
+                // A sealed segment more may put the partition over its size
+                // limit: retention looks at once instead of at its interval.
+                served.rolls = rolls;
+                self.retention.next_at = self.retention.next_at.min(now);
+            }
             let committed = served.committed();
             while served
                 .waiters
@@ -1341,6 +1546,13 @@ async fn append_batches<S: Fs + Clone, R>(
         }
     }
     (first, last, None)
+}
+
+/// The retention limits of a partition's stream, as they are now: a change
+/// to the stream applies from the next step.
+fn retention_of<S: Fs + Clone, R>(served: &Served<S, R>) -> Retention {
+    let settings = &served.stream.settings;
+    Retention::new(settings.retention_ms, settings.retention_bytes)
 }
 
 /// Whether a storage error stops the partition until the node restarts:
