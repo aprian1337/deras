@@ -14,7 +14,7 @@ const COS = Math.cos(Math.PI / 6);
 const SIN = 0.5;
 
 export const VIEW = { width: 880, height: 410 } as const;
-const ORIGIN = { x: 322, y: 84 } as const;
+const ORIGIN = { x: 272, y: 84 } as const;
 
 /** Records on the slab: the newest TILES offsets of the log. */
 export const TILES = 12;
@@ -109,7 +109,7 @@ export const WORKERS = [
 /** The stream reader sits in front of the slab and moves along it with its position. */
 export const READER_Y = 104;
 /** The dead letters, to the left of the slab. */
-export const DEAD = { x: -120, y: 96 } as const;
+export const DEAD = { x: -60, y: 70 } as const;
 
 /** A worker's line to the record it holds in slot `i`. */
 export function workerRoute(worker: number, i: number, dx = 0): string {

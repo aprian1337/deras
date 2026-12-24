@@ -711,7 +711,7 @@ html:not(.js) [data-needs-js] { display: none !important; }
   .hero { padding-top: 48px; }
   .stage { margin-top: 48px; margin-inline: -8px; }
   .stage__body { overflow: hidden; }
-  .iso { width: 136%; margin-left: -18%; }
+  .iso { width: 116%; margin-left: -8%; }
   .log__line:nth-child(n + 6) { display: none; }
   .stage__sub { display: none; }
   .block { padding-top: 96px; }
