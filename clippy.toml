@@ -5,3 +5,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+
+# Names that are not code, so doc comments need no backticks around them. ".." keeps
+# clippy's own list.
+doc-valid-idents = ["LazyFS", ".."]
