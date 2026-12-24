@@ -25,6 +25,16 @@ exclude_globs = [
 # regex over the mutant's name as cargo-mutants prints it, with a comment saying why it is
 # accepted. Prefer a better test; add an entry only when the reviewer agrees.
 exclude_re = [
+  # A 64 KiB block that compresses to exactly its own size is as valid stored compressed as
+  # stored raw, and the frame is the same length either way.
+  'replace < with <= in Lz4Encoder::compress',
+  # A block of at most 64 KiB has a length below the uncompressed bit, and the FLG bits
+  # refused together do not overlap: | and ^ give the same value.
+  'replace \| with \^ in Lz4Encoder::compress',
+  ':32: replace \| with \^ in frame',
+  # A block that takes exactly what is left of the input leaves no end mark, which is refused
+  # next: > and >= on what is left refuse the same frames.
+  ':35: replace > with >= in frame',
   # Writes one line to standard error and nothing else; the line itself is space_line's,
   # which the hub's tests check.
   'replace log_space with \(\)',

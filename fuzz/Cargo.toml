@@ -21,6 +21,8 @@ deras-proto = { path = "../crates/deras-proto" }
 deras-server = { path = "../crates/deras-server", features = ["fuzzing"] }
 deras-storage = { path = "../crates/deras-storage" }
 libfuzzer-sys = "0.4.13"
+# The reference the crate's own LZ4 frame reader is checked against.
+lz4_flex = "0.14.2"
 
 [[bin]]
 name = "decode"
