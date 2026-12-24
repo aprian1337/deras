@@ -1,6 +1,6 @@
 # 0011. Idempotent producers: state per partition, IDs from the metadata log
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 - Issue: #86
 - Amends: the `snapshot/` directory in [0006](0006-on-disk-format-v1.md), which gains producer state snapshots, and the records of the metadata log in [0009](0009-node-metadata-log.md), which gain producer IDs

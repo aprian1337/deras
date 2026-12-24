@@ -406,8 +406,21 @@ pub(crate) async fn network<N: Network>(net: &N) {
     }
     assert_eq!(received, expected, "bytes arrive complete and in order");
 
+    // Split handles share the connection: what one writes, the peer reads,
+    // and a read on the other handle sees the peer's answer.
+    let (mut reader, mut writer) = server.split();
+    write_all(&mut writer, b"split".to_vec()).await.0.unwrap();
+    assert_eq!(read_exact(&mut client, 5).await, b"split");
+    drop(writer);
+    write_all(&mut client, b"back".to_vec()).await.0.unwrap();
+    assert_eq!(
+        read_exact(&mut reader, 4).await,
+        b"back",
+        "dropping one handle leaves the connection open"
+    );
+
     client.shutdown().await.unwrap();
-    let (n, _) = server.read(Vec::with_capacity(8)).await;
+    let (n, _) = reader.read(Vec::with_capacity(8)).await;
     assert_eq!(n.unwrap(), 0, "shutdown is seen as end of stream");
 
     drop(listener);

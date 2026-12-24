@@ -528,6 +528,11 @@ impl Stream for CompioStream {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.local_addr()
     }
+
+    fn split(self) -> (Self, Self) {
+        let (read, write) = self.0.into_split();
+        (Self(read), Self(write))
+    }
 }
 
 #[cfg(test)]

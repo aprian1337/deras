@@ -282,6 +282,7 @@ dependencies = [
 name = "deras-fuzz"
 version = "0.0.0"
 dependencies = [
+ "deras-core",
  "deras-io",
  "deras-meta",
  "deras-proto",
@@ -328,10 +329,16 @@ name = "deras-server"
 version = "0.0.1"
 dependencies = [
  "compio",
+ "crossbeam-queue",
+ "deras-core",
  "deras-io",
+ "deras-meta",
  "deras-proto",
+ "deras-storage",
  "deras-term",
+ "futures-util",
  "serde_json",
+ "thiserror",
  "toml",
 ]
 

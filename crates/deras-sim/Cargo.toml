@@ -17,6 +17,7 @@ deras-core.workspace = true
 deras-io.workspace = true
 deras-meta.workspace = true
 deras-proto.workspace = true
+deras-server.workspace = true
 deras-storage.workspace = true
 deras-term.workspace = true
 

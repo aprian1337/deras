@@ -145,6 +145,15 @@ struct Served {
 
 impl Served {
     fn shard(&self) -> Rc<Shard> {
+        let clock = Clock::new();
+        let ring = crate::ring::ports(1, 32).remove(0);
+        let hub = Rc::new(Hub::new(
+            ring,
+            clock,
+            Pool::new(4, 1024),
+            Arc::default(),
+            64,
+        ));
         Rc::new(Shard {
             node: Rc::new(conn::Node {
                 version: "1.2.3",
@@ -157,9 +166,10 @@ impl Served {
                     ..Limits::default()
                 },
             }),
-            clock: Clock::new(),
+            clock,
             shutdown: Shutdown::default(),
             connections: Connections::default(),
+            hub,
         })
     }
 }

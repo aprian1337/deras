@@ -1,0 +1,1102 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use deras_io::mem::{MemFs, block_on};
+use deras_io::{Fs, Instant};
+use deras_meta::{Explicit, StreamSettings, TimestampType};
+use deras_proto::api::{Acks, Position};
+use deras_proto::batch::{self, Decoded, Limits};
+use deras_proto::error::ErrorCode;
+use deras_proto::subject::Pattern;
+use deras_proto::{Offset, PartitionUid, StreamUid};
+use deras_storage::{LogConfig, Partition, PartitionConfig, TailCache};
+
+use super::*;
+use crate::engine::sample::{self, From};
+
+const P: PartitionUid = PartitionUid::new(0x88);
+const WALL: i64 = 1_700_000_000_000;
+
+fn stream(settings: StreamSettings) -> Arc<StreamView> {
+    Arc::new(StreamView {
+        uid: StreamUid::new(1),
+        name: "orders".into(),
+        epoch: 1,
+        subjects: vec![Pattern::new("orders.>").unwrap()],
+        explicit: Explicit::default(),
+        settings,
+        partitions: Vec::new(),
+    })
+}
+
+fn at(ms: u64) -> Instant {
+    Instant::from_nanos(ms * 1_000_000)
+}
+
+/// A shard serving partition `P` of an `orders.>` stream on a fresh disk.
+fn shard_with(
+    config: DataConfig,
+    settings: StreamSettings,
+    log: LogConfig,
+) -> Partitions<MemFs, u32> {
+    shard_on(&MemFs::new(), config, settings, log)
+}
+
+/// The same, on `fs`.
+fn shard_on(
+    fs: &MemFs,
+    config: DataConfig,
+    settings: StreamSettings,
+    log: LogConfig,
+) -> Partitions<MemFs, u32> {
+    let fs = fs.clone();
+    let mut shard = Partitions::new(fs.clone(), config).unwrap();
+    block_on(async {
+        let dir = Path::new("p");
+        fs.create_dir(dir).await.unwrap();
+        let mut cache = TailCache::new(0);
+        let partition = Partition::create(
+            fs.clone(),
+            dir,
+            P,
+            PartitionConfig::new(log, ProducerConfig::DEFAULT),
+            WALL,
+            &mut cache,
+        )
+        .await
+        .unwrap();
+        partition.close(at(0), &mut cache).await.unwrap();
+        let open = OpenPartition {
+            uid: P,
+            dir: dir.into(),
+            log,
+            stream: stream(settings),
+            offsets: Arc::new(Offsets::new()),
+        };
+        shard.open(open, WALL, at(0)).await.unwrap();
+    });
+    shard
+}
+
+fn shard(config: DataConfig, settings: StreamSettings) -> Partitions<MemFs, u32> {
+    shard_with(config, settings, LogConfig::DEFAULT)
+}
+
+fn default_shard() -> Partitions<MemFs, u32> {
+    shard(DataConfig::small(), StreamSettings::default())
+}
+
+fn produce(batches: &[Vec<u8>]) -> DataOp {
+    DataOp::Produce(ProduceOp {
+        partition: P,
+        acks: Acks::Quorum,
+        batches: batches.concat(),
+        count: u32::try_from(batches.len()).unwrap(),
+    })
+}
+
+fn read(position: Position) -> DataOp {
+    DataOp::Read(ReadOp {
+        partition: P,
+        position,
+        max_bytes: 1 << 20,
+        filter: None,
+        out: Vec::new(),
+    })
+}
+
+fn watch(offset: u64, until: u64, id: u64) -> DataOp {
+    DataOp::Watch {
+        partition: P,
+        offset: Offset::new(offset),
+        until: at(until),
+        id,
+    }
+}
+
+fn orders(n: usize) -> Vec<u8> {
+    let subjects = vec!["orders.eu.created"; n];
+    sample::batch(P, &subjects, b"value", WALL, None).unwrap()
+}
+
+fn step(shard: &mut Partitions<MemFs, u32>, ms: u64) -> Vec<(u32, Done)> {
+    block_on(shard.step(at(ms), WALL + i64::try_from(ms).unwrap()));
+    shard.take_done().collect()
+}
+
+fn produced(done: &Done) -> &ProduceDone {
+    let Done::Produced(done) = done else {
+        panic!("expected a produce answer, got {done:?}");
+    };
+    done
+}
+
+fn code(done: &Done) -> Option<ErrorCode> {
+    produced(done).failure.as_ref().map(|f| f.code)
+}
+
+fn read_done(done: &Done) -> &ReadDone {
+    let Done::Read(done) = done else {
+        panic!("expected a read answer, got {done:?}");
+    };
+    done
+}
+
+#[test]
+fn produces_in_one_step_share_one_commit_and_are_answered_with_their_offsets() {
+    let mut shard = default_shard();
+    shard.submit(produce(&[orders(2)]), 1).unwrap();
+    shard.submit(produce(&[orders(3), orders(1)]), 2).unwrap();
+    assert!(shard.has_work(at(0)));
+    let before = shard.served[&P].partition.log().stats();
+    let done = step(&mut shard, 1);
+    let after = shard.served[&P].partition.log().stats();
+    assert_eq!(after.fsyncs - before.fsyncs, 1, "one sync answers both");
+    assert_eq!(done.len(), 2);
+    assert_eq!(done[0].0, 1);
+    assert_eq!(produced(&done[0].1).base_offset, Offset::new(0));
+    assert_eq!(produced(&done[1].1).base_offset, Offset::new(2));
+    assert!(produced(&done[1].1).failure.is_none());
+    assert_eq!(produced(&done[1].1).log_append_time, -1);
+    assert_eq!(shard.committed(P), Some(Offset::new(6)));
+    let offsets = &shard.served[&P].offsets;
+    assert_eq!(
+        (offsets.start(), offsets.end()),
+        (Offset::ZERO, Offset::new(6))
+    );
+    assert!(!shard.has_work(at(1)));
+    assert_eq!(shard.len(), 1);
+    assert!(shard.serves(P));
+}
+
+#[test]
+fn a_read_returns_committed_batches_from_each_position() {
+    let mut shard = default_shard();
+    shard.submit(produce(&[orders(2), orders(2)]), 1).unwrap();
+    step(&mut shard, 1);
+    for (position, next, count) in [
+        (Position::Earliest, Offset::new(4), 2),
+        (Position::Offset(Offset::new(2)), Offset::new(4), 1),
+        (Position::Latest, Offset::new(4), 0),
+        (Position::Timestamp(WALL), Offset::new(4), 2),
+        (Position::Timestamp(WALL + 1), Offset::new(4), 0),
+    ] {
+        shard.submit(read(position), 9).unwrap();
+        let done = step(&mut shard, 2);
+        let answer = read_done(&done[0].1);
+        assert!(
+            answer.failure.is_none(),
+            "{position:?}: {:?}",
+            answer.failure
+        );
+        assert_eq!(answer.batch_count, count, "{position:?}");
+        assert_eq!(answer.next_offset, next, "{position:?}");
+        assert_eq!(answer.high_watermark, Offset::new(4));
+        let mut rest = &answer.data[..];
+        for _ in 0..count {
+            let Ok(Decoded::Batch(_, len)) = batch::decode(rest, P, &Limits::DEFAULT) else {
+                panic!("a stored batch decodes");
+            };
+            rest = &rest[len..];
+        }
+        assert!(rest.is_empty(), "the data holds whole batches only");
+    }
+    shard
+        .submit(read(Position::Offset(Offset::new(9))), 9)
+        .unwrap();
+    let done = step(&mut shard, 3);
+    let answer = read_done(&done[0].1);
+    assert_eq!(
+        answer.failure.as_ref().map(|f| f.code),
+        Some(ErrorCode::OFFSET_OUT_OF_RANGE)
+    );
+    assert_eq!(answer.high_watermark, Offset::new(4));
+}
+
+fn without_subject() -> Vec<u8> {
+    let mut out = Vec::new();
+    let info = batch::BatchInfo {
+        base_offset: Offset::ZERO,
+        term: deras_proto::Term::ZERO,
+        prev_link: batch::Link::new(0),
+        partition_uid: P,
+        attributes: batch::Attributes::default(),
+        last_offset_delta: 0,
+        base_timestamp: WALL,
+        max_timestamp: WALL,
+        producer_id: -1,
+        producer_epoch: -1,
+        base_sequence: -1,
+    };
+    let record = batch::Record {
+        attributes: 0,
+        timestamp_delta: 0,
+        offset_delta: 0,
+        key: None,
+        value: Some(b"v"),
+        headers: &[],
+    };
+    batch::BatchEncoder::new()
+        .encode(&info, &[record], &mut out)
+        .unwrap();
+    out
+}
+
+#[test]
+fn a_batch_the_stream_cannot_take_is_refused_and_nothing_is_written() {
+    let mut shard = default_shard();
+    let other = sample::batch(P, &["audit.login"], b"v", WALL, None).unwrap();
+    let mut damaged = orders(1);
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    let wrong = sample::batch(PartitionUid::new(7), &["orders.x"], b"v", WALL, None).unwrap();
+    let cases = [
+        (vec![orders(1), other], ErrorCode::SUBJECT_NOT_CAPTURED),
+        (vec![without_subject()], ErrorCode::INVALID_BATCH),
+        (vec![damaged], ErrorCode::CORRUPT_BATCH),
+        (vec![wrong], ErrorCode::INVALID_BATCH),
+        (vec![orders(1)[..50].to_vec()], ErrorCode::INVALID_BATCH),
+        (vec![], ErrorCode::INVALID_REQUEST),
+    ];
+    for (batches, expected) in cases {
+        shard.submit(produce(&batches), 1).unwrap();
+        let done = step(&mut shard, 1);
+        assert_eq!(code(&done[0].1), Some(expected), "{expected}");
+    }
+    // A count that does not match the data.
+    let DataOp::Produce(mut op) = produce(&[orders(1)]) else {
+        unreachable!()
+    };
+    op.count = 2;
+    shard.submit(DataOp::Produce(op), 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::INVALID_REQUEST));
+    assert_eq!(
+        shard.committed(P),
+        Some(Offset::ZERO),
+        "nothing was appended"
+    );
+}
+
+#[test]
+fn a_batch_over_the_streams_limit_is_too_large() {
+    let mut settings = StreamSettings::default();
+    settings.max_message_bytes = core::num::NonZeroU32::new(200).unwrap();
+    let mut shard = shard(DataConfig::small(), settings);
+    shard.submit(produce(&[orders(20)]), 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::BATCH_TOO_LARGE));
+}
+
+#[test]
+fn a_retried_batch_is_answered_with_its_first_offsets() {
+    let mut shard = default_shard();
+    let from = From {
+        id: 5,
+        epoch: 0,
+        sequence: 0,
+    };
+    let first = sample::batch(P, &["orders.a", "orders.b"], b"v", WALL, Some(from)).unwrap();
+    // The retry arrives in the same step as the first send.
+    shard.submit(produce(&[orders(1)]), 0).unwrap();
+    shard
+        .submit(produce(core::slice::from_ref(&first)), 1)
+        .unwrap();
+    shard
+        .submit(produce(core::slice::from_ref(&first)), 2)
+        .unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(done.len(), 3);
+    assert_eq!(produced(&done[1].1).base_offset, Offset::new(1));
+    assert_eq!(
+        produced(&done[2].1).base_offset,
+        Offset::new(1),
+        "the retry"
+    );
+    assert_eq!(shard.committed(P), Some(Offset::new(3)), "written once");
+    // Much later, a retry is answered at once.
+    shard.submit(produce(&[first]), 3).unwrap();
+    let done = step(&mut shard, 2);
+    assert_eq!(produced(&done[0].1).base_offset, Offset::new(1));
+    // A gap in the sequence is refused.
+    let gap = From {
+        sequence: 7,
+        ..from
+    };
+    let gap = sample::batch(P, &["orders.c"], b"v", WALL, Some(gap)).unwrap();
+    shard.submit(produce(&[gap]), 4).unwrap();
+    let done = step(&mut shard, 3);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::OUT_OF_ORDER_SEQUENCE));
+}
+
+#[test]
+fn log_append_time_stamps_each_batch_with_the_nodes_time() {
+    let mut settings = StreamSettings::default();
+    settings.timestamp_type = TimestampType::Append;
+    let mut shard = shard(DataConfig::small(), settings);
+    shard.submit(produce(&[orders(2)]), 1).unwrap();
+    let done = step(&mut shard, 7);
+    assert_eq!(produced(&done[0].1).log_append_time, WALL + 7);
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    let done = step(&mut shard, 8);
+    let data = &read_done(&done[0].1).data;
+    let Ok(Decoded::Batch(view, _)) = batch::decode(data, P, &Limits::DEFAULT) else {
+        panic!("the stamped batch still decodes");
+    };
+    assert!(view.attributes().is_log_append_time());
+    assert_eq!(view.max_timestamp(), WALL + 7);
+}
+
+#[test]
+fn a_watch_fires_when_data_comes_and_expires_when_none_does() {
+    let mut shard = default_shard();
+    shard.submit(watch(0, 500, 1), 10).unwrap();
+    shard.submit(watch(5, 200, 2), 11).unwrap();
+    shard.submit(watch(5, 300, 3), 12).unwrap();
+    assert!(step(&mut shard, 1).is_empty(), "nothing to say yet");
+    assert_eq!(shard.next_deadline(), Some(at(200)));
+    shard
+        .submit(
+            DataOp::Unwatch {
+                partition: P,
+                id: 3,
+            },
+            0,
+        )
+        .unwrap();
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    let done = step(&mut shard, 2);
+    assert!(done.contains(&(10, Done::Watched { fired: true })));
+    // A cancelled watch answers at once, as if it timed out.
+    assert!(done.contains(&(12, Done::Watched { fired: false })));
+    assert!(!done.iter().any(|(r, _)| *r == 11));
+    assert!(!shard.has_work(at(199)));
+    assert!(shard.has_work(at(200)));
+    let done = step(&mut shard, 200);
+    assert_eq!(done, [(11, Done::Watched { fired: false })]);
+    // The cancelled watch answered once only.
+    assert!(
+        step(&mut shard, 400).is_empty(),
+        "the cancelled watch is quiet"
+    );
+    assert_eq!(shard.next_deadline(), None);
+    // A watch on data that is already there answers at once.
+    shard.submit(watch(0, 900, 4), 13).unwrap();
+    assert_eq!(step(&mut shard, 401), [(13, Done::Watched { fired: true })]);
+}
+
+#[test]
+fn a_full_partition_answers_new_watches_at_once() {
+    let config = DataConfig {
+        max_watches: 1,
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    shard.submit(watch(0, 500, 1), 1).unwrap();
+    shard.submit(watch(0, 500, 2), 2).unwrap();
+    assert_eq!(step(&mut shard, 1), [(2, Done::Watched { fired: false })]);
+}
+
+fn subscribe(id: u64, position: Position, records: u32, bytes: u64) -> DataOp {
+    DataOp::Subscribe(SubscribeOp {
+        partition: P,
+        id: SubscriptionId(id),
+        position,
+        filter: None,
+        records,
+        bytes,
+    })
+}
+
+#[test]
+fn a_subscription_is_pushed_to_while_its_credits_last() {
+    let mut shard = default_shard();
+    shard.submit(produce(&[orders(2), orders(2)]), 1).unwrap();
+    step(&mut shard, 1);
+    let id = SubscriptionId(1);
+    shard
+        .submit(subscribe(1, Position::Earliest, 1, 1 << 20), 7)
+        .unwrap();
+    let done = step(&mut shard, 2);
+    assert_eq!(done[0], (7, Done::Subscribed(Ok(Offset::ZERO))));
+    let Done::Pushed(push) = &done[1].1 else {
+        panic!("a push follows");
+    };
+    assert_eq!(
+        push.batch_count, 1,
+        "a push holds what the record credit covers, and always one whole batch"
+    );
+    assert_eq!(push.high_watermark, Offset::new(4));
+    assert_eq!(push.partition, P);
+    assert_eq!(done.len(), 2, "no credit is left");
+    assert!(step(&mut shard, 3).is_empty(), "the record credit is spent");
+    shard
+        .submit(
+            DataOp::Credit {
+                partition: P,
+                id,
+                records: 100,
+                bytes: 1 << 20,
+            },
+            0,
+        )
+        .unwrap();
+    let done = step(&mut shard, 4);
+    assert!(
+        matches!(&done[..], [(7, Done::Pushed(push))] if push.batch_count == 1),
+        "the second batch, once credited: {done:?}"
+    );
+    assert!(step(&mut shard, 4).is_empty(), "nothing new to push");
+    // New data is pushed as it commits.
+    shard.submit(produce(&[orders(1)]), 2).unwrap();
+    let done = step(&mut shard, 5);
+    assert!(
+        done.iter()
+            .any(|(r, d)| *r == 7 && matches!(d, Done::Pushed(_)))
+    );
+    shard
+        .submit(DataOp::Unsubscribe { partition: P, id }, 0)
+        .unwrap();
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    let done = step(&mut shard, 6);
+    assert!(!done.iter().any(|(r, _)| *r == 7), "nothing after the end");
+}
+
+#[test]
+fn credits_in_bytes_hold_back_pushes() {
+    let mut shard = default_shard();
+    shard.submit(produce(&[orders(1), orders(1)]), 1).unwrap();
+    step(&mut shard, 1);
+    // Room for less than one batch: one batch still goes, then none.
+    shard
+        .submit(subscribe(1, Position::Earliest, 100, 10), 7)
+        .unwrap();
+    let done = step(&mut shard, 2);
+    let Done::Pushed(push) = &done[1].1 else {
+        panic!("a push follows");
+    };
+    assert_eq!(push.batch_count, 1, "a batch is never split");
+    assert!(step(&mut shard, 3).is_empty(), "the byte credit is spent");
+}
+
+#[test]
+fn a_subscription_outside_the_log_is_refused() {
+    let mut shard = default_shard();
+    shard
+        .submit(subscribe(1, Position::Offset(Offset::new(3)), 1, 1), 7)
+        .unwrap();
+    let done = step(&mut shard, 1);
+    let Done::Subscribed(Err(failure)) = &done[0].1 else {
+        panic!("refused");
+    };
+    assert_eq!(failure.code, ErrorCode::OFFSET_OUT_OF_RANGE);
+}
+
+#[test]
+fn a_filtered_read_keeps_only_matching_records() {
+    let mut shard = default_shard();
+    let mixed = sample::batch(P, &["orders.eu.a", "orders.us.b"], b"v", WALL, None).unwrap();
+    let us = sample::batch(P, &["orders.us.c"], b"v", WALL, None).unwrap();
+    shard.submit(produce(&[mixed, us, orders(1)]), 1).unwrap();
+    step(&mut shard, 1);
+    let filter = Arc::new(deras_core::subject::SubjectFilter::parse("orders.eu.>").unwrap());
+    shard
+        .submit(
+            DataOp::Read(ReadOp {
+                partition: P,
+                position: Position::Earliest,
+                max_bytes: 1 << 20,
+                filter: Some(filter),
+                out: Vec::new(),
+            }),
+            1,
+        )
+        .unwrap();
+    let done = step(&mut shard, 2);
+    let answer = read_done(&done[0].1);
+    assert_eq!(answer.batch_count, 2, "the us batch is skipped");
+    assert_eq!(records_in(&answer.data), 2);
+    assert_eq!(answer.next_offset, Offset::new(4));
+}
+
+#[test]
+fn a_full_queue_refuses_new_work_but_never_what_ends_work() {
+    let config = DataConfig {
+        max_jobs: 1,
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    shard.submit(read(Position::Earliest), 1).unwrap();
+    assert!(shard.submit(read(Position::Earliest), 2).is_err());
+    shard
+        .submit(
+            DataOp::Unsubscribe {
+                partition: P,
+                id: SubscriptionId(9),
+            },
+            3,
+        )
+        .unwrap();
+    let busy = Partitions::<MemFs, u32>::busy();
+    assert_eq!(busy.code, ErrorCode::SERVER_BUSY);
+    assert!(busy.retry_after_ms.is_some());
+}
+
+#[test]
+fn a_partition_with_too_many_waiting_produces_refuses_more() {
+    let config = DataConfig {
+        max_pending: 0,
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::SERVER_BUSY));
+}
+
+#[test]
+fn closing_a_partition_answers_everything_waiting_on_it() {
+    let mut shard = default_shard();
+    shard.submit(watch(0, 1000, 1), 1).unwrap();
+    shard
+        .submit(subscribe(1, Position::Latest, 10, 1000), 2)
+        .unwrap();
+    step(&mut shard, 1);
+    let failure = Failure::new(ErrorCode::UNKNOWN_PARTITION, "deleted");
+    assert!(block_on(shard.close(P, &failure, at(2))));
+    let done: Vec<_> = shard.take_done().collect();
+    assert!(done.contains(&(1, Done::Watched { fired: true })));
+    assert!(done.contains(&(2, Done::Ended(failure.clone()))));
+    assert!(!block_on(shard.close(P, &failure, at(3))));
+    assert!(!shard.serves(P));
+    assert!(shard.is_empty());
+    assert_eq!(shard.committed(P), None);
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    shard.submit(read(Position::Earliest), 4).unwrap();
+    shard
+        .submit(subscribe(2, Position::Earliest, 1, 1), 5)
+        .unwrap();
+    shard.submit(watch(0, 9, 3), 6).unwrap();
+    let done = step(&mut shard, 4);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::UNKNOWN_PARTITION));
+    assert_eq!(
+        read_done(&done[1].1).failure.as_ref().map(|f| f.code),
+        Some(ErrorCode::UNKNOWN_PARTITION)
+    );
+    assert!(
+        matches!(&done[2].1, Done::Subscribed(Err(f)) if f.code == ErrorCode::UNKNOWN_PARTITION)
+    );
+    assert_eq!(done[3], (6, Done::Watched { fired: true }));
+}
+
+#[test]
+fn an_interval_policy_syncs_when_due_without_new_work() {
+    let mut log = LogConfig::DEFAULT;
+    log.fsync = deras_storage::FsyncPolicy::Interval {
+        interval_ms: core::num::NonZeroU32::new(50).unwrap(),
+    };
+    let mut shard = shard_with(DataConfig::small(), StreamSettings::default(), log);
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(done.len(), 1, "answered once the file system has it");
+    let due = shard.next_deadline().expect("a sync is due");
+    assert!(due > at(1) && due <= at(1).saturating_add(Duration::from_millis(50)));
+    assert!(shard.has_work(due));
+    let fsyncs = shard.served[&P].partition.log().stats().fsyncs;
+    step(&mut shard, 60);
+    assert_eq!(shard.served[&P].partition.log().stats().fsyncs, fsyncs + 1);
+    assert_eq!(shard.next_deadline(), None);
+}
+
+#[test]
+fn records_are_counted_from_each_batch_body() {
+    let data = [orders(3), orders(2)].concat();
+    assert_eq!(records_in(&data), 5);
+    assert_eq!(records_in(&[]), 0);
+    assert_eq!(records_in(&data[..20]), 0, "a cut batch counts nothing");
+}
+
+#[test]
+fn a_produce_answer_hands_its_buffer_back() {
+    let mut shard = default_shard();
+    let batch = orders(1);
+    let mut op = produce(core::slice::from_ref(&batch));
+    let DataOp::Produce(produce) = &mut op else {
+        unreachable!("produce builds a produce");
+    };
+    let at = produce.batches.as_ptr();
+    shard.submit(op, 1).unwrap();
+    let done = step(&mut shard, 1);
+    let produced = produced(&done[0].1);
+    assert!(produced.batches.is_empty(), "the buffer comes back empty");
+    assert_eq!(produced.batches.as_ptr(), at, "the same allocation");
+    assert!(produced.batches.capacity() >= batch.len());
+}
+
+#[test]
+fn the_defaults_are_as_documented() {
+    let d = DataConfig::DEFAULT;
+    assert_eq!(d.max_push_bytes, 1 << 20);
+    assert_eq!(d.tail_cache_bytes, 64 << 20);
+    let small = DataConfig::small();
+    assert_eq!(small.tail_cache_bytes, 1 << 20);
+    assert_eq!(small.segment_cache.capacity_bytes, 1 << 20);
+    assert_eq!(small.max_jobs, d.max_jobs);
+}
+
+#[test]
+fn the_shard_counts_the_partitions_it_serves() {
+    let shard = default_shard();
+    assert_eq!(shard.len(), 1);
+    assert!(!shard.is_empty());
+    let empty = Partitions::<MemFs, u32>::new(MemFs::new(), DataConfig::small()).unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(empty.len(), 0);
+}
+
+fn from(sequence: i32) -> From {
+    From {
+        id: 5,
+        epoch: 0,
+        sequence,
+    }
+}
+
+#[test]
+fn retries_waiting_for_a_commit_count_against_the_limit() {
+    let config = DataConfig {
+        max_pending: 2,
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    let first = sample::batch(P, &["orders.a"], b"v", WALL, Some(from(0))).unwrap();
+    shard
+        .submit(produce(core::slice::from_ref(&first)), 1)
+        .unwrap();
+    shard.submit(produce(&[first]), 2).unwrap();
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    let done = step(&mut shard, 1);
+    let codes: Vec<_> = done.iter().map(|(r, d)| (*r, code(d))).collect();
+    assert_eq!(
+        codes,
+        [(3, Some(ErrorCode::SERVER_BUSY)), (1, None), (2, None)],
+        "the first send and its retry fill the two places"
+    );
+}
+
+#[test]
+fn a_retry_of_a_write_not_yet_committed_waits_for_its_commit() {
+    let fs = MemFs::new();
+    let mut shard = shard_on(
+        &fs,
+        DataConfig::small(),
+        StreamSettings::default(),
+        LogConfig::DEFAULT,
+    );
+    let first = sample::batch(P, &["orders.a"], b"v", WALL, Some(from(0))).unwrap();
+    shard
+        .submit(produce(core::slice::from_ref(&first)), 1)
+        .unwrap();
+    shard.submit(produce(&[first]), 2).unwrap();
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    let done = step(&mut shard, 1);
+    assert_eq!(done.len(), 2);
+    for (_, answer) in &done {
+        assert_eq!(code(answer), Some(ErrorCode::STORAGE_ERROR), "{done:?}");
+    }
+    // Rule 7: the partition serves nothing more.
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    let done = step(&mut shard, 2);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::STORAGE_ERROR));
+}
+
+#[test]
+fn produces_are_answered_in_offset_order() {
+    let mut shard = default_shard();
+    for reply in 1..=5 {
+        shard.submit(produce(&[orders(1)]), reply).unwrap();
+    }
+    let done = step(&mut shard, 1);
+    let order: Vec<(u32, Offset)> = done
+        .iter()
+        .map(|(r, d)| (*r, produced(d).base_offset))
+        .collect();
+    assert_eq!(
+        order,
+        (1..=5)
+            .map(|r| (r, Offset::new(u64::from(r) - 1)))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_read_or_subscription_past_the_end_is_out_of_range_and_one_inside_is_not() {
+    let mut shard = default_shard();
+    shard.submit(produce(&[orders(3)]), 1).unwrap();
+    step(&mut shard, 1);
+    shard
+        .submit(read(Position::Offset(Offset::new(9))), 2)
+        .unwrap();
+    let done = step(&mut shard, 2);
+    assert_eq!(
+        read_done(&done[0].1).failure.as_ref().map(|f| f.code),
+        Some(ErrorCode::OFFSET_OUT_OF_RANGE)
+    );
+    shard
+        .submit(
+            subscribe(1, Position::Offset(Offset::new(1)), 10, 1 << 20),
+            3,
+        )
+        .unwrap();
+    let done = step(&mut shard, 3);
+    assert_eq!(done[0], (3, Done::Subscribed(Ok(Offset::new(1)))));
+}
+
+#[test]
+fn a_step_without_work_for_a_partition_does_not_sync_it() {
+    let mut shard = default_shard();
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    step(&mut shard, 1);
+    let fsyncs = shard.served[&P].partition.log().stats().fsyncs;
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    step(&mut shard, 2);
+    assert_eq!(shard.served[&P].partition.log().stats().fsyncs, fsyncs);
+}
+
+#[test]
+fn a_sync_with_nothing_new_wakes_no_watch_at_the_end() {
+    let mut log = LogConfig::DEFAULT;
+    log.fsync = deras_storage::FsyncPolicy::Interval {
+        interval_ms: core::num::NonZeroU32::new(50).unwrap(),
+    };
+    let mut shard = shard_with(DataConfig::small(), StreamSettings::default(), log);
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    step(&mut shard, 1);
+    shard.submit(watch(1, 1000, 1), 2).unwrap();
+    assert!(step(&mut shard, 10).is_empty(), "waiting at the end");
+    // The sync falls due with nothing appended since.
+    assert!(step(&mut shard, 60).is_empty(), "no new record, no wake");
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    let done = step(&mut shard, 70);
+    assert!(
+        done.contains(&(2, Done::Watched { fired: true })),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn a_push_stops_at_the_byte_credit_and_a_subscriber_out_of_credit_gets_none() {
+    let mut shard = default_shard();
+    let one = orders(1);
+    let len = u64::try_from(one.len()).unwrap();
+    shard
+        .submit(
+            produce(&[one.clone(), one.clone(), one.clone(), one.clone()]),
+            1,
+        )
+        .unwrap();
+    step(&mut shard, 1);
+    // Exactly one batch's worth of bytes, and one and a half.
+    shard
+        .submit(subscribe(1, Position::Earliest, 100, len), 7)
+        .unwrap();
+    shard
+        .submit(subscribe(2, Position::Earliest, 100, len + len / 2), 8)
+        .unwrap();
+    let mut pushed = [0_u32; 2];
+    for ms in 2..8 {
+        for (reply, done) in step(&mut shard, ms) {
+            if let Done::Pushed(push) = done {
+                pushed[usize::try_from(reply - 7).unwrap()] += push.batch_count;
+            }
+        }
+    }
+    assert_eq!(
+        pushed,
+        [1, 2],
+        "a push goes past no byte credit but by one batch"
+    );
+    // A new record wakes the pushes; neither subscriber has credit left.
+    shard.submit(produce(&[one]), 2).unwrap();
+    let done = step(&mut shard, 9);
+    assert!(
+        !done.iter().any(|(_, d)| matches!(d, Done::Pushed(_))),
+        "{done:?}"
+    );
+}
+
+#[test]
+fn a_backlog_is_pushed_a_step_at_a_time() {
+    let one = orders(1);
+    let config = DataConfig {
+        max_push_bytes: u32::try_from(one.len()).unwrap(),
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    shard
+        .submit(produce(&[one.clone(), one.clone(), one]), 1)
+        .unwrap();
+    step(&mut shard, 1);
+    shard
+        .submit(subscribe(1, Position::Earliest, 100, 1 << 20), 7)
+        .unwrap();
+    let mut pushes = 0;
+    for ms in 2..10 {
+        let done = step(&mut shard, ms);
+        pushes += done
+            .iter()
+            .filter(|(_, d)| matches!(d, Done::Pushed(_)))
+            .count();
+        if pushes < 3 {
+            assert!(shard.has_work(at(ms)), "more to push after step {ms}");
+        }
+    }
+    assert_eq!(pushes, 3, "one batch per push");
+    assert!(!shard.has_work(at(10)));
+}
+
+#[test]
+fn a_watch_expires_at_its_own_time_whatever_its_id() {
+    let mut shard = default_shard();
+    // An earlier watch keeps the cancelled one's expiry queued.
+    shard.submit(watch(0, 50, 9), 3).unwrap();
+    shard.submit(watch(0, 100, 1), 1).unwrap();
+    shard
+        .submit(
+            DataOp::Unwatch {
+                partition: P,
+                id: 1,
+            },
+            0,
+        )
+        .unwrap();
+    // The same id waits again, until later.
+    shard.submit(watch(0, 200, 1), 2).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(
+        done,
+        [(1, Done::Watched { fired: false })],
+        "the unwatched one"
+    );
+    assert_eq!(
+        step(&mut shard, 100),
+        [(3, Done::Watched { fired: false })],
+        "the second waits on"
+    );
+    assert_eq!(step(&mut shard, 200), [(2, Done::Watched { fired: false })]);
+}
+
+#[test]
+fn the_next_deadline_names_a_watch_still_waiting() {
+    let mut shard = default_shard();
+    shard.submit(watch(0, 300, 1), 1).unwrap();
+    shard.submit(watch(0, 400, 2), 2).unwrap();
+    // Waits past the record about to come, with the first one's id.
+    shard.submit(watch(5, 500, 1), 3).unwrap();
+    step(&mut shard, 1);
+    shard.submit(produce(&[orders(1)]), 4).unwrap();
+    let done = step(&mut shard, 2);
+    assert!(done.contains(&(1, Done::Watched { fired: true })));
+    assert!(done.contains(&(2, Done::Watched { fired: true })));
+    assert_eq!(shard.next_deadline(), Some(at(500)));
+}
+
+#[test]
+fn a_failed_produce_reports_no_append_time() {
+    let mut shard = default_shard();
+    shard
+        .submit(
+            DataOp::Produce(ProduceOp {
+                partition: PartitionUid::new(404),
+                acks: Acks::Quorum,
+                batches: orders(1),
+                count: 1,
+            }),
+            1,
+        )
+        .unwrap();
+    let done = step(&mut shard, 1);
+    let answer = produced(&done[0].1);
+    assert_eq!(
+        answer.failure.as_ref().map(|f| f.code),
+        Some(ErrorCode::UNKNOWN_PARTITION)
+    );
+    assert_eq!(answer.log_append_time, -1);
+}
+
+#[test]
+fn a_batch_with_queue_fields_is_taken_when_its_flag_says_so() {
+    let mut shard = default_shard();
+    let at = batch::reserved::timestamp_value(WALL + 60_000);
+    let headers = [
+        batch::Header {
+            key: batch::reserved::SUBJECT,
+            value: Some(b"orders.eu.created"),
+        },
+        batch::Header {
+            key: batch::reserved::DELIVER_AT,
+            value: Some(&at),
+        },
+    ];
+    let records = [batch::Record {
+        attributes: 0,
+        timestamp_delta: 0,
+        offset_delta: 0,
+        key: None,
+        value: Some(b"v"),
+        headers: &headers,
+    }];
+    let info = batch::BatchInfo {
+        base_offset: Offset::ZERO,
+        term: deras_proto::Term::ZERO,
+        prev_link: batch::Link::new(0),
+        partition_uid: P,
+        attributes: batch::Attributes::default(),
+        last_offset_delta: 0,
+        base_timestamp: WALL,
+        max_timestamp: WALL,
+        producer_id: -1,
+        producer_epoch: -1,
+        base_sequence: -1,
+    };
+    let mut wire = Vec::new();
+    batch::BatchEncoder::new()
+        .encode(&info, &records, &mut wire)
+        .unwrap();
+    shard.submit(produce(&[wire]), 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(code(&done[0].1), None, "{done:?}");
+}
+
+/// A log small enough that a disk of a few kilobytes fills.
+fn small_log() -> LogConfig {
+    let mut log = LogConfig::DEFAULT;
+    log.segment.index_interval_bytes = 300;
+    log.segment.block_bytes = 512;
+    log.segment.write_buffer_bytes = 1024;
+    log.segment.preallocate_bytes = 2048;
+    log.segment.max_segment_bytes = 8 * 1024;
+    log.segment.limits.max_batch_len = 4096;
+    log
+}
+
+/// The value of the first record of the batch at `offset`.
+fn value_at(shard: &mut Partitions<MemFs, u32>, offset: Offset) -> Vec<u8> {
+    shard.submit(read(Position::Offset(offset)), 99).unwrap();
+    let done = step(shard, 1_000);
+    let data = &read_done(&done[0].1).data;
+    let Ok(Decoded::Batch(view, _)) = batch::decode(data, P, &Limits::DEFAULT) else {
+        panic!("no batch at {offset}");
+    };
+    assert_eq!(view.base_offset(), offset);
+    let mut scratch = Vec::new();
+    let mut records = view.records(&mut scratch, &Limits::DEFAULT).unwrap();
+    records.next().unwrap().unwrap().value.unwrap().to_vec()
+}
+
+#[test]
+fn a_full_disk_fails_only_the_produces_it_discarded() {
+    let mut discards = 0;
+    for extra in (0..6_000).step_by(97) {
+        let fs = MemFs::new();
+        let mut shard = shard_on(
+            &fs,
+            DataConfig::small(),
+            StreamSettings::default(),
+            small_log(),
+        );
+        fs.set_capacity(Some(fs.used_bytes() + extra));
+        // Each produce that succeeded, with the value it wrote.
+        let mut written: Vec<(Offset, Vec<u8>)> = Vec::new();
+        let mut full = false;
+        let mut round = 0_u32;
+        while round < 40 && !full {
+            round += 1;
+            let producer = From {
+                id: i64::from(round) + 10,
+                epoch: 0,
+                sequence: 0,
+            };
+            let mine = format!("idempotent {round}").into_bytes();
+            let plain = format!("plain {round}").into_bytes();
+            let sent =
+                sample::batch(P, &["orders.a", "orders.b"], &mine, WALL, Some(producer)).unwrap();
+            let other = sample::batch(P, &["orders.c"], &plain, WALL, None).unwrap();
+            shard
+                .submit(produce(core::slice::from_ref(&sent)), 1)
+                .unwrap();
+            shard.submit(produce(&[sent]), 2).unwrap();
+            // Enough in one step, now and then, to fill the write buffer
+            // before the commit.
+            let plains = 1 + round % 25;
+            for _ in 0..plains {
+                shard
+                    .submit(produce(core::slice::from_ref(&other)), 3)
+                    .unwrap();
+            }
+            let done = step(&mut shard, u64::from(round));
+            assert_eq!(
+                done.len(),
+                2 + plains as usize,
+                "every produce is answered: {done:?}"
+            );
+            for (reply, answer) in &done {
+                let answer = produced(answer);
+                match &answer.failure {
+                    None => {
+                        let value = if *reply == 3 { &plain } else { &mine };
+                        written.push((answer.base_offset, value.clone()));
+                    }
+                    Some(failure) => {
+                        assert_eq!(failure.code, ErrorCode::STORAGE_FULL, "{failure:?}");
+                        assert!(failure.retry_after_ms.is_some());
+                        full = true;
+                    }
+                }
+            }
+        }
+        if !full {
+            continue;
+        }
+        discards += 1;
+        // Space comes back, and so do writes, at the offsets the discarded
+        // batches had.
+        fs.set_capacity(None);
+        shard.submit(produce(&[orders(1)]), 4).unwrap();
+        let done = step(&mut shard, 100);
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(code(&done[0].1), None, "{done:?}");
+        for (offset, value) in written {
+            assert_eq!(
+                value_at(&mut shard, offset),
+                value,
+                "at {offset}, {extra} bytes free"
+            );
+        }
+    }
+    assert!(discards > 10, "only {discards} runs filled the disk");
+}
+
+#[test]
+fn a_failed_sync_leaves_no_work_behind() {
+    let fs = MemFs::new();
+    let mut log = LogConfig::DEFAULT;
+    log.fsync = deras_storage::FsyncPolicy::Interval {
+        interval_ms: core::num::NonZeroU32::new(50).unwrap(),
+    };
+    let mut shard = shard_on(&fs, DataConfig::small(), StreamSettings::default(), log);
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    step(&mut shard, 1);
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    step(&mut shard, 60);
+    // Rule 7: the partition is done, and nothing is left to retry.
+    assert!(!shard.has_work(at(1_000)));
+    assert_eq!(shard.next_deadline(), None);
+    shard.submit(produce(&[orders(1)]), 2).unwrap();
+    let done = step(&mut shard, 1_000);
+    assert_eq!(code(&done[0].1), Some(ErrorCode::STORAGE_ERROR));
+}

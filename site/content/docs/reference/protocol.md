@@ -221,7 +221,7 @@ Request `FetchRequest`, version 0. Reads batches from partitions.
 | `max_bytes` | `u32` | The most bytes of batches in the response. |
 | `max_wait_ms` | `u32` | How long to wait for `min_bytes` to arrive. |
 | `min_bytes` | `u32` | Answer as soon as this many bytes are ready. |
-| `filter` | optional `string` | A subject filter; only batches with a matching record are returned. `None` returns every batch. |
+| `filter` | optional `string` | A subject filter: one or more subject patterns, separated by commas, such as `orders.eu.*,orders.us.>`. Only records matching a pattern are returned. `None` returns every batch. |
 | `partitions` | list of [`FetchPartition`](#fetchpartition) | The partitions to read. |
 
 Response `FetchResponse`, version 0. Batches read, in the frame's `data`.
@@ -239,7 +239,7 @@ Request `SubscribeRequest`, version 0. Starts a subscription to one partition. T
 |---|---|---|
 | `partition_uid` | `uid` | The partition. |
 | `position` | [`Position`](#position) | Where to start. |
-| `filter` | optional `string` | A subject filter; `None` pushes every batch. |
+| `filter` | optional `string` | A subject filter, as in `Fetch`: subject patterns separated by commas. `None` pushes every batch. |
 | `credit` | [`Credits`](#credits) | The first credits. |
 
 Response `SubscribeResponse`, version 0. Accepts or ends a subscription. The first response, without `end`, gives where it starts; the last, with `end`, where it stopped.

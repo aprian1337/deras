@@ -76,6 +76,16 @@ pub trait Stream {
     ///
     /// Returns the operating system's error if the socket cannot be read.
     fn local_addr(&self) -> io::Result<SocketAddr>;
+
+    /// Splits the stream into two handles on the same connection, so that
+    /// one task reads while another writes. Use the first only to read and
+    /// the second only to write and shut down.
+    ///
+    /// The connection closes once both handles are dropped.
+    #[must_use]
+    fn split(self) -> (Self, Self)
+    where
+        Self: Sized;
 }
 
 /// Writes all of `buf`, retrying partial writes.

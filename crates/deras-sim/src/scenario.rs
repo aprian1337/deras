@@ -18,6 +18,7 @@ mod disk_full;
 mod idempotent_producer;
 mod partition_log;
 mod retention;
+mod serving;
 mod storage_faults;
 mod stream_catalog;
 
@@ -28,6 +29,7 @@ pub use idempotent_producer::{
 };
 pub use partition_log::{LogOutcome, LogTally, Plant, partition_log, partition_log_with};
 pub use retention::{RetentionOutcome, RetentionPlant, RetentionTally, retention, retention_with};
+pub use serving::{ServingOutcome, ServingPlant, ServingTally, serving, serving_with};
 pub use storage_faults::{
     DiskFault, FaultOutcome, FaultPlant, FaultTally, storage_faults, storage_faults_planted,
     storage_faults_with,

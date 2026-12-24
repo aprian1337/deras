@@ -28,7 +28,8 @@ message! {
         pub partition_uid: PartitionUid,
         /// Where to start.
         pub position: Position,
-        /// A subject filter; `None` pushes every batch.
+        /// A subject filter, as in `Fetch`: subject patterns separated by
+        /// commas. `None` pushes every batch.
         pub filter: Option<&'a str>,
         /// The first credits.
         pub credit: Credits,

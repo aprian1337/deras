@@ -6,8 +6,9 @@
 //! Starts one shard per core, each a single-threaded compio runtime pinned to
 //! its core (ADR 0003). Every shard serves the native protocol (ADR 0007) on
 //! a port all shards share and on a port of its own, for clients that route
-//! to the shard that owns a partition. Until streams arrive (#85), a shard
-//! answers the handshake, `Ping`, and `Metadata`.
+//! to the shard that owns a partition. Shard 0 also keeps the node's
+//! streams; a request for a partition on another shard is forwarded to it
+//! over the rings between shards, once (ADR 0012).
 //!
 //! The configuration is checked in full before anything else happens
 //! (PLAN 5.15). Stopping is crashing (PLAN 16.2): SIGTERM drains and exits 0;
@@ -25,12 +26,15 @@ mod config;
 #[doc(hidden)]
 pub mod conn;
 mod crash;
+#[doc(hidden)]
+pub mod engine;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzzing;
 mod listen;
 mod log;
 mod notify;
+mod ring;
 mod shard;
 mod shutdown;
 mod watchdog;
@@ -301,17 +305,31 @@ fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
     let heartbeats = Heartbeats::new(node.shards);
     let (bound_tx, bound_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
-    for (index, listeners) in bound.shards.into_iter().enumerate() {
+    // One clock for every shard: work that moves between them keeps its
+    // deadlines.
+    let epoch = Instant::now();
+    let rings = ring::ports(node.shards, ring::capacity_for(node.shards));
+    let wiring = bound
+        .shards
+        .into_iter()
+        .zip(rings)
+        .zip(shard::boots(node.shards));
+    for (index, ((listeners, ring), boot)) in wiring.enumerate() {
         let pulse = supervisor
             .watchdog
             .map(|watchdog| heartbeats.pulse(index, watchdog.beat_every()));
         let config = shard::Config::new(
             node,
             index,
-            listeners,
-            bound.shared.port(),
-            bound.ports.clone(),
-            pulse,
+            shard::Wiring {
+                listeners,
+                port: bound.shared.port(),
+                ports: bound.ports.clone(),
+                pulse,
+                epoch,
+                ring,
+                boot,
+            },
         );
         let ready = bound_tx.clone();
         let events = events_tx.clone();

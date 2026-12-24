@@ -23,6 +23,14 @@ If a node restarts with fewer cores, partitions on the cores that are gone move 
 
 On Kubernetes, the Helm chart asks for whole CPUs with equal requests and limits, so the node gets cores of its own.
 
+## Requests that reach the wrong core
+
+Every shard of a node accepts connections on the port they share, and each also has a port of its own. A client on the shared port reaches whichever shard the kernel picks, which may not serve the partitions it asks for. Nothing breaks: the shard hands each piece of the request to the shard that serves that partition, once, and answers with what comes back. The answer names the right shard, and `Metadata` lists every shard's port, so the SDK connects straight to that shard from then on and pays the extra hop only once.
+
+A subscription is the exception. Its pushes go on for as long as it lives, so a shard does not forward them: it refuses the subscription with `wrong_shard` and names the shard to connect to.
+
+The queues between shards are bounded. A shard that has as much work queued as it takes refuses more with `server_busy` and a time to retry after, rather than letting work pile up without limit; the SDK waits and tries again. [ADR 0012](https://github.com/aprian1337/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) explains the design.
+
 ## Bigger and smaller nodes in one cluster
 
 Each node reports its capacity: cores, disk, and network bandwidth. Placement compares load per unit of capacity, so a node with 32 cores carries about four times the partitions of a node with 8, with no weights to set by hand.

@@ -354,13 +354,19 @@ name = "deras-server"
 version = "0.0.1"
 dependencies = [
  "compio",
+ "crossbeam-queue",
+ "deras-core",
  "deras-io",
+ "deras-meta",
  "deras-proto",
+ "deras-storage",
  "deras-term",
+ "futures-util",
  "gungraun",
  "insta",
  "proptest",
  "serde_json",
+ "thiserror",
  "toml",
 ]
 
@@ -372,6 +378,7 @@ dependencies = [
  "deras-io",
  "deras-meta",
  "deras-proto",
+ "deras-server",
  "deras-storage",
  "deras-term",
  "insta",

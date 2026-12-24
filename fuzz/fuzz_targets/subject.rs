@@ -6,10 +6,12 @@
 //!
 //! The input is split at its first NUL byte: the part before is parsed as a
 //! pattern and as a subject, the part after as a second pattern, so the
-//! fuzzer can also check matching and overlap between the two.
+//! fuzzer can also check matching and overlap between the two. The whole
+//! input is also read as a subject filter, patterns separated by commas.
 
 #![no_main]
 
+use deras_core::subject::SubjectFilter;
 use deras_proto::subject::{MAX_LEN, MAX_TOKENS, ONE, Pattern, REST, Subject};
 use libfuzzer_sys::fuzz_target;
 
@@ -38,7 +40,21 @@ fn check_pattern(pattern: &Pattern) {
     assert!(pattern.overlaps(pattern));
 }
 
+/// A filter that reads is its patterns, written out again the same way.
+fn check_filter(text: &str) {
+    let Ok(filter) = SubjectFilter::parse(text) else {
+        return;
+    };
+    let written: Vec<&str> = filter.patterns().iter().map(Pattern::as_str).collect();
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    assert_eq!(written, parts);
+    assert_eq!(SubjectFilter::parse(&written.join(",")).as_ref(), Ok(&filter));
+}
+
 fuzz_target!(|bytes: &[u8]| {
+    if let Ok(text) = core::str::from_utf8(bytes) {
+        check_filter(text);
+    }
     let (first, second) = match bytes.iter().position(|&b| b == 0) {
         Some(nul) => (&bytes[..nul], Some(&bytes[nul + 1..])),
         None => (bytes, None),

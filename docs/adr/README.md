@@ -20,6 +20,7 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0006](0006-on-disk-format-v1.md) | On-disk format v1 | Accepted |
 | [0007](0007-native-protocol-v0.md) | Native protocol v0 | Accepted |
 | [0008](0008-seal-trailer.md) | A seal trailer ends every sealed log | Accepted |
-| [0009](0009-node-metadata-log.md) | A mirrored metadata log on each node | Proposed |
+| [0009](0009-node-metadata-log.md) | A mirrored metadata log on each node | Accepted |
 | [0010](0010-crash-recovery-and-storage-faults.md) | Recover from a recovery point, and report damage instead of cutting it | Accepted |
-| [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Proposed |
+| [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Accepted |
+| [0012](0012-serving-requests-across-shards.md) | Serving requests across shards: sessions ask, shards answer over bounded rings | Accepted |
