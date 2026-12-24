@@ -18,8 +18,11 @@ path = [
   ".mcp.json",
   "assets/**",
   "site/content/**",
-  "site/static/img/**",
-  "site/static/favicon.svg",
+  "site/src/assets/**",
+  "site/public/favicon.svg",
+  "site/package.json",
+  "site/package-lock.json",
+  "site/.node-version",
   "fuzz/corpus/**",
   "crates/*/proptest-regressions/**",
   "docs/**",
@@ -67,9 +70,3 @@ precedence = "override"
 SPDX-FileCopyrightText = "2014-2025 Organization for Ethical Source and contributors; 2026 The Deras Authors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
-# Unbounded, the display face, self-hosted from the upstream release.
-[[annotations]]
-path = "site/static/fonts/**"
-precedence = "override"
-SPDX-FileCopyrightText = "2022 The Unbounded Project Authors"
-SPDX-License-Identifier = "OFL-1.1"

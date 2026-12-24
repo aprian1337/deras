@@ -1,0 +1,61 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// FIG. 1, the hero: one partition drawn as a river gauge (DESIGN.md, "Picture"). The canvas
+// draws; the steps, the readings and the controls are HTML, so every fact is in text too. With
+// no script the five steps read as a list and the controls stay hidden.
+const steps = [
+  'Each record lands at the next offset. The water line is the head of the log, and the board is numbered from the bottom. Streams ship in 0.0.2.',
+  'A stream reader keeps its own mark and reads in order, from anywhere in the log it likes.',
+  'A share group, coming in M2, hands each record to one worker. The worker acknowledges it, and the next record goes to whoever is free.',
+  'Stop a worker below. Its lease runs out, and another worker gets the record. Nothing is skipped.',
+  'A record that fails four times moves to the dead letters, with the reason. Nothing is dropped in silence.',
+];
+const workers = [0, 1, 2];
+---
+
+<figure class="gauge" data-gauge data-seed="7" aria-labelledby="gauge-title">
+  <p class="fig"><span class="fig__n">Fig. 1</span> <span id="gauge-title">One partition</span></p>
+  <canvas class="gauge__canvas" aria-hidden="true"></canvas>
+  <figcaption class="gauge__bed">
+    <div class="gauge__steps">
+      <ol class="gauge__list">
+        {steps.map((text) => <li data-step-text>{text}</li>)}
+      </ol>
+      <div class="gauge__nav" data-needs-js>
+        <span class="gauge__count" data-step-count>1 / 5</span>
+        <button type="button" class="tool" data-action="back">Back</button>
+        <button type="button" class="tool tool--strong" data-action="next">Next</button>
+      </div>
+    </div>
+    <dl class="gauge__read" data-needs-js>
+      <div><dt>Head</dt><dd data-text="head">23</dd></div>
+      <div><dt>Stream reader</dt><dd data-text="reader">reads in order</dd></div>
+      <div><dt>Share group</dt><dd data-text="group">one worker per record</dd></div>
+    </dl>
+    <div class="gauge__controls" data-needs-js>
+      <div class="gauge__workers">
+        {
+          workers.map((id) => (
+            <button type="button" class="worker" data-worker={id} aria-label={`Stop worker ${id + 1}`}>
+              <span class="worker__name">w{id + 1}</span>
+              <span class="worker__status" data-status>idle</span>
+            </button>
+          ))
+        }
+      </div>
+      <div class="gauge__tools" role="group" aria-label="Simulation">
+        <button type="button" class="tool" data-action="play">Pause</button>
+        <button type="button" class="tool" data-action="replay" title="The same seed plays the same way">Replay seed</button>
+        <button type="button" class="tool" data-action="seed">New seed</button>
+      </div>
+      <p class="gauge__dead"><span data-text="dead" aria-live="polite">No dead letters yet.</span> <span class="gauge__seed">Simulated in your browser from seed <code data-seed-text>0x0007</code>.</span></p>
+    </div>
+  </figcaption>
+</figure>
+
+<script>
+  import { mountGauges } from '../../scripts/logsim/gauge.ts';
+  mountGauges();
+</script>

@@ -1,0 +1,50 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The tokens from DESIGN.md, "Color", "Type" and "Shape and layout". Change them there first. */
+:root {
+  --gauge: #f2c230;
+  --gauge-deep: #d9a815;
+  --ink: #1b1a10;
+  --ink-2: #4d4731;
+  --water: #173b33;
+  --water-deep: #0e2621;
+  --surface: #4f9a82;
+  --water-mark: #2b5246;
+  --foam: #d5e6da;
+  --concrete: #e8e4d8;
+  --paper: #fbfaf5;
+  --spark: #e8590c;
+  --link-light: #6b4e00;
+  --night: #0e1714;
+  --night-raised: #15211d;
+  --night-line: #27362f;
+  --foam-2: #a7b5ac;
+
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --font-body: 'Barlow', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 72px;
+  --s9: 120px;
+
+  --r-sheet: 2px;
+  --r-control: 6px;
+  --r-panel: 10px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 120ms;
+  --move: 260ms;
+  --change: 320ms;
+
+  /* The E-scale ruler: a mark every 8px, a long mark every 40px, like 2 cm marks in 10 cm groups. */
+  --ruler: repeating-linear-gradient(to right, var(--ink) 0 2px, transparent 2px 8px);
+  --ruler-long: repeating-linear-gradient(to right, var(--ink) 0 2px, transparent 2px 40px);
+}

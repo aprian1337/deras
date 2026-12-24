@@ -1,0 +1,43 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// FIG. 4: the roadmap as a gauge. The milestones are the marks, read from the bottom, and the
+// water stands at M1, the milestone in progress.
+const repository = 'https://github.com/aprian1337/deras';
+const milestones = [
+  { id: 'M0', name: 'Foundations', state: 'done', text: 'Workspace, CI, the I/O seam, the deterministic simulator and the first website.' },
+  {
+    id: 'M1',
+    name: 'Single node',
+    state: 'now',
+    text: 'Storage engine, native protocol, streams and partitions, produce and fetch, the Rust SDK and CLI, packages with a hardened systemd unit, a container image. Ships as 0.0.2.',
+    link: { href: `${repository}/milestone/2`, label: 'Follow M1 on GitHub' },
+  },
+  { id: 'M2', name: 'Queues and groups', text: 'Share groups with acknowledgements, retries and dead letters; subscription modes; consumer groups.' },
+  { id: 'M3', name: 'Console and operability', text: 'Admin and HTTP APIs, the web console with sign-in, signed webhooks, metrics, tracing and alerts.' },
+  { id: 'M4', name: 'Cluster', text: 'Raft replication per partition, failover, placement across nodes and cores, partitions that split as they grow.' },
+  { id: 'M5', name: 'Hardening and security', text: 'TLS, authentication, single sign-on, access rules, quotas and the first public benchmark report.' },
+  { id: 'M6 to M9', name: 'Reach', text: 'Gateways for existing clients, transactions and rolling upgrades, tiered storage, WebAssembly transforms.' },
+  { id: '0.1.0', name: 'Stability', text: 'Release candidates, then the first release that promises compatibility, after an external correctness review and a security audit.' },
+];
+---
+
+<ol class="roadmap__scale" reversed aria-label="Milestones, latest first">
+  {
+    [...milestones].reverse().map((m) => (
+      <li class:list={['level', `level--${m.state ?? 'later'}`]}>
+        <span class="level__mark" aria-hidden="true"></span>
+        <div class="level__body">
+          <h3>
+            <span class="level__id">{m.id}</span> {m.name}
+            {m.state === 'done' && <span class="level__state">Done</span>}
+            {m.state === 'now' && <span class="level__state">In progress</span>}
+          </h3>
+          <p>{m.text}</p>
+          {m.link && <p class="level__link"><a href={m.link.href}>{m.link.label}</a></p>}
+        </div>
+      </li>
+    ))
+  }
+</ol>

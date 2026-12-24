@@ -1,0 +1,513 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The landing page in the river-gauge design (DESIGN.md). Sections from the top: the yellow
+   hero with the gauge, water with the replicas, paper with the ways to read, concrete with the
+   terminal, ink with the node, concrete with the roadmap, and an ink footer. */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-behavior: smooth;
+}
+
+body.landing {
+  margin: 0;
+  background: var(--gauge);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 1.125rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+.landing :is(h1, h2, h3, p, ol, ul, figure, dl, dd, pre) { margin: 0; }
+.landing :is(ol, ul) { padding: 0; list-style: none; }
+.landing a:not(.button) { color: inherit; }
+.landing button { font: inherit; }
+.landing code, .landing pre { font-family: var(--font-mono); }
+.landing :focus-visible { outline: 3px solid var(--spark); outline-offset: 2px; }
+
+.wrap {
+  width: min(1240px, 100%);
+  margin-inline: auto;
+  padding-inline: 56px;
+}
+
+.skip {
+  position: absolute;
+  left: 16px;
+  top: -64px;
+  padding: 10px 16px;
+  background: var(--ink);
+  color: var(--gauge);
+  font-weight: 600;
+  z-index: 10;
+}
+.skip:focus { top: 12px; }
+
+[data-needs-js] { display: none; }
+
+/* Figure captions: a boxed number in capitals, as on an engineering drawing. */
+.fig {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.fig__n {
+  padding: 2px 6px;
+  border: 1.5px solid currentColor;
+  border-radius: var(--r-sheet);
+}
+.fig--foam { color: var(--foam-2); }
+
+.heading {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: clamp(2.75rem, 1.4rem + 3.6vw, 4.5rem);
+  line-height: 0.95;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 22px;
+  border-radius: var(--r-control);
+  font-weight: 600;
+  font-size: 1.0625rem;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition: background-color var(--fast) ease-out, transform var(--fast) ease-out;
+}
+.button:active { transform: translateY(1px); }
+.button--ink { background: var(--ink); color: var(--gauge); }
+.button--ink:hover { background: #343220; }
+.button--line { border: 2px solid var(--ink); color: var(--ink); }
+.button--line:hover { background: rgb(27 26 16 / 0.08); }
+.button--gauge { background: var(--gauge); color: var(--ink); }
+.button--gauge:hover { background: #f7d35c; }
+
+.more {
+  font-weight: 600;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+.more::after { content: ' \2192'; }
+.more--foam { color: var(--foam); text-decoration-color: var(--gauge); }
+.more--foam:hover { text-decoration-thickness: 4px; }
+
+/* Header: the logo and three links, on the hero's yellow. */
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 72px;
+  padding-inline: 56px;
+}
+.top__logo { display: block; height: 30px; width: auto; }
+.top__nav { display: flex; gap: 28px; font-weight: 600; }
+.top__nav a {
+  text-decoration: none;
+  padding-block: 6px;
+  border-bottom: 2px solid transparent;
+  transition: border-color var(--fast) ease-out;
+}
+.top__nav a:hover { border-bottom-color: var(--ink); }
+
+/* Hero: the words on the left, the gauge running off the right and bottom edges. */
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  min-height: calc(100svh - 72px);
+}
+.hero__text {
+  align-self: center;
+  display: grid;
+  gap: 28px;
+  padding: 40px 48px 72px 56px;
+}
+.hero__title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(3.5rem, 2.2rem + 4vw, 6.25rem);
+  line-height: 0.9;
+  letter-spacing: -0.01em;
+  max-width: 11ch;
+  text-wrap: balance;
+}
+.hero__lede { font-size: 1.25rem; line-height: 1.5; max-width: 33em; }
+.hero__actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.hero__status { font-size: 0.9375rem; color: var(--ink-2); max-width: 36em; }
+.hero__status strong { color: var(--ink); }
+
+.gauge {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(360px, 1fr) auto;
+  background: var(--gauge);
+}
+.gauge > .fig { position: absolute; top: 18px; left: 20px; z-index: 1; color: var(--ink); }
+.gauge__canvas { display: block; width: 100%; height: 100%; min-height: 0; }
+
+/* The riverbed under the gauge: the step, the readings, the workers and the controls. */
+.gauge__bed {
+  display: grid;
+  gap: 14px;
+  padding: 6px 28px 20px;
+  background: var(--water);
+  color: var(--foam);
+  font-size: 0.9375rem;
+}
+.gauge__steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
+  align-items: start;
+}
+.gauge__list { display: grid; gap: 10px; }
+.js .gauge__list { min-height: 4.1em; }
+.gauge__list li {
+  font-size: clamp(1.125rem, 0.95rem + 0.5vw, 1.4rem);
+  line-height: 1.35;
+  font-weight: 500;
+  max-width: 34em;
+}
+.gauge__list li[hidden] { display: none; }
+.js .gauge__list li { animation: step-in var(--change) var(--ease); }
+@keyframes step-in { from { opacity: 0; transform: translateY(6px); } }
+.gauge__nav { align-items: center; gap: 8px; }
+.js .gauge__nav { display: flex; }
+.gauge__count { font-family: var(--font-display); font-weight: 700; font-size: 1.25rem; margin-right: 6px; color: var(--foam-2); }
+
+.gauge__read { flex-wrap: wrap; gap: 6px 28px; border-top: 1px solid rgb(213 230 218 / 0.18); padding-top: 14px; }
+.js .gauge__read { display: flex; }
+.gauge__read div { display: flex; gap: 8px; align-items: baseline; }
+.gauge__read dt { color: var(--foam-2); }
+.gauge__read dd { font-weight: 600; }
+.gauge__read div:first-child dd { color: var(--gauge); font-family: var(--font-display); font-size: 1.375rem; line-height: 1; }
+
+.gauge__controls { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.js .gauge__controls { display: flex; }
+.gauge__workers, .gauge__tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.gauge__dead { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; color: var(--foam-2); font-size: 0.875rem; }
+.gauge__seed code { color: var(--foam); font-size: 0.8125rem; }
+
+.tool,
+.worker {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1.5px solid rgb(213 230 218 / 0.4);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--foam);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  cursor: pointer;
+  transition: background-color var(--fast) ease-out, border-color var(--fast) ease-out;
+}
+.tool:hover:not(:disabled),
+.worker:hover:not(:disabled) { background: rgb(213 230 218 / 0.1); border-color: var(--foam); }
+.tool:disabled { opacity: 0.4; cursor: default; }
+.tool--strong { background: var(--gauge); border-color: var(--gauge); color: var(--ink); }
+.tool--strong:hover:not(:disabled) { background: #f7d35c; border-color: #f7d35c; }
+
+.worker { display: inline-flex; align-items: baseline; gap: 8px; }
+.worker__name { font-family: var(--font-display); font-weight: 700; font-size: 1.125rem; color: var(--gauge); }
+.worker__status { color: var(--foam-2); font-weight: 500; }
+.worker[data-state='down'] { border-color: var(--spark); cursor: default; }
+.worker[data-state='down'] .worker__name { color: var(--spark); }
+[data-step='3'] .worker:not(:disabled) { border-color: var(--gauge); }
+
+/* Durability: water, with three replica gauges. */
+.durable { background: var(--water); color: var(--foam); padding-block: 120px; }
+.durable__grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 72px; align-items: center; }
+.durable__text { display: grid; gap: 22px; }
+.durable__text .heading { color: var(--gauge); max-width: 10ch; }
+.durable__text p { max-width: 32em; }
+.durable__when { color: var(--foam-2); font-size: 1rem; }
+
+.replicas { --board: 300px; --label: 72px; display: grid; gap: 22px; }
+.replicas__row { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.replica { display: grid; grid-template-rows: var(--label) var(--board) auto; }
+.replica__level {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 3.5rem;
+  line-height: 1;
+  color: var(--gauge);
+  align-self: end;
+  padding-bottom: 10px;
+}
+.replica__board {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--r-sheet);
+  background-color: var(--gauge);
+  background-image:
+    linear-gradient(var(--ink), var(--ink)),
+    repeating-linear-gradient(to top, var(--ink) 0 5px, transparent 5px 10px);
+  background-size: 5px 100%, 46% 100%;
+  background-position: 12px 0, 12px 0;
+  background-repeat: no-repeat;
+}
+.replica__water {
+  position: absolute;
+  inset: 0;
+  background: var(--water-deep);
+  border-top: 3px solid var(--surface);
+  transform-origin: bottom;
+  transform: scaleY(var(--level));
+}
+.replica__name { padding-top: 12px; font-weight: 600; }
+.replica__name span { display: block; color: var(--foam-2); font-weight: 400; font-size: 0.9375rem; }
+.replicas__ack {
+  position: absolute;
+  left: -12px;
+  right: -12px;
+  top: calc(var(--label) + (1 - var(--level)) * var(--board));
+  border-top: 2px dashed var(--spark);
+  pointer-events: none;
+}
+.replicas__ack span {
+  position: absolute;
+  right: 0;
+  top: -14px;
+  padding: 2px 8px;
+  background: var(--spark);
+  color: var(--ink);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  border-radius: var(--r-sheet);
+}
+.replicas__note { color: var(--foam-2); font-size: 1rem; max-width: 36em; }
+[data-rise='waiting'] .replica__water { transform: scaleY(calc(var(--level) * 0.6)); }
+[data-rise='waiting'] .replicas__ack { opacity: 0; }
+[data-rise='go'] .replica__water { transition: transform 900ms var(--ease) calc(var(--i) * 180ms); }
+[data-rise='go'] .replicas__ack { transition: opacity var(--change) var(--ease) 1100ms; }
+
+/* Six ways to read: a quiet ruled list on paper. */
+.reads { background: var(--paper); padding-block: 112px; }
+.reads__grid { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr); gap: 72px; }
+.reads__head { display: grid; gap: 20px; align-content: start; }
+.reads__head p { color: var(--ink-2); max-width: 28em; }
+.reads__list { border-top: 3px solid var(--ink); }
+.read {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr) 4rem;
+  gap: 24px;
+  align-items: baseline;
+  padding: 18px 0;
+  border-bottom: 1px solid #dcd7c6;
+}
+.read__name { font-family: var(--font-display); font-weight: 700; font-size: 1.75rem; line-height: 1.1; }
+.read__text { color: var(--ink-2); }
+.read__when {
+  justify-self: end;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.125rem;
+  padding: 0 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: var(--r-sheet);
+}
+
+/* The proof: commands on the left, the real output on the right. */
+.proof { background: var(--concrete); padding-block: 112px; }
+.proof__grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 64px; align-items: start; }
+.proof__text { display: grid; gap: 22px; }
+.proof__text > p { color: var(--ink-2); max-width: 32em; }
+.proof__text a { text-decoration-color: var(--gauge-deep); text-decoration-thickness: 2px; }
+
+.cmd { background: var(--ink); color: var(--foam); border-radius: var(--r-control); overflow: hidden; }
+.cmd__bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid rgb(213 230 218 / 0.14);
+  color: var(--foam-2);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.cmd__copy {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1.5px solid rgb(213 230 218 / 0.35);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--foam);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cmd__copy:hover { border-color: var(--foam); }
+.cmd__copy[hidden] { display: none; }
+.cmd pre { padding: 14px 16px; overflow-x: auto; font-size: 0.875rem; line-height: 1.7; }
+
+.terminal {
+  display: grid;
+  gap: 16px;
+  padding: 24px 28px 28px;
+  background: var(--ink);
+  color: var(--foam);
+  border-radius: var(--r-panel);
+}
+.terminal__out { font-size: 0.8125rem; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.terminal__prompt { color: var(--gauge); }
+.terminal__links { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 1rem; }
+
+/* One node: ink, the diagram on the right. */
+.node { background: var(--ink); color: var(--foam); padding-block: 112px; }
+.node__grid { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 64px; align-items: center; }
+.node__text { display: grid; gap: 32px; }
+.node__text .heading { color: var(--gauge); }
+.node__points { display: grid; gap: 22px; counter-reset: point; }
+.node__points li { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 4px 12px; counter-increment: point; }
+.node__points li::before {
+  content: counter(point);
+  grid-row: span 2;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 2rem;
+  line-height: 1;
+  color: var(--gauge);
+}
+.node__points h3 { font-size: 1.125rem; font-weight: 600; }
+.node__points p { color: var(--foam-2); }
+.node__figure { display: grid; gap: 16px; }
+.node-diagram { width: 100%; height: auto; }
+.diag-node { fill: none; stroke: var(--foam-2); stroke-width: 1.5; }
+.diag-shard__box { fill: var(--night-raised); stroke: var(--gauge); stroke-width: 1.5; }
+.diag-chip { fill: #2a2a1c; }
+.diag-chip--accent { fill: var(--gauge); }
+.diag-chip--accent + text { fill: var(--ink); font-weight: 700; }
+.diag-machine__box { fill: none; stroke: var(--surface); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.diag-mail, .diag-route { fill: none; stroke: var(--foam-2); stroke-width: 1.5; }
+.diag-mail-dot { fill: var(--spark); }
+.diag-client { fill: var(--night-raised); stroke: var(--foam-2); stroke-width: 1.2; }
+.diag-runtime__box { fill: none; stroke: var(--foam-2); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.diag-label { fill: var(--foam); font: 600 13px var(--font-body); }
+.diag-small { fill: var(--foam-2); font: 500 11px var(--font-body); }
+.diag-muted { fill: var(--foam-2); }
+.diag-mail-label { fill: var(--foam); }
+
+/* The roadmap: a gauge strip beside each milestone, with the water at M1. */
+.roadmap { background: var(--concrete); padding-block: 112px; }
+.roadmap__grid { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr); gap: 72px; align-items: start; }
+.roadmap__text { display: grid; gap: 22px; position: sticky; top: 48px; }
+.roadmap__text > p:not(.fig) { color: var(--ink-2); max-width: 28em; }
+.roadmap__text .fig { color: var(--ink-2); }
+.roadmap__scale { border-top: 3px solid var(--ink); }
+.level { display: grid; grid-template-columns: 88px minmax(0, 1fr); }
+.level__mark {
+  position: relative;
+  border-inline: 2px solid var(--ink);
+  background-color: var(--gauge);
+  background-image:
+    linear-gradient(var(--ink), var(--ink)),
+    repeating-linear-gradient(to top, var(--ink) 0 5px, transparent 5px 10px);
+  background-size: 5px 100%, 50% 100%;
+  background-position: 10px 0, 10px 0;
+  background-repeat: no-repeat;
+}
+.level--done .level__mark::after,
+.level--now .level__mark::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--water);
+}
+.level--now .level__mark::after { top: 46%; border-top: 3px solid var(--surface); }
+.level__body { display: grid; gap: 6px; padding: 20px 0 20px 28px; border-bottom: 1px solid #cfc9b8; }
+.level__body h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.75rem;
+  line-height: 1.1;
+}
+.level__id { color: var(--ink-2); }
+.level__state {
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: var(--r-sheet);
+  background: var(--water);
+  color: var(--foam);
+}
+.level--now .level__state { background: var(--spark); color: var(--ink); }
+.level__body p { color: var(--ink-2); max-width: 40em; }
+.level__link a { font-weight: 600; text-decoration-color: var(--gauge-deep); text-decoration-thickness: 2px; }
+
+/* Footer: ink, one call and the project links. */
+.foot { background: var(--ink); color: var(--foam); padding-block: 88px 48px; }
+.foot__grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 40px 64px; align-items: end; }
+.foot__call { display: grid; gap: 24px; justify-items: start; }
+.foot__title { font-family: var(--font-display); font-weight: 800; font-size: clamp(2.75rem, 1.6rem + 3vw, 4.25rem); line-height: 0.95; color: var(--gauge); }
+.foot__links { display: grid; gap: 8px; }
+.foot__links a { color: var(--foam); text-decoration: none; }
+.foot__links a:hover { text-decoration: underline; text-decoration-color: var(--gauge); text-decoration-thickness: 2px; }
+.foot__note { grid-column: 1 / -1; padding-top: 28px; border-top: 1px solid rgb(213 230 218 / 0.16); color: var(--foam-2); font-size: 0.9375rem; }
+
+/* Below 1000px: one column; the gauge sits under the words at full width. */
+@media (max-width: 999px) {
+  .wrap { padding-inline: 20px; }
+  .top { padding-inline: 20px; height: 64px; }
+  .top__nav { gap: 18px; font-size: 1rem; }
+  .hero { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .hero__text { padding: 24px 20px 40px; gap: 22px; }
+  .hero__lede { font-size: 1.125rem; }
+  .gauge { grid-template-rows: 460px auto; }
+  .gauge__bed { padding: 8px 20px 22px; }
+  .gauge__steps { grid-template-columns: minmax(0, 1fr); }
+  .durable, .reads, .proof, .node, .roadmap { padding-block: 80px; }
+  .durable__grid, .reads__grid, .proof__grid, .node__grid, .roadmap__grid { grid-template-columns: minmax(0, 1fr); gap: 40px; }
+  .replicas { --board: 220px; --label: 56px; }
+  .replicas__row { gap: 14px; }
+  .replica__level { font-size: 2.5rem; }
+  .read { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; }
+  .read__text { grid-column: 1 / -1; grid-row: 2; }
+  .roadmap__text { position: static; }
+  .level { grid-template-columns: 52px minmax(0, 1fr); }
+  .level__body { padding-left: 18px; }
+  .foot__grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 420px) {
+  .top__nav a[href='#roadmap'] { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* On a narrow gauge the caption keeps only its number, so it stays clear of the board. */
+@media (max-width: 600px) {
+  .gauge > .fig > span:not(.fig__n) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

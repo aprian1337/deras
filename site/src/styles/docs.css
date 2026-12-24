@@ -1,0 +1,158 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The docs: Starlight in the gauge palette (DESIGN.md, "Shape and layout"). Starlight's dark
+   theme maps "white" to the lightest text and "black" to the page; the light theme flips them. */
+
+:root,
+:root[data-theme='dark'] {
+  --sl-color-white: #eef4ef;
+  --sl-color-gray-1: var(--foam);
+  --sl-color-gray-2: #c3cfc6;
+  --sl-color-gray-3: var(--foam-2);
+  --sl-color-gray-4: #6d7d74;
+  --sl-color-gray-5: var(--night-line);
+  --sl-color-gray-6: var(--night-raised);
+  --sl-color-black: var(--night);
+  --sl-color-accent-low: #2c2a12;
+  --sl-color-accent: var(--gauge);
+  --sl-color-accent-high: var(--gauge);
+  --sl-color-text-accent: var(--gauge);
+  --sl-color-bg-nav: var(--water-deep);
+  --sl-color-bg-sidebar: var(--night);
+  --sl-color-bg-inline-code: var(--night-raised);
+  --sl-color-hairline-light: var(--night-line);
+  --sl-color-hairline: var(--night-line);
+  --sl-font: var(--font-body);
+  --sl-font-mono: var(--font-mono);
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.6;
+  --sl-content-width: 46rem;
+  --sl-nav-height: 4rem;
+  --doc-ruler: var(--gauge);
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: #2b2919;
+  --sl-color-gray-2: var(--ink-2);
+  --sl-color-gray-3: #5b553d;
+  --sl-color-gray-4: #8b8468;
+  --sl-color-gray-5: #ddd8c8;
+  --sl-color-gray-6: #f1eee4;
+  --sl-color-gray-7: #f6f4ec;
+  --sl-color-black: var(--paper);
+  --sl-color-accent-low: #fbeab2;
+  --sl-color-accent: var(--ink);
+  --sl-color-accent-high: var(--ink);
+  --sl-color-text-accent: var(--link-light);
+  --sl-color-bg-nav: var(--gauge);
+  --sl-color-bg-sidebar: var(--paper);
+  --sl-color-bg-inline-code: #f1eee4;
+  --sl-color-hairline-light: #e4dfd0;
+  --sl-color-hairline: #ddd8c8;
+  --doc-ruler: var(--ink);
+}
+
+/* The header is the gauge: yellow (water-deep at night) with an E-scale ruler on its edge. */
+header.header {
+  border-bottom: 0;
+}
+header.header::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 10px;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(to right, var(--doc-ruler) 0 2px, transparent 2px 40px) bottom / 100% 10px no-repeat,
+    repeating-linear-gradient(to right, var(--doc-ruler) 0 2px, transparent 2px 8px) bottom / 100% 5px no-repeat;
+}
+:root[data-theme='light'] header.header :is(button, a, .sl-flex, kbd) { color: var(--ink); }
+:root[data-theme='light'] header.header site-search button[data-open-modal] {
+  background: rgb(255 255 255 / 0.55);
+  border-color: rgb(27 26 16 / 0.35);
+}
+.site-title img { height: 1.75rem; width: auto; }
+
+/* Page titles in the condensed face; it is the gauge's lettering. */
+.sl-markdown-content h1,
+h1#_top {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(2.5rem, 1.6rem + 2.4vw, 3.5rem);
+  letter-spacing: -0.005em;
+  line-height: 0.95;
+}
+.sl-markdown-content :is(h2, h3) {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.05;
+}
+.sl-markdown-content h2 { font-size: 2rem; }
+.sl-markdown-content h3 { font-size: 1.5rem; }
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--sl-color-text-accent);
+  text-decoration-color: var(--gauge);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.18em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover { text-decoration-thickness: 4px; }
+
+:focus-visible { outline: 3px solid var(--spark); outline-offset: 2px; }
+
+/* The current page in the sidebar: a gauge tick beside it, ink on a pale yellow. */
+.sidebar-content a[aria-current='page'] {
+  position: relative;
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-white);
+  font-weight: 600;
+  border-radius: var(--r-sheet);
+}
+.sidebar-content a[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: -0.9rem;
+  top: 50%;
+  width: 0.6rem;
+  height: 3px;
+  background: var(--spark);
+  transform: translateY(-50%);
+}
+.sidebar-content summary .group-label span { font-family: var(--font-display); font-weight: 700; font-size: 1.125rem; letter-spacing: 0.01em; }
+
+.sl-markdown-content table { display: block; overflow-x: auto; }
+.sl-markdown-content th { background: var(--sl-color-gray-6); font-weight: 600; }
+.sl-markdown-content :not(pre) > code { border-radius: var(--r-sheet); }
+
+/* A section's page lists the pages in it, as rows on a ruler. */
+.section-pages {
+  list-style: none;
+  margin: var(--s7) 0 0;
+  padding: 0;
+  border-top: 2px solid var(--sl-color-white);
+}
+.section-pages li { margin: 0; border-bottom: 1px solid var(--sl-color-hairline); }
+.section-pages a {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: var(--s3) var(--s2);
+  color: var(--sl-color-white);
+  font-family: var(--font-display);
+  font-size: 1.375rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color var(--fast) ease-out;
+}
+.section-pages a::after { content: '\2192'; font-family: var(--font-body); color: var(--sl-color-text-accent); }
+.section-pages a:hover { background: var(--sl-color-gray-6); }
+
+.pagination-links a { box-shadow: none; border-radius: var(--r-panel); }
+.pagination-links a .link-title { font-family: var(--font-display); font-weight: 700; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
