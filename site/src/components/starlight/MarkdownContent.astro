@@ -1,0 +1,147 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Starlight's page body with two additions (DESIGN.md, "Docs").
+//
+// The docs' front page is a documentation hub: a search box first, then every section with
+// what it holds, then the questions people ask before they read anything else. The sections
+// come from the sidebar, so the list cannot drift from it.
+//
+// A section's own page ends with the pages in it, each with its description, so a reader who
+// lands on "Concepts" sees what the section holds without opening the menu.
+import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+import { getCollection } from 'astro:content';
+
+const repository = 'https://github.com/aprian1337/deras';
+const route = Astro.locals.starlightRoute;
+const here = `/${route.id}/`;
+const front = route.id === 'docs';
+type Entry = (typeof route.sidebar)[number];
+const docs = await getCollection('docs');
+// Descriptions are captions here, so they lose their full stop.
+const describe = (href: string) => docs.find((doc) => `/${doc.id}/` === href)?.data.description?.replace(/\.$/, '');
+
+const group = route.sidebar.find(
+  (entry: Entry) => entry.type === 'group' && entry.entries.some((child) => child.type === 'link' && child.href === here),
+);
+const pages =
+  group?.type === 'group' && route.id.split('/').length === 2
+    ? group.entries.flatMap((child) =>
+        child.type === 'link' && child.href !== here ? [{ href: child.href, label: child.label, description: describe(child.href) }] : [],
+      )
+    : [];
+
+const sections = front
+  ? route.sidebar.flatMap((entry: Entry) => {
+      if (entry.type !== 'group') return [];
+      const [index, ...rest] = entry.entries;
+      if (!index || index.type !== 'link') return [];
+      return [{ href: index.href, label: entry.label, description: describe(index.href), count: rest.length }];
+    })
+  : [];
+
+const questions = [
+  {
+    q: 'Can I run Deras in production yet?',
+    a: 'Not yet. There is no release: the first, 0.0.2, ships with milestone M1 as a single node, and 0.1.0 is the first release that promises compatibility. Until then the simulator and the test suite run from source.',
+    href: '/docs/get-started/try-it/',
+    link: 'Run from source',
+  },
+  {
+    q: 'Does it speak the Kafka protocol?',
+    a: 'Not yet. Records are stored in Kafka’s record batch format, so a gateway can serve them to Kafka clients without re-encoding; that gateway arrives in M6. Until then clients use the native protocol.',
+    href: '/docs/reference/protocol/',
+    link: 'Native protocol',
+  },
+  {
+    q: 'How is a share group different from a consumer group?',
+    a: 'A consumer group splits partitions across its members, and each reads its partitions in order. A share group hands out single records, so many workers can share one partition and acknowledge each record on its own. Both arrive in M2.',
+    href: '/docs/how-it-works/delivery-semantics/',
+    link: 'Delivery semantics',
+  },
+  {
+    q: 'What does it run on?',
+    a: 'Linux on x86_64 and aarch64 in production, with io_uring on kernel 6.1 and later and a polling driver where io_uring is missing. macOS and Windows are for development and testing.',
+    href: '/docs/get-started/self-hosting/',
+    link: 'Self-hosting',
+  },
+];
+---
+
+{
+  front && (
+    <div class="docs-search not-content" data-pagefind-ignore>
+      <button type="button" class="docs-search__button" data-docs-search>
+        <span>Search the docs</span>
+        <kbd>/</kbd>
+      </button>
+      <p>Every setting, command and message is in the reference, generated from the code</p>
+    </div>
+  )
+}
+<Default><slot /></Default>
+{
+  front && (
+    <section class="docs-sections not-content" aria-labelledby="docs-sections-title" data-pagefind-ignore>
+      <h2 id="docs-sections-title">Sections</h2>
+      <ul>
+        {sections.map((s) => (
+          <li>
+            <a href={s.href}>{s.label}</a>
+            {s.description && <p>{s.description}</p>}
+            <span>{s.count === 0 ? 'Arriving with M2' : s.count === 1 ? '1 page' : `${s.count} pages`}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+    <section class="docs-faq not-content" aria-labelledby="docs-faq-title">
+      <h2 id="docs-faq-title">Questions people ask first</h2>
+      {questions.map((item) => (
+        <details>
+          <summary>{item.q}</summary>
+          <p>
+            {item.a} <a href={item.href}>{item.link}</a>
+          </p>
+        </details>
+      ))}
+      <p class="docs-faq__more">
+        Something missing or wrong? <a href={`${repository}/issues/new/choose`}>Open an issue</a>, or read how to
+        <a href={`${repository}/blob/main/SECURITY.md`}> report a security problem</a>.
+      </p>
+    </section>
+  )
+}
+{
+  pages.length > 0 && (
+    <section class="section-pages not-content" aria-labelledby="section-pages-title" data-pagefind-ignore>
+      <h2 id="section-pages-title">In this section</h2>
+      <ul>
+        {pages.map((page) => (
+          <li>
+            <a href={page.href}>{page.label}</a>
+            {page.description && <p>{page.description}</p>}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+<script>
+  // The front page's search box opens Starlight's own search dialog, and so does "/".
+  const open = () => document.querySelector<HTMLButtonElement>('site-search button[data-open-modal]')?.click();
+  // Starlight closes its dialog on any click outside it, so this click must stop here.
+  document.querySelector('[data-docs-search]')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    open();
+  });
+  document.addEventListener('keydown', (event) => {
+    const target = event.target as HTMLElement | null;
+    if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (!document.querySelector('[data-docs-search]')) return;
+    event.preventDefault();
+    open();
+  });
+</script>

@@ -74,7 +74,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and idle memory (Linux)\n  site       build the documentation site into site/public (needs zola and npx)\n  site serve run the site locally with live reload (search needs a full build)\n  site check check the site's internal links\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and idle memory (Linux)\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
     );
 }
 
@@ -121,31 +121,37 @@ fn budgets(_args: &[String]) -> ExitCode {
 /// Builds, serves, or checks the documentation site in `site/`.
 fn site(args: &[String]) -> ExitCode {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../site");
-    let (program, program_args): (&str, &[&str]) = match args.first().map(String::as_str) {
-        None => ("./build.sh", &[]),
-        Some("serve") => ("zola", &["serve"]),
-        Some("check") => ("zola", &["check", "--skip-external-links"]),
+    let install: (&str, &[&str]) = ("npm", &["ci", "--no-audit", "--no-fund"]);
+    let steps: Vec<(&str, &[&str])> = match args.first().map(String::as_str) {
+        None => vec![("./build.sh", &[])],
+        Some("serve") => vec![install, ("npm", &["run", "dev"])],
+        Some("check") => vec![install, ("npm", &["test"]), ("npm", &["run", "build"])],
         Some(other) => {
             eprintln!("unknown site task `{other}`; use `site`, `site serve`, or `site check`");
             return ExitCode::FAILURE;
         }
     };
-    match Command::new(program)
-        .args(program_args)
-        .current_dir(&dir)
-        .status()
-    {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("could not run `{program}` in site/: {error}; install zola {ZOLA_VERSION}");
-            ExitCode::FAILURE
+    for (program, program_args) in steps {
+        match Command::new(program)
+            .args(program_args)
+            .current_dir(&dir)
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(_) => return ExitCode::FAILURE,
+            Err(error) => {
+                eprintln!(
+                    "could not run `{program}` in site/: {error}; install Node.js {NODE_VERSION} or later"
+                );
+                return ExitCode::FAILURE;
+            }
         }
     }
+    ExitCode::SUCCESS
 }
 
-/// The Zola version `site/build.sh` and CI use.
-const ZOLA_VERSION: &str = "0.23.6";
+/// The oldest Node.js release the site's build supports (Astro's `engines`).
+const NODE_VERSION: &str = "22.23.4";
 
 fn report(result: Result<(), String>) -> ExitCode {
     match result {

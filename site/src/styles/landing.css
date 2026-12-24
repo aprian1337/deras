@@ -1,0 +1,438 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The landing page (DESIGN.md). Resets sit in :where() so that every rule below wins without
+   fighting them. Spacing is on the 4px scale in tokens.css. Sections take turns on the chart's
+   colours: buff land for the hero and the proof, white water for reading, the night chart for
+   the console, the promise and the footer, blue shallows for contributing. */
+
+:where(.landing) *,
+:where(.landing) *::before,
+:where(.landing) *::after { box-sizing: border-box; }
+:where(.landing) :is(h1, h2, h3, p, dl, dd, ol, ul, figure, pre, blockquote, table) { margin: 0; }
+:where(.landing) :is(ol, ul) { padding: 0; list-style: none; }
+:where(.landing) img { display: block; max-width: 100%; height: auto; }
+:where(.landing) button { font: inherit; color: inherit; }
+
+html { background: var(--paper); color-scheme: light; scroll-padding-top: var(--s5); overflow-x: clip; }
+html:not(.js) [data-needs-js] { display: none !important; }
+
+.landing {
+  margin: 0;
+  overflow-x: clip;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1rem/1.6 var(--font-text);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+.landing a { color: var(--accent-deep); text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+.landing a:hover { text-decoration-thickness: 2px; }
+.landing :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
+.night :focus-visible { outline-color: var(--text); }
+.landing ::selection { background: rgb(242 107 33 / 0.35); }
+
+.skip {
+  position: absolute;
+  left: var(--s4);
+  top: -100px;
+  z-index: 10;
+  padding: var(--s2) var(--s4);
+  border-radius: var(--r-control);
+  background: var(--ink);
+  color: var(--paper) !important;
+}
+.skip:focus { top: var(--s4); }
+
+/* Headings in JetBrains Mono at weight 500, sentence case, no full stop. */
+.landing :is(h1, .section-title) { font-family: var(--font-mono); font-weight: 500; text-wrap: balance; }
+.landing h1 { font-size: clamp(2.5rem, 1.4rem + 3.6vw, 4rem); line-height: 1.04; letter-spacing: -0.03em; max-width: 11ch; }
+.section-title { font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.5rem); line-height: 1.12; letter-spacing: -0.02em; max-width: 22ch; }
+.section-lede { margin-top: var(--s4); max-width: 38rem; font-size: 1.0625rem; line-height: 1.65; color: var(--ink-2); }
+.landing h3 { font-size: 1.0625rem; font-weight: 500; line-height: 1.35; }
+
+.top,
+main > section:not(.hero),
+.foot {
+  width: min(100% - 2 * var(--gutter), var(--width));
+  margin-inline: auto;
+}
+
+/* Header: the brand, four links and the repository. */
+.top { position: relative; z-index: 2; display: flex; align-items: center; gap: var(--s6); min-height: 64px; }
+.top__logo { display: block; height: 26px; width: auto; }
+.top__nav { display: flex; gap: var(--s1) var(--s5); margin-right: auto; }
+.top__nav a { display: inline-block; padding-block: var(--s3); line-height: 1.34; color: var(--ink-2); font-size: 0.9375rem; text-decoration: none; transition: color var(--press) var(--ease); }
+.top__nav a:hover { color: var(--ink); }
+.top__repo,
+.button,
+.copy,
+.key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper);
+  color: var(--ink) !important;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(13 34 54 / 0.06);
+  transition: background-color var(--press) var(--ease), transform var(--press) var(--ease);
+}
+.top__repo { min-height: 36px; padding: 0 var(--s4); font-size: 0.875rem; }
+.top__repo:hover, .button--quiet:hover, .copy:hover { background: var(--shallow); }
+.mark { display: block; flex: none; color: var(--ink-2); }
+
+/* The one primary action is the accent; everything else is a raised surface. */
+.button { min-height: 48px; padding: 0 var(--s5); font-size: 1rem; }
+.button:not(.button--quiet) { border-color: transparent; background: var(--accent); color: var(--on-accent) !important; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25), 0 2px 0 var(--accent-deep); }
+.button:not(.button--quiet):hover { background: #ff7c33; }
+:is(.button, .copy, .key, .top__repo):active { transform: scale(0.98); }
+.key { min-height: 36px; padding: 0 var(--s3); font-size: 0.875rem; border-color: var(--line-strong); background: var(--raised); color: var(--text) !important; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06); }
+.key:hover { background: #21476f; }
+.key:disabled { opacity: 0.4; cursor: default; transform: none; }
+.key--quiet { background: transparent; }
+
+/* A command to copy: the box is a card; the button sits inside it, top right. */
+.cmd { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); width: 100%; min-width: 0; }
+.cmd__title { font-size: 0.875rem; color: var(--ink-3); }
+.cmd__title a { color: var(--ink-2); }
+.cmd__box { position: relative; border-radius: var(--r-card); background: var(--page); }
+.cmd pre { overflow-x: auto; padding: var(--s4) 88px var(--s4) var(--s4); font: 400 0.875rem/1.7 var(--font-mono); color: var(--text); }
+.cmd .copy { border-color: var(--line-strong); background: var(--raised); color: var(--text) !important; }
+.cmd .copy:hover { background: #21476f; }
+.copy { position: absolute; top: var(--s2); right: var(--s2); min-height: 32px; min-width: 64px; padding: 0 var(--s3); font-size: 0.8125rem; border-radius: var(--s1); }
+
+/* Hero: the words on the left over calm water, the current on the right. */
+.hero {
+  position: relative;
+  background: var(--land);
+  min-height: clamp(660px, 92vh, 880px);
+  padding: var(--s10) max(var(--gutter), calc((100% - var(--width)) / 2)) 200px;
+  margin-top: -64px;
+  padding-top: calc(64px + var(--s10));
+}
+.hero__text { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); justify-items: start; max-width: 37rem; }
+.hero__lede { max-width: 34rem; font-size: 1.1875rem; line-height: 1.6; color: var(--ink-2); }
+.hero__actions { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.hero__text .cmd { max-width: 35rem; margin-top: var(--s2); }
+.hero__status { font-size: 0.875rem; color: var(--ink-3); }
+.hero__status span { white-space: nowrap; }
+
+.current {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(64%, 1000px);
+  overflow: hidden;
+}
+.current__canvas, .water { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.water__fill--0 { fill: var(--shallow); }
+.water__fill--1 { fill: var(--shallow-2); }
+.water__fill--2 { fill: var(--shallow-3); }
+.water__contour { fill: none; stroke: #4f86b3; stroke-width: 1; stroke-opacity: 0.55; }
+/* The signature moment: the chart's depth contours draw themselves once, as the page opens. */
+@media (prefers-reduced-motion: no-preference) {
+  .water__contour { stroke-dasharray: 1; animation: contour 1.4s var(--ease) both; }
+  .water__contour:nth-child(n + 6) { animation-delay: 160ms; }
+  .water__contour:nth-child(n + 8) { animation-delay: 320ms; }
+  .buoy { animation: buoy 520ms var(--pop) 600ms both; }
+}
+@keyframes contour { from { stroke-dashoffset: 1; } }
+@keyframes buoy { from { opacity: 0; transform: translate(-50%, -84%) scale(0.86); } }
+.buoy {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: clamp(72px, 7vw, 104px);
+  height: auto;
+  transform: translate(-50%, -90%);
+  filter: drop-shadow(0 10px 14px rgb(13 34 54 / 0.18));
+}
+.current__toggle {
+  justify-self: start;
+  margin-top: calc(-1 * var(--s3));
+  min-height: 32px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-key);
+  background: rgb(255 255 255 / 0.85);
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.current__toggle:hover { color: var(--ink); background: var(--paper); }
+.pin {
+  position: absolute;
+  top: var(--y);
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) var(--s2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-key);
+  background: rgb(255 255 255 / 0.92);
+  box-shadow: 0 1px 2px rgb(13 34 54 / 0.08);
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+.pin::before { content: ''; position: absolute; top: 50%; width: var(--s5); height: 1px; background: var(--ink-2); }
+.pin::after { content: ''; position: absolute; top: calc(50% - 3px); width: 6px; height: 6px; border-radius: 50%; background: var(--ink); }
+.pin--left { right: calc(100% - var(--x)); margin-right: var(--s6); }
+.pin--left::before { left: 100%; }
+.pin--left::after { left: calc(100% + var(--s5)); }
+.pin--right { left: var(--x); margin-left: var(--s6); }
+.pin--right::before { right: 100%; }
+.pin--right::after { right: calc(100% + var(--s5)); }
+.pin samp { font: 500 0.8125rem/1 var(--font-mono); color: var(--accent-deep); }
+.pin span { color: var(--ink-2); }
+
+/* The live log, in a window that rises over the bottom of the hero. */
+.console { position: relative; z-index: 1; margin-top: -136px; }
+.window { overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--r-panel); background: var(--card); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05); }
+.window__bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); min-height: 48px; padding: 0 var(--s5); border-bottom: 1px solid var(--line); background: var(--deep); }
+.window__title { font: 500 0.875rem/1.3 var(--font-text); }
+.window__meta { font-size: 0.8125rem; color: var(--text-3); }
+.window { color: var(--text); box-shadow: 0 24px 48px -16px rgb(13 34 54 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.05); }
+.console__note { margin-top: var(--s4); max-width: 46rem; font-size: 0.9375rem; line-height: 1.6; color: var(--ink-3); }
+
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
+.stage__svg { display: block; width: 100%; height: auto; padding: var(--s5); font-family: var(--font-text); }
+.stage__note { font-size: 12px; fill: var(--text-3); }
+.cell rect { fill: var(--raised); stroke: #3a4763; stroke-width: 1; transition: fill var(--change) var(--ease); }
+.cell--inflight rect { fill: #33507a; stroke: #6f8fbf; }
+.cell--acked rect { fill: #141c2e; stroke: #2a3550; }
+.cell--dead rect { fill: var(--accent); stroke: var(--accent); }
+.cell--gone rect { fill: none; stroke: #2a3550; stroke-dasharray: 3 3; }
+.cell__n { font-family: var(--font-mono); font-size: 11px; fill: var(--text-3); }
+.drop { fill: #a7b8d0; }
+.reader__mark { fill: var(--text); }
+.reader__tag { font-size: 13px; fill: var(--text); }
+.route { fill: none; stroke: #5d7091; stroke-width: 1; }
+.route.is-off { opacity: 0; }
+.worker rect { fill: var(--raised); stroke: #3a4763; stroke-width: 1; transition: fill var(--change) var(--ease); }
+.worker text { font-size: 13px; fill: var(--text); }
+.worker .worker__short { display: none; }
+.worker.is-busy rect { fill: #33507a; stroke: #6f8fbf; }
+.worker.is-down rect { fill: none; stroke: var(--text-3); stroke-dasharray: 4 3; }
+.worker.is-down text { fill: var(--text-3); }
+.dead rect { fill: none; stroke: var(--accent); stroke-width: 1; }
+.dead text { font-size: 13px; fill: var(--text); }
+.dead .dead__sub { font-size: 12px; fill: var(--text-3); }
+.dead .dead__n { font-family: var(--font-mono); font-size: 26px; fill: var(--accent-text); }
+
+.stage__panel { display: grid; align-content: start; gap: var(--s4); padding: var(--s5); border-left: 1px solid var(--line); }
+.stage__controls { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.stage__counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); font-size: 0.8125rem; line-height: 1.3; color: var(--text-3); }
+.stage__counts b { display: block; margin-bottom: 2px; font: 500 1.5rem/1.1 var(--font-mono); color: var(--text); }
+.stage__log { display: grid; gap: var(--s1); min-height: 8.5em; padding-top: var(--s4); border-top: 1px solid var(--line); font-size: 0.8125rem; line-height: 1.45; color: var(--text-2); }
+.stage__log b { display: inline-block; min-width: 4.5em; font-weight: 500; color: var(--text); }
+.stage__line--dead b { color: var(--accent-text); }
+.stage__line--back b { color: var(--held); }
+
+/* Bands: a section with a colour runs edge to edge, without extra markup. */
+main > section:not(.hero, .console) { padding-block: var(--s10); }
+.band { box-shadow: 0 0 0 100vmax var(--band); clip-path: inset(0 -100vmax); background: var(--band); }
+.ways { padding-top: var(--s10); }
+.promise { --band: var(--page); color: var(--text); }
+.proof { --band: var(--land); }
+.join { --band: var(--shallow); }
+
+/* Ways to read: three panels, each in the colour of what it is, then every mode in one table. */
+.ways__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4); margin-top: var(--s7); }
+.way {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  gap: var(--s3);
+  padding: var(--s5);
+  border-radius: var(--r-block);
+  transition: transform var(--change) var(--ease);
+}
+.way:hover { transform: translateY(-4px); }
+.way--stream { background: var(--shallow); }
+.way--queue { background: var(--land); }
+.way--copy { background: var(--page); color: var(--text); }
+.way p { font-size: 0.9375rem; line-height: 1.65; color: var(--ink-2); }
+.way--copy p { color: var(--text-2); }
+.way--copy .more { color: var(--accent-text); }
+.way__picture { width: 100%; height: auto; margin-bottom: var(--s2); }
+.way__cell { fill: var(--paper); stroke: var(--rule-strong); }
+.way__cell.is-read { fill: var(--shallow-3); stroke: none; }
+.way__cell.is-taken { fill: var(--accent); stroke: none; }
+.way__mark { fill: var(--ink); }
+.way__line { stroke: var(--ink-2); stroke-width: 1.5; }
+.way__worker { fill: var(--ink); }
+.way--copy .way__cell { fill: var(--raised); stroke: var(--line-strong); }
+.way--copy .way__mark { fill: var(--text); }
+.way--copy .way__worker { fill: var(--accent); }
+.more { justify-self: start; padding-block: var(--s2); font-size: 0.9375rem; font-weight: 500; text-decoration: none !important; }
+.more::after { content: ' \2192'; display: inline-block; transition: transform var(--press) var(--ease); }
+.more:hover::after { transform: translateX(4px); }
+
+.modes { width: 100%; margin-top: var(--s8); border-collapse: collapse; font-size: 0.9375rem; }
+.modes caption { padding-bottom: var(--s3); caption-side: top; text-align: left; font-size: 0.875rem; color: var(--ink-3); }
+.modes :is(th, td) { padding: var(--s3) var(--s4) var(--s3) 0; border-top: 1px solid var(--rule); text-align: left; vertical-align: baseline; }
+.modes thead th { padding-top: 0; border-top: 0; font-size: 0.8125rem; font-weight: 400; color: var(--ink-3); }
+.modes tbody th { width: 13rem; font-weight: 500; }
+.modes td { color: var(--ink-2); }
+.modes__when { width: 6rem; font-family: var(--font-mono); font-size: 0.8125rem; color: var(--ink-3) !important; }
+.modes .is-now .modes__when { color: var(--accent-deep) !important; font-weight: 600; }
+
+/* The promise, on the night chart: the sentence it all serves, then what keeps it. */
+.promise { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s8); align-items: start; }
+.promise__quote { margin-top: var(--s6); padding: var(--s5); border-radius: var(--r-panel); background: var(--card); box-shadow: inset 4px 0 0 var(--accent); }
+.promise__quote p { font: 400 1.25rem/1.5 var(--font-mono); letter-spacing: -0.01em; color: var(--text); }
+.promise__quote footer { margin-top: var(--s4); font-size: 0.875rem; color: var(--text-3); }
+.promise__quote a { color: var(--accent-text); }
+.promise__list { display: grid; }
+.promise__item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s5); padding-block: var(--s5); border-top: 1px solid var(--line); }
+.promise__item:first-child { padding-top: 0; border-top: 0; }
+.promise__item dt { font-weight: 500; }
+.promise__item dd:not(.promise__when) { grid-column: 1; font-size: 0.9375rem; line-height: 1.6; color: var(--text-2); }
+.promise__when { grid-column: 2; grid-row: 1; align-self: start; padding: 2px var(--s2); border-radius: var(--r-key); background: var(--raised); font-size: 0.8125rem; color: var(--text-2); white-space: nowrap; }
+
+/* Testing, on buff land: the argument and what CI runs, beside the real output. */
+.proof { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s8); align-items: start; }
+.proof__text { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+.proof__text > p:first-of-type { font-size: 1.0625rem; line-height: 1.65; color: var(--ink-2); }
+.checks { display: grid; }
+.checks__row { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: var(--s4); padding-block: var(--s3); border-top: 1px solid var(--rule); font-size: 0.9375rem; }
+.checks dt { font-weight: 500; }
+.checks dd { color: var(--ink-2); }
+.proof__note { font-size: 0.875rem; color: var(--ink-3); }
+.term { overflow: hidden; border-radius: var(--r-panel); background: var(--deep); color: var(--text); box-shadow: 0 24px 48px -24px rgb(13 34 54 / 0.45); transform: rotate(-1deg); }
+.term figcaption { display: flex; justify-content: space-between; gap: var(--s4); padding: var(--s3) var(--s5); border-bottom: 1px solid var(--line); font-size: 0.8125rem; color: var(--text-3); }
+.term figcaption code { font-family: var(--font-mono); color: var(--text-2); }
+.term pre { overflow-x: auto; padding: var(--s5); font: 400 0.8125rem/1.8 var(--font-mono); color: var(--text-2); }
+.term__ok { color: var(--held); }
+
+/* The roadmap as a channel: one segment per milestone, the buoy at the one in progress. */
+.road__head { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s8); align-items: end; }
+.road__head .section-lede { margin-top: 0; }
+.track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s8) var(--s5); margin-top: var(--s9); }
+.track__step { position: relative; display: grid; align-content: start; gap: var(--s2); padding-top: var(--s4); border-top: 4px solid var(--shallow-2); }
+.track__step.is-done { border-top-color: var(--ink); }
+.track__step.is-now { border-top-color: var(--accent); }
+.track__buoy { position: absolute; left: var(--s2); bottom: calc(100% - 6px); width: 36px; height: auto; }
+.track__id { margin-right: var(--s2); font: 500 0.875rem/1 var(--font-mono); color: var(--ink-3); }
+.track__step p { font-size: 0.875rem; line-height: 1.55; color: var(--ink-3); }
+.track__step .track__state { margin-top: var(--s1); color: var(--ink-2); font-weight: 500; }
+.track__step.is-now .track__state { color: var(--accent-deep); }
+
+/* Contributing, on blue shallows: the command, and where to start. */
+.join { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s8); align-items: start; }
+.join__text { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+.join__text .section-lede { margin-top: 0; }
+.join__text .cmd { max-width: 20rem; }
+.join__list { display: grid; gap: var(--s2); }
+.join__list li { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); gap: var(--s5); align-items: baseline; padding: var(--s4) var(--s5); border-radius: var(--r-card); background: var(--paper); transition: transform var(--change) var(--ease); }
+.join__list li:hover { transform: translateX(4px); }
+.join__list a { display: inline-block; padding-block: 4px; color: var(--ink); font-weight: 500; text-decoration: none; }
+.join__list a::after { content: ' \2197'; color: var(--ink-3); }
+.join__list a:hover { color: var(--accent-deep); }
+.join__list p { font-size: 0.9375rem; color: var(--ink-3); }
+
+/* Footer, on the night chart. */
+.foot {
+  --band: var(--deep);
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  gap: var(--s6);
+  padding-block: var(--s8) var(--s7);
+  color: var(--text);
+}
+.foot :focus-visible { outline-color: var(--text); }
+.foot__logo { display: block; height: 24px; width: auto; }
+.foot__brand p { margin-top: var(--s4); max-width: 20rem; font-size: 0.875rem; color: var(--text-3); }
+.foot h2 { font-size: 0.875rem; font-weight: 500; color: var(--text); }
+.foot ul { margin-top: var(--s2); display: grid; font-size: 0.875rem; }
+.foot ul a { display: inline-block; padding-block: 6px; color: var(--text-3); text-decoration: none; }
+.foot ul a:hover { color: var(--text); }
+.foot__legal { grid-column: 1 / -1; padding-top: var(--s5); border-top: 1px solid var(--line); font-size: 0.8125rem; color: var(--text-3); }
+
+/* Panels and the roadmap's segments rise in as they come into view, where the browser can tie
+   an animation to scrolling. Their resting state is the finished one. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .way, .track__step, .join__list li { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% entry 40%; }
+    .track__buoy { animation: bob linear both; animation-timeline: view(); animation-range: entry 20% entry 70%; }
+  }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(24px); } }
+@keyframes bob { from { opacity: 0; transform: translateY(16px) rotate(-8deg); } }
+
+/* Tablets. */
+@media (max-width: 1080px) {
+  .stage { grid-template-columns: minmax(0, 1fr); }
+  .stage__panel { border-left: 0; border-top: 1px solid var(--line); }
+  .stage__log { min-height: 0; }
+  .ways__grid { grid-template-columns: minmax(0, 1fr); gap: var(--s6); max-width: 40rem; }
+  .promise, .proof, .join, .road__head { grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
+  .track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .foot { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .foot__brand { grid-column: 1 / -1; }
+}
+
+/* The current moves under the words once the hero is too narrow for both. */
+@media (max-width: 900px) {
+  .hero { min-height: 0; padding-bottom: 0; padding-top: calc(64px + var(--s8)); }
+  .current {
+    position: relative;
+    inset: auto;
+    width: calc(100% + 2 * var(--gutter));
+    height: 320px;
+    margin: var(--s4) calc(-1 * var(--gutter)) 0;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20%, #000 70%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 20%, #000 70%, transparent);
+  }
+  .pin { display: none; }
+  .console { margin-top: -96px; }
+}
+
+/* Phones. */
+@media (max-width: 640px) {
+  .top { flex-wrap: wrap; gap: 0 var(--s4); padding-top: var(--s2); }
+  .top__brand { margin-right: auto; }
+  .top__nav { order: 3; width: 100%; margin: 0 0 0 calc(-1 * var(--s1)); gap: 0 var(--s4); }
+  .top__nav a { padding: var(--s3) var(--s1); }
+  .hero { padding-top: calc(112px + var(--s7)); margin-top: -112px; }
+  .hero__lede { font-size: 1.0625rem; }
+  .window { margin-inline: calc(-1 * var(--gutter) + 8px); border-radius: var(--r-card); }
+  .window__bar { padding: var(--s2) var(--s4); flex-wrap: wrap; gap: 0 var(--s3); }
+  .stage__svg { padding: var(--s3); }
+  .stage__panel { padding: var(--s4); }
+  /* The diagram shrinks to about half its size on a phone, so its words are drawn twice as large. */
+  .stage__note, .cell__n { font-size: 22px; }
+  .reader__tag, .worker text { font-size: 26px; }
+  .dead text { font-size: 22px; }
+  .dead .dead__sub { display: none; }
+  .dead .dead__n { font-size: 34px; }
+  .worker .worker__long { display: none; }
+  .worker .worker__short { display: inline; }
+  main > section:not(.hero, .console) { padding-block: var(--s9); }
+  .modes thead { display: none; }
+  .modes tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding-block: var(--s3); border-top: 1px solid var(--line); }
+  .modes :is(th, td) { padding: 0; border-top: 0; width: auto !important; }
+  .modes td:not(.modes__when) { grid-column: 1 / -1; grid-row: 2; margin-top: var(--s1); }
+  .modes__when { grid-column: 2; grid-row: 1; text-align: right !important; }
+  .promise__item { grid-template-columns: minmax(0, 1fr); }
+  .promise__when { grid-column: 1; grid-row: auto; }
+  .checks__row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .track { grid-template-columns: minmax(0, 1fr); gap: var(--s5); }
+  .join__list li { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
+  .term figcaption { flex-direction: column; gap: 0; }
+  /* On a phone a command scrolls, so its Copy button gets a row of its own under it. */
+  .cmd__box { display: grid; }
+  .cmd pre { padding-right: var(--s4); }
+  .copy { position: static; justify-self: end; margin: 0 var(--s2) var(--s2) 0; min-height: 36px; }
+  .foot { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing * { transition: none !important; }
+}

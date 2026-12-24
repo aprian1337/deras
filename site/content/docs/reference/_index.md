@@ -1,8 +1,5 @@
 +++
 title = "Reference"
-template = "docs-section.html"
-page_template = "docs-page.html"
-sort_by = "weight"
 weight = 4
 description = "Every setting, command, endpoint, and error."
 +++
