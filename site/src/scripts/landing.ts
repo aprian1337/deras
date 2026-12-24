@@ -82,7 +82,7 @@ function nodeSteps() {
 
 function copyButtons() {
   document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
-    const source = button.parentElement?.querySelector('[data-copy-source]');
+    const source = button.closest('.cmd')?.querySelector('[data-copy-source]');
     if (!source || !navigator.clipboard) {
       button.hidden = true;
       return;

@@ -10,6 +10,7 @@ import '../styles/landing.css';
 import Logo from '../assets/logo-dark.svg';
 import LogStage from '../components/landing/LogStage.astro';
 import NodeDiagram from '../components/landing/NodeDiagram.astro';
+import Rain from '../components/landing/Rain.astro';
 
 const repository = 'https://github.com/aprian1337/deras';
 const site = Astro.site;
@@ -167,12 +168,14 @@ const milestones = [
               </ul>
             </article>
 
-            <article class="card card--rust" data-reveal>
-              <h3>Rust from top to bottom</h3>
-              <p>Engine, consensus, storage, protocols, CLI, SDK, and console. No virtual machine, no garbage collector, no external coordination service.</p>
-              <ul class="tree" aria-label="Crates in the workspace">
-                {crates.map(([name, text]) => <li><code>{name}</code><span>{text}</span></li>)}
-              </ul>
+            <article class="card card--sim" data-reveal>
+              <h3>Correctness you can check</h3>
+              <p>Every core state machine is pure and deterministic, so the simulator runs it under faults and replays any run from its seed.</p>
+              <figure class="term">
+                <figcaption class="term__bar"><span>cargo xtask sim --seed 7</span><span class="term__meta">main, 24 Dec 2026</span></figcaption>
+                <pre><code>{simOutput}</code></pre>
+              </figure>
+              <p class="card__more"><a href="/docs/internals/simulation/">Run the simulator</a></p>
             </article>
 
             <article class="card card--cores" data-reveal>
@@ -184,14 +187,12 @@ const milestones = [
               <p class="card__more">No speed claims before a published benchmark. <a href="/docs/how-it-works/performance/">See the targets</a></p>
             </article>
 
-            <article class="card card--sim" data-reveal>
-              <h3>Correctness you can check</h3>
-              <p>Every core state machine is pure and deterministic, so the simulator runs it under faults and replays any run from its seed.</p>
-              <figure class="term">
-                <figcaption class="term__bar"><span>cargo xtask sim --seed 7</span><span class="term__meta">main, 24 Dec 2026</span></figcaption>
-                <pre><code>{simOutput}</code></pre>
-              </figure>
-              <p class="card__more"><a href="/docs/internals/simulation/">Run the simulator</a></p>
+            <article class="card card--rust" data-reveal>
+              <h3>Rust from top to bottom</h3>
+              <p>Engine, consensus, storage, protocols, CLI, SDK, and console. No virtual machine, no garbage collector, no external coordination service.</p>
+              <ul class="tree" aria-label="Crates in the workspace">
+                {crates.map(([name, text]) => <li><code>{name}</code><span>{text}</span></li>)}
+              </ul>
             </article>
           </div>
         </div>
@@ -233,18 +234,18 @@ const milestones = [
               <h3>Clone and replay a run</h3>
               <p>The simulator drops, delays, and reorders messages, then checks every invariant. The same seed gives the same trace on any machine.</p>
               <div class="cmd">
+                <div class="cmd__bar"><span>shell</span><button type="button" class="cmd__copy" data-copy>Copy</button></div>
                 <pre><code data-copy-source>git clone https://github.com/aprian1337/deras.git
 cd deras
 cargo xtask sim --seed 7</code></pre>
-                <button type="button" class="cmd__copy" data-copy>Copy</button>
               </div>
             </li>
             <li class="try__step">
               <h3>Run the checks CI runs</h3>
               <p>Formatting, clippy, the tests, and the doc tests, in one command.</p>
               <div class="cmd">
+                <div class="cmd__bar"><span>shell</span><button type="button" class="cmd__copy" data-copy>Copy</button></div>
                 <pre><code data-copy-source>cargo xtask ci</code></pre>
-                <button type="button" class="cmd__copy" data-copy>Copy</button>
               </div>
             </li>
             <li class="try__step">
@@ -283,7 +284,7 @@ cargo xtask sim --seed 7</code></pre>
       </section>
 
       <section class="close" aria-labelledby="close-title">
-        <div class="close__rain" aria-hidden="true"></div>
+        <Rain class="close__rain" />
         <div class="wrap close__inner">
           <div class="close__panel glass">
             <h2 id="close-title" class="display">Start with the design</h2>
