@@ -14,7 +14,9 @@ use deras_proto::batch::{
     decode, reserved,
 };
 use deras_proto::{Offset, PartitionUid, Term};
-use gungraun::{library_benchmark, library_benchmark_group, main};
+use gungraun::{
+    Dhat, DhatMetric, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
+};
 
 const PARTITION: PartitionUid = PartitionUid::new(42);
 const RECORDS: usize = 32;
@@ -131,8 +133,43 @@ fn decode_batch((wire, mut scratch): DecodeRun) -> usize {
     black_box(total)
 }
 
+/// A decoded batch's buffers, warmed by a few validations as a shard's are
+/// by the batches before: the decoder's window settles after the second.
+fn validate_setup(size: usize, codec: Compression) -> DecodeRun {
+    let (wire, mut scratch) = decode_setup(size, codec);
+    for _ in 0..3 {
+        if let Ok(Decoded::Batch(batch, _)) = decode(&wire, PARTITION, &Limits::DEFAULT) {
+            let _ = batch.validate(&mut scratch, &Limits::DEFAULT);
+        }
+    }
+    (wire, scratch)
+}
+
+// Decodes a produced batch and checks every record and its reserved
+// headers, as the server does once for each batch before it is appended.
+#[library_benchmark]
+#[bench::none_1kib(args = (1024, Compression::None), setup = validate_setup)]
+#[bench::lz4_1kib(args = (1024, Compression::Lz4), setup = validate_setup)]
+#[bench::zstd_1kib(args = (1024, Compression::Zstd), setup = validate_setup)]
+fn validate_batch((wire, mut scratch): DecodeRun) -> (bool, DecodeRun) {
+    let valid = match decode(black_box(&wire), PARTITION, &Limits::DEFAULT) {
+        Ok(Decoded::Batch(batch, _)) => batch.validate(&mut scratch, &Limits::DEFAULT).is_ok(),
+        _ => false,
+    };
+    (black_box(valid), (wire, scratch))
+}
+
 library_benchmark_group!(
     name = batch_codec,
     benchmarks = [encode_batch, decode_batch]
 );
-main!(library_benchmark_groups = batch_codec);
+
+// The produce and fetch paths must not allocate (CLAUDE.md, architecture
+// rule 4): DHAT fails the run if checking a batch allocates at all.
+library_benchmark_group!(
+    name = batch_hot_path;
+    config = LibraryBenchmarkConfig::default()
+        .tool(Dhat::default().hard_limits([(DhatMetric::TotalBlocks, 0)]));
+    benchmarks = validate_batch
+);
+main!(library_benchmark_groups = batch_codec, batch_hot_path);
