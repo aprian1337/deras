@@ -31,8 +31,8 @@ body.landing {
 :where(.landing) :is(h1, h2, h3, p, ol, ul, figure, pre) { margin: 0; }
 :where(.landing) :is(ol, ul) { padding: 0; list-style: none; }
 :where(.landing) a { color: inherit; text-decoration: none; }
-.landing button { font: inherit; color: inherit; }
-.landing code, .landing pre { font-family: var(--font-mono); }
+:where(.landing) button { font: inherit; color: inherit; }
+:where(.landing) :is(code, pre) { font-family: var(--font-mono); }
 .landing :focus-visible { outline: 2px solid var(--spark); outline-offset: 3px; border-radius: 6px; }
 
 html:not(.js) [data-needs-js] { display: none !important; }
@@ -710,6 +710,9 @@ html:not(.js) [data-needs-js] { display: none !important; }
   .hero, .facts, .block { padding-inline: 20px; }
   .hero { padding-top: 48px; }
   .stage { margin-top: 48px; margin-inline: -8px; }
+  .stage__body { overflow: hidden; }
+  .iso { width: 136%; margin-left: -18%; }
+  .log__line:nth-child(n + 6) { display: none; }
   .stage__sub { display: none; }
   .block { padding-top: 96px; }
   .facts { padding-top: 64px; }
