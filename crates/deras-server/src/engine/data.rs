@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use deras_core::subject::SubjectFilter;
+use deras_core::subject::{FilterBuffers, SubjectFilter};
 use deras_io::{Fs, Instant};
 use deras_meta::TimestampType;
 use deras_proto::StreamUid;
@@ -540,7 +540,8 @@ pub struct Partitions<S: Fs + Clone, R> {
     unfiltered: Vec<u8>,
     /// Where each produced batch starts and ends, reused.
     bounds: Vec<(usize, usize)>,
-    encoder: batch::BatchEncoder,
+    /// What cutting a batch to a filter's records reuses.
+    filter_buffers: FilterBuffers,
     /// Admits writes while the data disk has room above its reserve.
     space: SpaceGuard,
     /// Changes in whether writes are admitted, for the driver to log.
@@ -588,7 +589,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             scratch: Vec::new(),
             unfiltered: Vec::new(),
             bounds: Vec::new(),
-            encoder: batch::BatchEncoder::new(),
+            filter_buffers: FilterBuffers::new(),
             space,
             space_events: Vec::new(),
             space_unreadable: false,
@@ -1162,7 +1163,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                         &self.unfiltered,
                         op.partition,
                         &mut self.scratch,
-                        &mut self.encoder,
+                        &mut self.filter_buffers,
                         &mut op.out,
                     ) {
                         Ok(count) => done.batch_count = count,
@@ -1401,7 +1402,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                         &self.unfiltered,
                         uid,
                         &mut self.scratch,
-                        &mut self.encoder,
+                        &mut self.filter_buffers,
                         &mut out,
                     ) {
                         Ok(count) => batch_count = count,
@@ -1769,7 +1770,7 @@ fn filter_batches(
     stored: &[u8],
     partition: PartitionUid,
     scratch: &mut Vec<u8>,
-    encoder: &mut batch::BatchEncoder,
+    buffers: &mut FilterBuffers,
     out: &mut Vec<u8>,
 ) -> Result<u32, Failure> {
     let limits = Limits::DEFAULT;
@@ -1785,7 +1786,7 @@ fn filter_batches(
                 ));
             }
         };
-        match filter.apply(&view, scratch, &limits, encoder, out) {
+        match filter.apply(&view, scratch, &limits, buffers, out) {
             Ok(deras_core::subject::Filtered::Unchanged) => {
                 out.extend_from_slice(&rest[..len]);
                 count += 1;
