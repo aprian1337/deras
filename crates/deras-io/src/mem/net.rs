@@ -167,12 +167,15 @@ impl Pipe {
 /// One end of an in-memory connection.
 ///
 /// Dropping it closes both directions: the peer reads end of stream and its
-/// writes fail with [`io::ErrorKind::BrokenPipe`].
+/// writes fail with [`io::ErrorKind::BrokenPipe`]. After a
+/// [`split`](Stream::split), that happens when both handles are dropped.
 #[derive(Debug)]
 pub struct MemStream {
     incoming: Rc<RefCell<Pipe>>,
     outgoing: Rc<RefCell<Pipe>>,
     local: SocketAddr,
+    /// Shared by the handles of one end, to close it when the last drops.
+    handles: Rc<()>,
 }
 
 impl MemStream {
@@ -184,11 +187,13 @@ impl MemStream {
             incoming: Rc::clone(&b_to_a),
             outgoing: Rc::clone(&a_to_b),
             local: a,
+            handles: Rc::new(()),
         };
         let b = Self {
             incoming: a_to_b,
             outgoing: b_to_a,
             local: b,
+            handles: Rc::new(()),
         };
         (a, b)
     }
@@ -251,10 +256,23 @@ impl Stream for MemStream {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.local)
     }
+
+    fn split(self) -> (Self, Self) {
+        let other = Self {
+            incoming: Rc::clone(&self.incoming),
+            outgoing: Rc::clone(&self.outgoing),
+            local: self.local,
+            handles: Rc::clone(&self.handles),
+        };
+        (self, other)
+    }
 }
 
 impl Drop for MemStream {
     fn drop(&mut self) {
+        if Rc::strong_count(&self.handles) > 1 {
+            return;
+        }
         let mut out = self.outgoing.borrow_mut();
         out.writer_closed = true;
         out.wake_reader();
