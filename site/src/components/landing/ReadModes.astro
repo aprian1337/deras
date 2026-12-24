@@ -1,0 +1,148 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The six ways to read a log, as tabs over one row of records (DESIGN.md, "Read modes"). Each
+// panel marks the same ten records differently. With no script every panel shows, one after
+// the other, and the tab row stays hidden.
+type Mark = { at: number; label: string; tone?: 'spark' | 'ack' | 'lease' | 'dim' };
+interface Mode {
+  id: string;
+  name: string;
+  when: string;
+  text: string;
+  /** Per-record classes, for the ten records shown. */
+  cells: string[];
+  /** Optional key letters printed on the records. */
+  keys?: string[];
+  marks: Mark[];
+  note: string;
+}
+
+const base = Array.from({ length: 10 }, () => '');
+const modes: Mode[] = [
+  {
+    id: 'stream',
+    name: 'Stream',
+    when: '0.0.2',
+    text: 'Fetch in order from any offset, as often as you like. Each reader keeps its own position, and replaying history costs the log nothing.',
+    cells: base.map((_, i) => (i < 7 ? 'read' : '')),
+    marks: [
+      { at: 7, label: 'reader', tone: 'spark' },
+      { at: 2, label: 'replay', tone: 'dim' },
+    ],
+    note: 'each reader keeps its own offset',
+  },
+  {
+    id: 'consumer',
+    name: 'Consumer group',
+    when: 'M2',
+    text: 'Partitions are split across the members of a group, and each member commits the offset it has reached.',
+    cells: base.map((_, i) => (i % 2 === 0 ? 'p0' : 'p1')),
+    marks: [
+      { at: 4, label: 'c1 commit', tone: 'ack' },
+      { at: 7, label: 'c2 commit', tone: 'ack' },
+    ],
+    note: 'p0 to c1, p1 to c2',
+  },
+  {
+    id: 'share',
+    name: 'Share group',
+    when: 'M2',
+    text: 'A queue on the log: each record goes to one worker, which acknowledges it or hands it back. A lease brings back the records of a worker that stopped.',
+    cells: ['acked', 'acked', 'acked', 'acked', 'inflight', 'acked', 'inflight', 'inflight', '', ''],
+    marks: [
+      { at: 4, label: 'w1', tone: 'lease' },
+      { at: 6, label: 'w2', tone: 'lease' },
+      { at: 7, label: 'w3', tone: 'lease' },
+    ],
+    note: 'ack per record, retries, dead letters',
+  },
+  {
+    id: 'key',
+    name: 'Key-shared',
+    when: 'M2',
+    text: 'A queue that keeps records with the same key in order, by giving each key to one worker at a time.',
+    cells: ['ka', 'kb', 'ka', 'kc', 'kb', 'ka', 'kc', 'kb', 'ka', 'kc'],
+    keys: ['a', 'b', 'a', 'c', 'b', 'a', 'c', 'b', 'a', 'c'],
+    marks: [
+      { at: 0, label: 'a to w1', tone: 'spark' },
+      { at: 1, label: 'b to w2', tone: 'lease' },
+      { at: 3, label: 'c to w3', tone: 'ack' },
+    ],
+    note: 'same key, same worker, same order',
+  },
+  {
+    id: 'failover',
+    name: 'Failover',
+    when: 'M2',
+    text: 'One active consumer reads everything. A standby waits and takes over when the active one goes.',
+    cells: base.map((_, i) => (i < 6 ? 'read' : '')),
+    marks: [
+      { at: 6, label: 'active', tone: 'spark' },
+      { at: 6, label: 'standby', tone: 'dim' },
+    ],
+    note: 'exactly one reader at a time',
+  },
+  {
+    id: 'push',
+    name: 'Push',
+    when: 'M3',
+    text: 'Deras delivers records to an HTTPS endpoint as signed webhooks, retrying with backoff and dead-lettering what never lands.',
+    cells: base.map((_, i) => (i < 5 ? 'acked' : i === 5 ? 'inflight' : '')),
+    marks: [{ at: 5, label: 'POST, signed', tone: 'lease' }],
+    note: 'Standard Webhooks signatures',
+  },
+];
+---
+
+<div class="modes" data-modes>
+  <div class="modes__tabs" role="tablist" aria-label="Ways to read" data-needs-js>
+    {
+      modes.map((m, i) => (
+        <button
+          type="button"
+          role="tab"
+          class="modes__tab"
+          id={`mode-tab-${m.id}`}
+          aria-controls={`mode-${m.id}`}
+          aria-selected={i === 0 ? 'true' : 'false'}
+          tabindex={i === 0 ? 0 : -1}
+        >
+          {m.name}
+          <span class="modes__when">{m.when}</span>
+        </button>
+      ))
+    }
+  </div>
+  <div class="modes__panels">
+    {
+      modes.map((m) => (
+        <section class="mode" id={`mode-${m.id}`} role="tabpanel" aria-labelledby={`mode-tab-${m.id}`} data-mode>
+          <div class="mode__text">
+            <h3 class="mode__name">
+              {m.name} <span class:list={['badge', { 'badge--now': m.when === '0.0.2' }]}>{m.when === '0.0.2' ? 'Ships in 0.0.2' : `Arrives in ${m.when}`}</span>
+            </h3>
+            <p>{m.text}</p>
+          </div>
+          <div class="mode__art" aria-hidden="true">
+            <ol class="row">
+              {m.cells.map((c, i) => (
+                <li class:list={['cell', c && `cell--${c}`]}>
+                  <span class="cell__n">{400 + i}</span>
+                  {m.keys && <span class="cell__key">{m.keys[i]}</span>}
+                </li>
+              ))}
+            </ol>
+            <ol class="marks">
+              {m.marks.map((k, i) => (
+                <li class:list={['mark', k.tone && `mark--${k.tone}`, `mark--at-${k.at}`, `mark--row-${i}`]}>{k.label}</li>
+              ))}
+            </ol>
+            <p class="mode__note">{m.note}</p>
+          </div>
+        </section>
+      ))
+    }
+  </div>
+</div>

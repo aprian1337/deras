@@ -1,0 +1,56 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The tokens from DESIGN.md, "Color", "Type" and "Shape and layout". Change them there first. */
+:root {
+  /* The night: Linear's near-black page with raised panels and hairlines. */
+  --bg: #08090a;
+  --bg-2: #0d0e10;
+  --panel: #111214;
+  --panel-2: #17181b;
+  --line: rgb(255 255 255 / 0.08);
+  --line-2: rgb(255 255 255 / 0.14);
+  --text: #f4f5f6;
+  --text-2: #a4a8b0;
+  --text-3: #8a8f98;
+
+  /* The spark from the logo, and the colours of a record's fate. */
+  --spark: #ff6a1f;
+  --spark-deep: #e8590c;
+  --spark-glow: rgb(255 106 31 / 0.35);
+  --ack: #4cc38a;
+  --lease: #f5b544;
+  --dead: #ff5c63;
+  --cool: #7aa2ff;
+
+  /* The light theme, for the docs. */
+  --paper: #fbfbfa;
+  --paper-2: #f2f2ef;
+  --ink: #16171a;
+  --ink-2: #4a4d55;
+  --link-light: #b0400a;
+
+  --font-display: 'Instrument Serif', 'Iowan Old Style', Georgia, serif;
+  --font-body: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 72px;
+  --s9: 120px;
+
+  --r-control: 999px;
+  --r-chip: 8px;
+  --r-panel: 16px;
+  --r-frame: 24px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 140ms;
+  --move: 280ms;
+  --change: 520ms;
+}

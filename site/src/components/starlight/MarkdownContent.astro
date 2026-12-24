@@ -1,0 +1,28 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// A section's page ends with a list of the pages in it, from the sidebar, so a reader who
+// lands on "How it works" sees what the section holds without opening the menu.
+import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+
+const route = Astro.locals.starlightRoute;
+const here = `/${route.id}/`;
+type Entry = (typeof route.sidebar)[number];
+const group = route.sidebar.find(
+  (entry: Entry) => entry.type === 'group' && entry.entries.some((child) => child.type === 'link' && child.href === here),
+);
+const pages =
+  group?.type === 'group' && route.id.split('/').length === 2
+    ? group.entries.filter((child) => child.type === 'link' && child.href !== here)
+    : [];
+---
+
+<Default><slot /></Default>
+{
+  pages.length > 0 && (
+    <ul class="section-pages" data-pagefind-ignore>
+      {pages.map((page) => page.type === 'link' && <li><a href={page.href}>{page.label}</a></li>)}
+    </ul>
+  )
+}

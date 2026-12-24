@@ -1,8 +1,5 @@
 +++
 title = "Internals"
-template = "docs-section.html"
-page_template = "docs-page.html"
-sort_by = "weight"
 weight = 5
 description = "For contributors: crates, the simulator, test tooling, and releases."
 +++
