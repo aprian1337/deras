@@ -1,0 +1,8 @@
+{
+  "allow": [
+    {
+      "rule": "colorless",
+      "reason": "Docs articles are reading pages: colour is kept for links, code and the current page. The landing page carries the current and the live log, and passes this check."
+    }
+  ]
+}

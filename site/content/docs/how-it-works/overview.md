@@ -1,5 +1,5 @@
 +++
-title = "Overview"
+title = "Architecture overview"
 description = "One log, many ways to read it."
 weight = 1
 +++
