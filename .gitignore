@@ -30,7 +30,9 @@ flamegraph.svg
 /deras-data/
 
 # Documentation site: build output, downloaded tools, wrangler and npm caches
-/site/public/
+/site/dist/
+/site/node_modules/
+/site/.astro/
 /site/.tools/
 /site/.wrangler/
 node_modules/

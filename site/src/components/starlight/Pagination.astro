@@ -1,0 +1,20 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Starlight's "Previous" and "Next" links. A section's first page is "Overview" in the sidebar,
+// where its group shows the section's name; on its own, as a link at the end of a page, it
+// needs that name, so it says "Concepts" and not "Overview".
+import Default from '@astrojs/starlight/components/Pagination.astro';
+
+const route = Astro.locals.starlightRoute;
+type Entry = (typeof route.sidebar)[number];
+const groupOf = (href: string) =>
+  route.sidebar.find((entry: Entry) => entry.type === 'group' && entry.entries[0]?.type === 'link' && entry.entries[0].href === href);
+for (const link of [route.pagination.prev, route.pagination.next]) {
+  const group = link ? groupOf(link.href) : undefined;
+  if (link && group) link.label = group.label;
+}
+---
+
+<Default />
