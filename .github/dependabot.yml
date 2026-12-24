@@ -30,3 +30,17 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The website's build (ADR 0013). One grouped pull request a week.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels: [area/dependencies, area/site, kind/maintenance]
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      site:
+        patterns: ["*"]

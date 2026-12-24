@@ -581,20 +581,26 @@ jobs:
       contents: read
     env:
       CHECK: Documentation site
-      FIX: Run `cargo xtask site check` to find the broken link or template error.
+      FIX: Run `cargo xtask site check` to find the failing test, broken link, or build error.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          tool: zola@0.23.6
-      - name: Check internal links and anchors
+          node-version-file: site/.node-version
+          package-manager-cache: false
+      - name: Install the site's dependencies
         working-directory: site
-        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- zola check --skip-external-links
-      - name: Build the site and the search index
+        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- npm ci --no-audit --no-fund
+      - name: Test the landing page's log model
         working-directory: site
-        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- ./build.sh
+        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- npm test
+      # The build ends with scripts/postbuild.mjs: every internal link and anchor, no
+      # resource from another origin, and the Content-Security-Policy hashes.
+      - name: Build the site and check its links
+        working-directory: site
+        run: python3 ../.github/scripts/collect.py --check "${CHECK}" --parser generic --fix "${FIX}" -- npm run build
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings
