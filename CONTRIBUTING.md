@@ -62,7 +62,7 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
 | Miri | Undefined behavior, or a test that fails under Miri | | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
-| Documentation site, systemd unit | | The check fails | |
+| Documentation site, systemd unit, Release build | | The check fails; a Release build finding names the failed step | |
 | Resource budgets | The node does not start and report ready | The median time to ready or idle memory is over its budget in `docs/quality/budgets.toml` | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
 
 The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build.
@@ -149,7 +149,7 @@ Maintainers can start a run from the Actions tab with other sizes or a fixed see
 
 ## Releases
 
-Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request tags `vX.Y.Z`, creates the GitHub Release, and publishes the crates. Releases follow milestones: M1 ships as 0.0.2, each later milestone as the next 0.0.x, and fixes for security or data-loss bugs ship in between. See `PLAN.md` section 12.
+Maintainers do not tag or publish by hand. Merging to `main` releases nothing. When a release is due, a maintainer runs the Release workflow by hand, which opens a release pull request with the next version and changelog; merging that pull request publishes the crates, tags `vX.Y.Z`, and builds, signs, and attaches the binaries before the GitHub Release goes public. Releases follow milestones: M1 ships as 0.0.2, each later milestone as the next 0.0.x, and fixes for security or data-loss bugs ship in between. See `PLAN.md` section 12.
 
 ## License
 

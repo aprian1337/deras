@@ -6,9 +6,11 @@
 # 1. A maintainer runs this workflow by hand when a release is due. It opens one release pull
 #    request ("chore: release vX.Y.Z") with the next version and the changelog, generated from
 #    Conventional Commits. Nothing is published. Pushes to main never open one (PLAN.md 12.1).
-# 2. Merging that pull request is the decision to release. The `release` job then creates the
-#    `vX.Y.Z` tag and the GitHub Release, and publishes the crates to crates.io with trusted
-#    publishing (OIDC, no stored token). Pushes that are not a release pull request do nothing.
+# 2. Merging that pull request is the decision to release. The `release` job then publishes the
+#    crates to crates.io with trusted publishing (OIDC, no stored token), creates the `vX.Y.Z`
+#    tag and a draft GitHub Release with the changelog, and starts release-binaries.yml on the
+#    tag. That workflow builds, signs, and attests the binaries, attaches them, and publishes the
+#    release. Pushes that are not a release pull request do nothing.
 #
 # The crates.io trusted publisher is bound to this file name and the `release` environment.
 # Renaming either breaks publishing.
@@ -38,6 +40,7 @@ jobs:
       contents: write # create the tag and the GitHub Release
       pull-requests: read # check whether the pushed commit came from the release pull request
       id-token: write # exchange the OIDC token for a short-lived crates.io token
+      actions: write # start release-binaries.yml on the new tag
     steps:
       - name: Harden the runner (audit outbound traffic)
         if: ${{ !github.event.repository.private }}
@@ -61,14 +64,31 @@ jobs:
         id: crates-io-auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Tag, create the GitHub Release, and publish to crates.io
+        id: release-plz
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
         env:
-          # A GitHub App token makes the new tag trigger tag workflows (binaries, images);
-          # tags pushed with GITHUB_TOKEN do not trigger other workflows.
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+      # Started explicitly rather than by the tag push: a tag created with GITHUB_TOKEN starts no
+      # workflow, but a workflow_dispatch event does, so the binaries never depend on the app.
+      - name: Build, sign, and attach the binaries
+        if: steps.release-plz.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          tags="$(jq -r '.[] | select(.package_name == "deras") | .tag' <<< "$RELEASES")"
+          if [ -z "$tags" ]; then
+            echo "::error::release-plz released crates but no deras tag: ${RELEASES}"
+            exit 1
+          fi
+          for tag in $tags; do
+            gh workflow run release-binaries.yml --ref "$tag"
+            echo "Started release-binaries.yml on ${tag}."
+          done
 
   release-pr:
     name: Update release pull request
