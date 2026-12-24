@@ -16,7 +16,7 @@ const workers = [0, 1, 2];
 ---
 
 <figure class="gauge" data-gauge data-seed="7" aria-labelledby="gauge-title">
-  <p class="fig"><span class="fig__n">Fig. 1</span> <span id="gauge-title">One partition</span> <span class="fig__seed" data-needs-js>seed <code data-seed-text>0x0007</code></span></p>
+  <p class="fig"><span class="fig__n">Fig. 1</span> <span id="gauge-title">One partition</span></p>
   <canvas class="gauge__canvas" aria-hidden="true"></canvas>
   <figcaption class="gauge__bed">
     <div class="gauge__steps">
@@ -50,7 +50,7 @@ const workers = [0, 1, 2];
         <button type="button" class="tool" data-action="replay" title="The same seed plays the same way">Replay seed</button>
         <button type="button" class="tool" data-action="seed">New seed</button>
       </div>
-      <p class="gauge__dead" data-text="dead" aria-live="polite">No dead letters yet.</p>
+      <p class="gauge__dead"><span data-text="dead" aria-live="polite">No dead letters yet.</span> <span class="gauge__seed">Simulated in your browser from seed <code data-seed-text>0x0007</code>.</span></p>
     </div>
   </figcaption>
 </figure>
