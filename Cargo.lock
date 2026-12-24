@@ -354,13 +354,17 @@ name = "deras-server"
 version = "0.0.1"
 dependencies = [
  "compio",
+ "deras-core",
  "deras-io",
+ "deras-meta",
  "deras-proto",
+ "deras-storage",
  "deras-term",
  "gungraun",
  "insta",
  "proptest",
  "serde_json",
+ "thiserror",
  "toml",
 ]
 

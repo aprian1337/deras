@@ -1,0 +1,1547 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The partitions one shard owns, and the work queued for them.
+//!
+//! A driver [`submit`](Partitions::submit)s operations, each with a reply
+//! token of its own choosing, and calls [`step`](Partitions::step) while
+//! there is work. A step handles every queued operation in order, then
+//! commits each partition it appended to once, which is the group commit:
+//! one sync answers every produce of the step (PLAN 5.4). Answers come out
+//! of [`take_done`](Partitions::take_done) with the token they were
+//! submitted with.
+//!
+//! Nothing waits inside a step but the file system. A fetch that finds no
+//! data parks a watch that the next commit past its offset fires; a
+//! subscription is pushed to while its credits last. Watches expire at the
+//! time their driver gave, which [`next_deadline`](Partitions::next_deadline)
+//! reports so that the driver can wake.
+//!
+//! Every queue here is bounded (CLAUDE.md rule 5): operations past
+//! [`DataConfig::max_jobs`], produces past [`DataConfig::max_pending`] per
+//! partition, and watches or subscriptions past their limits are refused
+//! with a throttled error, before any work is done.
+
+use core::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use deras_core::subject::SubjectFilter;
+use deras_io::{Fs, Instant};
+use deras_meta::TimestampType;
+use deras_proto::api::{Acks, Position};
+use deras_proto::batch::{self, Decoded, Limits, reserved::Reserved};
+use deras_proto::error::ErrorCode;
+use deras_proto::frame::Batches;
+use deras_proto::subject::Subject;
+use deras_proto::{Offset, PartitionUid, Term};
+use deras_storage::{
+    LogConfig, Partition, PartitionConfig, Produced, ProducerConfig, SegmentCache,
+    SegmentCacheConfig, StorageError, TailCache,
+};
+
+use super::error::{partition_failure, storage_failure};
+use super::pool::Pool;
+use super::view::{Offsets, StreamView};
+
+/// How long a client waits before it retries work a full queue refused.
+const BUSY_RETRY_MS: u32 = 10;
+
+/// Where the record count sits in a stored batch: after the 64-byte header
+/// and 36 bytes of the body's fixed fields (ADR 0006).
+const RECORD_COUNT_AT: usize = batch::HEADER_LEN + 36;
+
+/// Bounds and caches of one shard's partitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DataConfig {
+    /// Operations queued at once; more are refused with `server_busy`.
+    pub max_jobs: usize,
+    /// Produces waiting for a commit, per partition.
+    pub max_pending: usize,
+    /// Fetches waiting for data, per partition.
+    pub max_watches: usize,
+    /// Live subscriptions, per partition.
+    pub max_subscriptions: usize,
+    /// The most bytes one push carries, unless one batch is larger.
+    pub max_push_bytes: u32,
+    /// Bytes of the shard's cache of the newest batches.
+    pub tail_cache_bytes: usize,
+    /// The shard's cache of older segment blocks.
+    pub segment_cache: SegmentCacheConfig,
+    /// Bounds on each partition's producer state.
+    pub producers: ProducerConfig,
+    /// The term written into every batch until replication arrives (M4).
+    pub term: Term,
+}
+
+impl DataConfig {
+    /// The defaults.
+    pub const DEFAULT: Self = Self {
+        max_jobs: 8192,
+        max_pending: 4096,
+        max_watches: 1024,
+        max_subscriptions: 1024,
+        max_push_bytes: 1024 * 1024,
+        tail_cache_bytes: 64 * 1024 * 1024,
+        segment_cache: SegmentCacheConfig::DEFAULT,
+        producers: ProducerConfig::DEFAULT,
+        term: Term::new(1),
+    };
+}
+
+impl DataConfig {
+    /// Small caches, for tests and the simulator, where a node lives for
+    /// a moment and many run at once.
+    #[must_use]
+    pub const fn small() -> Self {
+        let mut segment_cache = SegmentCacheConfig::DEFAULT;
+        segment_cache.capacity_bytes = 1024 * 1024;
+        Self {
+            tail_cache_bytes: 1024 * 1024,
+            segment_cache,
+            ..Self::DEFAULT
+        }
+    }
+}
+
+impl Default for DataConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// A request's failure on one partition: the code and what to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// The protocol error.
+    pub code: ErrorCode,
+    /// What happened and what to do; never payload data.
+    pub message: Box<str>,
+    /// For a throttled error, how long to wait before a retry.
+    pub retry_after_ms: Option<u32>,
+}
+
+impl Failure {
+    /// A failure with this code and message.
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            retry_after_ms: None,
+        }
+    }
+
+    /// This failure, with a retry hint.
+    #[must_use]
+    pub fn retry_after(mut self, ms: u32) -> Self {
+        self.retry_after_ms = Some(ms);
+        self
+    }
+
+    fn unknown(partition: PartitionUid) -> Self {
+        Self::new(
+            ErrorCode::UNKNOWN_PARTITION,
+            format!("no partition {partition} on this node; refresh the metadata and retry"),
+        )
+    }
+
+    /// A throttled refusal: `what` is full, and the client retries soon.
+    #[must_use]
+    pub fn busy(what: &str) -> Self {
+        Self::new(
+            ErrorCode::SERVER_BUSY,
+            format!("{what}; retry after a moment"),
+        )
+        .retry_after(BUSY_RETRY_MS)
+    }
+}
+
+/// Appends a produce request's batches for one partition.
+#[derive(Debug)]
+pub struct ProduceOp {
+    /// The partition.
+    pub partition: PartitionUid,
+    /// When the producer is answered.
+    pub acks: Acks,
+    /// The batches, back to back, as the producer sent them. The buffer
+    /// comes back with the answer.
+    pub batches: Vec<u8>,
+    /// How many batches the request says `batches` holds.
+    pub count: u32,
+}
+
+/// Reads committed batches from one partition.
+#[derive(Debug)]
+pub struct ReadOp {
+    /// The partition.
+    pub partition: PartitionUid,
+    /// Where to start.
+    pub position: Position,
+    /// The most bytes to return, unless the first batch is larger.
+    pub max_bytes: u32,
+    /// Only batches with a matching record, each cut to those records.
+    pub filter: Option<Arc<SubjectFilter>>,
+    /// The buffer the batches go to.
+    pub out: Vec<u8>,
+}
+
+/// A subscription's ID, unique on its shard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SubscriptionId(pub u64);
+
+/// Starts pushing one partition's batches.
+#[derive(Debug)]
+pub struct SubscribeOp {
+    /// The partition.
+    pub partition: PartitionUid,
+    /// The subscription's ID, chosen by the driver.
+    pub id: SubscriptionId,
+    /// Where to start.
+    pub position: Position,
+    /// Only batches with a matching record.
+    pub filter: Option<Arc<SubjectFilter>>,
+    /// Records the consumer grants at the start.
+    pub records: u32,
+    /// Bytes the consumer grants at the start.
+    pub bytes: u64,
+}
+
+/// Work for a shard's partitions.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DataOp {
+    /// Append batches.
+    Produce(ProduceOp),
+    /// Read batches.
+    Read(ReadOp),
+    /// Answer once the partition commits past `offset`, or at `until`.
+    Watch {
+        /// The partition.
+        partition: PartitionUid,
+        /// The offset the fetch reads from next.
+        offset: Offset,
+        /// When to give up and answer that nothing came.
+        until: Instant,
+        /// The watch's ID, to cancel it by.
+        id: u64,
+    },
+    /// Forget a watch, if it has not fired. Never answered.
+    Unwatch {
+        /// The partition.
+        partition: PartitionUid,
+        /// The watch.
+        id: u64,
+    },
+    /// Start a subscription.
+    Subscribe(SubscribeOp),
+    /// Add credits to a subscription. Never answered.
+    Credit {
+        /// The partition.
+        partition: PartitionUid,
+        /// The subscription.
+        id: SubscriptionId,
+        /// Records granted.
+        records: u32,
+        /// Bytes granted.
+        bytes: u64,
+    },
+    /// End a subscription. Never answered.
+    Unsubscribe {
+        /// The partition.
+        partition: PartitionUid,
+        /// The subscription.
+        id: SubscriptionId,
+    },
+}
+
+impl DataOp {
+    /// The answer to an operation refused before it ran, with `failure`, or
+    /// `None` for one that is never answered. Its buffer comes back in the
+    /// answer, or is dropped.
+    #[must_use]
+    pub fn refused(self, failure: Failure) -> Option<Done> {
+        match self {
+            Self::Produce(op) => Some(Done::Produced(failed_produce(failure, op.batches))),
+            Self::Read(op) => Some(Done::Read(failed_read(failure, op.out))),
+            // The fetch answers with what it has, as if the wait timed out.
+            Self::Watch { .. } => Some(Done::Watched { fired: false }),
+            Self::Subscribe(_) => Some(Done::Subscribed(Err(failure))),
+            Self::Unwatch { .. } | Self::Credit { .. } | Self::Unsubscribe { .. } => None,
+        }
+    }
+
+    /// Whether a full queue may refuse it: work that frees resources never is.
+    #[must_use]
+    pub const fn refusable(&self) -> bool {
+        matches!(
+            self,
+            Self::Produce(_) | Self::Read(_) | Self::Watch { .. } | Self::Subscribe(_)
+        )
+    }
+
+    /// The partition the operation is for.
+    #[must_use]
+    pub const fn partition(&self) -> PartitionUid {
+        match self {
+            Self::Produce(op) => op.partition,
+            Self::Read(op) => op.partition,
+            Self::Subscribe(op) => op.partition,
+            Self::Watch { partition, .. }
+            | Self::Unwatch { partition, .. }
+            | Self::Credit { partition, .. }
+            | Self::Unsubscribe { partition, .. } => *partition,
+        }
+    }
+}
+
+/// What a produce came to on one partition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProduceDone {
+    /// `None` when every batch is written, or why one was not.
+    pub failure: Option<Failure>,
+    /// The offset of the first record of the first batch.
+    pub base_offset: Offset,
+    /// The node's time when it wrote the batches, under log-append time;
+    /// -1 otherwise.
+    pub log_append_time: i64,
+    /// The partition's first offset.
+    pub log_start_offset: Offset,
+    /// The produce's buffer, emptied, back for the pool it came from: a
+    /// produce forwarded from another shard brings it home with its answer.
+    pub batches: Vec<u8>,
+}
+
+/// What a read returned.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReadDone {
+    /// `None` on success.
+    pub failure: Option<Failure>,
+    /// The committed offset.
+    pub high_watermark: Offset,
+    /// The partition's first offset.
+    pub log_start_offset: Offset,
+    /// Whole batches in `data`.
+    pub batch_count: u32,
+    /// Where to read from next: after the last batch returned, or where
+    /// the read started when nothing was.
+    pub next_offset: Offset,
+    /// The batches, back to back.
+    pub data: Vec<u8>,
+}
+
+/// One push to a subscription.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PushDone {
+    /// The partition.
+    pub partition: PartitionUid,
+    /// Whole batches in `data`.
+    pub batch_count: u32,
+    /// The committed offset.
+    pub high_watermark: Offset,
+    /// The batches, back to back.
+    pub data: Vec<u8>,
+}
+
+/// An answer to an operation.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Done {
+    /// A produce's answer.
+    Produced(ProduceDone),
+    /// A read's answer.
+    Read(ReadDone),
+    /// A watch's answer: whether data came before it expired.
+    Watched {
+        /// Whether the partition committed past the offset.
+        fired: bool,
+    },
+    /// A subscription started at this offset, or did not start.
+    Subscribed(Result<Offset, Failure>),
+    /// Batches for a subscription.
+    Pushed(PushDone),
+    /// A subscription ended, and why. Nothing more comes for it.
+    Ended(Failure),
+}
+
+/// A partition to serve, as the metadata shard describes it.
+#[derive(Clone, Debug)]
+pub struct OpenPartition {
+    /// The partition.
+    pub uid: PartitionUid,
+    /// Its directory.
+    pub dir: PathBuf,
+    /// The settings of its log.
+    pub log: LogConfig,
+    /// Its stream.
+    pub stream: Arc<StreamView>,
+    /// Where its offsets are published.
+    pub offsets: Arc<Offsets>,
+}
+
+/// A produce waiting for its batches to be committed.
+#[derive(Debug)]
+struct Waiter<R> {
+    reply: R,
+    last_offset: Offset,
+    done: ProduceDone,
+}
+
+#[derive(Debug)]
+struct Watch<R> {
+    id: u64,
+    offset: Offset,
+    until: Instant,
+    reply: R,
+}
+
+#[derive(Debug)]
+struct Subscription<R> {
+    id: SubscriptionId,
+    reply: R,
+    next: Offset,
+    records: i64,
+    bytes: i64,
+    filter: Option<Arc<SubjectFilter>>,
+}
+
+impl<R> Subscription<R> {
+    const fn has_credit(&self) -> bool {
+        self.records > 0 && self.bytes > 0
+    }
+}
+
+/// One partition the shard serves, with everything waiting on it.
+struct Served<S: Fs + Clone, R> {
+    partition: Partition<S>,
+    stream: Arc<StreamView>,
+    offsets: Arc<Offsets>,
+    /// Produces waiting for a commit, in offset order.
+    waiters: VecDeque<Waiter<R>>,
+    /// Retries answered with offsets below the newest waiter's, which a
+    /// commit answers as it passes them.
+    late: Vec<Waiter<R>>,
+    watches: Vec<Watch<R>>,
+    subscriptions: Vec<Subscription<R>>,
+    /// Appended to since the last commit.
+    dirty: bool,
+    /// A subscription may have batches to push.
+    push: bool,
+    /// The failure every request gets after the log failed.
+    failed: Option<Failure>,
+}
+
+impl<S: Fs + Clone, R> Served<S, R> {
+    fn committed(&self) -> Offset {
+        self.partition.log().committed_offset()
+    }
+
+    fn start(&self) -> Offset {
+        self.partition.log().start_offset()
+    }
+
+    fn publish(&self) {
+        self.offsets.set(self.start(), self.committed());
+    }
+}
+
+/// The partitions of one shard. `R` is the driver's reply token.
+pub struct Partitions<S: Fs + Clone, R> {
+    fs: S,
+    config: DataConfig,
+    served: BTreeMap<PartitionUid, Served<S, R>>,
+    tail: TailCache,
+    segments: SegmentCache,
+    jobs: VecDeque<(DataOp, R)>,
+    /// Reused for each step's jobs.
+    batch: VecDeque<(DataOp, R)>,
+    done: Vec<(R, Done)>,
+    /// Watch expiries, earliest first; an entry whose watch is gone is
+    /// skipped.
+    expiries: BinaryHeap<Reverse<(Instant, PartitionUid, u64)>>,
+    pool: Pool,
+    /// Decompressed records, reused.
+    scratch: Vec<u8>,
+    /// Batches read before a filter, reused.
+    unfiltered: Vec<u8>,
+    /// Where each produced batch starts and ends, reused.
+    bounds: Vec<(usize, usize)>,
+    encoder: batch::BatchEncoder,
+}
+
+impl<S: Fs + Clone, R> core::fmt::Debug for Partitions<S, R> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Partitions")
+            .field("partitions", &self.served.len())
+            .field("jobs", &self.jobs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
+    /// No partitions yet, on `fs`.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Config`] if the segment cache settings are out of
+    /// range.
+    pub fn new(fs: S, config: DataConfig) -> Result<Self, StorageError> {
+        let segments = SegmentCache::new(config.segment_cache)?;
+        Ok(Self {
+            fs,
+            config,
+            served: BTreeMap::new(),
+            tail: TailCache::new(config.tail_cache_bytes),
+            segments,
+            jobs: VecDeque::with_capacity(config.max_jobs.min(1024)),
+            batch: VecDeque::new(),
+            done: Vec::new(),
+            expiries: BinaryHeap::new(),
+            pool: Pool::own(),
+            scratch: Vec::new(),
+            unfiltered: Vec::new(),
+            bounds: Vec::new(),
+            encoder: batch::BatchEncoder::new(),
+        })
+    }
+
+    /// The shard's buffer pool.
+    #[must_use]
+    pub const fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// Takes buffers from `pool`, and gives them back to it, from now on:
+    /// the pool the shard's sessions use.
+    #[must_use]
+    pub fn with_pool(mut self, pool: Pool) -> Self {
+        self.pool = pool;
+        self
+    }
+
+    /// Whether the shard serves `partition`.
+    #[must_use]
+    pub fn serves(&self, partition: PartitionUid) -> bool {
+        self.served.contains_key(&partition)
+    }
+
+    /// The partitions served.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.served.len()
+    }
+
+    /// Whether no partition is served.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.served.is_empty()
+    }
+
+    /// The committed offset of `partition`, if it is served.
+    #[must_use]
+    pub fn committed(&self, partition: PartitionUid) -> Option<Offset> {
+        self.served.get(&partition).map(Served::committed)
+    }
+
+    /// Opens a partition and serves it from now on. Opening one served
+    /// already does nothing.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Partition::open`]; the partition is not served then.
+    pub async fn open(
+        &mut self,
+        open: OpenPartition,
+        wall_ms: i64,
+        now: Instant,
+    ) -> Result<(), deras_storage::PartitionError> {
+        if self.served.contains_key(&open.uid) {
+            return Ok(());
+        }
+        let config = PartitionConfig::new(open.log, self.config.producers);
+        let (partition, _recovery) = Partition::open(
+            self.fs.clone(),
+            open.dir,
+            open.uid,
+            config,
+            wall_ms,
+            now,
+            &mut self.tail,
+            &mut self.segments,
+        )
+        .await?;
+        let served = Served {
+            partition,
+            stream: open.stream,
+            offsets: open.offsets,
+            waiters: VecDeque::new(),
+            late: Vec::new(),
+            watches: Vec::new(),
+            subscriptions: Vec::new(),
+            dirty: false,
+            push: false,
+            failed: None,
+        };
+        served.publish();
+        self.served.insert(open.uid, served);
+        Ok(())
+    }
+
+    /// Stops serving `partition`: everything waiting on it is answered
+    /// with `failure`, and its log is synced and closed. Returns whether it
+    /// was served.
+    pub async fn close(
+        &mut self,
+        partition: PartitionUid,
+        failure: &Failure,
+        now: Instant,
+    ) -> bool {
+        let Some(mut served) = self.served.remove(&partition) else {
+            return false;
+        };
+        self.fail_all(&mut served, failure);
+        // A close that fails leaves nothing to answer: every request on the
+        // partition has its answer, and the next open recovers the log.
+        let _ = served.partition.close(now, &mut self.tail).await;
+        true
+    }
+
+    /// Takes the newest description of each partition's stream.
+    pub fn update_streams<'a>(
+        &mut self,
+        streams: impl Fn(PartitionUid) -> Option<&'a Arc<StreamView>>,
+    ) {
+        for (uid, served) in &mut self.served {
+            if let Some(stream) = streams(*uid) {
+                served.stream = Arc::clone(stream);
+            }
+        }
+    }
+
+    /// Queues `op`, answered by a later step with `reply`, or hands both
+    /// back when the queue is full. Operations that end or credit work are
+    /// never refused.
+    ///
+    /// # Errors
+    ///
+    /// The operation and its token, when the queue is full.
+    pub fn submit(&mut self, op: DataOp, reply: R) -> Result<(), (DataOp, R)> {
+        if op.refusable() && self.jobs.len() >= self.config.max_jobs {
+            return Err((op, reply));
+        }
+        self.jobs.push_back((op, reply));
+        Ok(())
+    }
+
+    /// The answer a refused operation gets.
+    #[must_use]
+    pub fn busy() -> Failure {
+        Failure::busy("the shard has as much work queued as it takes")
+    }
+
+    /// Whether a step has work to do now.
+    #[must_use]
+    pub fn has_work(&self, now: Instant) -> bool {
+        !self.jobs.is_empty()
+            || self.served.values().any(|served| served.push)
+            || self.next_deadline().is_some_and(|at| at <= now)
+    }
+
+    /// When the next step is due even if nothing is submitted: the first
+    /// watch to expire, or the first sync due under the `interval` policy
+    /// on a partition that has not failed.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let watch = self.expiries.peek().map(|Reverse((at, _, _))| *at);
+        // A failed partition syncs nothing more (rule 7), so its due sync
+        // must not keep the shard busy.
+        let sync = self
+            .served
+            .values()
+            .filter(|served| served.failed.is_none())
+            .filter_map(|served| served.partition.log().sync_due())
+            .min();
+        match (watch, sync) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Takes the answers produced so far, with their tokens.
+    pub fn take_done(&mut self) -> std::vec::Drain<'_, (R, Done)> {
+        self.done.drain(..)
+    }
+
+    /// Does the queued work: every operation in order, then a commit of
+    /// each partition appended to, then the watches and subscriptions the
+    /// commits made ready, then the watches expired at `now`.
+    pub async fn step(&mut self, now: Instant, wall_ms: i64) {
+        core::mem::swap(&mut self.jobs, &mut self.batch);
+        while let Some((op, reply)) = self.batch.pop_front() {
+            match op {
+                DataOp::Produce(op) => self.produce(op, reply, now, wall_ms).await,
+                DataOp::Read(op) => {
+                    let done = self.read(op).await;
+                    self.done.push((reply, Done::Read(done)));
+                }
+                DataOp::Watch {
+                    partition,
+                    offset,
+                    until,
+                    id,
+                } => self.watch(partition, offset, until, id, reply),
+                DataOp::Unwatch { partition, id } => {
+                    // The watch is answered as if it timed out, so that
+                    // every watch is answered exactly once: a forwarded one
+                    // holds its place on the ring until then.
+                    if let Some(served) = self.served.get_mut(&partition)
+                        && let Some(at) = served.watches.iter().position(|w| w.id == id)
+                    {
+                        let watch = served.watches.swap_remove(at);
+                        self.done
+                            .push((watch.reply, Done::Watched { fired: false }));
+                    }
+                }
+                DataOp::Subscribe(op) => self.subscribe(op, reply).await,
+                DataOp::Credit {
+                    partition,
+                    id,
+                    records,
+                    bytes,
+                } => {
+                    if let Some(served) = self.served.get_mut(&partition)
+                        && let Some(sub) = served.subscriptions.iter_mut().find(|s| s.id == id)
+                    {
+                        sub.records = sub.records.saturating_add(i64::from(records));
+                        sub.bytes = sub
+                            .bytes
+                            .saturating_add(i64::try_from(bytes).unwrap_or(i64::MAX));
+                        served.push = true;
+                    }
+                }
+                DataOp::Unsubscribe { partition, id } => {
+                    if let Some(served) = self.served.get_mut(&partition) {
+                        served.subscriptions.retain(|sub| sub.id != id);
+                    }
+                }
+            }
+        }
+        self.commit(now).await;
+        self.push().await;
+        self.expire(now);
+    }
+
+    async fn produce(&mut self, mut op: ProduceOp, reply: R, now: Instant, wall_ms: i64) {
+        let term = self.config.term;
+        let Some(served) = self.served.get_mut(&op.partition) else {
+            let done = failed_produce(Failure::unknown(op.partition), op.batches);
+            self.done.push((reply, Done::Produced(done)));
+            return;
+        };
+        let failure = if let Some(failure) = &served.failed {
+            Some(failure.clone())
+        } else if served.waiters.len() + served.late.len() >= self.config.max_pending {
+            Some(Failure::busy(
+                "the partition has as many produces waiting for a commit as it takes",
+            ))
+        } else {
+            check_batches(&op, &served.stream, &mut self.scratch, &mut self.bounds).err()
+        };
+        if let Some(failure) = failure {
+            let mut done = failed_produce(failure, op.batches);
+            done.log_start_offset = served.start();
+            self.done.push((reply, Done::Produced(done)));
+            return;
+        }
+        let append_time = served.stream.settings.timestamp_type == TimestampType::Append;
+        let (first, last, failure) = append_batches(
+            served,
+            &mut op.batches,
+            &self.bounds,
+            append_time,
+            (term, wall_ms, now),
+            &mut self.tail,
+        )
+        .await;
+        if let Some((failure, Some(from))) = &failure {
+            // A full disk discarded batches that earlier produces of this
+            // step appended: they fail too, before their offsets are reused.
+            answer_discarded(served, *from, failure, &mut self.done);
+        }
+        let failure = failure.map(|(failure, _)| failure);
+        op.batches.clear();
+        let done = ProduceDone {
+            failure,
+            base_offset: first.unwrap_or_default(),
+            log_append_time: if append_time { wall_ms } else { -1 },
+            log_start_offset: served.start(),
+            batches: op.batches,
+        };
+        // A refused batch answers at once. So does a request whose batches
+        // were all committed already: retries of batches written long ago.
+        let Some(last) = last.filter(|_| done.failure.is_none()) else {
+            self.done.push((reply, Done::Produced(done)));
+            return;
+        };
+        if last < served.committed() {
+            self.done.push((reply, Done::Produced(done)));
+            return;
+        }
+        let waiter = Waiter {
+            reply,
+            last_offset: last,
+            done,
+        };
+        if served
+            .waiters
+            .back()
+            .is_none_or(|newest| newest.last_offset < last)
+        {
+            served.waiters.push_back(waiter);
+        } else {
+            served.late.push(waiter);
+        }
+    }
+
+    async fn read(&mut self, mut op: ReadOp) -> ReadDone {
+        let Some(served) = self.served.get_mut(&op.partition) else {
+            return failed_read(Failure::unknown(op.partition), op.out);
+        };
+        let high_watermark = served.committed();
+        let log_start_offset = served.start();
+        let mut done = ReadDone {
+            failure: served.failed.clone(),
+            high_watermark,
+            log_start_offset,
+            batch_count: 0,
+            next_offset: high_watermark,
+            data: Vec::new(),
+        };
+        if done.failure.is_some() {
+            done.data = op.out;
+            return done;
+        }
+        let from = match resolve(&mut served.partition, op.position).await {
+            Ok(from) => from,
+            Err(error) => {
+                done.failure = Some(storage_failure(&error));
+                done.data = op.out;
+                return done;
+            }
+        };
+        done.next_offset = from;
+        if from < log_start_offset || from > high_watermark {
+            done.failure = Some(Failure::new(
+                ErrorCode::OFFSET_OUT_OF_RANGE,
+                format!(
+                    "offset {from} is outside the partition's offsets, from {log_start_offset} \
+                     (the earliest it still holds) to {high_watermark} (its end)"
+                ),
+            ));
+            done.data = op.out;
+            return done;
+        }
+        if from == high_watermark {
+            done.data = op.out;
+            return done;
+        }
+        let max = op.max_bytes as usize;
+        let log = served.partition.log_mut();
+        let target = if op.filter.is_some() {
+            self.unfiltered.clear();
+            &mut self.unfiltered
+        } else {
+            &mut op.out
+        };
+        let result = log
+            .read(from, max, target, &mut self.tail, &mut self.segments)
+            .await;
+        match result {
+            Ok(read) => {
+                done.next_offset = read.next_offset;
+                done.batch_count = u32::try_from(read.count).unwrap_or(u32::MAX);
+                if let Some(filter) = &op.filter {
+                    match filter_batches(
+                        filter,
+                        &self.unfiltered,
+                        op.partition,
+                        &mut self.scratch,
+                        &mut self.encoder,
+                        &mut op.out,
+                    ) {
+                        Ok(count) => done.batch_count = count,
+                        Err(failure) => done.failure = Some(failure),
+                    }
+                }
+            }
+            Err(error) => done.failure = Some(storage_failure(&error)),
+        }
+        done.data = op.out;
+        done
+    }
+
+    fn watch(
+        &mut self,
+        partition: PartitionUid,
+        offset: Offset,
+        until: Instant,
+        id: u64,
+        reply: R,
+    ) {
+        let Some(served) = self.served.get_mut(&partition) else {
+            // The fetch reads again, and learns there is no such partition.
+            self.done.push((reply, Done::Watched { fired: true }));
+            return;
+        };
+        if served.committed() > offset || served.failed.is_some() {
+            self.done.push((reply, Done::Watched { fired: true }));
+            return;
+        }
+        if served.watches.len() >= self.config.max_watches {
+            // Answer at once: the fetch returns what it has, as if it timed out.
+            self.done.push((reply, Done::Watched { fired: false }));
+            return;
+        }
+        served.watches.push(Watch {
+            id,
+            offset,
+            until,
+            reply,
+        });
+        self.expiries.push(Reverse((until, partition, id)));
+    }
+
+    async fn subscribe(&mut self, op: SubscribeOp, reply: R) {
+        let Some(served) = self.served.get_mut(&op.partition) else {
+            self.done
+                .push((reply, Done::Subscribed(Err(Failure::unknown(op.partition)))));
+            return;
+        };
+        if let Some(failure) = &served.failed {
+            self.done
+                .push((reply, Done::Subscribed(Err(failure.clone()))));
+            return;
+        }
+        if served.subscriptions.len() >= self.config.max_subscriptions {
+            self.done.push((
+                reply,
+                Done::Subscribed(Err(Failure::busy(
+                    "the partition has as many subscriptions as it takes",
+                ))),
+            ));
+            return;
+        }
+        let from = match resolve(&mut served.partition, op.position).await {
+            Ok(from) => from,
+            Err(error) => {
+                self.done
+                    .push((reply, Done::Subscribed(Err(storage_failure(&error)))));
+                return;
+            }
+        };
+        let (start, end) = (served.start(), served.committed());
+        if from < start || from > end {
+            self.done.push((
+                reply,
+                Done::Subscribed(Err(Failure::new(
+                    ErrorCode::OFFSET_OUT_OF_RANGE,
+                    format!(
+                        "offset {from} is outside the partition's offsets, from {start} to {end}"
+                    ),
+                ))),
+            ));
+            return;
+        }
+        self.done.push((reply.clone(), Done::Subscribed(Ok(from))));
+        served.subscriptions.push(Subscription {
+            id: op.id,
+            reply,
+            next: from,
+            records: i64::from(op.records),
+            bytes: i64::try_from(op.bytes).unwrap_or(i64::MAX),
+            filter: op.filter,
+        });
+        served.push = true;
+    }
+
+    /// Commits every partition appended to, or due a sync, and answers
+    /// what the commit made written.
+    async fn commit(&mut self, now: Instant) {
+        for served in self.served.values_mut() {
+            let due = served
+                .partition
+                .log()
+                .sync_due()
+                .is_some_and(|at| at <= now);
+            if !(served.dirty || due) || served.failed.is_some() {
+                continue;
+            }
+            served.dirty = false;
+            match served.partition.log_mut().commit(now).await {
+                Ok(_) => {}
+                Err(error) => {
+                    let failure = storage_failure(&error);
+                    if let StorageError::DiskFull {
+                        discarded_from: Some(from),
+                        ..
+                    } = &error
+                    {
+                        answer_discarded(served, *from, &failure, &mut self.done);
+                    } else if fails_partition(&error) {
+                        served.failed = Some(failure.clone());
+                        // Rule 7: a failed sync is fatal for the partition.
+                        let failure = served.failed.clone().unwrap_or(failure);
+                        drain_waiters(served, &failure, &mut self.done);
+                        continue;
+                    }
+                }
+            }
+            served.publish();
+            let committed = served.committed();
+            while served
+                .waiters
+                .front()
+                .is_some_and(|waiter| waiter.last_offset < committed)
+            {
+                if let Some(waiter) = served.waiters.pop_front() {
+                    self.done.push((waiter.reply, Done::Produced(waiter.done)));
+                }
+            }
+            for waiter in served
+                .late
+                .extract_if(.., |waiter| waiter.last_offset < committed)
+            {
+                self.done.push((waiter.reply, Done::Produced(waiter.done)));
+            }
+            for watch in served
+                .watches
+                .extract_if(.., |watch| watch.offset < committed)
+            {
+                self.done.push((watch.reply, Done::Watched { fired: true }));
+            }
+            // The push looks at each subscription; one at the end or out of
+            // credit costs it a comparison.
+            if !served.subscriptions.is_empty() {
+                served.push = true;
+            }
+        }
+    }
+
+    /// Pushes to each subscription with credits and batches to send, one
+    /// push each per step so that no subscription keeps the shard busy.
+    async fn push(&mut self) {
+        let max_push = self.config.max_push_bytes;
+        for (&uid, served) in &mut self.served {
+            if !served.push {
+                continue;
+            }
+            served.push = false;
+            let committed = served.committed();
+            for sub in &mut served.subscriptions {
+                if !sub.has_credit() || sub.next == committed {
+                    continue;
+                }
+                let before = sub.next;
+                let max = usize::try_from(sub.bytes)
+                    .unwrap_or(usize::MAX)
+                    .min(max_push as usize);
+                let mut out = self.pool.take();
+                self.unfiltered.clear();
+                let target = if sub.filter.is_some() {
+                    &mut self.unfiltered
+                } else {
+                    &mut out
+                };
+                let read = served
+                    .partition
+                    .log_mut()
+                    .read(sub.next, max, target, &mut self.tail, &mut self.segments)
+                    .await;
+                let read = match read {
+                    Ok(read) => read,
+                    Err(StorageError::Damaged(damage)) => {
+                        // Skip the damaged range, as reads do, and go on
+                        // from its end at the next step.
+                        sub.next = damage.resume;
+                        self.pool.give(out);
+                        served.push = true;
+                        continue;
+                    }
+                    Err(error) => {
+                        self.pool.give(out);
+                        let failure = storage_failure(&error);
+                        self.done.push((sub.reply.clone(), Done::Ended(failure)));
+                        sub.records = i64::MIN;
+                        continue;
+                    }
+                };
+                // A push holds no more batches than the record credit
+                // covers; the first batch always goes, so a large one is
+                // never stuck.
+                let target = if sub.filter.is_some() {
+                    &mut self.unfiltered
+                } else {
+                    &mut out
+                };
+                let (next, count) = within_credit(target, uid, sub.records)
+                    .unwrap_or((read.next_offset, read.count));
+                sub.next = next;
+                let mut batch_count = u32::try_from(count).unwrap_or(u32::MAX);
+                if let Some(filter) = &sub.filter {
+                    match filter_batches(
+                        filter,
+                        &self.unfiltered,
+                        uid,
+                        &mut self.scratch,
+                        &mut self.encoder,
+                        &mut out,
+                    ) {
+                        Ok(count) => batch_count = count,
+                        Err(failure) => {
+                            self.pool.give(out);
+                            self.done.push((sub.reply.clone(), Done::Ended(failure)));
+                            sub.records = i64::MIN;
+                            continue;
+                        }
+                    }
+                }
+                if batch_count == 0 {
+                    self.pool.give(out);
+                } else {
+                    sub.records -= i64::from(records_in(&out));
+                    sub.bytes -= i64::try_from(out.len()).unwrap_or(i64::MAX);
+                    self.done.push((
+                        sub.reply.clone(),
+                        Done::Pushed(PushDone {
+                            partition: uid,
+                            batch_count,
+                            high_watermark: committed,
+                            data: out,
+                        }),
+                    ));
+                }
+                // A push that moved on may have left more behind it; the
+                // next step looks again, and stops at the end or the credit.
+                if sub.next != before {
+                    served.push = true;
+                }
+            }
+            // A subscription that ended is answered; forget it.
+            served.subscriptions.retain(|sub| sub.records != i64::MIN);
+        }
+    }
+
+    /// Answers every watch whose time is up, then drops the expiries of
+    /// watches that fired or were cancelled from the front, so that
+    /// [`next_deadline`](Self::next_deadline) names a watch still waiting.
+    fn expire(&mut self, now: Instant) {
+        while let Some(Reverse((at, partition, id))) = self.expiries.peek().copied() {
+            if at > now {
+                break;
+            }
+            self.expiries.pop();
+            let Some(served) = self.served.get_mut(&partition) else {
+                continue;
+            };
+            if let Some(index) = served
+                .watches
+                .iter()
+                .position(|w| w.id == id && w.until == at)
+            {
+                let watch = served.watches.swap_remove(index);
+                self.done
+                    .push((watch.reply, Done::Watched { fired: false }));
+            }
+        }
+        while let Some(Reverse((at, partition, id))) = self.expiries.peek().copied() {
+            let waiting = self
+                .served
+                .get(&partition)
+                .is_some_and(|served| served.watches.iter().any(|w| w.id == id && w.until == at));
+            if waiting {
+                break;
+            }
+            self.expiries.pop();
+        }
+    }
+
+    fn fail_all(&mut self, served: &mut Served<S, R>, failure: &Failure) {
+        drain_waiters(served, failure, &mut self.done);
+        for watch in served.watches.drain(..) {
+            self.done.push((watch.reply, Done::Watched { fired: true }));
+        }
+        for sub in served.subscriptions.drain(..) {
+            self.done.push((sub.reply, Done::Ended(failure.clone())));
+        }
+    }
+}
+
+/// Appends the checked batches of a produce, in order, until one is
+/// refused. Returns the first batch's base offset, the last offset any
+/// batch took, and why one was refused.
+async fn append_batches<S: Fs + Clone, R>(
+    served: &mut Served<S, R>,
+    batches: &mut [u8],
+    bounds: &[(usize, usize)],
+    append_time: bool,
+    (term, wall_ms, now): (Term, i64, Instant),
+    tail: &mut TailCache,
+) -> (
+    Option<Offset>,
+    Option<Offset>,
+    Option<(Failure, Option<Offset>)>,
+) {
+    let mut first = None;
+    let mut last: Option<Offset> = None;
+    for &(start, end) in bounds {
+        let batch = &mut batches[start..end];
+        if append_time {
+            batch::set_log_append_time(batch, wall_ms);
+        }
+        match served
+            .partition
+            .append(batch, term, wall_ms, now, tail)
+            .await
+        {
+            Ok(Produced::Appended(appended)) => {
+                served.dirty = true;
+                first.get_or_insert(appended.base_offset);
+                last = Some(appended.last_offset);
+            }
+            Ok(Produced::Duplicate(written)) => {
+                first.get_or_insert(written.base_offset);
+                last = Some(last.map_or(written.last_offset, |l| l.max(written.last_offset)));
+            }
+            Ok(_) => {
+                let failure = Failure::new(
+                    ErrorCode::UNKNOWN_SERVER_ERROR,
+                    "the partition answered the append in a way this node does not know",
+                );
+                return (first, last, Some((failure, None)));
+            }
+            Err(error) => {
+                let mut discarded = None;
+                if let deras_storage::PartitionError::Storage(storage) = &error {
+                    if fails_partition(storage) {
+                        served.failed = Some(storage_failure(storage));
+                    }
+                    if let StorageError::DiskFull {
+                        discarded_from: Some(from),
+                        ..
+                    } = storage
+                    {
+                        discarded = Some(*from);
+                    }
+                }
+                return (first, last, Some((partition_failure(&error), discarded)));
+            }
+        }
+    }
+    (first, last, None)
+}
+
+/// Whether a storage error stops the partition until the node restarts:
+/// anything but a full disk, which clears as retention frees space.
+fn fails_partition(error: &StorageError) -> bool {
+    !matches!(
+        error,
+        StorageError::DiskFull { .. }
+            | StorageError::Append(_)
+            | StorageError::OffsetOutOfRange { .. }
+            | StorageError::Damaged(_)
+    )
+}
+
+fn drain_waiters<S: Fs + Clone, R>(
+    served: &mut Served<S, R>,
+    failure: &Failure,
+    done: &mut Vec<(R, Done)>,
+) {
+    for waiter in served.waiters.drain(..).chain(served.late.drain(..)) {
+        let mut answer = waiter.done;
+        answer.failure = Some(failure.clone());
+        done.push((waiter.reply, Done::Produced(answer)));
+    }
+}
+
+/// Answers the produces whose batches a full disk discarded from `from`
+/// on, at an append or a commit; older ones wait for the next commit.
+fn answer_discarded<S: Fs + Clone, R>(
+    served: &mut Served<S, R>,
+    from: Offset,
+    failure: &Failure,
+    done: &mut Vec<(R, Done)>,
+) {
+    let mut kept = VecDeque::new();
+    for waiter in served.waiters.drain(..) {
+        if waiter.last_offset >= from {
+            let mut answer = waiter.done;
+            answer.failure = Some(failure.clone());
+            done.push((waiter.reply, Done::Produced(answer)));
+        } else {
+            kept.push_back(waiter);
+        }
+    }
+    served.waiters = kept;
+    for waiter in served
+        .late
+        .extract_if(.., |waiter| waiter.last_offset >= from)
+    {
+        let mut answer = waiter.done;
+        answer.failure = Some(failure.clone());
+        done.push((waiter.reply, Done::Produced(answer)));
+    }
+}
+
+fn failed_produce(failure: Failure, mut batches: Vec<u8>) -> ProduceDone {
+    batches.clear();
+    ProduceDone {
+        failure: Some(failure),
+        base_offset: Offset::ZERO,
+        log_append_time: -1,
+        log_start_offset: Offset::ZERO,
+        batches,
+    }
+}
+
+const fn failed_read(failure: Failure, data: Vec<u8>) -> ReadDone {
+    ReadDone {
+        failure: Some(failure),
+        high_watermark: Offset::ZERO,
+        log_start_offset: Offset::ZERO,
+        batch_count: 0,
+        next_offset: Offset::ZERO,
+        data,
+    }
+}
+
+/// The offset a position stands for on `partition`.
+async fn resolve<S: Fs + Clone>(
+    partition: &mut Partition<S>,
+    position: Position,
+) -> Result<Offset, StorageError> {
+    let log = partition.log_mut();
+    Ok(match position {
+        Position::Offset(offset) => offset,
+        Position::Earliest => log.start_offset(),
+        Position::Timestamp(ms) => log
+            .offset_for_time(ms)
+            .await?
+            .unwrap_or_else(|| log.committed_offset()),
+        // `Latest`, and a position this build does not know: the end,
+        // rather than a guess.
+        _ => log.committed_offset(),
+    })
+}
+
+/// Checks every batch of a produce before any is appended, and records
+/// where each starts and ends in `bounds`: its framing, checksums and
+/// size, then each record's reserved headers and subject, which the
+/// stream must capture (ADR 0007). Records are read once.
+fn check_batches(
+    op: &ProduceOp,
+    stream: &StreamView,
+    scratch: &mut Vec<u8>,
+    bounds: &mut Vec<(usize, usize)>,
+) -> Result<(), Failure> {
+    bounds.clear();
+    let limits = Limits {
+        max_batch_len: stream.settings.max_message_bytes.get(),
+        ..Limits::DEFAULT
+    };
+    let mut at = 0;
+    for slice in Batches::new(&op.batches) {
+        let slice = slice.map_err(|e| Failure::new(e.code(), e.to_string()))?;
+        let view = match batch::decode(slice, op.partition, &limits) {
+            Ok(Decoded::Batch(view, _)) => view,
+            Ok(Decoded::Incomplete { .. }) => {
+                return Err(Failure::new(
+                    ErrorCode::INVALID_BATCH,
+                    "a batch is cut short; send whole batches",
+                ));
+            }
+            Err(e) => {
+                let code = match e {
+                    batch::BatchError::HeaderChecksum { .. }
+                    | batch::BatchError::BodyChecksum { .. } => ErrorCode::CORRUPT_BATCH,
+                    batch::BatchError::TooLong { .. } => ErrorCode::BATCH_TOO_LARGE,
+                    _ => ErrorCode::INVALID_BATCH,
+                };
+                return Err(Failure::new(code, format!("a batch is refused: {e}")));
+            }
+        };
+        if view.attributes().is_control() {
+            return Err(Failure::new(
+                ErrorCode::INVALID_BATCH,
+                "a producer may not send control batches; only the node writes them",
+            ));
+        }
+        check_records(&view, stream, scratch, &limits)?;
+        bounds.push((at, at + slice.len()));
+        at += slice.len();
+    }
+    if bounds.len() != op.count as usize {
+        return Err(Failure::new(
+            ErrorCode::INVALID_REQUEST,
+            format!(
+                "the request says the partition has {} batches, but its data holds {}",
+                op.count,
+                bounds.len()
+            ),
+        ));
+    }
+    if bounds.is_empty() {
+        return Err(Failure::new(
+            ErrorCode::INVALID_REQUEST,
+            "a partition in a produce request has no batches; leave it out",
+        ));
+    }
+    Ok(())
+}
+
+fn check_records(
+    view: &batch::BatchView<'_>,
+    stream: &StreamView,
+    scratch: &mut Vec<u8>,
+    limits: &Limits,
+) -> Result<(), Failure> {
+    let refused = |e: batch::BatchError| {
+        Failure::new(ErrorCode::INVALID_BATCH, format!("a batch is refused: {e}"))
+    };
+    let mut queue_fields = false;
+    for record in view.records(scratch, limits).map_err(refused)? {
+        let record = record.map_err(refused)?;
+        let fields = Reserved::parse(record.headers).map_err(refused)?;
+        queue_fields |= fields.has_queue_fields();
+        let Some(name) = fields.subject else {
+            return Err(Failure::new(
+                ErrorCode::INVALID_BATCH,
+                format!(
+                    "record {} of a batch has no subject; set the __deras.subject header",
+                    record.offset_delta
+                ),
+            ));
+        };
+        let subject = Subject::new(name).map_err(|e| {
+            Failure::new(
+                ErrorCode::INVALID_SUBJECT,
+                format!("record {} has subject {name:?}: {e}", record.offset_delta),
+            )
+        })?;
+        if !stream.captures(subject) {
+            return Err(Failure::new(
+                ErrorCode::SUBJECT_NOT_CAPTURED,
+                format!(
+                    "stream {} does not capture subject {name}; send it to the stream that does",
+                    stream.name
+                ),
+            ));
+        }
+    }
+    if view.has_queue_fields() != queue_fields {
+        return Err(refused(batch::BatchError::QueueFlag {
+            flag: view.has_queue_fields(),
+            present: queue_fields,
+        }));
+    }
+    Ok(())
+}
+
+/// Appends to `out` the batches of `stored` that `filter` lets through,
+/// cut to their matching records, and returns how many.
+fn filter_batches(
+    filter: &SubjectFilter,
+    stored: &[u8],
+    partition: PartitionUid,
+    scratch: &mut Vec<u8>,
+    encoder: &mut batch::BatchEncoder,
+    out: &mut Vec<u8>,
+) -> Result<u32, Failure> {
+    let limits = Limits::DEFAULT;
+    let mut count = 0;
+    let mut rest = stored;
+    while !rest.is_empty() {
+        let (view, len) = match batch::decode(rest, partition, &limits) {
+            Ok(Decoded::Batch(view, len)) => (view, len),
+            Ok(Decoded::Incomplete { .. }) | Err(_) => {
+                return Err(Failure::new(
+                    ErrorCode::STORAGE_ERROR,
+                    "a stored batch could not be read back to apply the filter",
+                ));
+            }
+        };
+        match filter.apply(&view, scratch, &limits, encoder, out) {
+            Ok(deras_core::subject::Filtered::Unchanged) => {
+                out.extend_from_slice(&rest[..len]);
+                count += 1;
+            }
+            Ok(deras_core::subject::Filtered::Reencoded { .. }) => count += 1,
+            Ok(_) => {}
+            Err(e) => {
+                return Err(Failure::new(
+                    ErrorCode::STORAGE_ERROR,
+                    format!("a stored batch could not be filtered: {e}"),
+                ));
+            }
+        }
+        rest = &rest[len..];
+    }
+    Ok(count)
+}
+
+/// The records in the batches of `data`, read from each batch's body.
+/// Cuts `data`, whole batches read for a subscription, to the batches its
+/// record `credit` covers, keeping the first whatever its size. Returns
+/// where to read next and how many batches are left, if it cut any.
+fn within_credit(
+    data: &mut Vec<u8>,
+    partition: PartitionUid,
+    credit: i64,
+) -> Option<(Offset, usize)> {
+    let mut at = 0;
+    let mut records = 0_i64;
+    let mut kept = 0;
+    while let Ok(Decoded::Batch(view, len)) =
+        batch::decode(&data[at..], partition, &Limits::DEFAULT)
+    {
+        if kept > 0 && records >= credit {
+            let next = view.base_offset();
+            data.truncate(at);
+            return Some((next, kept));
+        }
+        records += i64::from(view.record_count());
+        kept += 1;
+        at += len;
+    }
+    None
+}
+
+fn records_in(data: &[u8]) -> u32 {
+    let mut count = 0_u32;
+    let mut rest = data;
+    while let Some(len) = rest
+        .get(8..12)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map(|b| u32::from_le_bytes(b) as usize)
+    {
+        let Some(batch) = rest.get(..len) else {
+            break;
+        };
+        if let Some(n) = batch
+            .get(RECORD_COUNT_AT..RECORD_COUNT_AT + 4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        {
+            count = count.saturating_add(u32::try_from(i32::from_be_bytes(n)).unwrap_or(0));
+        }
+        rest = &rest[len..];
+        if len == 0 {
+            break;
+        }
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests;

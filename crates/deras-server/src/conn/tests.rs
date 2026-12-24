@@ -3,12 +3,9 @@
 
 use std::time::Duration;
 
-use deras_proto::api::{
-    Acks, ApiKey, HelloRequest, Message, MetadataRequest, PingRequest, ProducePartition,
-    ProduceRequest, Response,
-};
+use deras_proto::ShardId;
+use deras_proto::api::{ApiKey, HelloRequest, Message, MetadataRequest, PingRequest, Response};
 use deras_proto::frame::{FRAMING_VERSION, preamble};
-use deras_proto::{PartitionUid, ShardId};
 use proptest::prelude::*;
 
 use super::*;
@@ -316,25 +313,29 @@ fn a_cancel_once_ready_is_ignored() {
 
 #[test]
 fn an_api_the_node_does_not_serve_yet_is_refused_and_the_connection_stays() {
-    let partitions = [ProducePartition::new(PartitionUid::new(1), 0)];
-    let produce = request(
-        7,
+    // Authenticate is reserved until M5.
+    let header = Header::new(
+        Kind::Request,
         Flags::EMPTY,
-        &ProduceRequest::new(Acks::Leader, List::new(&partitions)),
+        ApiKey::AUTHENTICATE,
+        0,
+        RequestId::new(7),
+        0,
     );
+    let authenticate = header.encode(0, 0).unwrap().to_vec();
     let mut session = ready();
     let mut out = Vec::new();
-    let input = concat(&[&produce, &ping(8, 1)]);
+    let input = concat(&[&authenticate, &ping(8, 1)]);
     let progress = session.receive(at(1), &input, &mut out);
     assert_eq!(progress.step, Step::Read { needed: HEADER_LEN });
     let all = answers(&out);
     assert_eq!(
         (all[0].api_key, all[0].request_id, all[0].code),
-        (ApiKey::PRODUCE, 7, ErrorCode::UNSUPPORTED_API)
+        (ApiKey::AUTHENTICATE, 7, ErrorCode::UNSUPPORTED_API)
     );
     assert_eq!(
         all[0].message.as_deref(),
-        Some("Produce (8) is not served by this node; Hello lists the APIs it serves")
+        Some("Authenticate (1) is not served by this node; Hello lists the APIs it serves")
     );
     assert_eq!((all[1].request_id, all[1].code), (8, ErrorCode::NONE));
 }
@@ -779,4 +780,95 @@ proptest! {
         }
         fuzzing::session(&data);
     }
+}
+
+#[test]
+fn ids_keep_each_part_in_its_own_bits() {
+    assert_eq!(subscription_id(0x1234, 0x56).0, 0x1234_0056);
+    assert_eq!(
+        subscription_id(1, 0x1_0002).0,
+        0x1_0002,
+        "the slot keeps 16 bits"
+    );
+    let call = CallRef {
+        slot: 0x1AB,
+        generation: 9,
+        round: 0x1CD,
+        part: 0x1EF,
+    };
+    assert_eq!(
+        watch_id(ShardId::new(0x0102), 0x0304_0506, call),
+        0x0102_0405_06AB_CDEF,
+        "shard, the low 24 bits of the session, then 8 bits each of slot, round and part"
+    );
+}
+
+#[test]
+fn a_part_forwarded_alone_names_its_shard() {
+    let here = ShardId::new(0);
+    let (one, two) = (ShardId::new(1), ShardId::new(2));
+    let mut forwarded = Forwarded::None;
+    forwarded.note(here, here);
+    assert_eq!(forwarded.hint(), None, "nothing went elsewhere");
+    forwarded.note(one, here);
+    forwarded.note(one, here);
+    assert_eq!(forwarded.hint(), Some(one));
+    forwarded.note(here, here);
+    assert_eq!(forwarded.hint(), Some(one), "a local part changes nothing");
+    forwarded.note(two, here);
+    assert_eq!(forwarded.hint(), None, "parts went to two shards");
+}
+
+/// Batches of `lens` bytes each, with each length where a batch header
+/// keeps it.
+fn batches_of(lens: &[usize]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for &len in lens {
+        let mut batch = vec![0; len];
+        batch[8..12].copy_from_slice(&u32::try_from(len).unwrap().to_le_bytes());
+        data.extend_from_slice(&batch);
+    }
+    data
+}
+
+#[test]
+fn whole_batches_are_kept_within_the_limit_and_the_first_always() {
+    let data = batches_of(&[100, 50, 70]);
+    let mut total = 0;
+    assert_eq!(keep_within(&data, &mut total, 150), (150, 2));
+    assert_eq!(total, 150, "exactly at the limit fits");
+    let mut total = 0;
+    assert_eq!(keep_within(&data, &mut total, 149), (100, 1));
+    let mut total = 0;
+    assert_eq!(
+        keep_within(&data, &mut total, 10),
+        (100, 1),
+        "the first batch always goes"
+    );
+    let mut total = 120;
+    assert_eq!(
+        keep_within(&data, &mut total, 150),
+        (0, 0),
+        "another part's bytes count"
+    );
+    assert_eq!(total, 120);
+    let mut total = 0;
+    assert_eq!(keep_within(&data, &mut total, 1000), (220, 3));
+    assert_eq!(total, 220);
+    let mut cut = batches_of(&[100, 50]);
+    cut.truncate(120);
+    let mut total = 0;
+    assert_eq!(
+        keep_within(&cut, &mut total, 1000),
+        (100, 1),
+        "a cut batch is left out"
+    );
+    let mut empty = batches_of(&[100, 20]);
+    empty[108..112].fill(0);
+    let mut total = 0;
+    assert_eq!(
+        keep_within(&empty, &mut total, 1000),
+        (100, 1),
+        "a zero length stops"
+    );
 }

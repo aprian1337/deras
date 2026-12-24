@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A whole node in one thread: the metadata store and every shard's
+//! partitions, driven by direct calls instead of rings and tasks.
+//!
+//! The simulator runs sessions against it on an in-memory file system and a
+//! virtual clock, and the tests use it to check every API end to end
+//! without sockets. A request that names a partition on another shard is
+//! handed to that shard's [`Partitions`] as the rings would hand it, so a
+//! misrouted request is forwarded once here too.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use deras_io::{Fs, Instant, SeededRng};
+use deras_proto::{PartitionUid, ShardId};
+
+use super::admin::{self, Shards};
+use super::data::{DataConfig, Failure, OpenPartition, Partitions};
+use super::meta::{Meta, MetaConfig, MetaError};
+use super::pool::Pool;
+use super::view::View;
+use crate::conn::{CallRef, Completion, Session, Target, WorkOp};
+
+/// Which session an answer goes to, and where in it.
+pub type Reply = (usize, CallRef);
+
+/// Why a [`Local`] node cannot open.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum OpenError {
+    /// The metadata store.
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// A shard's caches.
+    #[error(transparent)]
+    Storage(#[from] deras_storage::StorageError),
+    /// A partition.
+    #[error(transparent)]
+    Partition(#[from] deras_storage::PartitionError),
+}
+
+/// A node whose shards all run on the caller's thread.
+pub struct Local<S: Fs + Clone> {
+    meta: Meta<S>,
+    shards: Vec<Partitions<S, Reply>>,
+    rng: SeededRng,
+    view: Arc<View>,
+    pool: Pool,
+}
+
+impl<S: Fs + Clone> core::fmt::Debug for Local<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Local")
+            .field("meta", &self.meta)
+            .field("shards", &self.shards.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: Fs + Clone> Local<S> {
+    /// Opens the node's store in `root` on `fs` and every partition it
+    /// lists, on `config.store`'s shards.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError`] if the store, a shard or a partition cannot open.
+    pub async fn open(
+        fs: S,
+        root: impl Into<PathBuf>,
+        config: MetaConfig,
+        data: DataConfig,
+        seed: u64,
+        wall_ms: i64,
+        now: Instant,
+    ) -> Result<Self, OpenError> {
+        let count = usize::from(config.store.shards.get());
+        let (meta, _) = Meta::open(fs.clone(), root, config).await?;
+        let pool = Pool::for_shard();
+        let mut shards = Vec::with_capacity(count);
+        for _ in 0..count {
+            shards.push(Partitions::new(fs.clone(), data)?.with_pool(pool.clone()));
+        }
+        for (shard, partition) in meta.partitions() {
+            shards[usize::from(shard.get())]
+                .open(partition, wall_ms, now)
+                .await?;
+        }
+        let view = Arc::clone(meta.view());
+        Ok(Self {
+            meta,
+            shards,
+            rng: SeededRng::new(seed),
+            view,
+            pool,
+        })
+    }
+
+    /// The view the shards route by.
+    #[must_use]
+    pub const fn view(&self) -> &Arc<View> {
+        &self.view
+    }
+
+    /// The buffers every shard of the node shares, for its sessions too:
+    /// see [`Session::with_pool`].
+    #[must_use]
+    pub const fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// The partitions of shard `shard`.
+    #[must_use]
+    pub fn shard(&self, shard: usize) -> &Partitions<S, Reply> {
+        &self.shards[shard]
+    }
+
+    /// Runs the work every session queued, and every shard's steps, until
+    /// nothing more can run at `now`: answers go to `outs`, one per
+    /// session. Returns whether anything ran.
+    pub async fn run(
+        &mut self,
+        sessions: &mut [Session],
+        outs: &mut [Vec<u8>],
+        now: Instant,
+        wall_ms: i64,
+    ) -> bool {
+        let mut ran = false;
+        loop {
+            let mut busy = false;
+            for index in 0..sessions.len() {
+                let work: Vec<_> = sessions[index].take_work().collect();
+                for work in work {
+                    busy = true;
+                    match (work.target, work.op) {
+                        (Target::Shard(shard), WorkOp::Data(op)) => {
+                            if let Err((op, (session, call))) =
+                                shard_of(&mut self.shards, shard).submit(op, (index, work.call))
+                            {
+                                let failure = Partitions::<S, Reply>::busy();
+                                if let Some(done) = op.refused(failure) {
+                                    sessions[session].complete(
+                                        now,
+                                        call,
+                                        Completion::Data(done),
+                                        &mut outs[session],
+                                    );
+                                }
+                            }
+                        }
+                        (_, WorkOp::Admin(request)) => {
+                            let mut shards = LocalShards {
+                                shards: &mut self.shards,
+                                view: None,
+                                wall_ms,
+                                now,
+                            };
+                            let done = admin::run(
+                                &mut self.meta,
+                                &request,
+                                &mut self.rng,
+                                wall_ms,
+                                &mut shards,
+                            )
+                            .await;
+                            if let Some(view) = shards.view.take() {
+                                self.publish(view, sessions);
+                            }
+                            sessions[index].pool().give(request.meta);
+                            sessions[index].complete(
+                                now,
+                                work.call,
+                                Completion::Admin(done),
+                                &mut outs[index],
+                            );
+                        }
+                        (Target::Meta, WorkOp::Data(_)) => {}
+                    }
+                }
+            }
+            for shard in &mut self.shards {
+                if shard.has_work(now) {
+                    busy = true;
+                    shard.step(now, wall_ms).await;
+                }
+                // A close answers what waited on its partition, outside a step.
+                let done: Vec<_> = shard.take_done().collect();
+                busy |= !done.is_empty();
+                for ((session, call), done) in done {
+                    if let Some(session_ref) = sessions.get_mut(session) {
+                        session_ref.complete(now, call, Completion::Data(done), &mut outs[session]);
+                    }
+                }
+            }
+            if !busy {
+                return ran;
+            }
+            ran = true;
+        }
+    }
+
+    /// When a shard next has work even if nothing is sent.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.shards
+            .iter()
+            .filter_map(Partitions::next_deadline)
+            .min()
+    }
+
+    fn publish(&mut self, view: Arc<View>, sessions: &mut [Session]) {
+        for session in sessions {
+            session.set_view(Arc::clone(&view));
+        }
+        for shard in &mut self.shards {
+            shard.update_streams(|uid| view.route(uid).map(|route| &route.stream));
+        }
+        self.view = view;
+    }
+}
+
+/// The shards of a [`Local`] node, as the metadata flow sees them.
+struct LocalShards<'a, S: Fs + Clone> {
+    shards: &'a mut Vec<Partitions<S, Reply>>,
+    view: Option<Arc<View>>,
+    wall_ms: i64,
+    now: Instant,
+}
+
+impl<S: Fs + Clone> Shards for LocalShards<'_, S> {
+    async fn open(&mut self, shard: ShardId, partition: OpenPartition) -> Result<(), Failure> {
+        shard_of(self.shards, shard)
+            .open(partition, self.wall_ms, self.now)
+            .await
+            .map_err(|e| super::partition_failure(&e))
+    }
+
+    async fn close(&mut self, shard: ShardId, partition: PartitionUid, failure: Failure) {
+        shard_of(self.shards, shard)
+            .close(partition, &failure, self.now)
+            .await;
+    }
+
+    async fn publish(&mut self, view: Arc<View>) {
+        self.view = Some(view);
+    }
+}
+
+/// The partitions of `shard`. The view and the metadata place partitions
+/// only on the node's shards, which `Local::open` made.
+fn shard_of<S: Fs + Clone>(
+    shards: &mut [Partitions<S, Reply>],
+    shard: ShardId,
+) -> &mut Partitions<S, Reply> {
+    let count = shards.len();
+    shards
+        .get_mut(usize::from(shard.get()))
+        .unwrap_or_else(|| unreachable!("shard {shard} is placed on, but the node runs {count}"))
+}
