@@ -109,10 +109,10 @@ main > section:not(.hero),
   margin-top: -64px;
   padding-top: calc(64px + var(--s10));
 }
-.hero__text { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); justify-items: start; max-width: 36rem; }
+.hero__text { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); justify-items: start; max-width: 37rem; }
 .hero__lede { max-width: 34rem; font-size: 1.1875rem; line-height: 1.6; color: var(--text-2); }
 .hero__actions { display: flex; flex-wrap: wrap; gap: var(--s3); }
-.hero__text .cmd { max-width: 32rem; margin-top: var(--s2); }
+.hero__text .cmd { max-width: 35rem; margin-top: var(--s2); }
 .hero__status { font-size: 0.875rem; color: var(--text-3); }
 .hero__status span { white-space: nowrap; }
 
