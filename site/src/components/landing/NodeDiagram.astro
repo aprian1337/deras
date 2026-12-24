@@ -1,0 +1,60 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// One node, four cores. The section's steps light the parts they explain (data-step on the
+// figure); with no script every part is shown at once.
+const shards = [
+  { core: 0, partitions: 'p0 p4' },
+  { core: 1, partitions: 'p1 p5' },
+  { core: 2, partitions: 'p2 p6' },
+  { core: 3, partitions: 'p3 p7' },
+];
+const x = (i: number) => 120 + i * 100;
+---
+
+<svg class="node-diagram" viewBox="0 0 520 400" role="img" aria-labelledby="node-title-svg node-desc-svg">
+  <title id="node-title-svg">A Deras node with one shard per core</title>
+  <desc id="node-desc-svg">
+    Three clients connect to a node with four cores. Each core runs one shard that owns its connections, two of the
+    eight partitions, and its own memory. Shards pass messages to each other instead of sharing data. Inside each shard
+    is a state machine with no I/O; it runs on the real runtime in production and on a simulated clock, network, and
+    disk in tests.
+  </desc>
+  <g class="nd-clients">
+    {[0, 1, 2].map((i) => <rect class="nd-client" x="8" y={110 + i * 64} width="64" height="34" rx="8" />)}
+    {[0, 1, 2].map((i) => <text class="nd-small" x="40" y={132 + i * 64} text-anchor="middle">client</text>)}
+    <path class="nd-route" d="M72 127 C 100 127, 104 111, 130 111 M72 191 C 120 191, 196 111, 230 111 M72 255 C 140 255, 296 111, 330 111" />
+  </g>
+  <rect class="nd-node" x="104" y="20" width="408" height="300" rx="16" />
+  <text class="nd-label" x="120" y="48">deras node</text>
+  {
+    shards.map((s, i) => (
+      <g class="nd-shard">
+        <rect class="nd-shard__box" x={x(i)} y="64" width="88" height="236" rx="10" />
+        <text class="nd-label" x={x(i) + 44} y="86" text-anchor="middle">core {s.core}</text>
+        <g class="nd-own">
+          <rect class="nd-chip" x={x(i) + 10} y="98" width="68" height="26" rx="6" />
+          <text class="nd-small" x={x(i) + 44} y="115" text-anchor="middle">connections</text>
+          <rect class="nd-chip nd-chip--accent" x={x(i) + 10} y="130" width="68" height="26" rx="6" />
+          <text class="nd-small" x={x(i) + 44} y="147" text-anchor="middle">{s.partitions}</text>
+          <rect class="nd-chip" x={x(i) + 10} y="162" width="68" height="26" rx="6" />
+          <text class="nd-small" x={x(i) + 44} y="179" text-anchor="middle">memory</text>
+        </g>
+        <g class="nd-machine">
+          <rect class="nd-machine__box" x={x(i) + 10} y="202" width="68" height="44" rx="8" />
+          <text class="nd-small" x={x(i) + 44} y="221" text-anchor="middle">state</text>
+          <text class="nd-small" x={x(i) + 44} y="235" text-anchor="middle">machine</text>
+        </g>
+        <text class="nd-small nd-muted" x={x(i) + 44} y="282" text-anchor="middle">I/O</text>
+      </g>
+    ))
+  }
+  <path class="nd-mail" d="M208 268 H220 M308 268 H320 M408 268 H420" />
+  <text class="nd-small nd-mail-label" x="314" y="312" text-anchor="middle">messages between shards, no shared data</text>
+  <g class="nd-runtime">
+    <rect class="nd-runtime__box" x="104" y="336" width="408" height="52" rx="12" />
+    <text class="nd-label nd-runtime__real" x="308" y="367" text-anchor="middle">production: the compio runtime, io_uring or polling</text>
+    <text class="nd-label nd-runtime__sim" x="308" y="367" text-anchor="middle">tests: a simulated clock, network, and disk</text>
+  </g>
+</svg>

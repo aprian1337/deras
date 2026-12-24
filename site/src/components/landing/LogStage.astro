@@ -1,0 +1,56 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The hero's live log. The canvas draws; everything a reader needs is in the HTML around it.
+const workers = [0, 1, 2];
+---
+
+<figure class="stage glass" data-log-stage data-seed="7" aria-labelledby="stage-title">
+  <div class="stage__rain" aria-hidden="true"></div>
+  <canvas class="stage__canvas" aria-hidden="true"></canvas>
+  <figcaption class="stage__caption">
+    <p id="stage-title" class="stage__title">Every drop is a record. It lands at the next offset, and three subscriptions read the same log.</p>
+    <dl class="stage__legend">
+      <div class="stage__key stage__key--reader">
+        <dt>Stream reader</dt>
+        <dd data-text="reader">Reads in order from its own offset</dd>
+      </div>
+      <div class="stage__key stage__key--group">
+        <dt>Share group</dt>
+        <dd data-text="group">Each record goes to one worker, which acknowledges it</dd>
+        <dd class="stage__workers">
+          {
+            workers.map((id) => (
+              <button type="button" class="worker" data-worker={id} aria-label={`Stop worker ${id + 1}`} title="Stop this worker">
+                <span class="worker__name">w{id + 1}</span>
+                <span class="worker__status" data-status>idle</span>
+              </button>
+            ))
+          }
+        </dd>
+        <dd class="stage__dead" data-text="dead">A record that keeps failing moves to the dead letters, with its reason.</dd>
+      </div>
+      <div class="stage__key stage__key--tail">
+        <dt>Live tail</dt>
+        <dd data-text="tail">Follows the head as records land</dd>
+      </div>
+    </dl>
+    <div class="stage__controls">
+      <p class="stage__note">
+        A simulation of the design, in your browser, from seed <span class="mono" data-seed-text>0x0007</span>: the same seed plays the same way.
+        Streams ship in 0.0.2; share groups arrive in M2. Stop a worker and watch its record move to another once the lease runs out.
+      </p>
+      <div class="stage__buttons">
+        <button type="button" class="chip" data-action="play" aria-pressed="false">Pause</button>
+        <button type="button" class="chip" data-action="replay">Replay seed</button>
+        <button type="button" class="chip" data-action="seed">New seed</button>
+      </div>
+    </div>
+  </figcaption>
+</figure>
+
+<script>
+  import { mountStages } from '../../scripts/logsim/stage.ts';
+  mountStages();
+</script>

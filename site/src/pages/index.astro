@@ -1,0 +1,315 @@
+---
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The landing page. It stays in the night scene in both themes: the rain only reads on dark.
+// Every claim here is true today or says when it will be; numbers appear only with a source.
+import '../styles/fonts.css';
+import '../styles/tokens.css';
+import '../styles/landing.css';
+import Logo from '../assets/logo-dark.svg';
+import LogStage from '../components/landing/LogStage.astro';
+import NodeDiagram from '../components/landing/NodeDiagram.astro';
+
+const repository = 'https://github.com/aprian1337/deras';
+const site = Astro.site;
+const canonical = site ? new URL('/', site).href : undefined;
+const description = 'Deras is a message broker written in Rust. Every message lands in one durable log that you read as a stream, a work queue, or a live feed.';
+
+const crates = [
+  ['deras-core', 'state machines, no I/O'],
+  ['deras-storage', 'segments and the partition log'],
+  ['deras-meta', 'streams and the metadata log'],
+  ['deras-proto', 'wire types and frames'],
+  ['deras-io', 'clock, network, and disk traits'],
+  ['deras-sim', 'the deterministic simulator'],
+  ['deras-server', 'the node binary'],
+  ['deras-term', 'terminal output for every command'],
+  ['deras', 'the Rust SDK'],
+];
+
+const reads = [
+  ['Consumer group', 'in order per partition, offsets committed'],
+  ['Share group', 'a queue: one worker per message, ack or redeliver'],
+  ['Key-shared', 'a queue that keeps order per key'],
+  ['Failover', 'one active consumer, a standby takes over'],
+  ['Live tail', 'new messages as they land'],
+  ['Push', 'signed webhooks to an HTTPS endpoint'],
+];
+
+// `cargo xtask sim --seed 7` on main, 24 December 2026.
+const simOutput = `seed 7: counter: 2064 steps, trace ec0b91b18817083a
+seed 7: partition log: 350 steps, trace efec4380fc9b1606
+seed 7: retention: 439 steps, trace 34ae8f4e4699613e
+seed 7: disk full: 665 steps, trace 334efbd289de367e
+seed 7: stream catalog: 239 steps, trace bfc6c4e38eae0125
+seed 7: cold reads: 619 steps, trace 06b512cd2f8cbb85
+seed 7: idempotent producer: 286 steps, trace 9622cfc96a7d7517
+seed 7: storage faults (misdirected write): 87 steps, trace 12df7672d7b917b8
+all invariants held`;
+
+const milestones = [
+  { name: 'M0 Foundations', state: 'Done', text: 'Workspace, CI, the I/O seam, the deterministic simulator, and this website.' },
+  {
+    name: 'M1 Single node',
+    state: 'In progress, ships as 0.0.2',
+    text: 'Storage engine, native protocol, streams and partitions, produce and fetch, the Rust SDK and CLI, packages with a hardened systemd unit, and a container image.',
+    link: `${repository}/milestone/2`,
+  },
+  { name: 'M2 Queues and groups', text: 'Share groups with ack, retry, and dead letters; consumer groups; subscription modes.' },
+  { name: 'M3 Console and operability', text: 'Admin and HTTP APIs, the web console with sign-in, metrics, tracing, and alerts.' },
+  { name: 'M4 Cluster', text: 'Raft replication per partition, failover, placement across nodes and cores, and partitions that split as they grow.' },
+  { name: 'M5 Hardening and security', text: 'TLS, authentication, single sign-on for the console, access rules, quotas, and the first public benchmark report.' },
+  { name: 'M6 to M9', text: 'Gateways for existing clients, transactions and rolling upgrades, tiered storage, and WebAssembly transforms.' },
+  { name: 'Stability track', text: 'Release candidates, then 0.1.0, after an external correctness review and a security audit.' },
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deras: streams and queues on one log</title>
+    <meta name="description" content={description} />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0e0c0b" />
+    {canonical && <link rel="canonical" href={canonical} />}
+    <meta property="og:title" content="Deras: streams and queues on one log" />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/unbounded-latin.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body class="landing">
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top glass">
+      <div class="wrap top__inner">
+        <a class="brand" href="/" aria-label="Deras home"><Logo class="brand__logo" aria-hidden="true" /></a>
+        <nav class="top__nav" aria-label="Site">
+          <a href="/docs/">Docs</a>
+          <a href="#roadmap">Roadmap</a>
+          <a href={repository}>GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="wrap hero__grid">
+          <div class="hero__copy">
+            <h1 id="hero-title" class="display hero__title">Streams and queues on one&nbsp;log</h1>
+            <p class="hero__lede">
+              Deras is a message broker written in Rust. Every message lands once, in a durable log. Read it as an
+              ordered stream, hand it out as a work queue with an ack per message, or follow it live. It runs on your
+              own servers, under Apache-2.0, with nothing held back.
+            </p>
+            <div class="actions">
+              <a class="button button--primary" href="/docs/how-it-works/overview/">Read how it works</a>
+              <a class="button button--secondary" href="/docs/get-started/try-it/">Try it today</a>
+            </div>
+            <p class="hero__status">
+              <span class="pulse" aria-hidden="true"></span>
+              No release yet. M0 is done; M1, a single node you can run, is in progress and ships as 0.0.2.
+            </p>
+          </div>
+          <div class="hero__stage"><LogStage /></div>
+        </div>
+      </section>
+
+      <section class="promises" aria-labelledby="promises-title">
+        <div class="wrap">
+          <header class="section-head">
+            <h2 id="promises-title" class="display section-title">What Deras promises</h2>
+            <p>Five promises, and where each one is checked. Durability comes first; the rest build on it.</p>
+          </header>
+          <div class="bento">
+            <article class="card card--lead" data-reveal>
+              <div class="card__text">
+                <h3>No acknowledged message is lost</h3>
+                <p>
+                  A write is acknowledged once it is on disk on a majority of the partition's replicas. A corrupted disk is
+                  repaired from its peers instead of truncated, and nothing is dropped without an explicit, counted reason.
+                </p>
+                <p class="card__more"><a href="/docs/how-it-works/overview/#the-log">How the log keeps messages</a></p>
+              </div>
+              <div class="ack-demo" data-ack-demo data-phase="4">
+                <ol class="ack" aria-label="How one write is acknowledged">
+                  <li class="ack__step" data-phase-step="1"><span class="ack__n">1</span>The leader appends the record to its log.</li>
+                  <li class="ack__step" data-phase-step="2"><span class="ack__n">2</span>Two followers append it too.</li>
+                  <li class="ack__step" data-phase-step="3"><span class="ack__n">3</span>Two of three replicas have it on disk: a majority.</li>
+                  <li class="ack__step" data-phase-step="4"><span class="ack__n">4</span>The producer gets its ack. The slow third replica catches up later.</li>
+                </ol>
+                <div class="replicas" aria-hidden="true">
+                  {
+                    ['leader', 'follower', 'follower, slow disk'].map((role, i) => (
+                      <div class={`replica replica--${i}`}>
+                        <span class="replica__name">replica {i + 1}<small>{role}</small></span>
+                        <span class="replica__log">
+                          {[40, 41, 42].map((o) => <span class="replica__cell">{o}</span>)}
+                          <span class="replica__cell replica__cell--new">43</span>
+                        </span>
+                        <span class="replica__disk">on disk</span>
+                      </div>
+                    ))
+                  }
+                  <div class="replica__ack">ack, offset 43</div>
+                </div>
+              </div>
+              <p class="card__foot">Replication arrives with milestone M4.</p>
+            </article>
+
+            <article class="card card--reads" data-reveal>
+              <h3>One model for streams and queues</h3>
+              <p>No choice between replayable history and work handed out one message at a time. Several subscriptions read the same stream at once.</p>
+              <ul class="kinds">
+                {reads.map(([name, text]) => <li><b>{name}</b><span>{text}</span></li>)}
+              </ul>
+            </article>
+
+            <article class="card card--rust" data-reveal>
+              <h3>Rust from top to bottom</h3>
+              <p>Engine, consensus, storage, protocols, CLI, SDK, and console. No virtual machine, no garbage collector, no external coordination service.</p>
+              <ul class="tree" aria-label="Crates in the workspace">
+                {crates.map(([name, text]) => <li><code>{name}</code><span>{text}</span></li>)}
+              </ul>
+            </article>
+
+            <article class="card card--cores" data-reveal>
+              <h3>Built for tail latency</h3>
+              <p>One thread per core, each owning its partitions, memory, and I/O. Nothing on the data path takes a lock.</p>
+              <div class="cores" aria-hidden="true">
+                {[0, 1, 2, 3, 4, 5, 6, 7].map((c) => <span class="core"><b>core {c}</b><i>p{c}</i><i>p{c + 8}</i></span>)}
+              </div>
+              <p class="card__more">No speed claims before a published benchmark. <a href="/docs/how-it-works/performance/">See the targets</a></p>
+            </article>
+
+            <article class="card card--sim" data-reveal>
+              <h3>Correctness you can check</h3>
+              <p>Every core state machine is pure and deterministic, so the simulator runs it under faults and replays any run from its seed.</p>
+              <figure class="term">
+                <figcaption class="term__bar"><span>cargo xtask sim --seed 7</span><span class="term__meta">main, 24 Dec 2026</span></figcaption>
+                <pre><code>{simOutput}</code></pre>
+              </figure>
+              <p class="card__more"><a href="/docs/internals/simulation/">Run the simulator</a></p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="node" aria-labelledby="node-title">
+        <div class="wrap node__grid">
+          <div class="node__figure" data-node-figure data-step="0">
+            <NodeDiagram />
+          </div>
+          <div class="node__copy">
+            <h2 id="node-title" class="display section-title">Inside a node</h2>
+            <ol class="steps">
+              <li class="step" data-node-step="1">
+                <h3>One shard per core</h3>
+                <p>A node runs one shard on each CPU core. A shard owns its connections, its partitions, and its slice of memory.</p>
+              </li>
+              <li class="step" data-node-step="2">
+                <h3>Messages, not locks</h3>
+                <p>Shards talk only by passing messages. No two cores share data on the hot path, so adding cores adds throughput, and a slow request on one shard does not stall the others.</p>
+              </li>
+              <li class="step" data-node-step="3">
+                <h3>The same code in the simulator</h3>
+                <p>Each shard's logic is a state machine with no I/O inside it. Production runs it on the real runtime; tests run the same code on a simulated clock, network, and disk.</p>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="try" id="try" aria-labelledby="try-title">
+        <div class="wrap">
+          <header class="section-head">
+            <h2 id="try-title" class="display section-title">Check it yourself</h2>
+            <p>There is no release to install yet, but you do not have to take the design on trust. Clone the repository and run what CI runs. You need Git and <a href="https://rustup.rs">rustup</a>.</p>
+          </header>
+          <ol class="try__steps">
+            <li class="try__step">
+              <h3>Clone and replay a run</h3>
+              <p>The simulator drops, delays, and reorders messages, then checks every invariant. The same seed gives the same trace on any machine.</p>
+              <div class="cmd">
+                <pre><code data-copy-source>git clone https://github.com/aprian1337/deras.git
+cd deras
+cargo xtask sim --seed 7</code></pre>
+                <button type="button" class="cmd__copy" data-copy>Copy</button>
+              </div>
+            </li>
+            <li class="try__step">
+              <h3>Run the checks CI runs</h3>
+              <p>Formatting, clippy, the tests, and the doc tests, in one command.</p>
+              <div class="cmd">
+                <pre><code data-copy-source>cargo xtask ci</code></pre>
+                <button type="button" class="cmd__copy" data-copy>Copy</button>
+              </div>
+            </li>
+            <li class="try__step">
+              <h3>Pick a first issue</h3>
+              <p>Issues labeled for newcomers are small, have a clear finish line, and say where to start.</p>
+              <p class="try__links">
+                <a href={`${repository}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22`}>Good first issues</a>
+                <a href="/docs/get-started/try-it/">Set up in five minutes</a>
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="roadmap" id="roadmap" aria-labelledby="roadmap-title">
+        <div class="wrap roadmap__grid">
+          <header class="roadmap__intro">
+            <h2 id="roadmap-title" class="display section-title">Where it stands</h2>
+            <p>Deras is built in milestones. Each finished milestone from M1 on ships as the next 0.0.x release. The 0.0 line may change between releases; 0.1.0 is the first release that promises compatibility.</p>
+          </header>
+          <ol class="timeline">
+            {
+              milestones.map((m, i) => (
+                <li class:list={['timeline__item', { 'is-done': i === 0, 'is-now': i === 1 }]}>
+                  <h3>
+                    {m.name}
+                    {m.state && <span class="timeline__state">{m.state}</span>}
+                  </h3>
+                  <p>{m.text}</p>
+                  {m.link && <p class="timeline__link"><a href={m.link}>Follow M1 on GitHub</a></p>}
+                </li>
+              ))
+            }
+          </ol>
+        </div>
+      </section>
+
+      <section class="close" aria-labelledby="close-title">
+        <div class="close__rain" aria-hidden="true"></div>
+        <div class="wrap close__inner">
+          <div class="close__panel glass">
+            <h2 id="close-title" class="display">Start with the design</h2>
+            <p>The docs explain how Deras works today and grow with every milestone.</p>
+            <a class="button button--primary" href="/docs/">Open the docs</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap foot__inner">
+        <p>Deras is an open source project under the Apache License 2.0.</p>
+        <ul>
+          <li><a href="/docs/">Documentation</a></li>
+          <li><a href={repository}>Source code</a></li>
+          <li><a href={`${repository}/blob/main/CONTRIBUTING.md`}>Contributing</a></li>
+          <li><a href={`${repository}/blob/main/SECURITY.md`}>Security policy</a></li>
+          <li><a href={`${repository}/blob/main/CODE_OF_CONDUCT.md`}>Code of conduct</a></li>
+        </ul>
+      </div>
+    </footer>
+
+    <script>
+      import { mountLanding } from '../scripts/landing.ts';
+      mountLanding();
+    </script>
+  </body>
+</html>

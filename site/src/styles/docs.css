@@ -1,0 +1,135 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The docs: Starlight, dressed in the Deras tokens. Starlight's dark theme maps "white" to
+   the lightest text and "black" to the page; its light theme flips them. */
+
+:root,
+:root[data-theme='dark'] {
+  --sl-color-white: var(--text);
+  --sl-color-gray-1: #e9e2db;
+  --sl-color-gray-2: var(--text-2);
+  --sl-color-gray-3: var(--text-3);
+  --sl-color-gray-4: var(--control);
+  --sl-color-gray-5: var(--divider);
+  --sl-color-gray-6: var(--surface);
+  --sl-color-black: var(--ground);
+  --sl-color-accent-low: #3b1e0e;
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: var(--link);
+  --sl-color-text-accent: var(--link);
+  --sl-color-bg-nav: var(--glass);
+  --sl-color-bg-sidebar: var(--ground);
+  --sl-color-bg-inline-code: var(--raised);
+  --sl-color-hairline-light: var(--divider);
+  --sl-color-hairline: var(--divider);
+  --sl-font: var(--font-body);
+  --sl-font-mono: var(--font-mono);
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.65;
+  --sl-content-width: 46rem;
+}
+
+:root[data-theme='light'] {
+  --sl-color-white: var(--text);
+  --sl-color-gray-1: #2a2521;
+  --sl-color-gray-2: var(--text-2);
+  --sl-color-gray-3: var(--text-3);
+  --sl-color-gray-4: var(--control);
+  --sl-color-gray-5: var(--divider);
+  --sl-color-gray-6: var(--raised);
+  --sl-color-gray-7: #f7f3ef;
+  --sl-color-black: var(--ground);
+  --sl-color-accent-low: #fde3d3;
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: var(--link);
+  --sl-color-text-accent: var(--link);
+  --sl-color-bg-nav: var(--glass);
+  --sl-color-bg-sidebar: var(--ground);
+  --sl-color-bg-inline-code: var(--raised);
+}
+
+/* The header is glass over the page, with a fringe of rain hanging from it. */
+header.header {
+  backdrop-filter: blur(10px) saturate(160%);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  border-bottom: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-shine);
+}
+header.header::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 22px;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0 23px,
+    rgb(255 170 100 / 0.32) 23px 24px,
+    transparent 24px 61px,
+    rgb(255 205 160 / 0.22) 61px 62px,
+    transparent 62px 97px
+  );
+  mask-image: linear-gradient(to bottom, black, transparent);
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :root { --sl-color-bg-nav: var(--surface); }
+}
+
+.site-title img { height: 1.75rem; width: auto; }
+
+/* Display type for page titles only; it is too wide for anything under 1.25rem. */
+.sl-markdown-content h1,
+h1#_top {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.12;
+}
+.sl-markdown-content :is(h2, h3, h4) { letter-spacing: -0.005em; }
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover { text-decoration-thickness: 2px; }
+
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+/* The current page in the sidebar: a quiet fill and an accent edge, never accent fill. */
+.sidebar-content a[aria-current='page'] {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-white);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.sl-markdown-content table { display: block; overflow-x: auto; }
+.sl-markdown-content th { background: var(--raised); }
+
+/* A section's page lists the pages in it. */
+.section-pages {
+  list-style: none;
+  margin: var(--s7) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s3);
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+}
+.section-pages a {
+  display: block;
+  padding: var(--s4) var(--s5);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+}
+.section-pages a::after { content: ' \2192'; color: var(--link); }
+.section-pages a:hover { border-color: var(--control); background: var(--raised); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
