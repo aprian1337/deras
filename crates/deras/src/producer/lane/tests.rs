@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use deras_proto::Offset;
-use deras_proto::api::{Message as _, PingRequest, ProducePartitionResponse, Status};
+use deras_proto::api::{Message as _, PingRequest, ProducePartitionResponse, Sequence, Status};
+use deras_proto::batch;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
@@ -298,14 +299,62 @@ async fn an_identity_that_could_not_be_had_is_asked_for_again() {
     task.fill(now);
     task.finish(lost());
     assert!(!task.fresh, "a batch was numbered with another");
+    let _delivery = publish(&task, now);
     task.finish(gone());
-    assert_eq!(failed(&task), 1, "that cannot get better");
+    assert_eq!(failed(&task), 2, "that cannot get better");
     assert!(task.window.is_empty());
 
     let identity = new_identity(&task.context.cluster).await.unwrap();
     task.context.identity.set(identity).unwrap();
     task.finish(lost());
     assert!(!task.fresh, "the shared one is there");
+}
+
+/// Without its number the server would write a batch that is sent again
+/// twice.
+#[tokio::test]
+async fn a_batch_carries_the_number_it_is_sent_with() {
+    let (mut task, now, _broker) = task().await;
+    task.window = Window::new(2, true);
+    let mut identity = new_identity(&task.context.cluster).await.unwrap();
+    task.finish(Done::Identity(Ok(identity)));
+    let _delivery = publish(&task, now);
+    seal(&task);
+    task.fill(now);
+    let id = task.window.iter().next().unwrap().0;
+    let number = |task: &mut Task| {
+        let bytes = &task.window.get_mut(id).unwrap().bytes;
+        batch::producer_of(bytes).unwrap()
+    };
+    for _ in 0..2 {
+        for _ in 0..2 {
+            task.start_work(now);
+            assert!(task.work.take().is_some());
+            let batch = number(&mut task).unwrap();
+            assert_eq!((batch.producer, batch.first), (identity, Sequence::ZERO));
+            assert!(task.window.refuse(id, Refused::Retry).is_some());
+        }
+        assert!(task.window.refuse(id, Refused::UnknownProducer).is_some());
+        identity = new_identity(&task.context.cluster).await.unwrap();
+        task.finish(Done::Identity(Ok(identity)));
+    }
+}
+
+#[tokio::test]
+async fn a_batch_refused_for_the_one_before_it_does_not_wait() {
+    let (mut task, now, _broker) = task().await;
+    for _ in 0..2 {
+        drop(publish(&task, now));
+        seal(&task);
+    }
+    task.fill(now);
+    let [first, second] = [(); 2].map(|()| task.window.send_next().unwrap().0);
+    let refused = |code| Failure::refused(Refusal::new(code, None, None));
+    task.failed(second, 0, refused(ErrorCode::OUT_OF_ORDER_SEQUENCE));
+    assert_eq!(task.not_before, None);
+    task.failed(first, 0, refused(ErrorCode::STORAGE_FULL));
+    assert!(task.not_before.is_some());
+    assert_eq!(failed(&task), 0);
 }
 
 /// What a refusal says about the next attempt.
