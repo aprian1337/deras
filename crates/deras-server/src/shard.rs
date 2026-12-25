@@ -65,6 +65,8 @@ pub(crate) struct Config {
     pub(crate) pulse: Option<Pulse>,
     /// The node's data directory.
     pub(crate) data_dir: PathBuf,
+    /// The free space kept on the data disk.
+    pub(crate) space: deras_storage::SpaceConfig,
     /// When the node's clock starts, the same for every shard: work that
     /// moves between shards carries its deadlines with it.
     pub(crate) epoch: std::time::Instant,
@@ -124,6 +126,7 @@ impl Config {
             drain_timeout: node.drain_timeout,
             pulse: wiring.pulse,
             data_dir: node.data_dir.clone(),
+            space: node.space,
             epoch: wiring.epoch,
             ring: wiring.ring,
             boot: wiring.boot,
@@ -213,10 +216,13 @@ async fn serve(
         return fail(format!("cannot handle SIGTERM: {e}"));
     }
     let clock = Clock::with_epoch(config.epoch);
-    let (hub, opened) = match start_tasks(&config.data_dir, config.ring, config.boot, clock).await {
-        Ok(started) => started,
-        Err(message) => return fail(message),
-    };
+    let mut data = DataConfig::DEFAULT;
+    data.space = config.space;
+    let (hub, opened) =
+        match start_tasks(&config.data_dir, data, config.ring, config.boot, clock).await {
+            Ok(started) => started,
+            Err(message) => return fail(message),
+        };
     log::line(&format!(
         "listening on {own_addr}{}, driver {}, core {}, {opened} partitions",
         if shared.is_some() {
@@ -281,6 +287,7 @@ async fn serve(
 /// task. Returns the hub they share and how many partitions it serves.
 async fn start_tasks(
     data_dir: &std::path::Path,
+    data_config: DataConfig,
     ring: Ring,
     boot: Boot,
     clock: Clock,
@@ -288,9 +295,13 @@ async fn start_tasks(
     let shards = ring.shards();
     let fs = CompioFs::new(data_dir);
     let pool = Pool::for_shard();
-    let mut data = Partitions::new(fs.clone(), DataConfig::DEFAULT)
+    // Refusals name the disk by the path the operator gave, made absolute
+    // so that the file system does not resolve it below the data directory.
+    let disk = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let mut data = Partitions::new(fs.clone(), data_config)
         .map_err(|e| format!("cannot set up its caches: {e}"))?
-        .with_pool(pool.clone());
+        .with_pool(pool.clone())
+        .watch_disk(&disk);
     let (start, meta) = match boot {
         Boot::Meta(others) => {
             let (start, meta) = open_meta(fs, shards, others).await?;
@@ -309,7 +320,7 @@ async fn start_tasks(
         clock,
         pool,
         start.view,
-        DataConfig::DEFAULT.max_jobs,
+        data_config.max_jobs,
     ));
     let opened = start.partitions.len();
     hub::open_partitions(&hub, &mut data, start.partitions).await?;

@@ -44,6 +44,10 @@ serde_json.workspace = true
 name = "connection"
 harness = false
 
+[[bench]]
+name = "engine"
+harness = false
+
 [features]
 # Exposes the configuration checks to the `config` fuzz target in fuzz/. Never
 # enabled by the shipped binary.

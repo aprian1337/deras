@@ -16,6 +16,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "Also run the checks that compare with a base (mutation testing, instruction counts, fuzz smoke) for every change since this commit: its full SHA"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -31,8 +36,52 @@ env:
   # One nightly for fuzzing and Miri, so a new nightly cannot fail a pull request that did not
   # change. Move it forward on purpose, in a pull request of its own.
   NIGHTLY: nightly-2026-12-14
+  # Light mode: a pull request run that starts before this time leaves out the slow checks, and
+  # the verdict names them. It ends by itself; set a new time, in UTC, to turn it on again. What
+  # merged in the meantime gets the full set from a manual run with `base` set to the last commit
+  # that had it. CONTRIBUTING.md, "Light mode", has the steps.
+  LIGHT_UNTIL: "2026-12-25T07:00:00Z"
 
 jobs:
+  mode:
+    name: Checks to run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      full: ${{ steps.mode.outputs.full }}
+      light_until: ${{ steps.mode.outputs.light_until }}
+      test_os: ${{ steps.mode.outputs.test_os }}
+      base: ${{ steps.mode.outputs.base }}
+    steps:
+      - name: Full set or light mode?
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+        run: |
+          full=true
+          light_until=
+          test_os='["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]'
+          if [ "${EVENT}" = pull_request ] && [ "$(date -u +%s)" -lt "$(date -u -d "${LIGHT_UNTIL}" +%s)" ]; then
+            full=false
+            light_until="${LIGHT_UNTIL}"
+            test_os='["ubuntu-latest"]'
+            echo "::notice::Light mode until ${LIGHT_UNTIL}: the slow checks do not run."
+          fi
+          base="${PR_BASE:-${INPUT_BASE}}"
+          if [ -n "${base}" ] && ! [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::base must be a full commit SHA of 40 hex digits"
+            exit 1
+          fi
+          {
+            echo "full=${full}"
+            echo "light_until=${light_until}"
+            echo "test_os=${test_os}"
+            echo "base=${base}"
+          } >> "${GITHUB_OUTPUT}"
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -84,6 +133,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
+    needs: mode
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -91,13 +141,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: ${{ fromJSON(needs.mode.outputs.test_os) }}
     env:
       CHECK: Test (${{ matrix.os }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its first parent, to list what the pull request changes.
+          fetch-depth: 2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -108,11 +160,11 @@ jobs:
       # this pull request changes, which may be the cause, and is a suggestion otherwise.
       - name: List the changed paths
         if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "${BASE_SHA}"
-          git diff --name-only "${BASE_SHA}" HEAD > "${RUNNER_TEMP}/changed.txt"
+        # A pull request is checked out as its merge into the newest base branch, whose first
+        # parent is that base: the diff against it is exactly what the pull request changes. The
+        # base SHA in the event can be older than the base it is merged with, and diffing against
+        # it would count other merged work as this pull request's.
+        run: git diff --name-only HEAD^1 HEAD > "${RUNNER_TEMP}/changed.txt"
       - name: Tests
         env:
           # The compio driver tests run on io_uring and polling; on Linux a missing
@@ -317,7 +369,8 @@ jobs:
 
   mutants-plan:
     name: Mutation testing plan
-    if: github.event_name == 'pull_request'
+    needs: mode
+    if: needs.mode.outputs.full == 'true' && needs.mode.outputs.base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -337,8 +390,8 @@ jobs:
       - name: Count the mutants of the changed lines
         id: plan
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
           count=0
@@ -353,7 +406,7 @@ jobs:
   # GitHub adds the shard number to the name, as in "Mutation testing (2)".
   mutants:
     name: Mutation testing
-    needs: mutants-plan
+    needs: [mode, mutants-plan]
     if: needs.mutants-plan.outputs.shards != '[]' && needs.mutants-plan.outputs.shards != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -378,8 +431,8 @@ jobs:
       # .cargo/mutants.toml. A mutant that makes a test hang counts as caught (a Suggestion).
       - name: Every mutant of the changed code is caught
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
@@ -399,7 +452,8 @@ jobs:
 
   bench:
     name: Instruction counts
-    if: github.event_name == 'pull_request'
+    needs: mode
+    if: needs.mode.outputs.full == 'true' && needs.mode.outputs.base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -427,7 +481,7 @@ jobs:
       # bench targets that are not Gungraun's ignore them.
       - name: Baseline from the base branch
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
           GUNGRAUN_SAVE_BASELINE: main
         run: |
           git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
@@ -445,7 +499,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""')" || body="${PR_BODY}"
+          body="${PR_BODY}"
+          if [ -n "${PR_NUMBER}" ]; then
+            body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""')" || body="${PR_BODY}"
+          fi
           accepted=()
           if printf '%s\n' "${body}" | grep -qi '^accepted regression:'; then
             accepted=(--accepted)
@@ -460,7 +517,8 @@ jobs:
 
   fuzz:
     name: Fuzz smoke
-    if: github.event_name == 'pull_request'
+    needs: mode
+    if: needs.mode.outputs.full == 'true' && needs.mode.outputs.base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -480,7 +538,7 @@ jobs:
       # again is a Suggestion, and one the base branch has too is shown but does not block.
       - name: Run each fuzz target for 60 seconds
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
         run: .github/scripts/fuzz-smoke.sh "${RUNNER_TEMP}/fuzz" 60 "${BASE_SHA}"
       - name: Findings
         if: ${{ !cancelled() }}
@@ -499,8 +557,108 @@ jobs:
         with:
           name: fuzz
 
+  # Kill-and-recover and power-loss runs of the partition log on a real file system (#121):
+  # 300 SIGKILL cycles, then 200 under LazyFS, which drops unsynced writes and tears some, on
+  # ext4 and XFS with both compio drivers. A last run with the data syncs removed must lose
+  # data, which shows the checks can see the bug they exist for. Pull requests that touch
+  # neither the storage path nor these tests skip the runs; pushes to main always run them.
+  # The nightly runs thousands of cycles per pair (nightly.yml).
+  crash:
+    name: Crash tests (${{ matrix.fs }}, ${{ matrix.driver }})
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [ext4, xfs]
+        driver: [io_uring, polling]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, to list what the pull request changes.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Does this change touch the storage path?
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          paths='^(crates/(deras-storage|deras-io|deras-proto|deras-server|deras-crash)/|Cargo\.lock$|\.github/workflows/ci\.yml$|\.github/scripts/crash-setup\.sh$)'
+          if [ "${EVENT}" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -Eq "${paths}"; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::This pull request changes nothing the crash tests cover; they did not run."
+          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.run == 'true'
+        with:
+          shared-key: crash
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.fs == 'ext4' && matrix.driver == 'io_uring' }}
+      - name: Build the crash tester
+        if: steps.scope.outputs.run == 'true'
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser cargo --
+          cargo build --release --locked -p deras-crash --message-format=json-diagnostic-rendered-ansi
+      - name: Build LazyFS and mount a fresh ${{ matrix.fs }}
+        id: setup
+        if: steps.scope.outputs.run == 'true'
+        env:
+          FS: ${{ matrix.fs }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser generic
+          --step "Build LazyFS and mount ${FS}" --fix "Run .github/scripts/crash-setup.sh on Ubuntu with sudo and read its output." --
+          .github/scripts/crash-setup.sh "${FS}" /mnt/crash "${RUNNER_TEMP}/lazyfs"
+      # The runs need the mount; each runs even if the one before failed.
+      - name: Kill and recover, 300 cycles
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash run --work /mnt/crash/kill --driver "${DRIVER}" --cycles 300
+      - name: Power loss under LazyFS, 200 cycles
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash run --work /mnt/crash/power-loss --driver "${DRIVER}" --cycles 200
+          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs"
+      - name: A run with the data syncs removed loses data
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash run --work /mnt/crash/proof --driver "${DRIVER}" --cycles 50
+          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" --drop-data-sync --expect-loss
+      - name: Keep the logs of a failed run
+        if: ${{ failure() && steps.scope.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-logs-${{ matrix.fs }}-${{ matrix.driver }}
+          path: |
+            /mnt/crash/kill/
+            /mnt/crash/power-loss/root/
+            /mnt/crash/power-loss/acks.log
+            /mnt/crash/power-loss/lazyfs.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        uses: $/.github/actions/findings
+        with:
+          name: crash-${{ matrix.fs }}-${{ matrix.driver }}
+
   miri:
     name: Miri
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -538,18 +696,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: typos@1.53.0,zizmor@1.33.1
+      # These checks read the whole tree. On a pull request, a finding in a file it does not
+      # change is the base branch's, so it is shown as already on main and never blocks.
+      - name: List the changed paths
+        if: github.event_name == 'pull_request'
+        # A pull request is checked out as its merge into the newest base branch, whose first
+        # parent is that base: the diff against it is exactly what the pull request changes. The
+        # base SHA in the event can be older than the base it is merged with, and diffing against
+        # it would count other merged work as this pull request's.
+        run: git diff --name-only HEAD^1 HEAD > "${RUNNER_TEMP}/changed.txt"
       # A misspelling is a Suggestion; it never blocks.
       - name: Spelling
-        run: python3 .github/scripts/collect.py --check "${CHECK}" --parser typos -- typos --format json
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser typos --changed "${RUNNER_TEMP}/changed.txt" --
+          typos --format json
       # The REUSE tool's own image, pinned by digest. Run as a container rather than installed
       # from PyPI, so its GPL dependencies never appear in this repository's dependency graph.
       - name: REUSE compliance
         if: ${{ !cancelled() }}
         run: >-
-          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser reuse --changed "${RUNNER_TEMP}/changed.txt" --
           docker run --rm --volume "${GITHUB_WORKSPACE}:/data"
           fsfe/reuse:6.3.0@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6 lint --json
       # Online audits look up pinned actions for known vulnerabilities and impostor commits;
@@ -559,7 +729,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser zizmor --changed "${RUNNER_TEMP}/changed.txt" --
           zizmor --persona=pedantic --format=json .github
       - name: Tests of the CI scripts
         if: ${{ !cancelled() }}
@@ -640,6 +810,8 @@ jobs:
 
   budgets:
     name: Resource budgets
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -691,6 +863,8 @@ jobs:
 
   release-paths:
     name: Release changes
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -741,7 +915,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, miri, hygiene, site, systemd, budgets, release-paths, release]
+    needs: [mode, fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, systemd, budgets, release-paths, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -195,6 +195,106 @@ class Sim(unittest.TestCase):
         self.assertFalse(res["complete"])
 
 
+FAKE_CRASH = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import sys
+    args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+    seed, cycles = int(args["--seed"]), int(args["--cycles"])
+    mode = "power-loss" if "--lazyfs" in args else "kill"
+    print(f"deras-crash: {cycles} {mode} cycles on the polling driver, seed {seed}, in {args['--work']}", file=sys.stderr)
+    if seed == 666:
+        print("deras-crash: LazyFS did not mount in 30s", file=sys.stderr)
+        sys.exit(2)
+    if seed % 100 == 13 and mode == "power-loss":
+        print(f"deras-crash: cycle 4 failed; seed {seed}, kill point after 3 acknowledgements and 7 µs", file=sys.stderr)
+        print(f"  replay: deras-crash run --work <empty dir> --driver polling --seed {seed} --cycles 5 --lazyfs x", file=sys.stderr)
+        print("deras-crash: acknowledged batch at offsets 32 to 35 is lost: the log recovered to offset 0", file=sys.stderr)
+        sys.exit(1)
+    print(f"deras-crash: {cycles} cycles passed: 9 batches acknowledged, 9 checked after recovery, "
+          "1 kills while opening, 2 torn writes, 2 writers stopped by the file system; log starts at 0", file=sys.stderr)
+    """)
+
+
+class Crash(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.dir = Path(self.directory.name)
+        self.binary = self.dir / "deras-crash"
+        self.binary.write_text(FAKE_CRASH)
+        self.binary.chmod(self.binary.stat().st_mode | stat.S_IEXEC)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def crash(self, seed, *argv):
+        out = self.dir / "result.json"
+        code = quiet(N.main, ["crash", "--binary", str(self.binary), "--cell", "ext4-polling", "--seed", str(seed),
+                              "--work", str(self.dir / "work"), "--lazyfs", "lazyfs", "--kill-cycles", "50",
+                              "--power-loss-cycles", "20", "--out", str(out), *argv])
+        return code, json.loads(out.read_text())
+
+    def test_a_clean_night_counts_every_cycle(self):
+        code, res = self.crash(1)
+        self.assertEqual(code, 0)
+        self.assertTrue(res["complete"])
+        self.assertEqual(res["counts"]["cycles"], 70)
+        self.assertEqual(res["failures"], [])
+
+    def test_lost_data_is_a_failure_with_its_replay(self):
+        code, res = self.crash(113)
+        self.assertEqual(code, 1)
+        self.assertTrue(res["complete"])
+        self.assertEqual(res["failures"][0]["key"], "crash/ext4-polling")
+        self.assertEqual(res["failures"][0]["items"],
+                         [{"seed": 113, "cycles": 5, "mode": "power-loss",
+                           "what": "acknowledged batch at offsets 32 to 35 is lost: the log recovered to offset 0"}])
+
+    def test_a_run_that_could_not_go_on_is_not_a_clean_night(self):
+        code, res = self.crash(666)
+        self.assertEqual(code, 1)
+        self.assertFalse(res["complete"])
+        self.assertEqual(res["failures"], [])
+
+    def test_the_runs_of_the_open_issue_go_first(self):
+        known = self.dir / "known.json"
+        known.write_text(json.dumps({"failures": [{"key": "crash/ext4-polling",
+                                                    "items": [{"seed": 213, "cycles": 5, "mode": "power-loss"}]}]}))
+        code, res = self.crash(1, "--known", str(known))
+        self.assertEqual(code, 1)
+        self.assertEqual(res["counts"]["replayed"], 1)
+        self.assertEqual([i["seed"] for i in res["failures"][0]["items"]], [213])
+
+    def test_a_crash_failure_opens_an_issue_with_the_replay(self):
+        gh = FakeGitHub()
+        failure = {"key": "crash/xfs-io_uring", "total": 1,
+                   "items": [{"seed": 9, "cycles": 31, "mode": "power-loss", "what": "acknowledged batch lost"}]}
+        crash_plan = plan() | {"crash": [{"cell": c, "seed": i} for i, c in enumerate(N.CRASH_CELLS)]}
+        cells = [{"schema": 1, "check": "crash", "unit": c, "complete": True, "counts": {"cycles": 7},
+                  "failures": [failure] if c == "xfs-io_uring" else []} for c in N.CRASH_CELLS]
+        night(gh, crash_plan, [sim_result(1), sim_result(2), fuzz_result(), *cells])
+        self.assertEqual(len(gh.issues), 1)
+        issue = gh.issues[101]
+        self.assertEqual(issue["title"], "Nightly crash tests: acknowledged data lost on xfs with the io_uring driver")
+        self.assertEqual(issue["labels"], ["bug", "area/storage"])
+        self.assertIn("--driver io_uring --seed 9 --cycles 31 --lazyfs", issue["body"])
+        # A night where every cell passes closes it; one where a cell did not finish keeps it.
+        night(gh, crash_plan, [sim_result(1), sim_result(2), fuzz_result(), *cells[:3]])
+        self.assertEqual(gh.issues[101]["state"], "open")
+        clean = [c | {"failures": []} for c in cells]
+        night(gh, crash_plan, [sim_result(1), sim_result(2), fuzz_result(), *clean])
+        self.assertEqual(gh.issues[101]["state"], "closed")
+
+    def test_every_night_plans_every_cell(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out, known = Path(directory) / "plan.json", Path(directory) / "known.json"
+            env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OUTPUT")}
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                quiet(N.main, ["plan", "--out", str(out), "--known", str(known), "--today", "2026-12-24"])
+            cells = json.loads(out.read_text())["crash"]
+        self.assertEqual([c["cell"] for c in cells], ["ext4-io_uring", "ext4-polling", "xfs-io_uring", "xfs-polling"])
+        self.assertEqual(len({c["seed"] for c in cells}), 4)
+
+
 class Fuzz(unittest.TestCase):
     def test_a_crash_log_gives_the_place_and_message(self):
         text = (FIXTURES / "fuzz" / "segment.log").read_text()

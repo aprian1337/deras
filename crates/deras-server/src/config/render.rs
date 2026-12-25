@@ -330,6 +330,10 @@ mod tests {
         control_plane_cores = 2  # default
         driver = "polling"  # environment variable DERAS_RUNTIME_DRIVER
         drain_timeout_ms = 5000  # default
+
+        [storage]
+        disk_reserve_percent = 5  # default
+        disk_check_interval_ms = 1000  # default
         "#);
     }
 

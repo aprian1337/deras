@@ -286,6 +286,32 @@ class Parsers(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual({f["title"].split("`")[3] for f in found}, {"receive", "the"})
 
+    def test_typos_in_files_the_pull_request_leaves_alone_are_mains(self):
+        # Spelling reads the whole tree, so a typo already on main shows on every pull
+        # request; it is reported as main's, not blamed on the change (as on #111).
+        with tempfile.TemporaryDirectory() as directory:
+            changed = Path(directory) / "changed.txt"
+            changed.write_text("crates/other.rs\n")
+            _, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"),
+                                    "--changed", str(changed))
+            self.assertEqual({f["origin"] for f in found}, {"main"})
+            changed.write_text("docs-typo.md\n")
+            _, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"),
+                                    "--changed", str(changed))
+            self.assertEqual({f["origin"] for f in found}, {"new"})
+        # A push to main has no list: everything counts.
+        _, found, _ = collected("--check", "Spelling", "--parser", "typos", "--input", fixture("typos.json"))
+        self.assertEqual({f["origin"] for f in found}, {"new"})
+
+    def test_a_missing_license_header_on_main_does_not_block_a_pull_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            changed = Path(directory) / "changed.txt"
+            changed.write_text("README.md\n")
+            code, found, _ = collected("--check", "Licenses", "--parser", "reuse", "--input", fixture("reuse.json"),
+                                       "--changed", str(changed))
+        self.assertEqual(code, 0)
+        self.assertEqual(found[0]["origin"], "main")
+
     def test_reuse_missing_header_is_must_fix(self):
         code, found, _ = collected("--check", "Licenses", "--parser", "reuse", "--input", fixture("reuse.json"))
         self.assertEqual(code, 1)
@@ -307,6 +333,38 @@ class Parsers(unittest.TestCase):
             _, found, _ = collected("--check", "Workflows", "--parser", "zizmor", "--input", str(path))
         self.assertEqual(len(found), 8)
         self.assertTrue(all(f["rule"].startswith("zizmor/") for f in found))
+
+    def crash_run(self, name, exit_code):
+        script = f"import sys; sys.stdout.write(open({fixture(name)!r}).read()); sys.exit({exit_code})"
+        return collected("--check", "Crash tests", "--parser", "crash", "--", sys.executable, "-c", script)
+
+    def test_a_crash_cycle_that_lost_data_is_critical_with_its_replay(self):
+        code, found, _ = self.crash_run("crash-loss.txt", 1)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["level"], "critical")
+        self.assertEqual(found[0]["rule"], "crash-loss")
+        self.assertIn("Crash cycle 17", found[0]["title"])
+        self.assertIn("offsets 32 to 35 is lost", found[0]["title"])
+        self.assertTrue(found[0]["reproduce"].startswith("deras-crash run "))
+        self.assertIn("--seed 5028404937097724941 --cycles 18", found[0]["reproduce"])
+
+    def test_a_crash_run_that_could_not_start_is_a_broken_check(self):
+        code, found, _ = self.crash_run("crash-harness.txt", 2)
+        self.assertEqual(code, 1)
+        self.assertEqual(found[0]["level"], "must-fix")
+        self.assertEqual(found[0]["rule"], "crash-harness")
+        self.assertIn("LazyFS did not mount", found[0]["title"])
+
+    def test_a_crash_proof_that_lost_nothing_is_critical(self):
+        code, found, _ = self.crash_run("crash-proof.txt", 1)
+        self.assertEqual(code, 1)
+        self.assertEqual(found[0]["level"], "critical")
+        self.assertEqual(found[0]["rule"], "crash-proof")
+
+    def test_a_crash_run_that_passed_finds_nothing(self):
+        code, found, _ = self.crash_run("crash-proof.txt", 0)
+        self.assertEqual((code, found), (0, []))
 
     def test_a_failure_no_parser_understands_still_blocks(self):
         code, found, _ = collected("--check", "Documentation site", "--parser", "generic",
@@ -387,6 +445,14 @@ class Verdict(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(result["counts"]["main"]["critical"], 1)
 
+    def test_light_mode_reaches_the_verdict_only_as_a_time(self):
+        def until(outputs):
+            return verdict.decide({"mode": {"result": "success", "outputs": outputs}}, [], self.NAMES)["light_until"]
+        self.assertEqual(until({"full": "false", "light_until": "2026-12-25T07:00:00Z"}), "2026-12-25T07:00:00Z")
+        self.assertEqual(until({"full": "true", "light_until": "2026-12-25T07:00:00Z"}), "")
+        self.assertEqual(until({"full": "false", "light_until": "@everyone"}), "")
+        self.assertEqual(verdict.decide({"fmt": {"result": "success"}}, [], self.NAMES)["light_until"], "")
+
     def test_job_names_strip_matrix_expressions(self):
         names = verdict.job_names(HERE.parent.parent / "workflows" / "ci.yml")
         self.assertEqual(names["test"], "Test")
@@ -401,6 +467,14 @@ class Render(unittest.TestCase):
         return {"schema": 1, "passed": not blocking if passed is None else passed, "findings": found,
                 "improvements": [], "jobs": [{"id": "fmt", "name": "Format", "result": "success"}],
                 "counts": {}}
+
+    def test_light_mode_names_the_checks_it_left_out(self):
+        skipped = self.verdict() | {"light_until": "2026-12-25T07:00:00Z"}
+        skipped["jobs"] = skipped["jobs"] + [{"id": "miri", "name": "Miri", "result": "skipped"}]
+        body = render.render(skipped, "o/r", "a" * 40)
+        self.assertIn("Light mode until 2026-12-25T07:00:00Z", body)
+        self.assertIn("on main afterwards: Miri.", body)
+        self.assertNotIn("Light mode", render.render(self.verdict(), "o/r", "a" * 40))
 
     def test_untrusted_text_cannot_ping_or_inject_markup(self):
         body = render.render(self.verdict(F.make("Clippy", "must-fix", "@everyone <img src=x> **bold** [x](y)")),
@@ -541,6 +615,12 @@ class ReviewPlan(unittest.TestCase):
     def test_a_broken_verdict_file_is_rejected(self):
         self.assertIsNone(review.load_verdict('{"schema": 99}'))
         self.assertIsNone(review.load_verdict("not json"))
+
+    def test_the_end_of_light_mode_is_checked_before_it_is_shown(self):
+        self.assertEqual(review.load_verdict({"schema": 1, "light_until": "2026-12-25T07:00:00Z"})["light_until"],
+                         "2026-12-25T07:00:00Z")
+        for bad in ("[x](y)", 7, None):
+            self.assertEqual(review.load_verdict({"schema": 1, "light_until": bad})["light_until"], "")
 
 
 if __name__ == "__main__":

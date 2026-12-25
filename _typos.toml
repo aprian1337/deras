@@ -16,7 +16,12 @@ extend-exclude = [
 [default]
 # Edit-distance test data in deras-meta's settings tests: "abd" is one substitution from
 # "abc" on purpose. Matching the whole test row keeps every other "abd" a finding.
-extend-ignore-re = ['\("abc", "abd", 1\)']
+extend-ignore-re = [
+  '\("abc", "abd", 1\)',
+  # Simulation traces and digests in snapshots: 16 or more lowercase hex digits, which change
+  # whenever a run does and can hold any letter pair ("ba", "caf").
+  '\b[0-9a-f]{16,}\b',
+]
 
 [default.extend-words]
 # "Deras" is Indonesian for torrential.

@@ -3,17 +3,20 @@
 
 //! Writing batches.
 
+use super::lz4::Lz4Encoder;
 use super::{
     BODY_FIXED_LEN, BatchInfo, Compression, EncodeError, FLAG_QUEUE_FIELDS, HEADER_LEN,
     HEADER_VERSION, Limits, Link, MAGIC, Record, at, compression, header_crc, reserved,
 };
 use crate::{Offset, Term};
 
-/// Writes batches, keeping a buffer for compression between them so that
-/// encoding a compressed batch does not allocate once the buffer has grown.
+/// Writes batches, keeping a buffer for compression between them, and the
+/// LZ4 compressor's table, so that encoding a compressed batch does not
+/// allocate once the buffers have grown.
 #[derive(Debug, Default)]
 pub struct BatchEncoder {
     scratch: Vec<u8>,
+    lz4: Lz4Encoder,
     limits: Limits,
 }
 
@@ -31,6 +34,7 @@ impl BatchEncoder {
     pub const fn with_limits(limits: Limits) -> Self {
         Self {
             scratch: Vec::new(),
+            lz4: Lz4Encoder::new(),
             limits,
         }
     }
@@ -91,7 +95,7 @@ impl BatchEncoder {
                 self.scratch.clear();
                 write_records(records, &mut self.scratch, 0, max_records)?;
                 let records_at = out.len();
-                compression::compress(codec, &self.scratch, out)?;
+                compression::compress(codec, &self.scratch, out, &mut self.lz4);
                 let compressed = out.len() - records_at;
                 if self.scratch.len() > limits.inflated_limit(compressed) {
                     return Err(EncodeError::CompressionRatio {

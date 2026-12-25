@@ -14,14 +14,16 @@
 
 use std::hint::black_box;
 
-use deras_core::subject::{SubjectFilter, SubjectIndex};
+use deras_core::subject::{FilterBuffers, SubjectFilter, SubjectIndex};
 use deras_proto::batch::{
     Attributes, BatchEncoder, BatchInfo, Compression, Decoded, Header, Limits, Link, Record,
     decode, reserved,
 };
 use deras_proto::subject::{Pattern, Subject};
 use deras_proto::{Offset, PartitionUid, Term};
-use gungraun::{library_benchmark, library_benchmark_group, main};
+use gungraun::{
+    Dhat, DhatMetric, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
+};
 
 const RECORDS: usize = 32;
 const PARTITION: PartitionUid = PartitionUid::new(42);
@@ -124,7 +126,7 @@ fn check_batch(subjects: Vec<String>) -> (Vec<String>, usize) {
     black_box((subjects, valid))
 }
 
-type FilterRun = (SubjectFilter, Vec<u8>, Vec<u8>, BatchEncoder, Vec<u8>);
+type FilterRun = (SubjectFilter, Vec<u8>, Vec<u8>, FilterBuffers, Vec<u8>);
 
 fn filter_setup(filter: &str, codec: Compression) -> FilterRun {
     let subjects: Vec<String> = (0..RECORDS)
@@ -168,30 +170,27 @@ fn filter_setup(filter: &str, codec: Compression) -> FilterRun {
         producer_epoch: -1,
         base_sequence: -1,
     };
-    let mut encoder = BatchEncoder::new();
     let mut wire = Vec::new();
-    let _ = encoder.encode(&info, &records, &mut wire);
+    let _ = BatchEncoder::new().encode(&info, &records, &mut wire);
     let filter = SubjectFilter::new(vec![pattern(filter)]).unwrap_or_else(|e| panic!("{e}"));
     // Warm the buffers so the measured run reuses them, as a reader does.
+    let mut buffers = FilterBuffers::new();
+    let mut scratch = Vec::with_capacity(RECORDS * 160);
     let mut out = Vec::with_capacity(wire.len());
-    if let Ok(Decoded::Batch(batch, _)) = decode(&wire, PARTITION, &Limits::DEFAULT) {
-        let mut scratch = Vec::new();
-        let _ = filter.apply(
-            &batch,
-            &mut scratch,
-            &Limits::DEFAULT,
-            &mut encoder,
-            &mut out,
-        );
+    for _ in 0..3 {
+        out.clear();
+        if let Ok(Decoded::Batch(batch, _)) = decode(&wire, PARTITION, &Limits::DEFAULT) {
+            let _ = filter.apply(
+                &batch,
+                &mut scratch,
+                &Limits::DEFAULT,
+                &mut buffers,
+                &mut out,
+            );
+        }
     }
     out.clear();
-    (
-        filter,
-        wire,
-        Vec::with_capacity(RECORDS * 160),
-        encoder,
-        out,
-    )
+    (filter, wire, scratch, buffers, out)
 }
 
 // Applies a subscription filter to a stored batch whose records alternate
@@ -201,21 +200,28 @@ fn filter_setup(filter: &str, codec: Compression) -> FilterRun {
 #[bench::none_match(args = ("refunds.>", Compression::None), setup = filter_setup)]
 #[bench::half_match(args = ("orders.eu.>", Compression::None), setup = filter_setup)]
 #[bench::half_match_lz4(args = ("orders.eu.>", Compression::Lz4), setup = filter_setup)]
-fn filter_batch((filter, wire, mut scratch, mut encoder, mut out): FilterRun) -> FilterRun {
+fn filter_batch((filter, wire, mut scratch, mut buffers, mut out): FilterRun) -> FilterRun {
     if let Ok(Decoded::Batch(batch, _)) = decode(black_box(&wire), PARTITION, &Limits::DEFAULT) {
         let _ = black_box(filter.apply(
             &batch,
             &mut scratch,
             &Limits::DEFAULT,
-            &mut encoder,
+            &mut buffers,
             &mut out,
         ));
     }
-    black_box((filter, wire, scratch, encoder, out))
+    black_box((filter, wire, scratch, buffers, out))
 }
 
+library_benchmark_group!(name = subjects, benchmarks = [check_batch, capture_batch]);
+
+// Fetches apply filters to every stored batch they return, so filtering
+// must not allocate (CLAUDE.md, architecture rule 4): DHAT fails the run if
+// it does, whether the batch is sent whole, skipped or cut.
 library_benchmark_group!(
-    name = subjects,
-    benchmarks = [check_batch, capture_batch, filter_batch]
+    name = filters;
+    config = LibraryBenchmarkConfig::default()
+        .tool(Dhat::default().hard_limits([(DhatMetric::TotalBlocks, 0)]));
+    benchmarks = filter_batch
 );
-main!(library_benchmark_groups = subjects);
+main!(library_benchmark_groups = subjects, filters);

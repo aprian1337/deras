@@ -209,6 +209,16 @@ impl<S: Fs + Clone> Local<S> {
             .min()
     }
 
+    /// When a shard next owes a request something even if nothing is sent:
+    /// [`next_deadline`](Self::next_deadline) without retention's looks.
+    #[must_use]
+    pub fn next_request_deadline(&self) -> Option<Instant> {
+        self.shards
+            .iter()
+            .filter_map(Partitions::next_request_deadline)
+            .min()
+    }
+
     fn publish(&mut self, view: Arc<View>, sessions: &mut [Session]) {
         for session in sessions {
             session.set_view(Arc::clone(&view));

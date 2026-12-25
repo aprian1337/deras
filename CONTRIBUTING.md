@@ -61,6 +61,7 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Instruction counts | | A benchmark needs more than 2% more instructions than the base branch | The same with `Accepted regression:` in the description; any rise from 0.5% |
 | Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
 | Miri | Undefined behavior, or a test that fails under Miri | | |
+| Crash tests | An acknowledged batch lost or a batch read back wrong after a crash; a run with the data syncs removed that loses nothing | The runs could not go on (LazyFS did not build or mount) | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
 | Documentation site, systemd unit, Release build | | The check fails; a Release build finding names the failed step | |
 | Resource budgets | The node does not start and report ready | The median time to ready or idle memory is over its budget in `docs/quality/budgets.toml` | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
@@ -68,6 +69,16 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build.
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
+
+### Light mode
+
+When short pull request runs matter more than complete ones for a few hours, set `LIGHT_UNTIL` at the top of `.github/workflows/ci.yml` to a UTC time. Until then a pull request runs the build, lints, tests on Linux, docs, and dependency checks, and leaves out mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, and the other systems' tests. The verdict lists what did not run. Light mode ends by itself and never applies to pushes to `main`.
+
+Run what it leaves out on your own machine before you merge. Afterwards, run the full set on `main` for everything that merged in the meantime, where the base is the last commit that had a full run:
+
+```sh
+gh workflow run ci.yml --ref main -f base=<full commit SHA>
+```
 
 ### Command output
 
@@ -111,6 +122,19 @@ rustup toolchain install nightly --component miri,rust-src
 MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8 cargo +nightly miri test -p deras-proto -p deras-io
 ```
 
+### Crash tests
+
+`crates/deras-crash` checks the partition log on a real file system, where the simulator cannot see a wrong system call. Each cycle starts a writer that appends with `per-batch` fsync and prints every acknowledged batch, kills it with `SIGKILL` at a seeded point, recovers the log as a restart would, and checks that every acknowledged batch is there and every batch read back is the one written at its offset. Under [LazyFS](https://github.com/dsrhaslab/lazyfs) every kill is also a power loss: writes that were not synced are dropped, and some cycles tear a write in the middle. A last run removes the data syncs and must lose data, which shows the checks can see that bug. LazyFS keeps file data only, so directory syncs are left to the simulator.
+
+On every pull request that touches `deras-storage`, `deras-io`, `deras-proto`, `deras-server`, or the tester, CI runs 300 kill cycles and 200 power-loss cycles on ext4 and on XFS, with each compio driver. A failed cycle prints its seed, its kill point, and a command that runs the same cycles again; the logs are kept as the `crash-logs-<file system>-<driver>` artifact. To run them locally on Linux (`crash-setup.sh` needs sudo and mounts a fresh file system):
+
+```sh
+cargo build --release -p deras-crash
+target/release/deras-crash run --work /tmp/crash-kill --cycles 300              # kill runs, any file system
+.github/scripts/crash-setup.sh ext4 /mnt/crash /tmp/lazyfs                      # LazyFS and a fresh ext4
+target/release/deras-crash run --work /mnt/crash/power-loss --cycles 200 --lazyfs /tmp/lazyfs/lazyfs/build/lazyfs
+```
+
 ### The systemd unit
 
 `packaging/systemd/deras.service` must score 2.0 or lower on `systemd-analyze security`, and CI runs a node under it on a real systemd: readiness, the sandbox, a restart after a crash, the watchdog, and a clean stop. The check installs a user, files, and a service, so run it only on a disposable machine or VM:
@@ -139,9 +163,10 @@ Pull requests run short versions of the long checks. Every night, `.github/workf
 | --- | --- |
 | Simulation | 4 million seeds that no earlier night ran, in four jobs, each using every core |
 | Fuzzing | 30 minutes per target on every core, starting from the corpus the earlier nights grew |
+| Crash tests | 5,000 kill cycles and 2,000 power-loss cycles for each of ext4 and XFS with each compio driver |
 | Mutation testing | Sundays: every mutant of `deras-storage`, `deras-core`, and `deras-proto` |
 
-Nightly results never block a pull request. Instead, each distinct failure gets one issue, labelled `bug`, with the exact command that reproduces it: a seed for the simulator, the crash input itself (base64, small enough to paste) for a fuzz target, a `cargo mutants` command for a survivor. A failure that comes back the next night updates the same issue rather than opening another. Before each night's new work, the seeds and inputs of open issues run again, and an issue closes itself only when its own failure passes. A check that does not finish gets an issue too, labelled `area/ci`. The run's summary says how many seeds, inputs, and mutants ran.
+Nightly results never block a pull request. Instead, each distinct failure gets one issue, labelled `bug`, with the exact command that reproduces it: a seed for the simulator, the crash input itself (base64, small enough to paste) for a fuzz target, a `cargo mutants` command for a survivor, a seed and a cycle count for the crash tests. A failure that comes back the next night updates the same issue rather than opening another. Before each night's new work, the seeds and inputs of open issues run again, and an issue closes itself only when its own failure passes. A check that does not finish gets an issue too, labelled `area/ci`. The run's summary says how many seeds, inputs, and mutants ran.
 
 To fix a nightly failure, fix the bug and add the seed or input as a regression test in the same pull request (see "Testing requirements" in `CLAUDE.md`): a test in `crates/deras-sim/tests/` that runs the seed, or a unit test with the input plus the input in `fuzz/corpus/<target>/`. The night after it merges, the issue closes.
 

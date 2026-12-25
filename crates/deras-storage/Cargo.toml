@@ -34,6 +34,10 @@ name = "log"
 harness = false
 
 [[bench]]
+name = "hot_path"
+harness = false
+
+[[bench]]
 name = "partition"
 harness = false
 

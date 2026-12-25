@@ -314,6 +314,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "deras-crash"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "deras-io",
+ "deras-proto",
+ "deras-storage",
+ "rustix",
+]
+
+[[package]]
 name = "deras-io"
 version = "0.0.1"
 dependencies = [

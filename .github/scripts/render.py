@@ -155,6 +155,15 @@ def render(verdict, repo=None, sha=None, run_url=None, running_sha=None):
     run = f" · [run]({run_url})" if run_url else ""
     out += [f"> [!{alert}]", f"> {lead}", f"> {len(passed)} of {plural(len(ran), 'check')} passed on {commit}{run}", ""]
 
+    if verdict.get("light_until"):
+        left_out = ", ".join(escape(j["name"]) for j in jobs if j["result"] == "skipped")
+        out += [
+            "> [!NOTE]",
+            f"> Light mode until {verdict['light_until']}: these checks did not run, and Test ran on one system only. "
+            f"Run them before merging, or on main afterwards: {left_out or 'none'}.",
+            "",
+        ]
+
     new = [f for f in verdict["findings"] if f["origin"] == "new"]
     for level, name in (("critical", "Critical"), ("must-fix", "Must fix"), ("suggestion", "Suggestions")):
         out += section(name, [f for f in new if f["level"] == level], repo, sha)

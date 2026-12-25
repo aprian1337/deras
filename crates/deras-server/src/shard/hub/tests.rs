@@ -171,3 +171,26 @@ fn answered_calls_free_their_room_on_the_ring() {
     assert_eq!(mail(&here, conn), 3 * here.ring.capacity());
     assert_eq!(here.outstanding[1].get(), 0);
 }
+
+#[test]
+fn a_full_disk_is_logged_as_a_warning_and_its_return_as_a_plain_line() {
+    let mut guard = deras_storage::SpaceGuard::new(
+        std::path::Path::new("/data"),
+        deras_storage::SpaceConfig::DEFAULT,
+    )
+    .unwrap();
+    let full = guard.no_space().expect("writes stop");
+    let line = space_line(&full);
+    assert!(
+        line.starts_with("warning: the disk holding /data is full"),
+        "{line}"
+    );
+    let resumed = guard
+        .measured(
+            deras_io::Space::new(1 << 30, 1 << 29),
+            Instant::from_nanos(1),
+        )
+        .expect("writes resume");
+    let line = space_line(&resumed);
+    assert!(line.starts_with("the disk holding /data has"), "{line}");
+}
