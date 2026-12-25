@@ -79,6 +79,12 @@ impl<'a> Object<'a> {
         let _ = write!(self.out, "{value}");
     }
 
+    /// Adds a whole number field that may be below zero.
+    pub fn int(&mut self, key: &str, value: i64) {
+        self.key(key);
+        let _ = write!(self.out, "{value}");
+    }
+
     /// Adds a boolean field.
     pub fn bool(&mut self, key: &str, value: bool) {
         self.key(key);
@@ -207,6 +213,7 @@ mod tests {
             doc.opt_str("missing", None);
             doc.opt_str("present", Some("x"));
             doc.uint("big", u64::MAX);
+            doc.int("below", i64::MIN);
             doc.bool("yes", true);
             doc.bool("no", false);
             {
@@ -219,12 +226,12 @@ mod tests {
             let mut empty = doc.object("empty");
             let _ = empty.array("nothing");
         });
-        insta::assert_snapshot!(line, @r#"{"kind":"thing","schema":3,"name":"a \"b\" \\ c","missing":null,"present":"x","big":18446744073709551615,"yes":true,"no":false,"list":["s",7,{"n":null}],"empty":{"nothing":[]}}"#);
+        insta::assert_snapshot!(line, @r#"{"kind":"thing","schema":3,"name":"a \"b\" \\ c","missing":null,"present":"x","big":18446744073709551615,"below":-9223372036854775808,"yes":true,"no":false,"list":["s",7,{"n":null}],"empty":{"nothing":[]}}"#);
         assert_eq!(
             parse(&line),
             json!({
                 "kind": "thing", "schema": 3, "name": "a \"b\" \\ c", "missing": null,
-                "present": "x", "big": u64::MAX, "yes": true, "no": false,
+                "present": "x", "big": u64::MAX, "below": i64::MIN, "yes": true, "no": false,
                 "list": ["s", 7, {"n": null}], "empty": {"nothing": []},
             })
         );
