@@ -285,6 +285,22 @@ impl Slots {
             .collect()
     }
 
+    /// The live slots that wait for records to come rather than for work to
+    /// finish: subscriptions, and fetches with nothing to return yet.
+    pub(super) fn idle_indexes(&self) -> Vec<usize> {
+        self.all
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| {
+                matches!(
+                    slot.kind,
+                    Kind::Subscribe { .. } | Kind::Fetch { watching: true, .. }
+                )
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     /// Every live slot.
     pub(super) fn live_indexes(&self) -> Vec<usize> {
         self.all

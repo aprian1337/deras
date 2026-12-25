@@ -412,8 +412,10 @@ impl Session {
 
     /// The node is stopping: answers each whole request in `input` with
     /// `shutting_down`, so the client knows to reconnect elsewhere, and ends
-    /// the session. Send the output, then close the connection. Requests in
-    /// flight are left to finish; [`end_all`](Self::end_all) ends them.
+    /// the session. Send the output, then close the connection. What waits for
+    /// new records, such as a subscription, ends too, since it would never
+    /// finish. Other requests in flight are left to finish;
+    /// [`end_all`](Self::end_all) ends them.
     pub fn drain(&mut self, input: &[u8], out: &mut Vec<u8>) {
         let mut rest = input;
         if matches!(self.phase, Phase::Hello | Phase::Ready) {
@@ -434,6 +436,14 @@ impl Session {
             }
         }
         self.phase = Phase::Closed;
+        for index in self.calls.idle_indexes() {
+            self.finish_with(
+                index,
+                ErrorCode::SHUTTING_DOWN,
+                "the node is stopping; reconnect",
+                out,
+            );
+        }
     }
 
     /// Ends every request in flight with `code` and `message`, and queues

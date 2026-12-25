@@ -663,8 +663,8 @@ fn a_stream_stamped_on_append_carries_the_nodes_time() {
 }
 
 #[test]
-fn work_in_flight_at_shutdown_is_answered_before_the_node_stops() {
-    let dir = temp_dir("drain-in-flight");
+fn a_long_poll_ends_at_once_when_the_node_stops() {
+    let dir = temp_dir("drain-long-poll");
     let server = Server::start(&dir);
     let mut client = Client::connect(server.addrs[0]);
     let (_, placement) = client.create("orders", 2);
@@ -674,18 +674,19 @@ fn work_in_flight_at_shutdown_is_answered_before_the_node_stops() {
     let id = shard.send(
         Flags::EMPTY,
         0,
-        &FetchRequest::new(1 << 20, 300, 1, None, List::new(&parts)),
+        &FetchRequest::new(1 << 20, 10_000, 1, None, List::new(&parts)),
         &[],
     );
-    // The long poll is under way when the node is told to stop; it has up
-    // to a second to finish, so it ends at its own time with no records.
+    // It only waits for records that may never come, so the client is told
+    // to look elsewhere rather than kept until its time is up.
     thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
     server.sigterm();
     let got = shard.read();
     assert_eq!(got.header.request_id.get(), id);
-    assert_eq!(got.status().0, ErrorCode::NONE, "{got:?}");
-    assert_eq!(fetched(&got).0, 0);
+    assert_eq!(got.status().0, ErrorCode::SHUTTING_DOWN, "{got:?}");
     server.wait();
+    assert!(started.elapsed() < Duration::from_secs(5));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
