@@ -186,7 +186,7 @@ One node with 2 CPUs, every message synced to disk before it is acknowledged:
 | W2: 1 KiB messages, latency at fixed rates | 500 MB/s | 22 ms | 152 ms | 158 ms | 1.4 | 347 MiB |
 | W3: 100 byte messages, small records | 212 MB/s, 2.1 million/s | 129 ms | 442 ms | 728 ms | 0.6 | 398 MiB |
 
-Measured on 2026-12-25 at commit `10d75241027e`: Intel(R) Xeon(R) Processor @ 2.10GHz, 16 GiB of memory, Linux 6.18.44-fc-v5705, with the load on 2 more CPUs of the same machine. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
+Measured on 2026-12-25 at commit `6e8b8f351557`: Intel(R) Xeon(R) Processor @ 2.10GHz, 16 GiB of memory, Linux 6.18.44-fc-v5705, with the load on 2 more CPUs of the same machine. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
 
 <!-- benchmarks end -->
 

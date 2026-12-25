@@ -6,7 +6,7 @@ weight = 9
 
 <!-- Written by `cargo xtask bench publish`. Run it again instead of editing. -->
 
-Measured on 2026-12-25 with Deras 0.0.1 at commit `10d75241027e`. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
+Measured on 2026-12-25 with Deras 0.0.1 at commit `6e8b8f351557`. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
 
 Each record is timed from the moment it was due to be sent, so a pause of the node counts for every record it held up. Every acknowledged record was synced to the disk first. MB/s counts the values of the records, and nothing is compressed.
 
