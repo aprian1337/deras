@@ -1713,6 +1713,59 @@ fn a_reader_far_behind_holds_up_neither_writes_nor_other_readers() {
     assert!(!shard.reads_files());
 }
 
+/// With room for one read of a file at a time, the other partition has its
+/// turn once that one ends.
+#[test]
+fn partitions_take_turns_at_reading_their_files() {
+    const Q: PartitionUid = PartitionUid::new(0x99);
+    let fs = MemFs::new();
+    let mut shard = cold_shard(&fs, one_cold_read());
+    let settings = StreamSettings::default();
+    open_another(
+        &mut shard,
+        &fs,
+        (Q, "q"),
+        stream(settings),
+        LogConfig::DEFAULT,
+    );
+    let on = |uid, op| match op {
+        DataOp::Produce(op) => DataOp::Produce(ProduceOp {
+            partition: uid,
+            ..op
+        }),
+        DataOp::Read(op) => DataOp::Read(ReadOp {
+            partition: uid,
+            ..op
+        }),
+        op => op,
+    };
+    for uid in [P, Q] {
+        let batch = sample::batch(uid, &["orders.eu"], b"value", WALL, None).unwrap();
+        shard.submit(on(uid, produce(&[batch])), 0).unwrap();
+    }
+    assert_eq!(step(&mut shard, 1).len(), 2);
+    fs.faults().hold_direct_reads(true);
+    for (uid, reply) in [(P, 1), (Q, 2), (Q, 3)] {
+        shard
+            .submit(on(uid, read(Position::Earliest)), reply)
+            .unwrap();
+    }
+    assert_eq!(step(&mut shard, 2).len(), 0);
+    assert_eq!(shard.file_reads(), 1, "one at a time");
+    assert!(!shard.has_work(at(2)), "nobody has a turn yet");
+    fs.faults().hold_direct_reads(false);
+    let mut answered = Vec::new();
+    while shard.reads_files() {
+        block_on(shard.resumable());
+        for (reply, done) in settle(&mut shard, 3) {
+            assert_eq!(read_done(&done).batch_count, 1);
+            answered.push(reply);
+        }
+    }
+    assert_eq!(answered, [1, 2, 3]);
+    assert_eq!(shard.file_reads(), 2);
+}
+
 #[test]
 fn a_batch_the_cache_cannot_hold_is_still_read() {
     let fs = MemFs::new();
