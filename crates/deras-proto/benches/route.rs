@@ -22,17 +22,17 @@ fn even_starts_of(partitions: u32) -> Vec<u64> {
 
 /// A router built once, as a node builds one per stream; leaked so the
 /// benchmark can hold it.
-fn router(starts: Vec<u64>) -> Option<Router<'static>> {
+fn router(starts: Vec<u64>) -> Option<Router<&'static [u64]>> {
     Router::new(HashVersion::Xxh3, Vec::leak(starts)).ok()
 }
 
-fn even(partitions: u32) -> Option<Router<'static>> {
+fn even(partitions: u32) -> Option<Router<&'static [u64]>> {
     router(even_starts_of(partitions))
 }
 
 /// Even ranges with the last one split in two, as after a split: routing
 /// falls back to a search.
-fn split(partitions: u32) -> Option<Router<'static>> {
+fn split(partitions: u32) -> Option<Router<&'static [u64]>> {
     let mut starts = even_starts_of(partitions);
     if let Some(&last) = starts.last() {
         starts.push(last + (u64::MAX - last) / 2);
@@ -43,7 +43,7 @@ fn split(partitions: u32) -> Option<Router<'static>> {
 #[library_benchmark]
 #[bench::even_100(setup = even, args = (100))]
 #[bench::split_100(setup = split, args = (100))]
-fn route_key(router: Option<Router<'static>>) -> u32 {
+fn route_key(router: Option<Router<&'static [u64]>>) -> u32 {
     router.map_or(u32::MAX, |router| router.partition_of_key(black_box(&KEY)))
 }
 

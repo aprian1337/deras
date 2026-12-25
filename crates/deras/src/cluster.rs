@@ -56,7 +56,7 @@ pub(crate) struct StreamRoute {
     pub(crate) patterns: Vec<Pattern>,
     /// In index order: partition `i` is at `i`.
     pub(crate) partitions: Vec<PartitionRoute>,
-    pub(crate) router: Router<'static>,
+    pub(crate) router: Router<Box<[u64]>>,
     pub(crate) fetched: Instant,
     /// Counts what was fetched for this client, to tell newer from older.
     pub(crate) generation: u64,
@@ -651,7 +651,7 @@ pub(crate) struct Fetched {
     name: String,
     patterns: Vec<Pattern>,
     partitions: Vec<PartitionRoute>,
-    router: Router<'static>,
+    router: Router<Box<[u64]>>,
 }
 
 pub(crate) type Metadata = (HashMap<NodeId, NodeRoute>, Vec<Fetched>);

@@ -29,7 +29,6 @@
 
 use core::fmt;
 use core::num::NonZeroU32;
-use std::borrow::Cow;
 
 /// How a key is hashed into the key-hash space.
 ///
@@ -135,20 +134,21 @@ pub enum RangeError {
 
 /// Routes keys of one stream to its partitions.
 ///
-/// Built over the stream's range starts, which it borrows or, after
-/// [`Router::into_owned`], keeps: partition `i` owns the hashes from `starts[i]` up to `starts[i + 1]`, and the last one
+/// Built over the stream's range starts, which it borrows, or keeps after
+/// [`Router::into_owned`]: partition `i` owns the hashes from `starts[i]`
+/// up to `starts[i + 1]`, and the last one
 /// up to `u64::MAX`. When the ranges are the even ones of [`even_starts`],
 /// as every range is until partitions split, routing is a multiplication;
 /// otherwise a binary search.
-#[derive(Clone, Debug)]
-pub struct Router<'a> {
+#[derive(Clone, Copy, Debug)]
+pub struct Router<S> {
     version: HashVersion,
-    starts: Cow<'a, [u64]>,
+    starts: S,
     /// The partition count when the ranges are even.
     even: Option<NonZeroU32>,
 }
 
-impl<'a> Router<'a> {
+impl<'a> Router<&'a [u64]> {
     /// A router over `starts`, which must begin at 0 and rise strictly.
     ///
     /// # Errors
@@ -172,7 +172,7 @@ impl<'a> Router<'a> {
         }
         Ok(Self {
             version,
-            starts: Cow::Borrowed(starts),
+            starts,
             even: even.then_some(count),
         })
     }
@@ -180,14 +180,16 @@ impl<'a> Router<'a> {
     /// The same router with its own copy of the starts, for a client that
     /// routes many messages by one stream's metadata.
     #[must_use]
-    pub fn into_owned(self) -> Router<'static> {
+    pub fn into_owned(self) -> Router<Box<[u64]>> {
         Router {
             version: self.version,
-            starts: Cow::Owned(self.starts.into_owned()),
+            starts: self.starts.into(),
             even: self.even,
         }
     }
+}
 
+impl<S: AsRef<[u64]>> Router<S> {
     /// How keys are hashed.
     #[must_use]
     pub const fn version(&self) -> HashVersion {
@@ -198,14 +200,14 @@ impl<'a> Router<'a> {
     #[must_use]
     pub fn partitions(&self) -> NonZeroU32 {
         // `new` checked the count fits and is not zero.
-        NonZeroU32::new(u32::try_from(self.starts.len()).unwrap_or(u32::MAX))
+        NonZeroU32::new(u32::try_from(self.starts.as_ref().len()).unwrap_or(u32::MAX))
             .unwrap_or(NonZeroU32::MIN)
     }
 
     /// The first and last hash, inclusive, of each partition's range, in
     /// partition order, as `PartitionMetadata` carries them.
     pub fn ranges(&self) -> impl ExactSizeIterator<Item = (u64, u64)> + '_ {
-        let starts = &*self.starts;
+        let starts = self.starts.as_ref();
         (0..starts.len()).map(move |i| {
             // Starts rise strictly, so the next one is above zero.
             let last = starts.get(i + 1).map_or(u64::MAX, |&next| next - 1);
@@ -224,7 +226,7 @@ impl<'a> Router<'a> {
             partition
         } else {
             // At least one start, 0, is at or below any hash.
-            let after = self.starts.partition_point(|&start| start <= hash);
+            let after = self.starts.as_ref().partition_point(|&start| start <= hash);
             u32::try_from(after.saturating_sub(1)).unwrap_or(u32::MAX)
         }
     }
@@ -403,7 +405,7 @@ mod tests {
         let starts = [0, 1 << 62, 3 << 61, 1 << 63, 3 << 62];
         let router = Router::new(HashVersion::Xxh3, &starts).unwrap();
         assert!(router.even.is_none());
-        let owned = router.clone().into_owned();
+        let owned = router.into_owned();
         assert_eq!(owned.partition_of_hash(3 << 61), 2);
         assert_eq!(owned.partitions(), router.partitions());
         assert_eq!(owned.version(), router.version());
