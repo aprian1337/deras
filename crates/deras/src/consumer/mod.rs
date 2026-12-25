@@ -19,7 +19,7 @@ use std::time::SystemTime;
 use bytes::Bytes;
 use deras_proto::Offset;
 use deras_proto::api::Position;
-use deras_proto::batch::Limits;
+use deras_proto::batch::{Limits, PackedRecords};
 use deras_proto::subject::Pattern;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -224,7 +224,7 @@ impl Consumer {
                 address: format!("partition {} of {}", chunk.track.index, self.shared.stream),
                 message: format!(
                     "the batch at offset {} is damaged: {message}",
-                    chunk.base_offset
+                    chunk.place.base_offset
                 ),
             }
         })
@@ -293,32 +293,56 @@ impl futures_core::Stream for Consumer {
     }
 }
 
-/// Reads the records of a batch that are wanted, in order. They share the
-/// batch's bytes, or those it is decompressed into.
+/// Reads the records of a chunk that the application has not had.
 fn unpack(chunk: &Chunk, records: &mut VecDeque<Record>) -> Result<(), String> {
-    let data = if chunk.packed.is_compressed() {
+    records_in(chunk.packed, &chunk.raw, &chunk.place, &mut |record| {
+        records.push_back(record);
+    })
+}
+
+/// Where a batch belongs, for the records in it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub(crate) partition: u32,
+    pub(crate) base_offset: Offset,
+    pub(crate) base_timestamp: i64,
+    /// The time every record has, if the server set it.
+    pub(crate) append_time: Option<i64>,
+    /// Records before this are not wanted: a batch is sent whole.
+    pub(crate) from: Offset,
+}
+
+/// Gives `take` every wanted record of a batch in order, from `raw`, its
+/// bytes after the header. The records share those, or the bytes they are
+/// decompressed into.
+pub(crate) fn records_in(
+    packed: PackedRecords,
+    raw: &Bytes,
+    place: &Place,
+    take: &mut impl FnMut(Record),
+) -> Result<(), String> {
+    let data = if packed.is_compressed() {
         let mut plain = Vec::new();
-        chunk
-            .packed
-            .decompress(&chunk.raw, &mut plain, &Limits::DEFAULT)
+        packed
+            .decompress(raw, &mut plain, &Limits::DEFAULT)
             .map_err(|e| e.to_string())?;
         Bytes::from(plain)
     } else {
-        chunk.raw.clone()
+        raw.clone()
     };
-    for view in chunk.packed.records(&data).map_err(|e| e.to_string())? {
+    for view in packed.records(&data).map_err(|e| e.to_string())? {
         let view = view.map_err(|e| e.to_string())?;
         let delta = u64::from(view.offset_delta.unsigned_abs());
-        let offset = Offset::new(chunk.base_offset.get().saturating_add(delta));
-        if offset < chunk.from {
+        let offset = Offset::new(place.base_offset.get().saturating_add(delta));
+        if offset < place.from {
             continue;
         }
-        let timestamp = chunk
+        let timestamp = place
             .append_time
-            .unwrap_or_else(|| chunk.base_timestamp.saturating_add(view.timestamp_delta));
-        let record = Record::new(chunk.track.index, offset, timestamp, &data, &view)
+            .unwrap_or_else(|| place.base_timestamp.saturating_add(view.timestamp_delta));
+        let record = Record::new(place.partition, offset, timestamp, &data, &view)
             .ok_or_else(|| format!("the record at offset {offset} has no subject"))?;
-        records.push_back(record);
+        take(record);
     }
     Ok(())
 }

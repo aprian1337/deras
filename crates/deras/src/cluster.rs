@@ -63,7 +63,7 @@ pub(crate) struct StreamRoute {
 }
 
 #[derive(Clone, Debug)]
-struct NodeRoute {
+pub(crate) struct NodeRoute {
     host: String,
     port: u16,
     shard_ports: Vec<u16>,
@@ -647,7 +647,7 @@ fn pick(slot: &Slot, fits: impl Fn(&Conn) -> bool) -> Option<Arc<Conn>> {
 }
 
 /// A stream as `Metadata` describes it, checked.
-struct Fetched {
+pub(crate) struct Fetched {
     uid: StreamUid,
     name: String,
     patterns: Vec<Pattern>,
@@ -655,10 +655,10 @@ struct Fetched {
     router: Router<'static>,
 }
 
-type Metadata = (HashMap<NodeId, NodeRoute>, Vec<Fetched>);
+pub(crate) type Metadata = (HashMap<NodeId, NodeRoute>, Vec<Fetched>);
 
 /// Reads a `Metadata` response into what the client keeps.
-fn read_metadata(meta: &[u8]) -> Result<Result<Metadata, Refusal>, String> {
+pub(crate) fn read_metadata(meta: &[u8]) -> Result<Result<Metadata, Refusal>, String> {
     let response = match wire::response::<MetadataResponse<'_>>(meta)? {
         Ok(response) => response,
         Err(refusal) => return Ok(Err(refusal)),

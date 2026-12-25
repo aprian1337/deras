@@ -50,6 +50,9 @@ pub mod config;
 mod conn;
 mod consumer;
 mod error;
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing;
 mod message;
 mod producer;
 mod retry;

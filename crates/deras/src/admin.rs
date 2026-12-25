@@ -131,7 +131,7 @@ impl StreamInfo {
 }
 
 /// Reads an answer that holds a stream.
-fn read_stream(
+pub(crate) fn read_stream(
     status: &Status<'_>,
     stream: Option<&StreamDescription<'_>>,
 ) -> Result<Result<StreamInfo, Refusal>, String> {
@@ -287,9 +287,9 @@ impl Admin {
     }
 }
 
-type Page = (Vec<StreamSummary>, Option<Vec<u8>>);
+pub(crate) type Page = (Vec<StreamSummary>, Option<Vec<u8>>);
 
-fn read_page(meta: &[u8]) -> Result<Result<Page, Refusal>, String> {
+pub(crate) fn read_page(meta: &[u8]) -> Result<Result<Page, Refusal>, String> {
     let response = match wire::response::<MetadataResponse<'_>>(meta)? {
         Ok(response) => response,
         Err(refusal) => return Ok(Err(refusal)),

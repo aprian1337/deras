@@ -19,6 +19,7 @@ use deras_proto::{Offset, PartitionUid, StreamUid};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, sleep, timeout};
 
+use super::Place;
 use super::budget::{Amount, Share};
 use crate::admin;
 use crate::cluster::Cluster;
@@ -115,12 +116,7 @@ pub(super) struct Chunk {
     pub(super) track: Arc<Track>,
     pub(super) raw: Bytes,
     pub(super) packed: PackedRecords,
-    pub(super) base_offset: Offset,
-    pub(super) base_timestamp: i64,
-    /// The time every record has, if the server set it.
-    pub(super) append_time: Option<i64>,
-    /// Records before this are not wanted: a batch is sent whole.
-    pub(super) from: Offset,
+    pub(super) place: Place,
     pub(super) amount: Amount,
 }
 
@@ -508,12 +504,15 @@ impl Follower {
                 track: Arc::clone(&self.track),
                 raw: rest.slice(MIN_BATCH_LEN..len),
                 packed: view.packed(),
-                base_offset: base,
-                base_timestamp: view.base_timestamp(),
-                append_time: attributes
-                    .is_log_append_time()
-                    .then(|| view.max_timestamp()),
-                from,
+                place: Place {
+                    partition: self.track.index,
+                    base_offset: base,
+                    base_timestamp: view.base_timestamp(),
+                    append_time: attributes
+                        .is_log_append_time()
+                        .then(|| view.max_timestamp()),
+                    from,
+                },
                 amount: Amount {
                     records: i64::from(records),
                     bytes: i64::try_from(len).unwrap_or(i64::MAX),
