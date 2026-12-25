@@ -36,16 +36,13 @@ fn check(model: ShareGroup) -> usize {
 
 #[test]
 fn one_message_is_never_lost_acked_twice_or_delivered_too_often() {
-    let states = check(ONE);
-    println!("{states}");
-    assert!(states > 100, "only {states} states");
+    // As many as when this was written: a model that shrinks checks less.
+    assert_eq!(check(ONE), 8567);
 }
 
 #[test]
 fn a_lane_keeps_its_order() {
-    let states = check(LANE);
-    println!("{states}");
-    assert!(states > 1000, "only {states} states");
+    assert_eq!(check(LANE), 151_306);
 }
 
 #[test]
