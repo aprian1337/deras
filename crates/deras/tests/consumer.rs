@@ -231,10 +231,13 @@ async fn a_slow_consumer_holds_no_more_than_its_budget() {
         tokio::time::sleep(Duration::from_millis(5)).await;
         let held = consumer.metrics().buffered_bytes;
         assert!(held <= bound, "round {round}: {held}");
-        assert!(
-            network.received_bytes() <= consumer.metrics().bytes + 64 * 1024,
-            "what the consumer holds is all that was sent"
-        );
+        // A push may still be on its way through the client.
+        eventually("what the consumer holds is all that was sent", || {
+            network.received_bytes() <= consumer.metrics().bytes + 64 * 1024
+        })
+        .await;
+        let held = consumer.metrics().buffered_bytes;
+        assert!(held <= bound, "round {round}: {held}");
         take(&mut consumer, 100).await;
     }
     let read = u64::try_from(take(&mut consumer, RECORDS - 2000).await.len()).unwrap();

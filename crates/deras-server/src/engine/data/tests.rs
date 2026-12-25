@@ -646,7 +646,7 @@ fn the_defaults_are_as_documented() {
     assert_eq!(d.memory_bytes() >> 20, 295);
     assert_eq!(d.tail_cache_bytes, 64 << 20);
     let small = DataConfig::small();
-    assert_eq!(small.tail_cache_bytes, 1 << 20);
+    assert_eq!(small.tail_cache_bytes, 64 << 10);
     assert_eq!(small.segment_cache.capacity_bytes, 1 << 20);
     assert_eq!(small.max_jobs, d.max_jobs);
 }
@@ -1772,6 +1772,7 @@ fn readers_get_little_at_a_time_while_too_much_is_unsent() {
     let one = sample::batch(P, &["orders.eu"], &vec![b'v'; 30_000], WALL, None).unwrap();
     let config = DataConfig {
         max_unsent_bytes: 200_000,
+        tail_cache_bytes: 1 << 20,
         ..DataConfig::small()
     };
     let mut shard = shard(config, StreamSettings::default());

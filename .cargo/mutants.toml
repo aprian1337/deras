@@ -18,8 +18,12 @@ all_features = true
 #
 # deras-testcontainers says which image to start and when it is ready. Its test starts the
 # container, which takes Docker and an image, so it is not among the tests mutants run against.
+#
+# deras-bench is a tool too: CI runs it against a node on every change to either, and what it
+# measures is judged by a person.
 exclude_globs = [
   "xtask/**",
+  "crates/deras-bench/**",
   "crates/deras-crash/**",
   "crates/deras-testcontainers/**",
   "crates/deras/src/fuzzing.rs",
