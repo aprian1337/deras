@@ -105,7 +105,14 @@ impl Network {
     }
 
     async fn with_budget(broker: SocketAddr, budget: Option<u64>) -> Self {
-        let listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+        // Not the host the broker listens at, so that only this one port of
+        // it can be reached. macOS has no 127.0.0.2.
+        let host = if cfg!(target_os = "linux") {
+            "127.0.0.2:0"
+        } else {
+            "[::1]:0"
+        };
+        let listener = TcpListener::bind(host).await.unwrap();
         let address = listener.local_addr().unwrap();
         let (cut, cuts) = watch::channel(0);
         let (silent, silence) = watch::channel(false);
