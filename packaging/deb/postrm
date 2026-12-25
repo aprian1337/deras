@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# After the package is removed or purged. The data stays: only whoever runs the
+# node knows that nobody needs it any more.
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = purge ] && [ -d /var/lib/deras ]; then
+  echo "The streams are still in /var/lib/deras; delete that directory if you do not need them."
+fi

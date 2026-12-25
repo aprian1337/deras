@@ -4,3 +4,10 @@
 # The signed release list, which release-manifest.yml keeps on a branch of its own, so listing a
 # release or signing the list again does not need a deployment of the site (ADR 0015).
 /releases.json https://raw.githubusercontent.com/aprian1337/deras/release-manifest/releases.json 302
+
+# The apt and dnf repositories (ADR 0016). release-packages.yml keeps their signed indexes on a
+# branch of its own, and the packages are files of the GitHub Releases.
+/apt/pool/:tag/:file https://github.com/aprian1337/deras/releases/download/:tag/:file 302
+/apt/* https://raw.githubusercontent.com/aprian1337/deras/packages/apt/:splat 302
+/rpm/:arch/packages/:tag/:file https://github.com/aprian1337/deras/releases/download/:tag/:file 302
+/rpm/* https://raw.githubusercontent.com/aprian1337/deras/packages/rpm/:splat 302

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+Types: deb
+URIs: https://deras.aprian1337.dev/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/deras.asc
