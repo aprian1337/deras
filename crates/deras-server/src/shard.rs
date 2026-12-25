@@ -257,9 +257,14 @@ pub(crate) fn run(
     ))
 }
 
-/// Whether the node would run on `io_uring` if the machine let it.
-const fn fell_back(wanted: Driver, active: ActiveDriver) -> bool {
-    matches!((wanted, active), (Driver::Auto, ActiveDriver::Polling))
+/// Whether the node would run on `io_uring` if the machine let it. Shard 0
+/// says so for all of them.
+const fn fell_back(index: usize, wanted: Driver, active: ActiveDriver) -> bool {
+    cfg!(target_os = "linux")
+        && matches!(
+            (index, wanted, active),
+            (0, Driver::Auto, ActiveDriver::Polling)
+        )
 }
 
 /// What every connection of a shard shares.
@@ -331,7 +336,7 @@ async fn serve<F: Fs + Clone + 'static>(
             .core
             .map_or_else(String::new, |core| format!(", core {core}")),
     ));
-    if index == 0 && cfg!(target_os = "linux") && fell_back(config.driver, driver) {
+    if fell_back(index, config.driver, driver) {
         log::warn(
             "io_uring is not allowed here, so the node uses the slower polling driver; \
              in a container, run it with the seccomp profile of Deras",
