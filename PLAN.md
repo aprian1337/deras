@@ -391,15 +391,18 @@ Share groups give per-message queue semantics over a partitioned log without cop
 ```
 SPSO ── start offset: everything below is done (acked, archived, or expired)
 SPEO ── end offset of the in-flight window (bounded, default 2,000 records/partition)
-records in window: Available | Acquired{consumer, lock_until, deliveries} | Acked | Archived
+records in window: Waiting | Available | Acquired{consumer, lock_until, deliveries} | Dying | Done
+strays ── records before SPSO that are not done: one that waits, or that takes long, holds nothing back
 ```
+
+[ADR 0018](docs/adr/0018-share-groups.md) has the states, the modes and the journal in full.
 
 - **Dispatch**: consumers grant credits; the leader hands out Available records whose `deliver_at` has passed, acquires them with a lock, and increments the delivery count.
 - **Lock expiry** (visibility timeout) returns records to Available. `touch` extends the lock.
 - **Ack** marks Acked; the window advances when the prefix is complete.
 - **Nack** schedules redelivery after backoff; **reject** or exceeding `max_deliveries` writes the record to the dead-letter stream (with `x-deras-origin-stream`, `-partition`, `-offset`, `-reason`, `-deliveries` headers), then archives it.
-- **State durability**: state changes are written as compact deltas to an internal replicated `__share_state` partition and periodically snapshotted. Failover restores the window exactly; at most the in-flight messages of a failed consumer are redelivered.
-- **Delayed messages**: short delays (inside the window) are handled by a hierarchical timer wheel. Long delays go to an internal **timer stream** bucketed by due time, and a scheduler re-publishes them when due. Neither path scans the log.
+- **State durability**: state changes are written as compact deltas to a journal beside the partition's log (`share/`), before a message goes out and before an ack is confirmed, and periodically snapshotted. A restart restores every message's state exactly; what was in flight is redelivered. With replication (M4) the journal is replicated by the partition's Raft group.
+- **Delayed messages**: a message that waits is remembered by its offset with the time it is due, and read from the log again then. Nothing is copied, nothing scans the log, and delays go up to 90 days. The segment stays until the message is done.
 - **Priority lanes**: a priority-enabled stream gets one internal sub-partition per lane; the dispatcher uses strict priority with a configurable aging rule so low lanes are never starved.
 - **FIFO message groups**: messages with the same `group_id` are routed to the same partition; the dispatcher allows at most one in-flight record per group per share group, and the next one is released on ack.
 - **Deduplication**: `dedup_id` is checked against a per-partition window (exact hash map backed by a time-bucketed structure, persisted in snapshots).
@@ -813,7 +816,7 @@ Deras takes the patterns that proved useful across the messaging ecosystem and i
 | Visibility timeout, redrive from DLQ | Hosted queue services | Acquisition locks, `touch`, DLQ redrive with rate limit |
 | Per-attempt backoff list, in-progress acks | Stream-backed messaging systems | Backoff schedules, `touch` |
 | Key-shared and failover subscriptions | Multi-tenant pub/sub systems | Key-shared, failover, exclusive subscription modes |
-| Retry and dead-letter topics | Multi-tenant pub/sub systems | Built in through the timer stream; no extra topics to manage |
+| Retry and dead-letter topics | Multi-tenant pub/sub systems | Built into the subscription; no extra topics to manage |
 | Sessions (ordered groups), deferral, auto-forward, duplicate detection | Enterprise service buses | FIFO message groups, deferral, DLQ auto-forward, dedup window |
 | Ordering keys, seek to time, snapshots, push subscriptions, ack confirmation | Cloud pub/sub services | Key-shared, seek and snapshots, push (webhooks), `ack_confirm` |
 | KV and object stores on top of streams | Stream-backed messaging systems | KV store on compacted streams (M4); object store after the stability track |
@@ -1607,7 +1610,7 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Consumer defaults | Jepsen (Redpanda 2022) recommends disabling auto-commit, which can lose messages | No timer-based auto-commit in the SDK (5.18 item 7) | [Jepsen Redpanda](https://jepsen.io/analyses/redpanda-21.10.1) |
 | Poison messages | RabbitMQ 4 quorum queues default to a delivery limit of 20; at-least-once dead-lettering requires `reject-publish` overflow | Default delivery limit 10, at-least-once dead-lettering, `reject-publish` for queues | [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues) |
 | Redelivery controls | NATS JetStream: AckWait, MaxDeliver, per-attempt BackOff list, InProgress | Backoff schedules, `touch`, delivery limits | [NATS acks](https://docs.nats.io/learn/jetstream/acknowledgment), [Synadia on DLQ](https://www.synadia.com/blog/jetstream-reliable-delivery-dlq-replay) |
-| Subscription modes, retry topics | Pulsar: exclusive, failover, shared, key_shared; negative-ack backoff; retry letter and dead letter topics | Same modes; retries through the timer stream | [Pulsar messaging](https://pulsar.apache.org/docs/concepts-messaging) |
+| Subscription modes, retry topics | Pulsar: exclusive, failover, shared, key_shared; negative-ack backoff; retry letter and dead letter topics | Same modes; retries wait in the subscription, by offset | [Pulsar messaging](https://pulsar.apache.org/docs/concepts-messaging) |
 | Enterprise queue features | Azure Service Bus: sessions, deferral, auto-forward, duplicate detection window | FIFO groups, deferral, DLQ auto-forward, dedup window | [Service Bus features](https://learn.microsoft.com/azure/service-bus-messaging/advanced-features-overview), [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) |
 | Replay and exactly-once acks | Google Pub/Sub: seek to time or snapshot; exactly-once delivery fails acks on expired IDs | Seek, snapshots, `ack_confirm` | [Pub/Sub seek](https://docs.cloud.google.com/pubsub/docs/replay-overview), [exactly-once](https://docs.cloud.google.com/pubsub/docs/exactly-once-delivery) |
 | KV on streams | NATS KV and object store are layers over streams (per-subject last value, CAS, history) | KV store on compacted streams | [NATS KV](https://docs.nats.io/nats-concepts/jetstream/key-value-store), [object store](https://docs.nats.io/learn/object-store) |

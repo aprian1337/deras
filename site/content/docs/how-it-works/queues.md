@@ -1,0 +1,76 @@
++++
+title = "Queues"
+description = "How a subscription hands out messages one by one, what an ack promises, and what happens to a message that fails, waits, or loses its consumer."
+weight = 8
++++
+
+A subscription turns a stream into a queue. Any number of consumers take messages from it, each message goes to one of them, and the consumer says when it is done. An ack that succeeds means that nobody gets the message again, not even after a power cut. A message that nobody acks comes back until it is handled, or until it has failed so often that it moves to a dead-letter stream.
+
+The messages stay in the stream, where other subscriptions and plain readers see them too. The subscription only keeps track of what is done.
+
+> The node serves subscriptions over the [native protocol](@/docs/reference/protocol.md) today. The Rust SDK, the commands and the tutorials for them come next in M2.
+
+## One message, step by step
+
+A consumer attaches to a partition of the subscription and says how many messages and bytes it can hold. The node sends it messages up to that, and more as it settles them. Each message is locked for the consumer for a time the consumer chose, and carries an attempt number that goes up each time the message is handed out.
+
+The consumer settles each message, or a range of them, with one of these:
+
+| Settlement | Meaning | What happens |
+|---|---|---|
+| `ack` | It is done | Nobody gets it again |
+| `nack` | It failed | It comes back after a wait, which grows with each failure |
+| `release` | It was not begun | It goes to someone else at once, and the delivery does not count |
+| `reject` | It can never succeed | It goes to the dead-letter stream, with a reason |
+| `touch` | It takes longer | The lock starts again |
+
+If the consumer says nothing before the lock runs out, the message is ready for others. The first consumer can still ack it as long as nobody else has received it. After that, its ack is refused, because the message belongs to someone else.
+
+A consumer that closes in order gives back what it holds. One whose connection breaks keeps its locks, since it may still be working. It can reconnect and settle what it has.
+
+## What survives a crash
+
+Each partition keeps a journal beside its log. The node writes down that a message goes out before it sends it, and that a message is done before it confirms the ack. Both use the stream's `fsync` setting, as messages do.
+
+- An ack that was confirmed holds. The message is not handed out again.
+- A message that was out with a consumer when the node crashed is handed out again. Its earlier deliveries still count, so a message that crashes its consumer, or the node, does not come back forever.
+- A crash can cost a delivery that was counted and never sent. It never adds one that was not counted.
+
+So a message is delivered at least once and at most `max_deliveries` times. A consumer can see the same message twice when it did the work and the ack did not get through, so the work should be safe to repeat.
+
+If the disk is full, the node refuses acks with an error instead of confirming what it cannot write, and goes on once there is room. If a journal cannot be read, the node serves the partition's messages and refuses its subscriptions with an error that says why. It never starts a subscription over on its own.
+
+## Failures, delays, and dead letters
+
+After a nack a message waits: one second at first, then twice as long each time, up to five minutes, with some jitter. The `retry` setting changes that, or lists the waits. A consumer can also name the wait itself.
+
+Once a message was delivered `max_deliveries` times without an ack, ten by default, it is copied to the stream `<stream>.dlq` with headers that say where it came from and why, and then dropped from the subscription. The copy is on disk before the message is dropped.
+
+A producer can hold a message back until a time, up to 90 days ahead, or let it expire. Messages that wait do not hold up the ones behind them, and neither does one that takes an hour to handle.
+
+## Order
+
+With the mode `shared`, messages go to whichever consumer has room, and order is only a tendency. The other modes keep it:
+
+- `key-shared` keeps the order of each key. A message waits until every earlier one with its key is done, or goes to the consumer that has them. If one fails, the later ones of its key that are out go back with it. Different keys run in parallel, and consumers can come and go without moving keys around.
+- `failover` keeps the order of the whole partition. One consumer gets everything, and the next in line takes over when it leaves.
+- `exclusive` does the same and allows only one consumer.
+
+A message that is rejected or out of deliveries leaves the order, so it does not block its key for good.
+
+## How long messages stay
+
+By default a stream keeps messages for its retention time, and longer if a subscription still needs them. Two [stream settings](@/docs/reference/streams.md#settings) change that:
+
+- `delete_acked=true` removes messages as soon as every subscription is done with them, which is what a queue wants.
+- `keep_unread=false` lets the retention limits win. What a subscription loses that way is counted.
+
+Messages leave the disk a segment at a time, so one message that waits for weeks keeps its segment for as long.
+
+## Limits
+
+- 2,000 messages of each partition are out with consumers at once, by default. More partitions or a higher `max_in_flight` allow more.
+- At most 100,000 messages of a partition can wait for a time or lag behind the rest. At that point the subscription looks at no more until some are done.
+- A consumer attaches to one partition at a time, at the shard that serves it.
+
+Every setting is in the [subscriptions reference](@/docs/reference/subscriptions.md). The design, and what it was weighed against, is ADR 0018 in the repository.

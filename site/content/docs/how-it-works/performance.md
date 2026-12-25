@@ -1,7 +1,7 @@
 +++
 title = "Performance"
 description = "What Deras is built to reach, what has been measured so far, and how to measure it yourself."
-weight = 8
+weight = 9
 +++
 
 [Benchmark results](@/docs/how-it-works/benchmarks.md) has what one node did so far: how much it takes in with every message synced to disk, how long a message waits at fixed rates, and how much CPU and memory that costs, with the machine and the raw histograms behind each number. This page has what Deras is built to reach, and how to measure it yourself.

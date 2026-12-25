@@ -18,7 +18,8 @@ Each partition is a directory, and its log is a row of segment files:
 ├── 00000000000000000000.idx        finds an offset in it
 ├── 00000000000000000000.tix        finds a time in it
 ├── 00000000000000081920.log      the active segment, which new messages go to
-└── ...
+├── ...
+└── share/                        what subscriptions are done with, if there are any
 ```
 
 A segment is named after its first offset. It is sealed once it holds an eighth of what the partition is to keep, but no less than 16 MiB, or at 1 GiB, or after a week, whichever comes first, and a new one starts. Sealed segments never change, and retention removes them whole, oldest first. The active segment is never removed, so a partition that nobody writes to any more keeps its last messages past the retention.

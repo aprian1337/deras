@@ -114,6 +114,7 @@ tag  name      fields                              effect
 - The journal goes out side by side with the partition's own data, so a step still costs one round of syncs.
 - When the journal starts a new segment, the engine appends a snapshot of every group in one batch and removes the segments that end before it. Opening reads from the last snapshot on, or from the start if there is none.
 - A journal that cannot be read is an error that names it. The node serves the partition and refuses its subscriptions; it never starts a group over.
+- A new journal is made in `share.new/` and renamed once it is on disk, so a crash leaves either no journal or a whole one. A `share/` without files is damage, not a new group.
 - After a failed write the groups are read back from the journal, and what was about to leave is dropped. Consumers see locks run out.
 - Reasons are `acked`, `rejected`, `max_deliveries`, `expired`, and `removed` (retention took the message).
 
@@ -152,7 +153,7 @@ Seven APIs join the table of ADR 0007: `CreateSubscription` (13), `AlterSubscrip
 ## Consequences
 
 - A delivery costs one more sync than a push to a stream consumer. Syncs of all partitions of a shard run side by side and cover every message of a step, so the cost is latency, not throughput.
-- A group's memory is about 48 bytes per message in its window and about 100 per stray, at most 100 KiB and 10 MiB per partition.
+- A group's memory is about 48 bytes per message in its window and about 100 per stray, at most 100 KiB and 10 MiB per partition. A group that nobody uses takes less than 1 KiB, which a benchmark holds it to.
 - Delays keep segments. The limits on strays and `max_in_flight` are what a group can fall behind by; its backlog and the age of its oldest message are reported.
 - An ack after its lock ran out succeeds if nobody got the message since. A handler that is slower than its lock causes no second delivery on an idle queue.
 - When clustering arrives, the journal is replicated by the Raft group of its partition, as PLAN 5.5 plans with `__share_state`, and its record value becomes a versioned format of its own.

@@ -102,7 +102,7 @@ fn readable(name: &str, value: &str) -> String {
 const HEAD: &str = "+++
 title = \"SDK options\"
 description = \"Every option of the Rust SDK: what it does, its default, what the presets change, and how to set it.\"
-weight = 5
+weight = 6
 +++
 
 <!-- Generated from crates/deras by `DERAS_UPDATE_REFERENCE=1 cargo test -p deras`. Do not edit by hand. -->
