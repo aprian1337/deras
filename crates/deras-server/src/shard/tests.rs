@@ -196,7 +196,7 @@ impl Served {
         let ring = crate::ring::ports(1, 32).remove(0);
         let hub = Rc::new(Hub::new(
             ring,
-            clock,
+            (clock, Arc::new(Ahead::new(Duration::ZERO, 1))),
             Pool::own(),
             Arc::default(),
             &DataConfig {

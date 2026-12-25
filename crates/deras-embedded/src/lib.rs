@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use deras::{Client, ErrorCode, Stream};
+use deras::{Client, ErrorCode, Queue, Stream};
 use deras_server::embed::{Embedded, Options};
 use tempfile::TempDir;
 
@@ -44,7 +44,7 @@ pub struct Broker {
     node: Option<Embedded>,
     settings: Settings,
     address: SocketAddr,
-    /// The client [`stream`](Self::stream) uses.
+    /// The client [`stream`](Self::stream) and [`queue`](Self::queue) use.
     client: Mutex<Option<Client>>,
 }
 
@@ -62,6 +62,8 @@ struct Settings {
     store: Store,
     shards: NonZeroUsize,
     listen: SocketAddr,
+    /// How far its clock starts ahead of this machine's.
+    ahead: Duration,
     log: Option<Log>,
 }
 
@@ -81,6 +83,7 @@ impl Settings {
         options.listen = self.listen;
         options.shards = self.shards;
         options.drain_timeout = DRAIN;
+        options.ahead = self.ahead;
         options.log.clone_from(&self.log);
         options.data_dir = match &self.store {
             Store::Memory => None,
@@ -109,6 +112,7 @@ impl Broker {
                 store: Store::Memory,
                 shards: NonZeroUsize::MIN,
                 listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+                ahead: Duration::ZERO,
                 log: None,
             },
         }
@@ -145,14 +149,7 @@ impl Broker {
     /// Why the stream could not be created, such as a name that breaks the
     /// rules.
     pub async fn stream(&self, name: &str) -> Result<Stream, deras::Error> {
-        let known = self.lock().clone();
-        let client = if let Some(client) = known {
-            client
-        } else {
-            let client = self.client().await?;
-            *self.lock() = Some(client.clone());
-            client
-        };
+        let client = self.own_client().await?;
         match client
             .admin()
             .create_stream(name)
@@ -166,18 +163,97 @@ impl Broker {
         Ok(client.stream(name))
     }
 
+    /// The queue `name`, created if it is not there, as [`Queue::create`]
+    /// does. [`Queue::describe`] says how many of its messages are ready, in
+    /// flight or waiting, and [`Queue::dead_letters`] lists those it gave up
+    /// on.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Queue::create`].
+    pub async fn queue(&self, name: &str) -> Result<Queue, deras::Error> {
+        let queue = self.own_client().await?.queue(name);
+        queue.create().await?;
+        Ok(queue)
+    }
+
+    /// Moves the broker's clock on by `by`, and waits until it did what that
+    /// made due: a message whose lock ran out or whose delay is over can go
+    /// out, one past its `ttl` does not, and records past the retention time
+    /// of their stream are removed.
+    ///
+    /// Only the broker's clock moves, and clients stay connected. A message
+    /// whose lock runs out goes to the next consumer; one whose own consumer
+    /// gets it again while a handler is still at work on it stays with that
+    /// handler. Messages are dated by their producer: a `delay`, a `ttl` and
+    /// the age of a record count from the time of this machine, so publish
+    /// before the clock moves, or give the message a time after
+    /// [`now`](Self::now).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use deras::{Message, Start};
+    /// use deras_embedded::Broker;
+    ///
+    /// # tokio::runtime::Runtime::new()?.block_on(async {
+    /// let broker = Broker::start().await?;
+    /// let reminders = broker.queue("reminders").await?;
+    /// let day = Duration::from_secs(24 * 60 * 60);
+    /// let mut consumer = reminders.consumer().build().await?;
+    /// reminders.publish(Message::new("renew").delay(day)).await?;
+    ///
+    /// broker.advance(day).await;
+    /// assert_eq!(consumer.recv().await?.value(), b"renew");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// # })?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub async fn advance(&self, by: Duration) {
+        let Some(node) = &self.node else {
+            return;
+        };
+        let at = node.advance(by);
+        while !node.followed(at) && node.is_running() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// The time by the broker's clock: that of this machine, and what
+    /// [`advance`](Self::advance) added to it.
+    #[must_use]
+    pub fn now(&self) -> SystemTime {
+        let ahead = self.node.as_ref().map(Embedded::ahead);
+        let now = SystemTime::now();
+        now.checked_add(ahead.unwrap_or_default()).unwrap_or(now)
+    }
+
+    async fn own_client(&self) -> Result<Client, deras::Error> {
+        let known = self.lock().clone();
+        if let Some(client) = known {
+            return Ok(client);
+        }
+        let client = self.client().await?;
+        *self.lock() = Some(client.clone());
+        Ok(client)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Client>> {
         self.client.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Stops the broker and starts it again at the same address, as when a
-    /// node restarts: connections end, and what was in memory is gone.
+    /// node restarts: connections end, and what was in memory is gone. Its
+    /// clock goes on from where [`advance`](Self::advance) moved it.
     ///
     /// # Errors
     ///
     /// [`BrokerError`] if it did not stop cleanly, or does not start again.
     pub async fn restart(&mut self) -> Result<(), BrokerError> {
         let node = self.node.take();
+        if let Some(node) = &node {
+            self.settings.ahead = node.ahead();
+        }
         let settings = Settings {
             listen: self.address,
             ..self.settings.clone()

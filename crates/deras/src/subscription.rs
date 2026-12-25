@@ -130,7 +130,9 @@ pub struct SubscriptionPartition {
     pub backlog: u64,
     /// Those of them that are out with consumers.
     pub in_flight: u64,
-    /// Those that wait for a time: delayed, or after a failed delivery.
+    /// Those that wait for a time: after a failed delivery, or delayed. The
+    /// server learns that a message is delayed when it is its turn, so one
+    /// that no consumer asked for yet is not among them.
     pub waiting: u64,
     /// Those on their way to the dead-letter stream.
     pub dying: u64,
@@ -185,13 +187,15 @@ impl SubscriptionInfo {
         self.partitions.iter().map(|p| p.in_flight).sum()
     }
 
-    /// Messages that wait for a time: delayed, or after a failed delivery.
+    /// Messages that wait for a time: after a failed delivery, or delayed and
+    /// asked for by a consumer.
     #[must_use]
     pub fn waiting(&self) -> u64 {
         self.partitions.iter().map(|p| p.waiting).sum()
     }
 
-    /// Messages that could go out now.
+    /// Messages that could go out now, and delayed ones that no consumer
+    /// asked for yet.
     #[must_use]
     pub fn ready(&self) -> u64 {
         let busy = |p: &SubscriptionPartition| p.in_flight + p.waiting + p.dying;

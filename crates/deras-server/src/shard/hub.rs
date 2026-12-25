@@ -23,11 +23,12 @@ use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use deras_io::{Fs, SeededRng};
+use deras_io::{Fs, Instant, SeededRng};
 use deras_proto::error::ErrorCode;
 use deras_proto::{PartitionUid, ShardId};
 
 use super::Clock;
+use crate::ahead::{self, Ahead};
 use crate::conn::{
     AdminDone, AdminRequest, CallRef, Completion, OUTPUT_HIGH_WATER, Session, Target, Work, WorkOp,
 };
@@ -111,6 +112,8 @@ pub(crate) struct Hub {
     index: usize,
     ring: Ring,
     clock: Clock,
+    /// How far the partitions' clock is ahead of the connections'.
+    ahead: Arc<Ahead>,
     pool: Pool,
     /// What this shard's connections took in and partitions did not write.
     unwritten: Budget,
@@ -332,7 +335,7 @@ impl Hub {
     /// The hub of shard `ring.shard()`, routing by `view`.
     pub(crate) fn new(
         ring: Ring,
-        clock: Clock,
+        (clock, ahead): (Clock, Arc<Ahead>),
         pool: Pool,
         view: Arc<View>,
         limits: &DataConfig,
@@ -342,6 +345,7 @@ impl Hub {
             index: ring.shard(),
             ring,
             clock,
+            ahead,
             pool,
             unwritten: Budget::new(limits.max_unwritten_bytes),
             view: RefCell::new(view),
@@ -354,6 +358,12 @@ impl Hub {
             burials: RefCell::default(),
             max_jobs: limits.max_jobs,
         }
+    }
+
+    /// The time the partitions go by, and the date.
+    fn partition_time(&self) -> (Instant, i64) {
+        let by = self.ahead.by();
+        (ahead::later(self.clock.now(), by), super::wall_ms(by))
     }
 
     /// The buffers this shard's sessions and partitions share.
@@ -493,7 +503,10 @@ impl Hub {
             call: work.call,
         };
         match (work.target, work.op) {
-            (Target::Shard(shard), WorkOp::Data(op)) => {
+            (Target::Shard(shard), WorkOp::Data(mut op)) => {
+                if let DataOp::Watch { until, .. } = &mut op {
+                    *until = ahead::later(*until, self.ahead.by());
+                }
                 let to = usize::from(shard.get());
                 let refused = if to == self.index {
                     self.queue_data(op, reply).err()
@@ -795,28 +808,30 @@ pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S,
                 hub.answer(reply, Completion::Data(done));
             }
         }
-        let now = hub.clock.now();
+        let by = hub.ahead.by();
+        let (now, wall_ms) = hub.partition_time();
         if hub.storage.stop.get() == Stopping::Asked {
             // Boxed, so that the task is not as large as this one step.
             let failure = shutting_down();
-            let failed = Box::pin(data.stop(&failure, now, super::wall_ms())).await;
+            let failed = Box::pin(data.stop(&failure, now, wall_ms)).await;
             hub.storage.stop.set(Stopping::Done(failed));
             if let Some(waker) = hub.storage.stopped.borrow_mut().take() {
                 waker.wake();
             }
         }
         if data.has_work(now) {
-            data.step(now, super::wall_ms()).await;
+            data.step(now, wall_ms).await;
         }
         answer_all(&hub, &mut data);
-        if !hub.storage.is_empty() || data.has_work(hub.clock.now()) {
+        hub.ahead.follow(hub.index, by);
+        if !hub.storage.is_empty() || data.has_work(hub.partition_time().0) {
             // A step that finds everything in memory finishes without
             // waiting, so the task lets the shard's others run before the
             // next round.
             super::yield_now().await;
         } else {
             let more = poll_fn(|cx| {
-                if hub.storage.is_empty() {
+                if hub.storage.is_empty() && !hub.ahead.moved(hub.index, by, cx.waker()) {
                     *hub.storage.waker.borrow_mut() = Some(cx.waker().clone());
                     Poll::Pending
                 } else {
@@ -827,7 +842,8 @@ pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S,
             let more = first(more, data.resumable());
             match deadline {
                 Some(at) => {
-                    let _ = first(more, compio::time::sleep_until(hub.clock.to_std(at))).await;
+                    let at = hub.clock.to_std(ahead::earlier(at, by));
+                    let _ = first(more, compio::time::sleep_until(at)).await;
                 }
                 None => {
                     let _ = more.await;
@@ -893,12 +909,12 @@ async fn apply<S: Fs + Clone>(
     data: &mut Partitions<S, Reply>,
     control: Control,
 ) -> Option<Failure> {
-    let now = hub.clock.now();
+    let (now, wall_ms) = hub.partition_time();
     match control {
         Control::Open(_) if hub.storage.stop.get() != Stopping::No => Some(shutting_down()),
         Control::Open(partition) => {
             let uid = partition.uid;
-            match data.open(partition, super::wall_ms(), now).await {
+            match data.open(partition, wall_ms, now).await {
                 Ok(()) => None,
                 Err(e) => {
                     log::line(&format!("cannot open partition {uid}: {e}"));
@@ -911,7 +927,7 @@ async fn apply<S: Fs + Clone>(
             None
         }
         Control::Share { partition, stream } => {
-            let shared = data.share(partition, &stream, now, super::wall_ms());
+            let shared = data.share(partition, &stream, now, wall_ms);
             let failure = shared.await.err();
             if let Some(failure) = &failure {
                 log::warn(&format!(
@@ -937,7 +953,8 @@ pub(crate) async fn open_partitions<S: Fs + Clone>(
 ) -> Result<(), String> {
     for partition in partitions {
         let uid = partition.uid;
-        data.open(partition, super::wall_ms(), hub.clock.now())
+        let (now, wall_ms) = hub.partition_time();
+        data.open(partition, wall_ms, now)
             .await
             .map_err(|e| format!("cannot open partition {uid}: {e}"))?;
         log_notices(data);
@@ -950,7 +967,8 @@ pub(crate) async fn metadata<S: Fs + Clone>(hub: Rc<Hub>, mut meta: Meta<S>, mut
     loop {
         let (request, reply) = hub.admin.pop().await;
         let mut shards = RingShards { hub: &hub };
-        let done = admin::run(&mut meta, &request, &mut rng, super::wall_ms(), &mut shards).await;
+        let (_, wall_ms) = hub.partition_time();
+        let done = admin::run(&mut meta, &request, &mut rng, wall_ms, &mut shards).await;
         hub.pool.give(request.meta);
         hub.answer(reply, Completion::Admin(done));
     }
