@@ -145,13 +145,19 @@ impl Runner {
         for share in TRIES {
             let rate = Some(most * share / 100);
             let name = |number| format!("{}-{driver}-{share}pct-{number}", workload.id);
-            if !self.once(workload, driver, name(1), rate).await?.kept_up {
-                continue;
+            let mut kept_up = true;
+            for number in 1..=self.plan.shape.runs {
+                kept_up = self
+                    .once(workload, driver, name(number), rate)
+                    .await?
+                    .kept_up;
+                if !kept_up {
+                    break;
+                }
             }
-            for number in 2..=self.plan.shape.runs {
-                self.once(workload, driver, name(number), rate).await?;
+            if kept_up {
+                return Ok(());
             }
-            return Ok(());
         }
         Err(format!("{} kept up with no rate", workload.id))
     }

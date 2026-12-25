@@ -85,13 +85,20 @@ impl Recorder {
 
     /// A record that was due at `due` arrived at `now`.
     pub(crate) fn record(&self, due: u64, now: u64) {
-        let took = now.saturating_sub(due).max(SMALLEST);
+        self.record_all(&[due], now);
+    }
+
+    /// Records that were due at `dues` arrived at `now`.
+    pub(crate) fn record_all(&self, dues: &[u64], now: u64) {
         let mut inner = self.lock();
-        inner.recent.latencies.saturating_record(took);
-        inner.recent.records += 1;
-        if self.window.holds(due) {
-            inner.window.latencies.saturating_record(took);
-            inner.window.records += 1;
+        for &due in dues {
+            let took = now.saturating_sub(due).max(SMALLEST);
+            inner.recent.latencies.saturating_record(took);
+            inner.recent.records += 1;
+            if self.window.holds(due) {
+                inner.window.latencies.saturating_record(took);
+                inner.window.records += 1;
+            }
         }
     }
 

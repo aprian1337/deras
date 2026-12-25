@@ -11,6 +11,8 @@
 //! it runs in one process, on one clock.
 
 use std::collections::HashMap;
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -29,6 +31,13 @@ const STAMP: usize = 8;
 /// Values start at random places in this much noise, so that a file system
 /// or disk that compresses has nothing to gain.
 const NOISE: usize = 1 << 20;
+/// A producer whose records are due closer together than this many
+/// nanoseconds sends what is due once every `PAUSE`. Waking up for each
+/// would take the CPUs the node is meant to be loaded with.
+const DENSE: u64 = 50_000;
+const PAUSE: u64 = 1_000_000;
+/// How many answers a producer looks at with one look at the clock.
+const ANSWERS: usize = 256;
 /// How long records still under way may take once the producers have stopped.
 const DRAIN: Duration = Duration::from_secs(30);
 /// A run that is this far behind will not catch up.
@@ -148,6 +157,16 @@ impl Schedule {
     fn advance(&mut self) {
         self.next += self.producers;
     }
+
+    /// How long to sleep when the next record is due in `early` nanoseconds.
+    fn pause(&self, early: u64) -> u64 {
+        let apart = self.producers.saturating_mul(1_000_000_000) / self.rate.max(1);
+        if apart < DENSE {
+            early.max(PAUSE)
+        } else {
+            early
+        }
+    }
 }
 
 /// Runs `load`; `usage` says what the node has used so far.
@@ -263,7 +282,8 @@ async fn produce(
         if early > 0 {
             // This thread has nothing else to do, and the system's sleep is
             // far finer than the runtime's timer.
-            thread::sleep(Duration::from_nanos(early));
+            let pause = schedule.map_or(early, |s| s.pause(early));
+            thread::sleep(Duration::from_nanos(pause));
         }
         if let Some(schedule) = &mut schedule {
             schedule.advance();
@@ -302,11 +322,30 @@ async fn acknowledged(
     sending: Arc<Sending>,
     recorder: Arc<Recorder>,
 ) {
-    while let Some((due, delivery)) = deliveries.recv().await {
-        match delivery.await {
-            Ok(_) => recorder.record(due, sending.clock.now()),
-            Err(error) => sending.failures.add(&error),
+    let mut some = Vec::with_capacity(ANSWERS);
+    let mut stored = Vec::with_capacity(ANSWERS);
+    while deliveries.recv_many(&mut some, ANSWERS).await > 0 {
+        let mut now = sending.clock.now();
+        for (due, mut delivery) in some.drain(..) {
+            let mut waited = false;
+            let answer = poll_fn(|cx| {
+                let answer = Pin::new(&mut delivery).poll(cx);
+                waited |= answer.is_pending();
+                answer
+            });
+            let answer = answer.await;
+            if waited {
+                recorder.record_all(&stored, now);
+                stored.clear();
+                now = sending.clock.now();
+            }
+            match answer {
+                Ok(_) => stored.push(due),
+                Err(error) => sending.failures.add(&error),
+            }
         }
+        recorder.record_all(&stored, now);
+        stored.clear();
     }
 }
 
@@ -450,6 +489,10 @@ mod tests {
             }
         }
         assert_eq!(due, [0, 1, 2, 3, 4, 5].map(|ms| ms * 1_000_000));
+        assert_eq!(schedules[0].pause(7), 7, "each on its own");
+        schedules[0].rate = 1_000_000;
+        assert_eq!(schedules[0].pause(7), PAUSE, "many at a time");
+        assert_eq!(schedules[0].pause(2 * PAUSE), 2 * PAUSE);
         // No error adds up, whatever the rate.
         let far = Schedule {
             next: 3_000_000_000,

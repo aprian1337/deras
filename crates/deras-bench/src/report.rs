@@ -24,7 +24,7 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
         "+++\n\
          title = \"Benchmark results\"\n\
          description = \"What one Deras node did under load, on which machine, and every number behind it.\"\n\
-         weight = 3\n\
+         weight = 9\n\
          +++\n\n\
          <!-- Written by `cargo xtask bench report`. Run it again instead of editing. -->\n\n\
          Measured on {date} with Deras {} at commit `{}`.",
@@ -71,7 +71,17 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
 }
 
 fn section(out: &mut String, workload: Workload, results: &Results) {
-    let groups = groups(results, workload);
+    let mut groups = groups(results, workload);
+    if matches!(workload.rates, workload::Rates::Highest) {
+        // The tries on the way to the highest rate are in the results only.
+        let holds = |group: &Group<'_>| group.runs.iter().all(|run| run.kept_up);
+        if groups
+            .iter()
+            .any(|group| group.median.target_rate.is_some() && holds(group))
+        {
+            groups.retain(holds);
+        }
+    }
     if groups.is_empty() {
         return;
     }
@@ -99,10 +109,13 @@ fn section(out: &mut String, workload: Workload, results: &Results) {
             None => format!("{:.0} MB/s, as fast as it goes", run.megabytes()),
             Some(rate) => {
                 let rate = (rate * run.value_bytes as u64 + MB / 2) / MB;
-                let kept = if run.kept_up {
-                    ""
+                let behind = runs.iter().filter(|run| !run.kept_up).count();
+                let kept = if behind == runs.len() {
+                    ", more than it takes".to_owned()
+                } else if behind > 0 {
+                    format!(", where {behind} of {} runs fell behind", runs.len())
                 } else {
-                    ", more than it takes"
+                    String::new()
                 };
                 let retention = run.retention_bytes.map_or_else(String::new, |bytes| {
                     format!(", keeping {} MiB per partition", bytes >> 20)
