@@ -343,6 +343,14 @@ mod tests {
     }
 
     #[test]
+    fn a_key_goes_where_its_hash_does() {
+        let starts: Vec<u64> = even_starts(count(4)).collect();
+        let router = Router::new(HashVersion::Xxh3, &starts).unwrap();
+        // Its hash is in the table above, in the last quarter.
+        assert_eq!(router.partition_of_key(b"customer-42"), 3);
+    }
+
+    #[test]
     fn routers_refuse_ranges_that_leave_keys_out() {
         let v = HashVersion::Xxh3;
         assert_eq!(Router::new(v, &[]).err(), Some(RangeError::Empty));
