@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,15 @@ async fn a_test_starts_a_broker_produces_and_consumes_in_under_a_second() {
     broker.stop().await.unwrap();
     let took = started.elapsed();
     assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// The kernel closes the listeners of a broker that stopped a moment later.
+fn wait_until_gone(address: SocketAddr) {
+    let give_up = Instant::now() + Duration::from_secs(20);
+    while TcpStream::connect(address).is_ok() {
+        assert!(Instant::now() < give_up, "{address} is still open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 async fn end_offset(broker: &Broker) -> u64 {
@@ -72,7 +81,7 @@ async fn a_restart_keeps_the_address_and_what_is_in_a_directory() {
     assert_eq!(broker.address(), address);
     assert_eq!(end_offset(&broker).await, 1);
     broker.stop().await.unwrap();
-    TcpListener::bind(address).unwrap();
+    wait_until_gone(address);
 
     let mut broker = Broker::builder().listen(address).start().await.unwrap();
     assert_eq!(broker.address(), address);
@@ -96,7 +105,7 @@ async fn a_directory_outlives_the_brokers_that_use_it() {
     orders.publish(Message::new("kept")).await.unwrap();
     let address = broker.address();
     drop(broker);
-    assert!(TcpStream::connect(address).is_err(), "dropping it stops it");
+    wait_until_gone(address);
     let broker = start().await.unwrap();
     assert_eq!(end_offset(&broker).await, 1);
 }

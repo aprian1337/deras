@@ -231,6 +231,16 @@ mod tests {
 
     use super::*;
 
+    /// The kernel ends a shard's ring in the background, and its listener
+    /// is open until then.
+    fn wait_until_gone(address: SocketAddr) {
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while TcpStream::connect(address).is_ok() {
+            assert!(Instant::now() < give_up, "{address} is still open");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn a_node_starts_logs_where_it_is_told_and_stops() {
         let lines = Arc::new(Mutex::new(Vec::new()));
@@ -248,7 +258,7 @@ mod tests {
         assert!(node.is_running());
         TcpStream::connect(address).unwrap();
         node.stop().unwrap();
-        TcpStream::connect(address).unwrap_err();
+        wait_until_gone(address);
         let lines = lines.lock().unwrap();
         assert!(lines[0].starts_with("listening on 127.0.0.1:"), "{lines:?}");
         assert!(lines[0].ends_with(", 0 partitions"), "{lines:?}");
@@ -271,7 +281,7 @@ mod tests {
         assert!(!node.is_running());
         let address = node.address();
         drop(node);
-        TcpStream::connect(address).unwrap_err();
+        wait_until_gone(address);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

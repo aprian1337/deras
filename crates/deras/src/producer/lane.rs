@@ -885,3 +885,6 @@ async fn first_of(answers: &mut [Awaited]) -> (usize, Result<Incoming, Error>) {
     })
     .await
 }
+
+#[cfg(test)]
+mod tests;
