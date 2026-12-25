@@ -190,7 +190,9 @@ impl<S: Fs + Clone> Partition<S> {
     /// the newest snapshot that can be read and that the log still covers,
     /// then from the batches after it. Without one, every batch of the log
     /// is read back, through `segments` for batches the tail cache lacks.
-    /// `now` starts the idle time of the producers replayed.
+    /// Batches the disk damaged are passed over: a retry of one of them is
+    /// not known as a retry any more. `now` starts the idle time of the
+    /// producers replayed.
     ///
     /// # Errors
     ///
@@ -443,7 +445,8 @@ fn rolled(appended: &Appended) -> bool {
 }
 
 /// Records every batch of `log` from `from` on, and returns how many there
-/// were, or `None` if `from` is not where a batch starts.
+/// were, or `None` if `from` is not where a batch starts. Batches that the
+/// disk damaged are passed over.
 async fn replay<S: Fs>(
     log: &mut PartitionLog<S>,
     producers: &mut ProducerState,
@@ -457,11 +460,24 @@ async fn replay<S: Fs>(
     let mut buf = Vec::with_capacity(REPLAY_CHUNK);
     let mut next = from;
     let mut count = 0_u64;
+    // Whether the batch at `from` is still to come.
+    let mut first = true;
     while next < log.committed_offset() {
         buf.clear();
-        let read = log
+        let read = match log
             .read(next, REPLAY_CHUNK, &mut buf, cache, segments)
-            .await?;
+            .await
+        {
+            Ok(read) => read,
+            // Who wrote the damaged batches is not known any more. The
+            // partition serves the others, so it opens without them.
+            Err(StorageError::Damaged(damage)) => {
+                assert!(damage.resume > next, "damage has an end");
+                (next, first) = (damage.resume, false);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let mut rest = buf.as_slice();
         while !rest.is_empty() {
             let Decoded::Batch(view, len) = batch::decode(rest, partition, &limits)
@@ -469,9 +485,10 @@ async fn replay<S: Fs>(
             else {
                 unreachable!("the log returns whole batches")
             };
-            if count == 0 && view.base_offset() != from {
+            if first && view.base_offset() != from {
                 return Ok(None);
             }
+            first = false;
             let last = Offset::new(
                 view.base_offset().get() + u64::from(view.last_offset_delta().unsigned_abs()),
             );
