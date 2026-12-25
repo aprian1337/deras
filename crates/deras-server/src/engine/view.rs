@@ -118,7 +118,6 @@ impl Standings {
 
 /// One subscription of a stream, as every shard sees it.
 #[derive(Debug)]
-#[non_exhaustive]
 pub struct SubscriptionView {
     /// Its identity.
     pub uid: SubscriptionUid,

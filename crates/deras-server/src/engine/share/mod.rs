@@ -169,7 +169,8 @@ struct Member<R> {
 pub(super) struct Shares<S: Fs, R> {
     journal: Journal<S>,
     partition: PartitionUid,
-    groups: BTreeMap<SubscriptionUid, Member<R>>,
+    /// Boxed, since the map allocates room for eleven at a time.
+    groups: BTreeMap<SubscriptionUid, Box<Member<R>>>,
     /// Settlements to answer once the journal has them.
     replies: Vec<(R, SettleDone)>,
     handed: Vec<Handed>,
@@ -278,7 +279,9 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                 let seed = shares.seed(view.uid, shard.now);
                 let config = view.config.clone();
                 let group = Group::restore(config, image, seed, shard.now, shard.wall_ms);
-                shares.groups.insert(view.uid, Member::new(view, group));
+                shares
+                    .groups
+                    .insert(view.uid, Box::new(Member::new(view, group)));
             }
         }
         shares.sync(home, shard).await?;
@@ -362,7 +365,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         for (view, start) in new {
             let seed = self.seed(view.uid, shard.now);
             let group = Group::new(view.config.clone(), start, seed);
-            self.groups.insert(view.uid, Member::new(view, group));
+            self.groups
+                .insert(view.uid, Box::new(Member::new(view, group)));
         }
         self.publish(home.stream, home.log);
         self.active = true;
@@ -519,6 +523,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         self.groups
             .get_mut(&subscription)
+            .map(|member| &mut **member)
             .ok_or_else(|| unknown(subscription))
     }
 
