@@ -1,0 +1,39 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Runs a Deras node, and creates, writes and reads its streams.
+
+Usage:
+  deras COMMAND [options]
+
+Examples:
+  deras dev                   run a node to try things on
+  deras produce sample hello  write a record
+  deras tail sample           watch records arrive
+
+Commands:
+  start    run a node
+  dev      run a node to try things on; its data is gone when it stops
+  stream   create, list, describe, change, and delete streams
+  produce  write records to a stream
+  consume  read the records of a stream
+  tail     print the records of a stream as they arrive
+  config   check and print the configuration of a node without starting it
+  tune     check this machine for what slows a node down, and fix it
+  version  print the version, and check for a newer one
+  upgrade  replace this program with the newest release
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text
+
+`deras COMMAND --help` explains a command.
+
+Exit status:
+  0   success
+  1   the command or the node failed; stderr says why
+  2   the command line is wrong; nothing was done
+  78  the configuration is invalid; nothing was started and no data was touched

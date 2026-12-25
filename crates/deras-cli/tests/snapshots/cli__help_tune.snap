@@ -1,0 +1,27 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Check this machine for what slows a node down, and fix it.
+
+Usage:
+  deras tune [options]
+
+Examples:
+  deras tune                       check, and change nothing
+  sudo deras tune --apply          write the fixes
+  sudo -u deras deras tune --disk  measure the data directory's disk
+
+Options:
+  --apply          write the fixes to files under /etc that survive a restart (needs root)
+  --revert         remove the files --apply wrote (needs root)
+  --disk           measure the disk of the data directory for about a minute and write what it can do to io-profile.toml there
+  --data-dir PATH  the node's data directory (default /var/lib/deras)
+  --user NAME      the user the node runs as (default deras)
+  --root PATH      check or change the system mounted here instead of the running one
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

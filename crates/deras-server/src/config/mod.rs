@@ -29,8 +29,9 @@ use deras_term::Diagnostic;
 
 pub(crate) use options::{OPTIONS, Spec, by_flag};
 
+pub(crate) use options::quote;
 #[cfg(any(test, feature = "fuzzing"))]
-pub(crate) use options::{MAX_SHARDS, SHARDS, Value, quote};
+pub(crate) use options::{MAX_SHARDS, SHARDS, Value};
 pub(crate) use render::{reference, shards_reason, show, show_json, validation_json};
 
 #[cfg(not(any(test, feature = "fuzzing")))]
@@ -41,8 +42,17 @@ use options::SHARED_CORES_UP_TO;
 /// bytes; anything near this is a mistake, such as pointing at a data file.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Environment variables with the `DERAS_` prefix that are not options.
-const NOT_OPTIONS: [&str; 2] = ["DERAS_CONFIG", "DERAS_FAULT"];
+/// Environment variables with the `DERAS_` prefix that are not options: the
+/// node's own, and those of the program it is part of.
+const NOT_OPTIONS: [&str; 7] = [
+    "DERAS_CONFIG",
+    "DERAS_CONTAINER",
+    "DERAS_FAULT",
+    "DERAS_NO_UPDATE_CHECK",
+    "DERAS_SERVERS",
+    "DERAS_TEST_RELEASE_KEYS",
+    "DERAS_UPDATE_URL",
+];
 
 /// Longest piece of a rejected value or an unknown name quoted back in a
 /// message.
@@ -357,9 +367,7 @@ fn apply_env(
         let Some(spec) = options::by_env(name) else {
             let fix = match suggest(name, OPTIONS.iter().map(|s| s.env)) {
                 Some(known) => format!("rename it to {known}, or unset it"),
-                None => {
-                    String::from("unset it; `deras-server config reference` lists every option")
-                }
+                None => String::from("unset it; `deras config reference` lists every option"),
             };
             warnings.push(Problem {
                 option: None,

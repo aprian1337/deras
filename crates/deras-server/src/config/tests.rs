@@ -129,7 +129,7 @@ fn every_problem_is_reported_at_once() {
     runtime.driver (deras.toml:4): expected a string, found an integer
       fix: set it to "auto", "io_uring", or "polling"
     tls (deras.toml:5): unknown option
-      fix: remove it; `deras-server config reference` lists every option
+      fix: remove it; `deras config reference` lists every option
     runtime.drain_timeout_ms (environment variable DERAS_RUNTIME_DRAIN_TIMEOUT_MS): `soon` is not accepted
       fix: set it to a whole number of milliseconds from 0 to 600000
     listen.native (flag --listen): `localhost` is not accepted
@@ -236,7 +236,9 @@ fn unknown_environment_variables_are_warnings() {
             ("DERAS_RUNTIME_SHRADS", "4"),
             ("DERAS_SOMETHING_ELSE", "1"),
             ("DERAS_CONFIG", "x.toml"),
+            ("DERAS_CONTAINER", "1"),
             ("DERAS_FAULT", "none"),
+            ("DERAS_SERVERS", "deras://a:7400"),
             ("PATH", "/bin"),
         ],
         &[],
@@ -247,7 +249,7 @@ fn unknown_environment_variables_are_warnings() {
     DERAS_RUNTIME_SHRADS is not a configuration option, so it is ignored
       fix: rename it to DERAS_RUNTIME_SHARDS, or unset it
     DERAS_SOMETHING_ELSE is not a configuration option, so it is ignored
-      fix: unset it; `deras-server config reference` lists every option
+      fix: unset it; `deras config reference` lists every option
     ");
     assert_eq!(loaded.config, Config::default());
 }
@@ -540,7 +542,7 @@ fn a_quoted_key_with_a_dot_is_not_an_option() {
     let toml = file("\"data_dir.x\" = \"d\"\n\"data_dir\" = \"d\"\n");
     insta::assert_snapshot!(problems(run(Some(&toml), &[], &[])), @r#"
     data_dir.x (deras.toml:1): a quoted key with a dot names no option
-      fix: remove it; `deras-server config reference` lists every option
+      fix: remove it; `deras config reference` lists every option
     "#);
     // Quoting each part is the same as writing it bare.
     let toml = file("\"runtime\".\"shards\" = 2\n\"data_dir\" = \"d\"\n");

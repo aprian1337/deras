@@ -1,0 +1,21 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Show a stream's subjects, settings, and partitions.
+
+Usage:
+  deras stream describe STREAM [options]
+
+Arguments:
+  STREAM  name of the stream
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

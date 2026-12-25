@@ -62,7 +62,7 @@ pub(crate) struct StreamRoute {
     pub(crate) generation: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeRoute {
     host: String,
     port: u16,
@@ -419,8 +419,10 @@ impl Cluster {
         // The node may have started again somewhere else.
         let newest = self.newest();
         lock(&self.state).doubted = newest;
-        // Only when the node itself can be reached is its port the problem.
-        if pick(&self.entry, open).is_some() {
+        // Only when the node itself can be reached is its port the problem,
+        // and only if it still is its port: others may have asked meanwhile.
+        let current = self.addresses(key).is_ok_and(|(_, now)| now == own);
+        if current && pick(&self.entry, open).is_some() {
             lock(&self.state)
                 .indirect
                 .insert(key.0, Instant::now() + RETRY_DIRECT_AFTER);
@@ -603,7 +605,13 @@ impl Cluster {
             router: stream.router,
         });
         let mut state = lock(&self.state);
-        state.nodes.extend(nodes);
+        for (id, node) in nodes {
+            // Its new ports may well be reached where the old ones were not.
+            if state.nodes.get(&id) != Some(&node) {
+                state.indirect.remove(&id);
+            }
+            state.nodes.insert(id, node);
+        }
         state.streams.insert(name.to_owned(), Arc::clone(&route));
         Ok(route)
     }
@@ -756,6 +764,7 @@ mod tests {
 
     /// A partition is asked for at the port of its shard while that can be
     /// reached, and through the shared port for a while after it could not.
+    #[cfg(target_os = "linux")] // Elsewhere, one shard takes the shared port.
     #[tokio::test]
     async fn a_shard_is_reached_directly_unless_that_failed_lately() {
         let broker = Broker::builder()
@@ -979,8 +988,45 @@ mod tests {
         assert!(matches!(third, Err(Error::Closed)), "{third:?}");
     }
 
+    /// A node that started again has other ports, which are tried even if
+    /// the old ones could not be reached.
+    #[tokio::test]
+    async fn new_ports_are_tried_at_once() {
+        let broker = Broker::builder()
+            .temp_dir()
+            .shards(2)
+            .start()
+            .await
+            .unwrap();
+        let client = Client::builder(&broker.url())
+            .environment(false)
+            .connect()
+            .await
+            .unwrap();
+        let create = client.admin().create_stream("orders");
+        create.create().await.unwrap();
+        let cluster = client.cluster();
+        let route = cluster.stream("orders").await.unwrap();
+        let node = route.partitions[0].leader;
+        let until = Instant::now() + RETRY_DIRECT_AFTER;
+        let failed = || _ = lock(&cluster.state).indirect.insert(node, until);
+        failed();
+        let route = cluster.refresh("orders", route.generation).await.unwrap();
+        assert!(cluster.is_indirect(node), "the same ports");
+        lock(&cluster.state)
+            .nodes
+            .get_mut(&node)
+            .unwrap()
+            .shard_ports
+            .reverse();
+        cluster.refresh("orders", route.generation).await.unwrap();
+        assert!(!cluster.is_indirect(node));
+        client.close().await.unwrap();
+    }
+
     /// A shard's port that leads to another shard is not used, and what a
     /// client finds on its way through the shared port is kept.
+    #[cfg(target_os = "linux")] // Elsewhere, one shard takes the shared port.
     #[tokio::test]
     async fn a_port_that_leads_to_the_wrong_shard_is_not_used() {
         let broker = Broker::builder()

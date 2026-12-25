@@ -12,7 +12,10 @@ The workspace keeps protocol and consensus logic apart from anything that does I
 | `deras-proto` | Wire types and frame encoding, also free of I/O |
 | `deras-io` | The seam to the outside world: clock, randomness, network, and storage traits, with in-memory doubles for tests and the real implementation on the compio runtime |
 | `deras-sim` | The deterministic simulator that runs state machines on a virtual clock and network |
-| `deras-server` | The node binary: one shard per core, each running the state machines on the real runtime |
+| `deras-server` | The node: one shard per core, each running the state machines on the real runtime |
+| `deras-cli` | The `deras` command, the one program a release ships: it runs a node, works with streams, checks the machine, and upgrades itself |
+| `deras-term` | How every command writes to the terminal |
+| `deras-release` | The signed list of releases that update checks read |
 | `deras` | The Rust SDK, published for users |
 | `deras-embedded` | A whole node inside another program, for tests |
 | `deras-testcontainers` | The container image as a Testcontainers module |

@@ -345,6 +345,7 @@ async fn a_consumer_goes_on_after_the_node_restarts() {
 
 /// The partitions of a node with several shards are read through its shared
 /// port alone, as behind a container's port mapping.
+#[cfg(target_os = "linux")] // Elsewhere, one shard takes the shared port.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_shard_is_reached_through_one_port() {
     let broker = Broker::builder()

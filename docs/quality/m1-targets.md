@@ -39,7 +39,7 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 
 Every published number follows [PLAN 9.2](../../PLAN.md#92-fairness-rules). For M1, which compares Deras with its own targets and not with other systems yet:
 
-1. **Machine.** The single-node reference from [PLAN 9.5](../../PLAN.md#95-environments): the documented bare-metal machine or one `i4i.4xlarge`-class instance with local NVMe. Record the CPU model, core count, memory, kernel, file system and mount options, disk model and firmware, the output of `deras tune` (#99) once it exists, and the I/O driver the node chose.
+1. **Machine.** The single-node reference from [PLAN 9.5](../../PLAN.md#95-environments): the documented bare-metal machine or one `i4i.4xlarge`-class instance with local NVMe. Record the CPU model, core count, memory, kernel, file system and mount options, disk model and firmware, the output of `deras tune` and its `io-profile.toml`, and the I/O driver the node chose.
 2. **Disk baseline**, on the data directory's file system, before every run:
 
    ```sh
@@ -111,7 +111,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Results on stdout, everything else on stderr; `--output json` for scripts | Command Line Interface Guidelines (clig.dev) | #92 |
+| Results on stdout, everything else on stderr; `--output json` for scripts | Command Line Interface Guidelines (clig.dev) | Done: #185, with the real binary's output pinned by snapshots |
 | Color only on a terminal and never with `NO_COLOR`; errors say what happened and how to fix it; distinct exit codes; help leads with examples | clig.dev, no-color.org | Done: [terminal output conventions](../terminal-output.md), implemented by `deras-term` (#127) |
 
 ### Configuration
@@ -121,7 +121,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | One option table drives the file, environment, flags, validation, and reference docs | | Done: #89 |
 | Every problem listed with its fix; nothing touched on invalid configuration | | Done: exit 78 |
 | The parser is fuzzed | PLAN 10.1 | Done: the `config` fuzz target covers the file, the environment, and the command line in Fuzz smoke (#126) |
-| The disk is measured once and the profile reused on identical hardware | Redpanda `rpk iotune`, ScyllaDB | #99 |
+| The disk is measured once and the profile reused on identical hardware | Redpanda `rpk iotune`, ScyllaDB | Done: `deras tune --disk` (#185); nothing limits I/O by it yet |
 
 ### Packaging and releases
 
@@ -129,6 +129,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 |---|---|---|
 | Signed archives with provenance, an SBOM, checksums checked by the installer | SLSA, Sigstore | #95, #97 |
 | Signed package repositories, never `trusted=yes` | | #96 |
+| Updates announced from one signed list that cannot be rolled back; nothing upgrades by itself | The Update Framework, rustup | Done: ADR 0015 (#185) |
 | A hardened service unit with its exposure score checked | `systemd-analyze security` | Done: #98 |
 | Reproducible release builds | PLAN 12.3 | Gap: #128 (M5) |
 
@@ -144,7 +145,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Done: 256 seeds per pull request, and 4 million new seeds every night (`nightly.yml`) |
+| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Done: 256 seeds per pull request, and 1.2 million new seeds every night (`nightly.yml`) |
 | Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; 30 minutes per target every night, with a corpus that grows between nights; applying to OSS-Fuzz is a maintainer step |
 | Mutation testing | | Done on each diff, and every mutant of the storage, core, and protocol crates weekly |
 | Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Done: runs of the partition log (#183) and of a whole node through the SDK (#184), on every pull request that can change them and nightly |
@@ -173,8 +174,8 @@ On 2026-12-24 the open issues were combined into six, each done in one pull requ
 |---|---|---|
 | #183 | Storage on a running node (#121 storage half, #125, #155, #168) | Done |
 | #184 | Rust SDK, embedded broker, crash tests of a node (#90, #91, #93, #121 server half) | Done |
-| #185 | `deras` command line (#92, #99, #100) | Next |
-| #186 | Linux packages and container image (#96, #97) | |
+| #185 | `deras` command line (#92, #99, #100) | Done |
+| #186 | Linux packages and container image (#96, #97) | Next |
 | #187 | Benchmarks and memory (#94, #134, #157) | |
 | #188 | M1 documentation, exit criteria, release 0.0.2 (#101, #102) | Last |
 

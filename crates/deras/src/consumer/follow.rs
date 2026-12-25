@@ -22,7 +22,7 @@ use tokio::time::{Instant, sleep, timeout};
 use super::Place;
 use super::budget::{Amount, Share};
 use crate::admin;
-use crate::cluster::Cluster;
+use crate::cluster::{Cluster, StreamRoute};
 use crate::conn::{Subscription, SubscriptionEvent};
 use crate::retry::Backoff;
 use crate::wire::{self, Incoming, Refusal};
@@ -357,22 +357,36 @@ impl Follower {
             filter,
             ..
         } = &*self.shared;
-        let route = if self.stale == 0 {
+        let mut route = if self.stale == 0 {
             cluster.stream(stream).await?
         } else {
             cluster.refresh(stream, self.stale).await?
         };
-        let partition = route
-            .partitions
-            .iter()
-            .find(|partition| partition.uid == self.partition)
-            .filter(|_| route.uid == *uid)
-            .ok_or_else(|| Error::Server {
-                api: "Subscribe",
-                code: ErrorCode::UNKNOWN_STREAM,
-                message: format!("stream {stream} was deleted, and another has its name now"),
-            })?;
-        let conn = cluster.to_shard_of(partition).await?;
+        let find = |route: &StreamRoute| {
+            let mut partitions = route.partitions.iter();
+            partitions
+                .find(|partition| partition.uid == self.partition)
+                .filter(|_| route.uid == *uid)
+                .copied()
+                .ok_or_else(|| Error::Server {
+                    api: "Subscribe",
+                    code: ErrorCode::UNKNOWN_STREAM,
+                    message: format!("stream {stream} was deleted, and another has its name now"),
+                })
+        };
+        let conn = match cluster.to_shard_of(&find(&route)?).await {
+            Ok(conn) => conn,
+            Err(error) => {
+                // The node may have started again with other ports. Failing to
+                // reach it makes the client ask, so look once at the answer.
+                let newer = cluster.stream(stream).await?;
+                if newer.generation == route.generation {
+                    return Err(error.into());
+                }
+                route = newer;
+                cluster.to_shard_of(&find(&route)?).await?
+            }
+        };
         let request = SubscribeRequest::new(
             self.partition,
             self.next.map_or(self.start, Position::Offset),

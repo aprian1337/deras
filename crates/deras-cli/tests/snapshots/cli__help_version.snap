@@ -1,0 +1,20 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Print the version, and check for a newer one.
+
+Usage:
+  deras version [options]
+
+Examples:
+  deras version --check  is there a newer one?
+
+Options:
+  --check  ask for the newest release now, and whether this one is still supported
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

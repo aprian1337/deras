@@ -32,7 +32,7 @@ thiserror.workspace = true
 deras-io = { workspace = true, features = ["compio"] }
 deras-proto.workspace = true
 serde_json = { workspace = true, optional = true }
-toml.workspace = true
+toml = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 gungraun.workspace = true
@@ -56,15 +56,7 @@ fuzzing = ["dep:serde_json"]
 [lints]
 workspace = true
 
-# The node ships as a release binary even though the crate is not on crates.io.
+# People run the node as `deras start`, from deras-cli. This binary is the
+# same node without the rest, for the tests of this crate.
 [package.metadata.dist]
-dist = true
-
-# `cargo binstall` downloads the release archive instead of building from source.
-# The crate is not on crates.io, so binstall reads this from the repository:
-# `cargo binstall --git https://github.com/aprian1337/deras deras-server`.
-[package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
-pkg-fmt = "txz"
-bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
-disabled-strategies = ["quick-install"]
+dist = false

@@ -570,7 +570,7 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 
 **Production setup**
 - `deras tune` checks a machine and prints each finding with its fix: kernel version and io_uring availability, filesystem (XFS recommended for data directories, ext4 supported), disk scheduler, CPU frequency governor, transparent huge pages, swappiness, open-file and locked-memory limits, NUMA layout, and clock synchronization. `deras tune --apply` writes the fixes as files under `/etc/sysctl.d`, `/etc/udev/rules.d`, and `/etc/security/limits.d`, so they survive a reboot, and `deras tune --revert` removes them.
-- `deras tune --disk` measures the data disk once (read and write bandwidth and IOPS at several queue depths) and writes `io-profile.toml`, which the node uses for its I/O scheduler. Nodes on identical hardware can reuse the file instead of measuring again.
+- `deras tune --disk` measures the data disk once (read and write bandwidth and IOPS at several queue depths) and writes `io-profile.toml`, which the node logs at start and its I/O scheduler uses (section 8). Nodes on identical hardware can reuse the file instead of measuring again.
 - The systemd unit runs Deras as a static `deras` user with `Type=notify` (readiness sent with `sd_notify` once the node is ready), `WatchdogSec`, `ProtectSystem=strict` with the data directory as the only writable path, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`, an empty capability set, and `SystemCallFilter=@system-service` plus the io_uring calls. CI runs `systemd-analyze security` on the unit and fails above an exposure score of 2.0.
 - A production checklist page in the docs lists everything above plus TLS, authentication, backups, monitoring, and the sizing rules in 5.20, and `deras doctor` checks the same list on a running node.
 
@@ -944,6 +944,7 @@ deras/
 │   ├── deras-conformance/         protocol conformance suite for every SDK
 │   ├── deras-embedded/            in-process broker for tests and embedding
 │   ├── deras-cli/                 `deras` CLI and `deras top` TUI
+│   ├── deras-release/             the signed list of releases
 │   ├── deras-sim/                 deterministic simulation harness and scenarios
 │   └── deras-bench/               load generator, report builder
 ├── operator/                      Kubernetes operator (kube-rs) and CRDs
@@ -1165,7 +1166,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
   - `pull-request.yml` checks that the title is a Conventional Commit and labels the pull request by area (changed paths), kind (title type), size (lines changed), and `breaking-change` (a `!` in the title).
   - Pull requests land with a merge commit (`Merge pull request #N from …`), so `main` records which pull request brought each change; the Conventional Commits underneath land unchanged and feed the changelog, which skips the merge commits themselves.
   - A merge to `main` deploys nothing to users. A maintainer starts `release-plz.yml` by hand when a milestone is complete or a fix release is due (12.1); it opens one release pull request (`chore: release vX.Y.Z`) with the next version and a changelog generated from Conventional Commits. On the `0.0` line the next version is always the next patch, even after a breaking change; the maintainer checks the number before merging.
-  - Merging the release pull request is the decision to release. The release job, in the `release` environment, publishes the crates, creates the `vX.Y.Z` tag and a draft GitHub Release with that changelog, and starts `release-binaries.yml` on the tag. That workflow has `dist` build the archives, installers, and Homebrew formula (`release-build.yml`), installs each of them, signs and attests every file, attaches them to the draft, publishes it, and updates the Homebrew tap. Container images are built in the same workflow. No manual steps, and no tag is ever created by hand.
+  - Merging the release pull request is the decision to release. The release job, in the `release` environment, publishes the crates, creates the `vX.Y.Z` tag and a draft GitHub Release with that changelog, and starts `release-binaries.yml` on the tag. That workflow has `dist` build the archives, installers, and Homebrew formula (`release-build.yml`), installs each of them, signs and attests every file, attaches them to the draft, publishes it, adds the release to the signed release list (`release-manifest.yml`), and updates the Homebrew tap. Container images are built in the same workflow. No manual steps, and no tag is ever created by hand.
   - `release-binaries.yml`, started by hand on a branch, is the dry run: the same build, installs, signatures, and attestations, verified, with the files kept as workflow artifacts for seven days and nothing published. `ci.yml` runs `release-build.yml` on every pull request that touches the release configuration.
   - The documentation website deploys from `main` through Cloudflare Workers Builds (section 17), because docs should follow the code; versioned docs pages are cut from release tags.
 - **Publishing to crates.io** uses trusted publishing (OIDC from the `release` environment, short-lived tokens), configured for `deras` and `deras-proto` against `release-plz.yml`. No long-lived registry token exists anywhere.
@@ -1481,11 +1482,11 @@ Upgrading Deras should be boring. Users learn that a release is ready from the t
 
 Every tool learns about releases from one file, not from scraping web pages or calling the GitHub API.
 
-- **Location.** `releases.json`, served from the documentation site (`/releases.json`, static, cacheable, no server code). Mirrors and air-gapped installs can serve the same file from anywhere, or load it from disk.
+- **Location.** `releases.json`, served from the documentation site (`/releases.json`, a redirect to a branch that holds nothing else, no server code). Mirrors and air-gapped installs can serve the same file from anywhere, or load it from disk.
 - **Contents.** For each release: version, channel, date, support end date, severity (`security`, `data-loss`, `bugfix`, `feature`), CVE and advisory IDs, oldest version it can be upgraded from, feature levels it introduces, a one-line summary, links to the release notes and upgrade notes, and artifact digests.
 - **Signed.** The manifest is signed with an Ed25519 release key whose public half is compiled into every Deras binary. There are two keys, so one can be rotated without breaking clients. An unsigned or badly signed manifest is ignored and reported.
 - **Protected against stale and old data**, following the threat model of The Update Framework. The manifest carries a monotonically increasing serial and an expiry date, and CI re-signs it weekly. Clients remember the highest serial they have seen and reject anything older (rollback). An expired manifest produces a warning that update information may be withheld (freeze).
-- **Key custody.** The signing key lives in a protected GitHub environment that requires a maintainer approval; only the release workflow can use it. Release artifacts are still verified through Sigstore signatures and SLSA provenance (5.10).
+- **Key custody.** The signing key lives in a protected GitHub environment that only `main` and release tags can use; the approval is the merge of the release pull request (ADR 0015). Release artifacts are still verified through Sigstore signatures and SLSA provenance (5.10).
 
 ### 18.3 How users are notified
 
@@ -1495,7 +1496,7 @@ The check is a plain HTTPS `GET` of the manifest. It sends no cluster ID, no usa
 - When run interactively, the CLI checks at most once every 24 hours, in the background, with a short timeout, and caches the result. If a newer release exists, it prints one line to stderr after the command finishes, for example: `deras 0.1.7 is available (security fix). Run "deras upgrade" to update, or read the release notes: <link>`.
 - It never prints the notice in CI, when output is not a terminal, with `--quiet` or `--output json`, or when `DERAS_NO_UPDATE_CHECK=1` is set.
 - `deras version --check` checks now and shows the current version, the latest in the channel, what changed, and whether the installed version is still supported.
-- `deras upgrade` updates the CLI itself when it was installed with the Deras installer, through the `dist` updater, with checksum and signature verification. When it was installed by Homebrew, a container, or a system package, it prints the right command for that package manager instead of replacing files it does not own.
+- `deras upgrade` updates the CLI itself when it was installed with the Deras installer, by running the installer of the new release after checking it against the signed manifest (ADR 0015). When it was installed by Homebrew, a container, or a system package, it prints the right command for that package manager instead of replacing files it does not own.
 
 **Server and console**
 - The control plane checks daily (on by default; `update_check.enabled = false` turns it off) and stores the result in cluster metadata, so only one node per cluster makes the request. The first start logs that the check is enabled and how to disable it.

@@ -1,0 +1,147 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Keeps releases.json, the signed list that `deras version --check` and `deras upgrade` read
+# (PLAN.md 18.2, ADR 0015). The list lives on the branch `release-manifest`, one commit for
+# each version of it, and https://deras.aprian1337.dev/releases.json redirects there.
+#
+# - release-binaries.yml calls this for a tag it has just published, which adds the release.
+# - Every week it signs the list again, because one that is not replaced for 30 days makes the
+#   tools warn that newer releases may be held back.
+# - Run by hand for a tag, it lists that release again, with another severity or summary, or
+#   with the advisories it answers.
+#
+# The private keys are the secret RELEASE_MANIFEST_KEYS of the environment `release-manifest`,
+# which only `main` and `v*` tags can use. Until it is set there is nothing to do.
+name: Release manifest
+
+on:
+  schedule:
+    - cron: "17 5 * * 1" # weekly, Monday 05:17 UTC
+  workflow_call:
+    inputs:
+      tag:
+        description: The published `vX.Y.Z` tag to list.
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published `vX.Y.Z` tag to list again; empty to sign the list as it is
+        default: ""
+      severity:
+        description: How much it matters
+        type: choice
+        options: [as the changelog says, feature, bugfix, data-loss, security]
+        default: as the changelog says
+      summary:
+        description: What it brings, in one line; empty to count the changes
+        default: ""
+      advisory:
+        description: The advisory it answers, such as CVE-2027-1234
+        default: ""
+
+permissions: {}
+
+# Two runs at once would sign two different lists with the same number.
+concurrency:
+  group: release-manifest-list
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Sign the release list
+    if: github.repository == 'aprian1337/deras'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release-manifest
+      url: https://deras.aprian1337.dev/releases.json
+    permissions:
+      contents: write # push the branch release-manifest
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - name: The keys must be set up
+        id: keys
+        env:
+          DERAS_RELEASE_KEYS: ${{ secrets.RELEASE_MANIFEST_KEYS }}
+        run: |
+          if [ -n "$DERAS_RELEASE_KEYS" ]; then
+            echo "there=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::RELEASE_MANIFEST_KEYS is not set, so the release list was not signed; see docs/internals/releases on the site"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.keys.outputs.there == 'true'
+        with:
+          persist-credentials: false
+      # Built before the keys are in the environment, so no build script sees them.
+      - name: Build the tool
+        if: steps.keys.outputs.there == 'true'
+        run: cargo build --release --locked -p deras-release
+      - name: Get the list as it is
+        if: steps.keys.outputs.there == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          git init -q -b release-manifest "$RUNNER_TEMP/list"
+          cd "$RUNNER_TEMP/list"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git"
+          if git ls-remote --exit-code "$remote" refs/heads/release-manifest > /dev/null; then
+            git fetch -q --depth 1 "$remote" refs/heads/release-manifest
+            git reset -q --hard FETCH_HEAD
+          fi
+          ls -l
+      - name: Get the release
+        if: steps.keys.outputs.there == 'true' && inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error::${TAG} is not a published release"
+            exit 1
+          fi
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/changelog.md"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/files"
+      - name: Sign the list
+        if: steps.keys.outputs.there == 'true'
+        env:
+          DERAS_RELEASE_KEYS: ${{ secrets.RELEASE_MANIFEST_KEYS }}
+          RELEASES: ${{ github.server_url }}/${{ github.repository }}/releases
+          TAG: ${{ inputs.tag }}
+          SEVERITY: ${{ inputs.severity != 'as the changelog says' && inputs.severity || '' }}
+          SUMMARY: ${{ inputs.summary }}
+          ADVISORY: ${{ inputs.advisory }}
+        run: |
+          list="$RUNNER_TEMP/list/releases.json"
+          if [ -n "$TAG" ]; then
+            target/release/deras-release add "$list" --version "${TAG#v}" \
+              --files "$RUNNER_TEMP/files" --url "${RELEASES}/download/${TAG}" \
+              --notes "${RELEASES}/tag/${TAG}" --changelog "$RUNNER_TEMP/changelog.md" \
+              --severity "$SEVERITY" --summary "$SUMMARY" --advisory "$ADVISORY"
+          elif [ -e "$list" ]; then
+            target/release/deras-release sign "$list"
+          else
+            echo "::notice::there is no release yet, so there is no list to sign"
+          fi
+      - name: Push the list
+        if: steps.keys.outputs.there == 'true'
+        working-directory: ${{ runner.temp }}/list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [ -e releases.json ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add releases.json
+          git commit -q -m "${TAG:+add $TAG, }sign the release list"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git" HEAD:refs/heads/release-manifest

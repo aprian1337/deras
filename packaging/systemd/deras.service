@@ -19,7 +19,7 @@ After=network-online.target
 # keeps making progress, and STOPPING=1 when SIGTERM starts a drain.
 Type=notify
 NotifyAccess=main
-ExecStart=/usr/bin/deras-server --config /etc/deras/deras.toml
+ExecStart=/usr/bin/deras start --config /etc/deras/deras.toml
 Environment=DERAS_DATA_DIR=%S/deras
 # A shard that stops making progress for this long gets the node killed with
 # SIGABRT and restarted. On SIGTERM the node asks for its drain timeout plus a

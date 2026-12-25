@@ -1,0 +1,36 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Write records to a stream.
+
+Usage:
+  deras produce STREAM [VALUE...] [options]
+
+Examples:
+  deras produce orders '{"id":7}'                     one record
+  deras produce orders --file orders.jsonl            one for each line
+  deras produce orders --key-separator : < pairs.txt  with a key for each
+
+Arguments:
+  STREAM  name of the stream
+  VALUE   the records to write, one for each argument (default: one for each line of standard input)
+
+Options:
+  --file PATH           read the records from this file instead
+  --whole               write the whole input as one record, line breaks and all
+  --key KEY             key of the records; records with one key stay in order
+  --key-separator TEXT  take each record's key from the start of its line, up to this text
+  --subject SUBJECT     subject of the records (default: the stream's name)
+  --header NAME=VALUE   a header of the records; can be given more than once
+  --partition N         write to this partition, whatever the key
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

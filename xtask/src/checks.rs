@@ -20,10 +20,6 @@ const NATIVE_BUILD_TOOLS: &[&str] = &[
     "vcpkg",
 ];
 
-/// Workspace crates that only tests depend on, so that nothing they pull in is
-/// ever part of a binary: the Docker client of Testcontainers has native code.
-const TEST_ONLY: &[&str] = &["deras-testcontainers"];
-
 /// The approved exception (ADR 0004): the TLS crypto provider and everything under it.
 const NATIVE_ALLOWED: &[&str] = &["aws-lc-rs", "aws-lc-sys", "aws-lc-fips-sys"];
 
@@ -99,8 +95,28 @@ fn inherits_lints(manifest: &str) -> bool {
     false
 }
 
+/// Every package that building the workspace compiles for one of
+/// [`PLATFORMS`], as `name vVERSION`. The graph of `cargo metadata` alone
+/// would also hold what only a feature that tests turn on brings in.
+fn shipped() -> Result<BTreeSet<String>, String> {
+    let output = Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--workspace", "-e", "normal,build"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .args(PLATFORMS.iter().flat_map(|p| ["--target", p]))
+        .output()
+        .map_err(|e| format!("could not run cargo tree: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect())
+}
+
 /// No C or C++ in the default build except the crypto provider (ADR 0004).
 pub(crate) fn pure_rust() -> Result<(), String> {
+    let shipped = shipped()?;
     let meta = metadata()?;
     let packages: HashMap<&str, &Value> = array(&meta, "packages")
         .iter()
@@ -119,10 +135,6 @@ pub(crate) fn pure_rust() -> Result<(), String> {
     let mut stack: Vec<(&str, Vec<String>)> = array(&meta, "workspace_members")
         .iter()
         .filter_map(Value::as_str)
-        .filter(|id| {
-            let name = packages.get(id).map(|p| str_field(p, "name"));
-            !name.is_some_and(|name| TEST_ONLY.contains(&name))
-        })
         .map(|id| (id, Vec::new()))
         .collect();
     let mut seen = BTreeSet::new();
@@ -135,6 +147,9 @@ pub(crate) fn pure_rust() -> Result<(), String> {
             continue;
         };
         let name = str_field(package, "name");
+        if !shipped.contains(&format!("{name} v{}", str_field(package, "version"))) {
+            continue;
+        }
         let mut path = path;
         path.push(name.to_owned());
         if NATIVE_ALLOWED.contains(&name) {
@@ -147,11 +162,11 @@ pub(crate) fn pure_rust() -> Result<(), String> {
         }
         let Some(node) = nodes.get(id) else { continue };
         for dep in array(node, "deps") {
-            let shipped = array(dep, "dep_kinds").iter().any(|k| {
+            let built = array(dep, "dep_kinds").iter().any(|k| {
                 k.get("kind")
                     .is_none_or(|kind| kind.is_null() || kind == "build")
             });
-            if shipped {
+            if built {
                 stack.push((str_field(dep, "pkg"), path.clone()));
             }
         }

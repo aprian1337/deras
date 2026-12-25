@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The signed release list, which release-manifest.yml keeps on a branch of its own, so listing a
+# release or signing the list again does not need a deployment of the site (ADR 0015).
+/releases.json https://raw.githubusercontent.com/aprian1337/deras/release-manifest/releases.json 302

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# The nightly long runs (PLAN.md 10.1 and 16.6): millions of simulation seeds, half an hour of
+# The nightly long runs (PLAN.md 10.1 and 16.6): over a million simulation seeds, half an hour of
 # fuzzing per target, thousands of crash cycles on a real file system per file system and
 # driver, and, every Sunday, every mutant of the storage, core, and protocol crates. Pull
 # requests run short versions of the same checks (ci.yml); these find the rare bugs a few
@@ -23,7 +23,7 @@ on:
       seeds:
         description: Simulation seeds, split across the simulation jobs
         type: number
-        default: 4000000
+        default: 1200000
       from:
         description: First seed (empty for tonight's range, which no other night runs)
         type: string
@@ -86,7 +86,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          SEEDS: ${{ inputs.seeds || 4000000 }}
+          SEEDS: ${{ inputs.seeds || 1200000 }}
           FROM: ${{ inputs.from }}
           FUZZ_MINUTES: ${{ inputs.fuzz_minutes || 30 }}
           MUTANTS: ${{ inputs.mutants || 'auto' }}
@@ -106,8 +106,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # About 1,000 seeds a second per core on a hosted runner, so each job's million seeds take
-  # a few minutes over four processes. Job 1 also replays the seeds of an open issue.
+  # Between 20 and 30 seeds a second per core, so the 300,000 seeds of each job take about an
+  # hour over four processes. Job 1 also replays the seeds of an open issue.
   sim:
     name: Simulation (${{ matrix.shard }})
     needs: plan

@@ -277,7 +277,7 @@ fn help_version_and_reference_need_no_configuration() {
     assert!(out.status.success());
     assert_eq!(
         text(&out.stdout),
-        format!("deras-server {}\n", env!("CARGO_PKG_VERSION"))
+        format!("deras {}\n", env!("CARGO_PKG_VERSION"))
     );
     let out = dir.run(&["config", "reference"], &env);
     assert!(out.status.success());
@@ -391,7 +391,7 @@ fn color_follows_the_flag_then_the_environment() {
     assert_eq!(out.status.code(), Some(2));
     insta::assert_snapshot!(visible(&out.stderr), @r"
     \e[1;31merror\e[0m: unknown option `--bogus`
-      \e[1;36mfix\e[0m: run `deras-server --help` to see every command and option
+      \e[1;36mfix\e[0m: run `deras start --help` to see every command and option
     ");
 }
 
