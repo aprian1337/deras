@@ -27,6 +27,7 @@ cargo add tokio --features full
 use std::collections::HashSet;
 use std::io;
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use deras::Outcome;
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,7 @@ pub async fn handle(email: Email) -> io::Result<Outcome> {
 /// asks a sender it does not know to come back later.
 async fn send(email: &Email) -> io::Result<()> {
     static KNOWN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    tokio::time::sleep(Duration::from_millis(20)).await;
     let new = KNOWN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -150,9 +152,9 @@ cargo run --bin work
 ```
 
 ```text
+no address for "Welcome"
 sent "Welcome" to ana@example.com
 bo@slow.example has to wait
-no address for "Welcome"
 sent "Welcome" to bo@slow.example
 stopped
 ```
@@ -215,6 +217,6 @@ async fn an_email_that_has_to_wait_is_sent_later() -> Result<(), Box<dyn std::er
 
 - [Retry failed messages](@/docs/guides/retries.md): other waits, giving up, and telling a passing problem from a lasting one.
 - [Handle dead letters](@/docs/guides/dead-letters.md): find out why, repair, and try again.
-- [SDK options](@/docs/reference/sdk-options.md#queue): what else a consumer of a queue can be told.
+- [SDK options](@/docs/reference/sdk-options.md#queue-consumer): what else a consumer of a queue can be told.
 
 The complete programs are in [`examples/mailer`](https://github.com/aprian1337/deras/tree/main/examples/mailer).

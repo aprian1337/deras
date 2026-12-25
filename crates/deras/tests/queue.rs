@@ -418,9 +418,13 @@ async fn a_handler_that_outlasts_the_grace_period_is_ended() {
     let handle = consumer.stop_handle();
     let work = tokio::spawn(consumer.consume(|_: u32| std::future::pending::<()>()));
     eventually("it is at work", || handle.metrics().running == 1).await;
+    // Another, which finds nothing to do and ends as well.
+    let idle = client.queue("idle");
+    let idle = tokio::spawn(async move { idle.consume(|_: u32| async {}).await });
     // Closing the client stops its consumers in order.
     timeout(PATIENCE, client.close()).await.unwrap().unwrap();
     timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
+    let _ = timeout(PATIENCE, idle).await.unwrap().unwrap();
     let client = quick(broker.address()).await;
     let mut other = client.queue("jobs").consumer().build().await.unwrap();
     let again = next(&mut other).await;

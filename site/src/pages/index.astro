@@ -53,7 +53,7 @@ const ways = [
   {
     kind: 'queue',
     name: 'Work it as a queue',
-    text: 'A share group gives each record to one worker, which acknowledges it or hands it back. A lease returns what a stopped worker held, and a record that fails four times moves to the dead letters with its reason.',
+    text: 'A share group gives each record to one worker, which acknowledges it or hands it back. The lock on what a stopped worker held runs out, and a record that keeps failing moves to the dead letters with its reason.',
     href: '/docs/how-it-works/delivery-semantics/',
     link: 'Delivery semantics',
   },
@@ -69,9 +69,9 @@ const ways = [
 const modes = [
   { name: 'Stream', text: 'In order from any offset, as often as you like', when: '0.0.2' },
   { name: 'Consumer group', text: 'Partitions split across members, each commits its offset', when: 'M2' },
-  { name: 'Share group', text: 'Each record to one worker, with acks, leases and dead letters', when: 'M2' },
-  { name: 'Key-shared', text: 'A queue that keeps each key in order on one worker', when: 'M2' },
-  { name: 'Failover', text: 'One active reader, a standby that takes over', when: 'M2' },
+  { name: 'Share group', text: 'Each record to one worker, with acks, retries and dead letters', when: '0.0.2' },
+  { name: 'Key-shared', text: 'A queue that keeps each key in order on one worker at a time', when: '0.0.2' },
+  { name: 'Failover', text: 'One active reader, a standby that takes over', when: '0.0.2' },
   { name: 'Push', text: 'Signed webhooks to an HTTPS endpoint, retried with backoff', when: 'M3' },
 ];
 
@@ -208,8 +208,8 @@ cd deras && cargo xtask sim --seed 7</code></pre>
         </div>
         <p class="console__note">
           Records land at the head on the right. The stream reader moves along them in order; the three workers below share
-          them as a queue. Stop a worker and its record comes back when the lease runs out. Streams ship in 0.0.2 and share
-          groups in M2; the model is <a href={`${repository}/tree/main/site/src/scripts/logsim`}>about 300 lines of TypeScript</a>,
+          them as a queue. Stop a worker and its record goes to another when the lock runs out. A record that failed waits
+          before the next try, and the others go on. The model is <a href={`${repository}/tree/main/site/src/scripts/logsim`}>about 300 lines of TypeScript</a>,
           seeded like the real simulator.
         </p>
       </section>

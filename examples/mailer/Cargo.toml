@@ -15,7 +15,7 @@ publish = false
 [dependencies]
 deras.workspace = true
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 
 [dev-dependencies]
 deras-embedded.workspace = true

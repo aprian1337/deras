@@ -1,6 +1,6 @@
 +++
 title = "Delivery semantics"
-description = "How a producer that retries never writes a message twice, and what it takes to break that."
+description = "How a producer that retries never writes a message twice, how often a consumer can see one, and what each promise rests on."
 weight = 7
 +++
 
@@ -39,5 +39,30 @@ What a partition remembers is bounded, so a flood of producers cannot exhaust a 
 - A producer idle for 24 hours is forgotten. Its next batch gets `unknown_producer`, and the SDK asks for a new identity.
 - A partition remembers at most 4096 producers by default. A new producer takes the place of the one idle longest, but only if that one has been idle for at least 15 minutes, longer than any batch stays in flight. Otherwise the new producer gets `too_many_producers` and retries a little later. An active producer is never forgotten to make room.
 - A node remembers at most 65,536 producer names. A name unused for 7 days can make room for a new one.
+
+## How often a consumer sees a message
+
+Writing a message once is one half. The other is how often it is handled, and that depends on who keeps track.
+
+**A plain consumer** gets each message once per run, in order, also when its connection breaks. After a restart it reads from the position your program stored. If that is stored in the same transaction as the results, each message counts exactly once. If it is stored after the work, the messages in between are handled again.
+
+**A queue** delivers each message at least once and at most `max_deliveries` times:
+
+| What happens | How often it is handled |
+|---|---|
+| The handler returns and the ack arrives | Once |
+| The connection breaks before the answer to the ack | Once; the ack is sent again, and counts if nobody got the message since |
+| The handler fails, or panics | Again, after a wait |
+| The consumer's process dies | Again, when the lock runs out. What it had finished and not yet acked is handled twice |
+| The handler takes longer than `auto_touch_max_ms` | Again, by another consumer, while the first may still be at work |
+| The node dies | What was acked, once. What was out, again |
+
+An ack that returned without an error holds, also through a power cut. An ack that comes too late fails with `lock_lost`, and that is how a handler learns that someone else has the message.
+
+At most once is a choice too: ack before the work, and a message that fails is never seen again. In the SDK that is the [ack mode](@/docs/reference/sdk-options.md#queueack) `manual` and an ack at the start of the handler.
+
+For work that must not happen twice, make the second time harmless. [Retry failed messages](@/docs/guides/retries.md#make-a-second-try-harmless) shows how.
+
+## Counting and design
 
 Every refusal, duplicate, and snapshot is counted, and the error codes are listed in the [protocol reference](@/docs/reference/protocol.md). The design and the alternatives it was weighed against are in ADR 0011 in the repository.

@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
+#![allow(clippy::print_stdout, reason = "it talks to whoever runs it")]
 
 //! What the mailer's programs share.
 
 use std::collections::HashSet;
 use std::io;
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use deras::Outcome;
 use serde::{Deserialize, Serialize};
@@ -38,6 +40,7 @@ pub async fn handle(email: Email) -> io::Result<Outcome> {
 /// asks a sender it does not know to come back later.
 async fn send(email: &Email) -> io::Result<()> {
     static KNOWN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    tokio::time::sleep(Duration::from_millis(20)).await;
     let new = KNOWN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

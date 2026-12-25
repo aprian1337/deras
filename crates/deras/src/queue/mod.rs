@@ -165,6 +165,21 @@ impl Queue {
         self.stream.publish(message)
     }
 
+    /// Runs `handler` on the messages of the queue, with the defaults of
+    /// [`consumer`](Self::consumer), until the client is closed.
+    ///
+    /// # Errors
+    ///
+    /// As for [`QueueConsumerBuilder::consume`].
+    pub async fn consume<T, F, Fut>(&self, handler: F) -> Result<(), Error>
+    where
+        T: FromMessage,
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output: IntoOutcome> + Send + 'static,
+    {
+        self.consumer().consume(handler).await
+    }
+
     /// Starts a consumer.
     pub fn consumer(&self) -> QueueConsumerBuilder {
         QueueConsumerBuilder::new(

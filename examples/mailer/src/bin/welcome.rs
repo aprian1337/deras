@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
+#![allow(clippy::print_stdout, reason = "it talks to whoever runs it")]
 
 //! Puts three emails in the queue.
 

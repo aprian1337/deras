@@ -162,7 +162,7 @@ weight = 5
 
 <!-- Generated from crates/deras-meta by `DERAS_UPDATE_REFERENCE=1 cargo test -p deras-meta`. Do not edit by hand. -->
 
-A subscription hands the messages of a stream to its consumers one by one and keeps track of each. [Queues](@/docs/how-it-works/queues.md) explains how that works; this page lists what can be set. Today subscriptions are made and used through the [native protocol](@/docs/reference/protocol.md). The Rust SDK and the command line get them next.
+A subscription hands the messages of a stream to its consumers one by one and keeps track of each. [Queues](@/docs/how-it-works/queues.md) explains how that works; this page lists what can be set. [Your first queue](@/docs/get-started/first-queue.md) shows it in use.
 
 A subscription belongs to one stream. Its name follows the rules of stream names and is unique on the stream. Creating one also creates the stream's dead-letter stream, `<stream>.dlq` with one partition, if there is none.
 

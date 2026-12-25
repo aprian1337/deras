@@ -8,7 +8,7 @@ A subscription turns a stream into a queue. Any number of consumers take message
 
 The messages stay in the stream, where other subscriptions and plain readers see them too. The subscription only keeps track of what is done.
 
-> The node serves subscriptions over the [native protocol](@/docs/reference/protocol.md) today. The Rust SDK, the commands and the tutorials for them come next in M2.
+[Your first queue](@/docs/get-started/first-queue.md) shows it from the command line, and [Your first worker](@/docs/get-started/first-worker.md) from a program. This page is about what happens underneath.
 
 ## One message, step by step
 
@@ -71,6 +71,17 @@ Messages leave the disk a segment at a time, so one message that waits for weeks
 
 - 2,000 messages of each partition are out with consumers at once, by default. More partitions or a higher `max_in_flight` allow more.
 - At most 100,000 messages of a partition can wait for a time or lag behind the rest. At that point the subscription looks at no more until some are done.
-- A consumer attaches to one partition at a time, at the shard that serves it.
+- All messages of a shard that wait or lag behind share 64 MiB of memory, which is room for about 670,000. Past that, a subscription with more than 1,000 of them looks at no more until some are done.
+- A consumer attaches to one partition at a time, at the shard that serves it. The SDK does that for every partition.
+
+## What a consumer of the SDK does
+
+Your program sees a handler that takes a message. Behind it, the SDK does what the protocol leaves to the consumer:
+
+- It attaches to every partition, and shares its room among them: `concurrency` handlers run at once, and as many messages again wait for one of them, so that no handler waits for the network.
+- It renews the lock of every message it holds, those that wait included, until the message is settled or `auto_touch_max_ms` has passed.
+- It sends acks together, and sends them again if the answer is lost. The node recognizes one it already has.
+- When a connection breaks, handlers go on. The consumer attaches again, and settles what they finished.
+- When it stops, it takes no more, waits for its handlers up to `shutdown_grace_ms`, and gives back the rest at once.
 
 Every setting is in the [subscriptions reference](@/docs/reference/subscriptions.md). The design, and what it was weighed against, is ADR 0018 in the repository.

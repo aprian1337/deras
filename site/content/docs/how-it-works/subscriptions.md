@@ -1,0 +1,67 @@
++++
+title = "Subscriptions"
+description = "The two ways to read a stream, when to use which, and how several subscriptions share one stream without getting in each other's way."
+weight = 9
++++
+
+There are two ways to read a stream. A plain consumer reads it from a place it chooses, and keeps its own position. A subscription keeps track of every message on the node, and hands each to one of its consumers until it is done. Both read the same messages, at the same time if you like.
+
+## Which one to use
+
+| | Plain consumer | Subscription |
+|---|---|---|
+| Who gets a message | Every consumer | One of its consumers |
+| Who knows what is done | Your program, by the position it stores | The node, message by message |
+| When handling one fails | Your program decides whether to stop or go on | It comes back after a wait, and the others go on |
+| Order | Every partition in order | By mode: none, by key, or by partition |
+| Reading again | From any offset or time | Purge or publish again |
+| Good for | Projections, analytics, replication, tailing | Work: emails, payments, builds, webhooks |
+
+Ask what a failure means. If the ninth message must not be handled before the eighth is, read the stream in order. If the eighth can wait while the ninth goes ahead, use a subscription.
+
+## Several on one stream
+
+A stream can have any number of subscriptions, and each gets every message. An order can go to billing, to shipping and to a mailing list, each at its own pace, with its own retries and its own consumers:
+
+```text
+                      ┌▶ subscription "billing"   ▶ 2 consumers
+orders  0 1 2 3 4 5 ──┼▶ subscription "shipping"  ▶ 8 consumers
+                      └▶ subscription "mail-eu"   ▶ 1 consumer, only orders.eu.>
+```
+
+```sh
+deras subscription create orders billing --mode key-shared
+deras subscription create orders mail-eu --filter 'orders.eu.>'
+```
+
+One that falls behind does not slow the others. A subscription with a filter passes over what does not match, on the node, so its consumers never see it.
+
+A **queue** is the common case of one stream with one subscription of the same name, which `deras queue create` makes in one step. Its stream also has `delete_acked` set, so a message leaves the disk once it is done.
+
+## Where it starts, and what it holds on to
+
+A new subscription starts at the oldest message the stream still has. It can start at the next one instead, or at a time.
+
+From then on the stream keeps what the subscription is not done with, even past its retention time. A subscription that nobody uses therefore keeps messages forever, so delete it, or set `keep_unread=false` on the stream. `deras subscription list` shows how many messages each still has to do and how old the first of them is.
+
+## Modes and order
+
+The mode is chosen when the subscription is created and stays.
+
+- **`shared`** gives each message to whoever has room. It is the fastest, and one slow or failing message holds up nothing.
+- **`key-shared`** keeps messages of the same key in order. A failing message holds up the later ones of its key, and no others.
+- **`failover`** keeps every partition in order. One consumer handles it, and another stands by to take over.
+- **`exclusive`** does the same and refuses a second consumer.
+
+More order means less at once. In `key-shared` the number of busy keys is the most that can run side by side, and in the last two it is the number of partitions. More about how each works is in [Queues](@/docs/how-it-works/queues.md#order).
+
+## Pause, change, purge, delete
+
+All of these work while consumers are connected:
+
+- **Pause** hands out nothing until it is resumed. Consumers stay connected, and what they hold can still be settled.
+- **Change** a setting or the filter, and it applies at once. A new filter applies to messages the subscription has not looked at.
+- **Purge** drops what is not done, up to a time or all of it. The messages stay in the stream for others.
+- **Delete** forgets the subscription and what it knew. Its consumers end with `unknown_subscription`.
+
+[Commands](@/docs/reference/commands.md) has each of them, and every setting is in the [subscriptions reference](@/docs/reference/subscriptions.md).
