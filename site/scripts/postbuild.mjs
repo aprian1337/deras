@@ -3,10 +3,13 @@
 
 // Runs after `astro build` on the output in dist/:
 //
-// 1. Writes the Content-Security-Policy into dist/_headers. Inline scripts, inline style
+// 1. Moves the colors of highlighted code from style attributes to a stylesheet, because
+//    each different one would be a hash in the policy, and Cloudflare takes 2,000
+//    characters in a line of _headers.
+// 2. Writes the Content-Security-Policy into dist/_headers. Inline scripts, inline style
 //    blocks, and style attributes are allowed by their SHA-256 hash only, so nothing a page
 //    did not ship can run.
-// 2. Checks every internal link and anchor, and that no page loads anything from another
+// 3. Checks every internal link and anchor, and that no page loads anything from another
 //    origin. A failure lists every problem and exits 1.
 //
 // Usage: node scripts/postbuild.mjs [--check-only]
@@ -28,9 +31,49 @@ function files(dir) {
   });
 }
 
+/**
+ * Gives each pair of colors that Expressive Code sets on a token a class instead. The
+ * selectors are those of its own stylesheet: the first color is for the dark theme, the
+ * second for the light one.
+ */
+function colorsToStylesheet() {
+  const token = /<span style="--0:#([0-9a-f]{6});--1:#([0-9a-f]{6})">/gi;
+  /** @type {Map<string, string>} */
+  const rules = new Map();
+  const colored = new Map();
+  for (const path of pages) {
+    const before = readFileSync(path, 'utf8');
+    const after = before.replace(token, (_, dark, light) => {
+      const name = `tk-${dark}-${light}`.toLowerCase();
+      const [night, day] = [`{color:#${dark}}`, `{color:#${light}}`];
+      rules.set(
+        name,
+        `.expressive-code .ec-line .${name}${night}` +
+          `@media (prefers-color-scheme:light){:root:not([data-theme]) .expressive-code:not([data-theme]) .ec-line .${name}${day}}` +
+          `:root[data-theme='light'] .expressive-code:not([data-theme='dark']) .ec-line .${name},` +
+          `.expressive-code[data-theme='light'] .ec-line .${name}${day}`,
+      );
+      return `<span class="${name}">`;
+    });
+    if (after !== before) colored.set(path, after);
+  }
+  const css = [...rules.keys()].sort().map((name) => rules.get(name)).join('\n');
+  const file = `/_astro/tokens.${createHash('sha256').update(css).digest('hex').slice(0, 8)}.css`;
+  if (colored.size > 0) writeFileSync(join(dist, file), css);
+  for (const [path, html] of colored) {
+    const link = /<link rel="stylesheet" href="\/_astro\/ec\.[^>]*>/;
+    if (!link.test(html)) {
+      console.error(`${path}: highlighted code without the stylesheet of Expressive Code`);
+      process.exit(1);
+    }
+    writeFileSync(path, html.replace(link, (found) => `${found}<link rel="stylesheet" href="${file}"/>`));
+  }
+}
+
 const sha256 = (/** @type {string} */ text) => `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
 
 const pages = files(dist).filter((path) => path.endsWith('.html'));
+if (!checkOnly) colorsToStylesheet();
 const scriptHashes = new Set();
 const styleHashes = new Set();
 const attributeHashes = new Set();
@@ -113,6 +156,13 @@ const policy = [
   "frame-ancestors 'none'",
   'upgrade-insecure-requests',
 ].join('; ');
+
+// What Cloudflare refuses a deployment for.
+const longest = 2000 - '  Content-Security-Policy: '.length;
+if (policy.length > longest) {
+  console.error(`the Content-Security-Policy has ${policy.length} characters; Cloudflare takes ${longest}`);
+  process.exit(1);
+}
 
 if (!checkOnly) {
   const headersPath = join(dist, '_headers');
