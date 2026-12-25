@@ -14,6 +14,8 @@
 
 use std::io;
 use std::net::{SocketAddr, TcpListener};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use deras_io::compio::bind_std;
 
@@ -70,14 +72,33 @@ fn describe(shared: SocketAddr, balanced: bool, ports: &[u16]) -> String {
 /// Binds the shared port at `addr` and one port per shard. Port 0 picks a
 /// free shared port and a free port for each shard.
 pub(crate) fn bind(addr: SocketAddr, shards: usize) -> Result<Bound, String> {
-    bind_with(addr, addr, shards, bind_std)
+    bind_with(addr, addr, shards, patient(PATIENCE))
 }
+
+/// How long a port in use may take to come free. After a node was killed,
+/// the kernel ends its `io_uring` in the background, and until then its
+/// listeners are open: a node started again at once finds its own ports
+/// taken for some milliseconds.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// [`bind`], with a free port for each shard whatever the shared port is.
 /// Clients learn those ports from `Metadata`.
 pub(crate) fn bind_free(addr: SocketAddr, shards: usize) -> Result<Bound, String> {
     let any = SocketAddr::new(addr.ip(), 0);
-    bind_with(addr, any, shards, bind_std)
+    bind_with(addr, any, shards, patient(PATIENCE))
+}
+
+/// The socket call, which waits up to `patience` in all for ports in use.
+fn patient(patience: Duration) -> impl Fn(SocketAddr, bool) -> io::Result<TcpListener> {
+    let give_up = Instant::now() + patience;
+    move |addr, shared| loop {
+        match bind_std(addr, shared) {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < give_up => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// [`bind`] with the address the shards' ports follow and the socket call
@@ -225,6 +246,18 @@ mod tests {
             error.ends_with("choose another port with --listen"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_port_that_comes_free_soon_is_waited_for() {
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = taken.local_addr().unwrap();
+        let holder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            drop(taken);
+        });
+        assert_eq!(bind(addr, 1).unwrap().shared, addr);
+        holder.join().unwrap();
     }
 
     #[test]
