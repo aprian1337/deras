@@ -236,6 +236,8 @@ fn a_shard_that_stops_opens_no_more_partitions() {
             explicit: Explicit::default(),
             settings: StreamSettings::default(),
             partitions: Vec::new(),
+            subscriptions: Vec::new(),
+            dead_letters: Vec::new(),
         };
         let partition = OpenPartition {
             uid: P,

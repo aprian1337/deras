@@ -105,6 +105,12 @@ impl Retention {
         }
     }
 
+    /// Whether it never makes a segment due.
+    #[must_use]
+    pub const fn is_unlimited(&self) -> bool {
+        self.ms.is_none() && self.bytes.is_none() && self.done_below.is_none()
+    }
+
     /// The same, and nobody needs the records below `offset`.
     #[must_use]
     pub const fn done_below(mut self, offset: Offset) -> Self {

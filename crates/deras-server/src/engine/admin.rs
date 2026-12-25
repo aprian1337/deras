@@ -16,15 +16,16 @@ use std::sync::Arc;
 
 use deras_io::{Fs, Rng};
 use deras_proto::api::{
-    AlterStreamRequest, ApiKey, CreateStreamRequest, DeleteStreamRequest, InitProducerIdRequest,
-    Message,
+    AlterStreamRequest, AlterSubscriptionRequest, ApiKey, CreateStreamRequest,
+    CreateSubscriptionRequest, DeleteStreamRequest, DeleteSubscriptionRequest,
+    InitProducerIdRequest, Message,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::{PartitionUid, ShardId};
 
 use super::data::{Failure, OpenPartition};
 use super::meta::{Changed, Meta, Removal};
-use super::view::View;
+use super::view::{StreamView, View};
 use crate::conn::{AdminDone, AdminRequest};
 
 /// What the metadata shard asks of the node's shards.
@@ -43,6 +44,19 @@ pub trait Shards {
     /// Has `shard` stop serving `partition`, answering what waits on it
     /// with `failure`.
     async fn close(&mut self, shard: ShardId, partition: PartitionUid, failure: Failure);
+
+    /// Has `partition`'s shard serve a share group for each of `stream`'s
+    /// subscriptions, and for no other.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot.
+    async fn share(
+        &mut self,
+        shard: ShardId,
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    ) -> Result<(), Failure>;
 
     /// Gives every shard `view`.
     async fn publish(&mut self, view: Arc<View>);
@@ -78,6 +92,9 @@ pub async fn run<S: Fs + Clone>(
             Ok(delete) => delete_stream(meta, &delete, shards).await,
             Err(e) => malformed(e),
         },
+        ApiKey::CREATE_SUBSCRIPTION | ApiKey::ALTER_SUBSCRIPTION | ApiKey::DELETE_SUBSCRIPTION => {
+            change_subscription(meta, request, rng, wall_ms, shards).await
+        }
         ApiKey::INIT_PRODUCER_ID => match InitProducerIdRequest::decode(&request.meta) {
             Ok(init) => match meta
                 .init_producer(init.producer_name, init.current, wall_ms)
@@ -95,9 +112,57 @@ pub async fn run<S: Fs + Clone>(
     }
 }
 
+/// Creates, changes or deletes a subscription.
+async fn change_subscription<S: Fs + Clone>(
+    meta: &mut Meta<S>,
+    request: &AdminRequest,
+    rng: &mut impl Rng,
+    wall_ms: i64,
+    shards: &mut impl Shards,
+) -> AdminDone {
+    let malformed = |e: deras_proto::api::MessageError| Failure::new(e.code(), e.to_string());
+    let changed = async {
+        let bytes = &request.meta;
+        match request.api_key {
+            ApiKey::CREATE_SUBSCRIPTION => {
+                let create = CreateSubscriptionRequest::decode(bytes).map_err(malformed)?;
+                let changed = meta.subscribe(&create, rng, wall_ms).await?;
+                Ok((changed, Some(create.name)))
+            }
+            ApiKey::ALTER_SUBSCRIPTION => {
+                let alter = AlterSubscriptionRequest::decode(bytes).map_err(malformed)?;
+                let changed = meta.alter_subscription(&alter, rng, wall_ms).await?;
+                Ok((changed, Some(alter.name)))
+            }
+            _ => {
+                let delete = DeleteSubscriptionRequest::decode(bytes).map_err(malformed)?;
+                Ok((meta.unsubscribe(&delete).await?, None))
+            }
+        }
+    };
+    let (changed, name) = match changed.await {
+        Ok(changed) => changed,
+        Err(failure) => return AdminDone::Failed(failure),
+    };
+    let subscription = changed
+        .share
+        .as_ref()
+        .zip(name)
+        .and_then(|(stream, name)| stream.subscription_named(name))
+        .map(|subscription| subscription.uid);
+    match apply(changed, shards).await {
+        AdminDone::Stream(stream) => match subscription {
+            Some(subscription) => AdminDone::Subscription(stream, subscription),
+            None => AdminDone::Deleted,
+        },
+        failed => failed,
+    }
+}
+
 /// Opens, reopens and publishes what a create or an alter changed.
 async fn apply(changed: Changed, shards: &mut impl Shards) -> AdminDone {
     let mut failed = None;
+    let mut unshared = None;
     for (shard, partition) in changed.reopen {
         let uid = partition.uid;
         let failure = Failure::new(
@@ -114,7 +179,25 @@ async fn apply(changed: Changed, shards: &mut impl Shards) -> AdminDone {
             failed.get_or_insert(failure);
         }
     }
+    if let Some(stream) = changed.share {
+        for partition in &stream.partitions {
+            let shared = shards.share(partition.shard, partition.uid, Arc::clone(&stream));
+            if let Err(failure) = shared.await {
+                unshared.get_or_insert(failure);
+            }
+        }
+    }
     shards.publish(changed.view).await;
+    if let Some(failure) = unshared.filter(|_| failed.is_none()) {
+        return AdminDone::Failed(Failure::new(
+            failure.code,
+            format!(
+                "the change is saved, but a partition does not follow it yet: {}; \
+                 it tries again when a consumer attaches",
+                failure.message
+            ),
+        ));
+    }
     match failed {
         // The change is written, but a partition is not served: say so,
         // so the client does not take the stream as ready.

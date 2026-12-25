@@ -31,6 +31,8 @@ fn stream(settings: StreamSettings) -> Arc<StreamView> {
         explicit: Explicit::default(),
         settings,
         partitions: Vec::new(),
+        subscriptions: Vec::new(),
+        dead_letters: Vec::new(),
     })
 }
 

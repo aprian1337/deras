@@ -2,24 +2,30 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The answers a session builds from the node's [`View`] alone:
-//! `Metadata`, `DescribeStream`, and the stream a change leaves behind.
+//! `Metadata`, `DescribeStream`, the same for subscriptions, and what a
+//! change leaves behind.
 //! None of them is on the hot path; each allocates what its answer holds.
 
 use std::fmt::Write as _;
 
-use deras_meta::Source;
+use deras_core::share::Mode;
+use deras_meta::{Source, Start};
 use deras_proto::api::{
-    ConfigSource, ConfigValue, CreateStreamResponse, DescribeStreamRequest, DescribeStreamResponse,
-    List, MetadataRequest, MetadataResponse, NodeInfo, PartitionInfo, PartitionMetadata, Status,
-    StreamDescription, StreamMetadata, StreamRef,
+    AlterSubscriptionResponse, ApiKey, ConfigSource, ConfigValue, CreateStreamResponse,
+    CreateSubscriptionResponse, DescribeStreamRequest, DescribeStreamResponse,
+    DescribeSubscriptionRequest, DescribeSubscriptionResponse, List, ListSubscriptionsRequest,
+    ListSubscriptionsResponse, MetadataRequest, MetadataResponse, NodeInfo, PartitionInfo,
+    PartitionMetadata, Status, StreamDescription, StreamMetadata, StreamRef,
+    SubscriptionDescription, SubscriptionMode, SubscriptionPartition, SubscriptionStart,
+    SubscriptionSummary,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::Header;
 use deras_proto::subject::Pattern;
-use deras_proto::{NodeId, StreamUid};
+use deras_proto::{NodeId, StreamUid, SubscriptionUid};
 
 use super::{MAX_METADATA_STREAMS, Node, error, send};
-use crate::engine::{StreamView, View};
+use crate::engine::{StreamView, SubscriptionView, View};
 
 /// The streams a `Metadata` request asks for, by name or as a page, and the
 /// name to put in the next page's token; or why the request is refused.
@@ -227,7 +233,7 @@ pub(super) fn answer_stream(out: &mut Vec<u8>, header: &Header, view: &View, uid
         return;
     };
     with_description(stream, |description| {
-        if header.api_key == deras_proto::api::ApiKey::ALTER_STREAM {
+        if header.api_key == ApiKey::ALTER_STREAM {
             send(
                 out,
                 header,
@@ -271,4 +277,190 @@ fn with_description(stream: &StreamView, then: impl FnOnce(StreamDescription<'_>
         List::new(&configs),
         List::new(&partitions),
     ));
+}
+
+/// The subscriptions of a stream a request names, or an answer that says
+/// that there is no such stream.
+fn stream_of<'v>(
+    out: &mut Vec<u8>,
+    header: &Header,
+    stream: StreamRef<'_>,
+    view: &'v View,
+) -> Option<&'v StreamView> {
+    let found = match stream {
+        StreamRef::Uid(uid) => view.stream(uid),
+        StreamRef::Name(name) => view.named(name),
+        _ => None,
+    };
+    if found.is_none() {
+        error(
+            out,
+            header,
+            ErrorCode::UNKNOWN_STREAM,
+            "no such stream; list the streams with Metadata to see their names and ids",
+        );
+    }
+    found.map(|stream| &**stream)
+}
+
+/// Answers `DescribeSubscription`.
+pub(super) fn describe_subscription(
+    out: &mut Vec<u8>,
+    header: &Header,
+    request: &DescribeSubscriptionRequest<'_>,
+    view: &View,
+) {
+    let Some(stream) = stream_of(out, header, request.stream, view) else {
+        return;
+    };
+    match stream.subscription_named(request.name) {
+        Some(subscription) => send_subscription(out, header, stream, subscription),
+        None => error(
+            out,
+            header,
+            ErrorCode::UNKNOWN_SUBSCRIPTION,
+            "the stream has no such subscription; ListSubscriptions names those it has",
+        ),
+    }
+}
+
+/// Answers `ListSubscriptions`.
+pub(super) fn list_subscriptions(
+    out: &mut Vec<u8>,
+    header: &Header,
+    request: &ListSubscriptionsRequest<'_>,
+    view: &View,
+) {
+    let Some(stream) = stream_of(out, header, request.stream, view) else {
+        return;
+    };
+    let subscriptions: Vec<_> = stream
+        .subscriptions
+        .iter()
+        .map(|sub| {
+            let now: Vec<_> = sub
+                .standings
+                .iter()
+                .map(|standings| standings.get())
+                .collect();
+            let consumers: u64 = now.iter().map(|now| now.consumers).sum();
+            SubscriptionSummary::new(
+                &sub.name,
+                sub.uid,
+                sub.epoch,
+                mode_of(sub.config.mode),
+                now.iter().map(|now| now.backlog).sum(),
+                now.iter().map(|now| now.in_flight).sum(),
+                u32::try_from(consumers).unwrap_or(u32::MAX),
+            )
+        })
+        .collect();
+    let response = ListSubscriptionsResponse::new(Status::OK, List::new(&subscriptions));
+    send(out, header, &response);
+}
+
+/// Answers a change that leaves a subscription as the view shows it.
+pub(super) fn answer_subscription(
+    out: &mut Vec<u8>,
+    header: &Header,
+    view: &View,
+    stream: StreamUid,
+    subscription: SubscriptionUid,
+) {
+    let found = view.stream(stream);
+    match found.and_then(|stream| Some((stream, stream.subscription(subscription)?))) {
+        Some((stream, subscription)) => send_subscription(out, header, stream, subscription),
+        // It changed again before this answer was written.
+        None => error(
+            out,
+            header,
+            ErrorCode::UNKNOWN_SUBSCRIPTION,
+            "the subscription was deleted right after the change; describe it again",
+        ),
+    }
+}
+
+/// Sends the description of a subscription, in the response to `header`.
+fn send_subscription(
+    out: &mut Vec<u8>,
+    header: &Header,
+    stream: &StreamView,
+    subscription: &SubscriptionView,
+) {
+    let configs: Vec<ConfigValue<'_>> = subscription
+        .explicit
+        .effective()
+        .map(|(name, value, source)| {
+            let source = match source {
+                Source::Stream => ConfigSource::Subscription,
+                _ => ConfigSource::Default,
+            };
+            ConfigValue::new(name, value, source)
+        })
+        .collect();
+    let partitions: Vec<_> = stream
+        .partitions
+        .iter()
+        .zip(&subscription.standings)
+        .map(|(partition, standings)| {
+            let now = standings.get();
+            SubscriptionPartition::new(
+                partition.uid,
+                partition.index,
+                now.oldest.into(),
+                now.backlog,
+                now.in_flight,
+                now.waiting,
+                now.dying,
+                u32::try_from(now.consumers).unwrap_or(u32::MAX),
+            )
+        })
+        .collect();
+    let filter = subscription.filter.as_ref().map(ToString::to_string);
+    let start = match subscription.start {
+        Start::Earliest => SubscriptionStart::Earliest,
+        Start::Latest => SubscriptionStart::Latest,
+        Start::Timestamp(ms) => SubscriptionStart::Timestamp(ms),
+    };
+    let description = Some(SubscriptionDescription::new(
+        &subscription.name,
+        subscription.uid,
+        stream.uid,
+        subscription.epoch,
+        mode_of(subscription.config.mode),
+        filter.as_deref(),
+        start,
+        List::new(&configs),
+        List::new(&partitions),
+    ));
+    match header.api_key {
+        ApiKey::CREATE_SUBSCRIPTION => {
+            send(
+                out,
+                header,
+                &CreateSubscriptionResponse::new(Status::OK, description),
+            );
+        }
+        ApiKey::ALTER_SUBSCRIPTION => {
+            send(
+                out,
+                header,
+                &AlterSubscriptionResponse::new(Status::OK, description),
+            );
+        }
+        _ => send(
+            out,
+            header,
+            &DescribeSubscriptionResponse::new(Status::OK, description),
+        ),
+    }
+}
+
+const fn mode_of(mode: Mode) -> SubscriptionMode {
+    match mode {
+        Mode::Shared => SubscriptionMode::Shared,
+        Mode::KeyShared => SubscriptionMode::KeyShared,
+        Mode::Failover => SubscriptionMode::Failover,
+        Mode::Exclusive => SubscriptionMode::Exclusive,
+    }
 }

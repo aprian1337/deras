@@ -32,6 +32,7 @@
 //! simulator in this repository; it is not a stable API.
 
 mod calls;
+mod consume;
 mod describe;
 #[cfg(test)]
 mod e2e;
@@ -46,9 +47,9 @@ use std::time::Duration;
 use deras_core::subject::SubjectFilter;
 use deras_io::Instant;
 use deras_proto::api::{
-    Acks, ApiKey, ApiVersions, CreditRequest, DeleteStreamResponse, DescribeStreamRequest,
-    ErrorResponse, FetchPartitionResponse, FetchRequest, FetchResponse, HelloResponse,
-    InitProducerIdResponse, List, MetadataRequest, PingResponse, Position,
+    Acks, ApiKey, ApiVersions, CreditRequest, DeleteStreamResponse, DeleteSubscriptionResponse,
+    DescribeStreamRequest, ErrorResponse, FetchPartitionResponse, FetchRequest, FetchResponse,
+    HelloResponse, InitProducerIdResponse, List, MetadataRequest, PingResponse, Position,
     ProducePartitionResponse, ProduceRequest, ProduceResponse, ProducerIdentity, Request, Status,
     SubscribePush, SubscribeRequest, SubscribeResponse,
 };
@@ -58,7 +59,7 @@ use deras_proto::frame::{
     self, DecodeError, Decoded, Flags, Frame, HEADER_LEN, Header, Kind, PREAMBLE, PREAMBLE_LEN,
     Preamble, RequestId,
 };
-use deras_proto::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid};
+use deras_proto::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid, SubscriptionUid};
 
 use crate::engine::{
     Budget, DataOp, Done, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp, SubscriptionId,
@@ -83,6 +84,13 @@ pub const SERVED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::SUBSCRIBE, 0, 0),
     ApiVersions::new(ApiKey::CREDIT, 0, 0),
     ApiVersions::new(ApiKey::INIT_PRODUCER_ID, 0, 0),
+    ApiVersions::new(ApiKey::CREATE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::ALTER_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DELETE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DESCRIBE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::LIST_SUBSCRIPTIONS, 0, 0),
+    ApiVersions::new(ApiKey::CONSUME, 0, 0),
+    ApiVersions::new(ApiKey::SETTLE, 0, 0),
 ];
 
 /// The most streams one `Metadata` page may hold, so that a small request
@@ -186,7 +194,8 @@ pub enum Target {
 /// than an owned copy of every field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminRequest {
-    /// `CreateStream`, `AlterStream`, `DeleteStream` or `InitProducerId`.
+    /// `CreateStream`, `AlterStream`, `DeleteStream`, the same for a
+    /// subscription, or `InitProducerId`.
     pub api_key: ApiKey,
     /// The API's version.
     pub api_version: u16,
@@ -221,7 +230,9 @@ pub struct Work {
 pub enum AdminDone {
     /// The stream exists as the view now shows it.
     Stream(StreamUid),
-    /// The stream is gone.
+    /// The subscription exists as the view now shows it.
+    Subscription(StreamUid, SubscriptionUid),
+    /// The stream or subscription is gone.
     Deleted,
     /// The producer's identity.
     Producer(ProducerIdentity),
@@ -529,6 +540,13 @@ impl Session {
                 }
                 self.pool.give(push.data);
             }
+            Completion::Data(Done::Consuming(result)) => self.consuming(index, result, out),
+            Completion::Data(Done::Handed(handed)) => self.handed(index, handed, out),
+            Completion::Data(Done::Settled(done)) => {
+                let header = self.calls.get(index).header;
+                consume::answer_settle(out, &header, &done);
+                self.release(index);
+            }
             Completion::Data(Done::Ended(failure)) => {
                 let header = self.calls.get(index).header;
                 send_failure(out, &header, &failure);
@@ -544,8 +562,8 @@ impl Session {
             Completion::Data(Done::Read(read)) => self.pool.give(read.data),
             Completion::Data(Done::Pushed(push)) => self.pool.give(push.data),
             Completion::Data(Done::Produced(produced)) => self.pool.give(produced.batches),
-            Completion::Data(Done::Watched { .. } | Done::Subscribed(_) | Done::Ended(_))
-            | Completion::Admin(_) => {}
+            Completion::Data(Done::Handed(handed)) => self.pool.give(handed.data),
+            Completion::Data(_) | Completion::Admin(_) => {}
         }
     }
 
@@ -650,11 +668,13 @@ impl Session {
         let silent = match &request {
             Request::Produce(produce) => produce.acks == Acks::None,
             Request::Credit(_) => true,
+            // Either way, as the consumer likes.
+            Request::Settle(_) => !reply,
             _ => false,
         };
         if !reply && !silent {
-            // Only Produce with acks=none and Credit may set no_reply; the
-            // node refuses the flag on anything else by not running it.
+            // Only Produce with acks=none, Credit and Settle may set
+            // no_reply; the node refuses the flag on anything else by not running it.
             return;
         }
         if reply && silent {
@@ -684,11 +704,22 @@ impl Session {
             Request::CreateStream(_)
             | Request::AlterStream(_)
             | Request::DeleteStream(_)
+            | Request::CreateSubscription(_)
+            | Request::AlterSubscription(_)
+            | Request::DeleteSubscription(_)
             | Request::InitProducerId(_) => self.admin(header, frame.meta, deadline, out),
             Request::Produce(produce) => self.produce(header, &produce, frame, deadline, out),
             Request::Fetch(fetch) => self.fetch(now, header, &fetch, deadline, out),
             Request::Subscribe(subscribe) => self.subscribe(header, &subscribe, deadline, out),
             Request::Credit(credit) => self.credit(&credit),
+            Request::DescribeSubscription(describe) => {
+                describe::describe_subscription(out, header, &describe, &self.view);
+            }
+            Request::ListSubscriptions(list) => {
+                describe::list_subscriptions(out, header, &list, &self.view);
+            }
+            Request::Consume(consume) => self.consume(header, &consume, deadline, out),
+            Request::Settle(settle) => self.settle(header, &settle, reply, deadline, out),
             // Refused above: not in SERVED.
             _ => {}
         }
@@ -788,6 +819,12 @@ impl Session {
         match done {
             AdminDone::Failed(failure) => send_failure(out, &header, &failure),
             AdminDone::Stream(uid) => describe::answer_stream(out, &header, &self.view, uid),
+            AdminDone::Subscription(stream, uid) => {
+                describe::answer_subscription(out, &header, &self.view, stream, uid);
+            }
+            AdminDone::Deleted if header.api_key == ApiKey::DELETE_SUBSCRIPTION => {
+                send(out, &header, &DeleteSubscriptionResponse::new(Status::OK));
+            }
             AdminDone::Deleted => send(out, &header, &DeleteStreamResponse::new(Status::OK)),
             AdminDone::Producer(identity) => send(
                 out,
@@ -1264,6 +1301,29 @@ impl Session {
         self.release(index);
     }
 
+    /// Whether this shard serves `partition`. If it does not, the client is
+    /// told where to go with a request that stays open.
+    fn is_here(&mut self, header: &Header, partition: PartitionUid, out: &mut Vec<u8>) -> bool {
+        let Some(route) = self.view.route(partition) else {
+            send_failure(out, header, &unknown_partition(partition));
+            return false;
+        };
+        let shard = route.shard;
+        if shard == self.node.shard {
+            return true;
+        }
+        self.message.clear();
+        let _ = write!(
+            self.message,
+            "partition {partition} is served by shard {}; send {} to that shard's port",
+            shard.get(),
+            header.api_key
+        );
+        let status = Status::error(ErrorCode::WRONG_SHARD, &self.message).with_shard_hint(shard);
+        status_only(out, header, status);
+        false
+    }
+
     fn subscribe(
         &mut self,
         header: &Header,
@@ -1271,22 +1331,7 @@ impl Session {
         deadline: Instant,
         out: &mut Vec<u8>,
     ) {
-        let Some(route) = self.view.route(request.partition_uid) else {
-            send_failure(out, header, &unknown_partition(request.partition_uid));
-            return;
-        };
-        let shard = route.shard;
-        if shard != self.node.shard {
-            self.message.clear();
-            let _ = write!(
-                self.message,
-                "partition {} is served by shard {}; subscribe on that shard's port",
-                request.partition_uid,
-                shard.get()
-            );
-            let status =
-                Status::error(ErrorCode::WRONG_SHARD, &self.message).with_shard_hint(shard);
-            status_only(out, header, status);
+        if !self.is_here(header, request.partition_uid, out) {
             return;
         }
         let filter = match request.filter.map(SubjectFilter::parse).transpose() {
@@ -1310,7 +1355,7 @@ impl Session {
         let call = slot.call_ref(0);
         self.work.push(Work {
             call,
-            target: Target::Shard(shard),
+            target: Target::Shard(self.node.shard),
             op: WorkOp::Data(DataOp::Subscribe(SubscribeOp {
                 partition: request.partition_uid,
                 id: subscription_id(self.id, index),
@@ -1389,6 +1434,9 @@ impl Session {
                 }),
             });
         }
+        // A consumer that is cut off may still be at work on what it holds;
+        // one that cancels is not.
+        self.leave(index, code == ErrorCode::CANCELLED);
         self.release(index);
     }
 

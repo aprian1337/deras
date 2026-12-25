@@ -17,14 +17,19 @@ use deras_io::{Fs, Instant, SeededRng};
 use deras_proto::{PartitionUid, ShardId};
 
 use super::admin::{self, Shards};
-use super::data::{DataConfig, Failure, OpenPartition, Partitions};
+use super::budget::Claim;
+use super::data::{DataConfig, DataOp, Done, Failure, OpenPartition, Partitions};
 use super::meta::{Meta, MetaConfig, MetaError};
 use super::pool::Pool;
-use super::view::View;
+use super::share::Burial;
+use super::view::{StreamView, View};
 use crate::conn::{CallRef, Completion, Session, Target, WorkOp};
 
 /// Which session an answer goes to, and where in it.
 pub type Reply = (usize, CallRef);
+
+/// The session a burial is answered to, less its number.
+const BURIALS: usize = usize::MAX / 2;
 
 /// Why a [`Local`] node cannot open.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +53,8 @@ pub struct Local<S: Fs + Clone> {
     rng: SeededRng,
     view: Arc<View>,
     pool: Pool,
+    /// Dead letters on their way, each at its number.
+    burials: Vec<Option<Burial>>,
 }
 
 impl<S: Fs + Clone> core::fmt::Debug for Local<S> {
@@ -94,6 +101,7 @@ impl<S: Fs + Clone> Local<S> {
             rng: SeededRng::new(seed),
             view,
             pool,
+            burials: Vec::new(),
         })
     }
 
@@ -179,6 +187,8 @@ impl<S: Fs + Clone> Local<S> {
                     }
                 }
             }
+            let mut buried = Vec::new();
+            let mut answered = Vec::new();
             for shard in &mut self.shards {
                 if shard.has_work(now) {
                     busy = true;
@@ -187,11 +197,23 @@ impl<S: Fs + Clone> Local<S> {
                 // A close answers what waited on its partition, outside a step.
                 let done: Vec<_> = shard.take_done().collect();
                 busy |= !done.is_empty();
+                for burial in shard.take_burials() {
+                    busy = true;
+                    buried.push(burial);
+                }
                 for ((session, call), done) in done {
-                    if let Some(session_ref) = sessions.get_mut(session) {
+                    if let Some(number) = session.checked_sub(BURIALS) {
+                        answered.push((number, done));
+                    } else if let Some(session_ref) = sessions.get_mut(session) {
                         session_ref.complete(now, call, Completion::Data(done), &mut outs[session]);
                     }
                 }
+            }
+            for burial in buried {
+                self.bury(burial);
+            }
+            for (number, done) in answered {
+                self.buried(number, &done);
             }
             if !busy {
                 let Some(shard) = self.shards.iter_mut().find(|shard| shard.reads_files()) else {
@@ -220,6 +242,47 @@ impl<S: Fs + Clone> Local<S> {
             .iter()
             .filter_map(Partitions::next_request_deadline)
             .min()
+    }
+
+    /// Brings a dead letter to its stream.
+    fn bury(&mut self, mut burial: Burial) {
+        let batch = core::mem::take(&mut burial.batch);
+        let to = burial.to;
+        let free = self.burials.iter().position(Option::is_none);
+        let number = free.unwrap_or_else(|| {
+            self.burials.push(None);
+            self.burials.len() - 1
+        });
+        self.burials[number] = Some(burial);
+        let refused = match self.view.route(to).map(|route| route.shard) {
+            Some(shard) => {
+                let op = DataOp::bury(to, batch, Claim::none());
+                let reply = (BURIALS + number, CallRef::NONE);
+                let queued = shard_of(&mut self.shards, shard).submit(op, reply);
+                queued.is_err()
+            }
+            None => true,
+        };
+        if refused {
+            self.tell_buried(number, false);
+        }
+    }
+
+    fn buried(&mut self, number: usize, done: &Done) {
+        let written = matches!(done, Done::Produced(done) if done.failure.is_none());
+        self.tell_buried(number, written);
+    }
+
+    /// Tells the partition the dead letter is of what became of it.
+    fn tell_buried(&mut self, number: usize, written: bool) {
+        let Some(burial) = self.burials.get_mut(number).and_then(Option::take) else {
+            return;
+        };
+        if let Some(shard) = self.view.route(burial.from).map(|route| route.shard) {
+            let op = burial.done(written);
+            // Never refused.
+            let _ = shard_of(&mut self.shards, shard).submit(op, (usize::MAX, CallRef::NONE));
+        }
     }
 
     fn publish(&mut self, view: Arc<View>, sessions: &mut [Session]) {
@@ -253,6 +316,17 @@ impl<S: Fs + Clone> Shards for LocalShards<'_, S> {
         shard_of(self.shards, shard)
             .close(partition, &failure, self.now)
             .await;
+    }
+
+    async fn share(
+        &mut self,
+        shard: ShardId,
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    ) -> Result<(), Failure> {
+        shard_of(self.shards, shard)
+            .share(partition, &stream, self.now, self.wall_ms)
+            .await
     }
 
     async fn publish(&mut self, view: Arc<View>) {

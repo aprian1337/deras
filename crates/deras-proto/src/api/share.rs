@@ -285,7 +285,7 @@ message! {
 }
 
 wire_struct! {
-    /// Messages handed out together.
+    /// Messages of one batch that were handed out together.
     pub struct Delivery {
         /// The first one's offset.
         pub base_offset: Offset,

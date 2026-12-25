@@ -595,7 +595,7 @@ A subscription in a list.
 
 ### Delivery
 
-Messages handed out together.
+Messages of one batch that were handed out together.
 
 | Field | Encoding | Meaning |
 |---|---|---|

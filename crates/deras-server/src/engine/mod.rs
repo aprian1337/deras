@@ -29,15 +29,20 @@ pub mod local;
 mod meta;
 mod pool;
 pub mod sample;
+mod share;
 mod view;
 
 pub use budget::{Budget, Claim};
 pub use data::{
     DataConfig, DataOp, Done, Failure, OpenPartition, Partitions, ProduceDone, ProduceOp, PushDone,
-    ReadDone, ReadOp, Removed, SubscribeOp, SubscriptionId, busy,
+    ReadDone, ReadOp, Removed, Shared, SubscribeOp, SubscriptionId, busy,
 };
 pub use error::{partition_failure, storage_failure};
 pub use health::{Finding, Notice, StorageHealth};
 pub use meta::{Changed, Meta, MetaConfig, MetaError, Removal};
 pub use pool::Pool;
-pub use view::{Offsets, PartitionView, Route, StreamView, View};
+pub use share::{Burial, ConsumeOp, HandedDone, SettleDone, SettleOp};
+pub use view::{
+    Offsets, PartitionView, Published, Route, Standing, Standings, StreamView, SubscriptionView,
+    View,
+};
