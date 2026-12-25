@@ -1,6 +1,6 @@
 # M1 targets, practices, and gaps
 
-What milestone M1 (`0.0.2`, a single node) has to reach before it ships, how each number is measured so anyone can repeat it, what the closest comparable systems do in each area, and where Deras stands today. It was written on 2026-12-15 against `main` at `9f7b66d`.
+What milestone M1 (a single node, which ships with M2 as `0.0.2`) has to reach before it ships, how each number is measured so anyone can repeat it, what the closest comparable systems do in each area, and where Deras stands today. It was written on 2026-12-15 against `main` at `9f7b66d`.
 
 [PLAN.md 8.1](../../PLAN.md#81-targets) sets the targets for the stability track, most of them for three nodes. M1 ships one node and its exit criteria only ask for W1, W2, and W3 numbers to be recorded. This file sets the bar those numbers have to clear. `deras-bench` (#187) measures them. The results so far are from a small virtual machine with two CPUs for the node and are published with their configuration and raw histograms on the [benchmark page](../../site/content/docs/how-it-works/benchmarks.md); a bar counts as met or missed only once the reference machine has run it.
 
@@ -188,7 +188,7 @@ On 2026-12-24 the open issues were combined into six, each done in one pull requ
 | #185 | `deras` command line (#92, #99, #100) | Done |
 | #186 | Linux packages and container image (#96, #97) | Done |
 | #187 | Benchmarks and memory (#94, #134, #157) | Done |
-| #188 | M1 documentation and exit criteria (#101, #102) | Done; a maintainer releases 0.0.2 |
+| #188 | M1 documentation and exit criteria (#101, #102) | Done; a maintainer releases 0.0.2 with M2 |
 
 Reproducible archives (#128) are in M5.
 
