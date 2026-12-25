@@ -1099,6 +1099,23 @@ mod tests {
     }
 
     #[test]
+    fn only_blocks_a_read_asked_for_are_remembered_once_dropped() {
+        let (_fs, file) = segment(32 * B);
+        let mut cache = SegmentCache::new(config(10, 2, 1)).unwrap();
+        let tag = cache.tag(None);
+        // Reads take the even blocks, and each reads the next one ahead.
+        for block in (0..32).step_by(2) {
+            read(&mut cache, &file, tag, 32 * B, block * B, B).unwrap();
+        }
+        assert_eq!(cache.stats().evictions, 22, "blocks 0 to 21 are gone");
+        assert_eq!(cache.stats().ghost_hits, 0);
+        read(&mut cache, &file, tag, 32 * B, 21 * B, B).unwrap();
+        assert_eq!(cache.stats().ghost_hits, 0, "no read asked for block 21");
+        read(&mut cache, &file, tag, 32 * B, 20 * B, B).unwrap();
+        assert_eq!(cache.stats().ghost_hits, 1, "a read asked for block 20");
+    }
+
+    #[test]
     fn keys_hash_with_the_murmur3_finalizer() {
         let hash = |keys: &[u64]| {
             let mut h = Mix.build_hasher();
