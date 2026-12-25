@@ -2023,7 +2023,7 @@ fn damaged_records_are_refused_reported_once_and_served_around() {
             failure.message.ends_with("read on from offset 5") && answer.next_offset.get() == 5,
             "{failure:?}"
         );
-        assert!(answer.data.is_empty());
+        assert_eq!(answer.data, [0_u8; 0]);
     }
     let notices: Vec<_> = shard.take_notices().collect();
     assert_eq!(notices.len(), 1, "{notices:?}");
@@ -2145,13 +2145,28 @@ fn the_scrubber_finds_damage_nobody_read_within_its_budget() {
 fn the_scrubber_waits_for_requests_but_not_for_ever() {
     let mut config = DataConfig::small();
     config.scrub_bytes_per_sec = 1000;
-    let (_, mut shard, _) = ten_batches_on_disk(config);
-    // The disk is full from the start: the scrubber keeps off it.
-    shard.space.no_space();
+    // Reads of blocks from the files, which `hold_direct_reads` keeps under
+    // way, make the disk busy.
+    config.tail_cache_bytes = 0;
+    let (fs, mut shard, _) = ten_batches_on_disk(config);
+    fs.faults().hold_direct_reads(true);
+    shard.submit(read(Position::Earliest), 1).unwrap();
+    assert_eq!(step(&mut shard, 1), []);
+    assert!(shard.reads_files());
     run_until(&mut shard, 64_999);
     assert_eq!(shard.health().scrubbed_bytes, 0);
     run_until(&mut shard, 65_100);
     assert!(shard.health().scrubbed_bytes > 0, "it is late enough");
+}
+
+#[test]
+fn the_scrubber_stops_while_the_disk_is_full_or_it_is_off() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1 << 20;
+    let (_, mut shard, _) = ten_batches_on_disk(config);
+    shard.space.no_space();
+    run_until(&mut shard, 90_000);
+    assert_eq!(shard.health().scrubbed_bytes, 0);
 
     config.scrub_bytes_per_sec = 0;
     let (_, shard, _) = ten_batches_on_disk(config);

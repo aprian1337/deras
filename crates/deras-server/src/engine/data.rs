@@ -54,7 +54,7 @@ use deras_storage::{
 use super::budget::{Budget, Claim, Share};
 use super::cold::ColdReads;
 use super::error::{partition_failure, storage_failure};
-use super::health::{Finding, Notice, ScrubRun, StorageHealth, recovery_notices};
+use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::view::{Offsets, StreamView};
 
@@ -576,6 +576,13 @@ impl<R: Clone> Subscription<R> {
 impl<R> Subscription<R> {
     const fn has_ended(&self) -> bool {
         self.records == i64::MIN
+    }
+
+    /// Takes a push of `data` off the credit.
+    fn spend(&mut self, data: &[u8]) {
+        self.records -= i64::from(records_in(data));
+        self.bytes -= i64::try_from(data.len()).unwrap_or(i64::MAX);
+        self.typical = data.len();
     }
 
     const fn has_credit(&self) -> bool {
@@ -1216,10 +1223,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         if self.jobs.is_empty() && now >= self.retention.next_at {
             self.retain(now, wall_ms).await;
         }
-        // The scrubber comes last: while requests wait or the disk is busy
+        // The scrubber comes last: while requests wait, or the disk is busy
         // with their reads or full, it waits as well.
-        let busy = !self.jobs.is_empty() || self.cold.under_way() || self.space.is_full();
-        if self.scrub.takes_turn(busy, now) {
+        let busy = !self.jobs.is_empty() || self.cold.under_way();
+        if self.scrub.takes_turn(busy, self.space.is_full(), now) {
             // Boxed, so that every step is not as large as this one.
             Box::pin(self.scrub(now)).await;
         }
@@ -1240,7 +1247,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         if !done_with_it {
             let before = served.partition.log().stats().scrubbed_bytes;
             let log = served.partition.log_mut();
-            let result = log.scrub(self.scrub.step_bytes()).await;
+            let result = log.scrub(STEP_BYTES).await;
             bytes = served.partition.log().stats().scrubbed_bytes - before;
             match result {
                 Ok(done) => done_with_it = done.pass_finished,
@@ -1861,21 +1868,17 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 if batch_count == 0 {
                     self.pool.give(out);
                 } else {
-                    sub.records -= i64::from(records_in(&out));
-                    sub.bytes -= i64::try_from(out.len()).unwrap_or(i64::MAX);
-                    sub.typical = out.len();
+                    sub.spend(&out);
                     let out = self.pool.fit(out);
                     let claim = self.unsent.claim_for(Some(&sub.unsent), out.capacity());
-                    self.done.push((
-                        sub.reply.clone(),
-                        Done::Pushed(PushDone {
-                            claim,
-                            partition: uid,
-                            batch_count,
-                            high_watermark: committed,
-                            data: out,
-                        }),
-                    ));
+                    let push = PushDone {
+                        claim,
+                        partition: uid,
+                        batch_count,
+                        high_watermark: committed,
+                        data: out,
+                    };
+                    self.done.push((sub.reply.clone(), Done::Pushed(push)));
                 }
                 // A push may have left more behind it; the next step looks
                 // again, and stops at the end or the credit.

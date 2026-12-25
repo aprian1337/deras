@@ -30,7 +30,7 @@ use crate::raft_state::{self, RaftState, StateFiles, StateLoad};
 use crate::retention::{
     IoBudget, RemovedSegment, Retained, Retention, RetentionReason, Roll, SEGMENT_DELETE_OPS,
 };
-use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment};
+use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment, Synced};
 use crate::segment_cache::{ColdRead, SegmentCache};
 use crate::space::{DiskFull, FullCause};
 use crate::state::Appended;
@@ -431,8 +431,10 @@ impl<S: Fs> PartitionLog<S> {
             partition,
             newest,
             expected,
-            point,
-            config.checkpoint_bytes,
+            Synced {
+                point,
+                unpointed: config.checkpoint_bytes,
+            },
             config.segment,
         )
         .await;

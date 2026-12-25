@@ -223,6 +223,23 @@ fn a_damaged_batch_is_never_taken_for_a_retry() {
             ),
             "{result:?}"
         );
+        let mut retry = produced_by(3, 200, (7, 0, 0));
+        let len = retry.len();
+        retry.push(0);
+        let result = partition
+            .append(&mut retry, T1, 0, at_ms(0), &mut cache)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(PartitionError::Storage(StorageError::Append(
+                    AppendError::NotOneBatch { len: got, batch_len }
+                ))) if (got, batch_len) == (len + 1, len)
+            ),
+            "{result:?}"
+        );
+        let shown = format!("{partition:?}");
+        assert!(shown.starts_with("Partition { dir: \"p\""), "{shown}");
         let mut fenced = produced_by(1, 200, (7, 0, 9));
         fenced.truncate(fenced.len() - 1);
         let result = partition
@@ -563,5 +580,6 @@ fn a_full_partition_refuses_a_new_producer_until_one_is_idle_long_enough() {
         assert_eq!(appended(produced.unwrap()), (1, 1));
         assert_eq!(partition.producers().stats().evicted, 1);
         assert_eq!(partition.expire(at_ms(61_000)), 1);
+        assert_eq!(partition.expire(at_ms(61_000)), 0, "it is forgotten");
     });
 }

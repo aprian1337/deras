@@ -108,7 +108,6 @@ fn a_restart_after_a_crash_reads_the_tail_past_the_last_point() {
         // batch ends in is read twice. Well inside the 1 MiB that
         // m1-targets allows.
         let most = u64::from(config.checkpoint_bytes) + 3 * 64 * 1024;
-        eprintln!("{size}: {read}");
         assert!(
             read <= most,
             "{size} bytes logged: {read} read, most {most}"

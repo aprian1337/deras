@@ -484,6 +484,7 @@ mod tests {
         let old = cache.register();
         cache.insert(old, o(0), o(0), &bytes(1, 10));
         cache.release(old);
+        assert_eq!(cache.read(old, o(0), o(1), 100, &mut Vec::new()), None);
         cache.release(old);
         let new = cache.register();
         assert_ne!(old, new);

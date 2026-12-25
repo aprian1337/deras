@@ -95,7 +95,7 @@ How the unit behaves:
 - **Ready means serving.** `systemctl start deras` returns once every shard listens, and `systemctl status deras` shows how many shards are serving.
 - **A stuck node is restarted.** Each shard proves from its own event loop that it is making progress, and the node feeds the systemd watchdog only while all of them do. If a shard makes no progress for 30 seconds, systemd stops the node with `SIGABRT` and starts it again.
 - **A crash is restarted, a bad configuration is not.** After a crash the node starts again 2 seconds later and recovers from disk. An invalid configuration exits with status 78, which systemd does not restart: check the file with `deras config validate --config /etc/deras/deras.toml`, fix it, and start the node.
-- **Stopping drains.** `systemctl stop deras` sends `SIGTERM`, and the node asks systemd for its drain timeout plus 5 seconds before it is killed, so a longer `runtime.drain_timeout_ms` needs no change to the unit.
+- **Stopping drains.** `systemctl stop deras` sends `SIGTERM`, and the node asks systemd for its drain timeout plus 35 seconds, to close its partitions, before it is killed, so a longer `runtime.drain_timeout_ms` needs no change to the unit.
 
 Change the unit with a drop-in, `systemctl edit deras`, rather than editing the file, which an upgrade replaces. The unit sets the data directory with `DERAS_DATA_DIR`, which takes precedence over `data_dir` in the configuration file, so the sandbox and the node always agree on it. To move the data, create the directory for the `deras` user and set both:
 

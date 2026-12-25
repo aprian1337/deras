@@ -48,7 +48,7 @@ A start reads a segment as far as the format allows and its seal trailer says. `
 
 - A fetch that reaches damaged offsets fails with error 36, `data_damaged`, which is not retried. Each partition of a `Fetch` response now ends with `next_offset`, where to read on, which is after the damage then. A subscription skips them, and the SDK reports the offsets it did not get. Every other offset is served.
 - Each partition logs once at start what recovery found, if it found anything: the bytes cut, a header or index written again, damage.
-- Each shard scrubs its partitions one after the other, at most `scrub_bytes_per_sec` (1 MiB by default, 0 turns it off). It waits while the disk is behind or full.
+- Each shard scrubs its partitions one after the other, a pass a day at most. The node reads at most `storage.scrub_bytes_per_sec` (8 MiB by default, 0 turns it off), split over its shards. The scrubber waits while the disk is full, and for up to 5 seconds before each read while requests or their reads are under way.
 - A graceful stop writes the clean-shutdown marker after every partition log is closed.
 
 ## Alternatives

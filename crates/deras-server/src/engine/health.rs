@@ -18,7 +18,7 @@ use super::view::StreamView;
 
 /// Bytes the scrubber reads at a time. Requests that arrive meanwhile wait
 /// for one such read at most.
-const STEP_BYTES: u64 = 128 * 1024;
+pub(super) const STEP_BYTES: u64 = 128 * 1024;
 
 /// How long after a shard started its scrubber does, so that a node that
 /// starts serves first.
@@ -174,24 +174,20 @@ impl ScrubRun {
         self.due.map(|due| due.max(self.not_before))
     }
 
-    /// Whether to read now. A `busy` shard comes first, for a while.
-    pub(super) fn takes_turn(&mut self, busy: bool, now: Instant) -> bool {
+    /// Whether to read now. A `busy` shard comes first, for a while, and a
+    /// `full` disk gets its room back first.
+    pub(super) fn takes_turn(&mut self, busy: bool, full: bool, now: Instant) -> bool {
         let Some(due) = self
             .due
             .filter(|_| self.next_at().is_some_and(|at| at <= now))
         else {
             return false;
         };
-        if busy && now < due.saturating_add(MAX_WAIT) {
+        if full || (busy && now < due.saturating_add(MAX_WAIT)) {
             self.not_before = now.saturating_add(BUSY_WAIT);
             return false;
         }
         true
-    }
-
-    /// Bytes the next read takes.
-    pub(super) const fn step_bytes(&self) -> u64 {
-        STEP_BYTES
     }
 
     /// Notes `bytes` read, which set when the next read is due, counted from

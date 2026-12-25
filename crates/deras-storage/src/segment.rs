@@ -107,6 +107,20 @@ pub struct Recovered {
     pub index_rebuilt: bool,
 }
 
+/// What a segment's log is known to hold in full, for its recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Synced {
+    /// The last recovery point, up to which every batch was synced.
+    pub point: Option<RecoveryPoint>,
+    /// How many bytes were synced after it at most, and may be damaged and
+    /// not torn. Points are taken every so many bytes.
+    pub unpointed: u32,
+}
+
+/// Where a scan ended, the indexes of what it read, and why it stopped short
+/// of the end, if it did.
+type Scanned = (Tail, IndexBuilder, Option<Corruption>);
+
 /// Where damage must end: a position, the offset the batch there starts
 /// with, and the link of the batch before it, when known.
 #[derive(Clone, Copy, Debug)]
@@ -862,7 +876,7 @@ impl<F: File> Reader<F> {
         from: Tail,
         mut builder: IndexBuilder,
         end: u32,
-    ) -> Result<(Tail, IndexBuilder, Option<Corruption>), StorageError> {
+    ) -> Result<Scanned, StorageError> {
         let header = self.header;
         let base = header.base_offset.get();
         let start = Expect {
@@ -947,6 +961,28 @@ impl<F: File> Reader<F> {
             }
         }
         Ok(written)
+    }
+
+    /// Reads on from where a scan stopped if what stopped it is damage, and
+    /// returns where the log ends then, with the bytes written after that.
+    async fn past_damage(
+        &mut self,
+        (tail, index, stopped): Scanned,
+        until: u32,
+        end: u32,
+        len: u64,
+    ) -> Result<(Scanned, u64), StorageError> {
+        let written = self.written_after(tail.end, until, len).await?;
+        if written == 0 {
+            return Ok(((tail, index, stopped), 0));
+        }
+        let Some(proof) = self.synced_past(tail, until, end).await? else {
+            return Ok(((tail, index, stopped), written));
+        };
+        let index = self.index_between(tail, proof, index).await?;
+        let scanned = self.scan_from(proof, index, end).await?;
+        let written = self.written_after(scanned.0.end, until, len).await?;
+        Ok((scanned, written))
     }
 
     /// The end of what is known to have been synced, if that is past `tail`,
@@ -1327,10 +1363,8 @@ fn usable_point(
     // point could cut synced batches, so a point that cannot be used is
     // refused, never passed over.
     let point = point.filter(|point| point.base_offset == base_offset);
-    if let Some(point) = point {
-        if !point.fits() {
-            return Err(StorageError::RaftState(StateError::Point));
-        }
+    if point.is_some_and(|point| !point.fits()) {
+        return Err(StorageError::RaftState(StateError::Point));
     }
     match point {
         Some(point) if u64::from(point.end.get()) > len => Err(StorageError::corrupt(
@@ -1598,8 +1632,7 @@ impl<F: File> ActiveSegment<F> {
         partition: PartitionUid,
         base_offset: Offset,
         prev_link: Option<Link>,
-        point: Option<RecoveryPoint>,
-        unpointed: u32,
+        synced: Synced,
         config: SegmentConfig,
     ) -> Result<(Self, Recovered), StorageError>
     where
@@ -1611,7 +1644,7 @@ impl<F: File> ActiveSegment<F> {
             .size()
             .await
             .map_err(StorageError::io("read log size"))?;
-        let point = usable_point(point, base_offset, len)?;
+        let point = usable_point(synced.point, base_offset, len)?;
         let (header, header_rebuilt) = recover_header(
             &log,
             len,
@@ -1662,18 +1695,13 @@ impl<F: File> ActiveSegment<F> {
         // nothing torn.
         let sealed = reader.sealed_at(tail, len).await?;
         let until = point.map_or(scan_end, |point| {
-            scan_end.min(point.end.get().saturating_add(unpointed))
+            scan_end.min(point.end.get().saturating_add(synced.unpointed))
         });
         let mut torn_bytes = 0;
         if stopped.is_some() && !sealed {
-            torn_bytes = reader.written_after(tail.end, until, len).await?;
-        }
-        if torn_bytes > 0
-            && let Some(proof) = reader.synced_past(tail, until, scan_end).await?
-        {
-            let before = reader.index_between(tail, proof, index).await?;
-            (tail, index, stopped) = reader.scan_from(proof, before, scan_end).await?;
-            torn_bytes = reader.written_after(tail.end, until, len).await?;
+            let stop = (tail, index, stopped);
+            ((tail, index, stopped), torn_bytes) =
+                reader.past_damage(stop, until, scan_end, len).await?;
         }
         let end = tail.end;
         let block = config.block_bytes as usize;
@@ -2774,8 +2802,9 @@ impl<F: File> SealedSegment<F> {
         .await;
         self.reader.scratch = scratch;
         match walked? {
-            Walked::Finished(Some(meta)) if meta.end() == self.tail.end => Ok(Some(max)),
-            Walked::Finished(_) | Walked::Stopped(_) => Err(StorageError::corrupt(
+            // A walk finishes only at the end it was given.
+            Walked::Finished(Some(_)) => Ok(Some(max)),
+            Walked::Finished(None) | Walked::Stopped(_) => Err(StorageError::corrupt(
                 u64::from(last.position),
                 Corruption::OffsetMissing {
                     offset: self.reader.at(last.rel),

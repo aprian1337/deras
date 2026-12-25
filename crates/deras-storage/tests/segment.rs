@@ -22,7 +22,7 @@ use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     ActiveSegment, AppendError, BatchLocation, Corruption, Damage, FileKind, HeaderError, Position,
     SEAL_LEN, SEGMENT_HEADER_LEN, SealError, SealedSegment, SegmentConfig, SegmentHeader,
-    StorageError, file_name,
+    StorageError, Synced, file_name,
 };
 use proptest::prelude::*;
 use support::faulty::{Faulty, Op};
@@ -1616,8 +1616,10 @@ fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
             PARTITION,
             base,
             Some(genesis),
-            None,
-            u32::MAX,
+            Synced {
+                point: None,
+                unpointed: u32::MAX,
+            },
             small(),
         )
         .await
@@ -1680,8 +1682,10 @@ fn recovery_reads_the_log_in_large_chunks() {
             PARTITION,
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
-            None,
-            u32::MAX,
+            Synced {
+                point: None,
+                unpointed: u32::MAX,
+            },
             config,
         )
         .await
@@ -2211,8 +2215,10 @@ fn preallocation_never_grows_a_log_past_the_largest_end() {
             PARTITION,
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
-            None,
-            u32::MAX,
+            Synced {
+                point: None,
+                unpointed: u32::MAX,
+            },
             config,
         )
         .await
@@ -2247,8 +2253,10 @@ fn recovery_reports_a_sealed_segment_whose_batches_fill_it() {
             PARTITION,
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
-            None,
-            u32::MAX,
+            Synced {
+                point: None,
+                unpointed: u32::MAX,
+            },
             config,
         )
         .await

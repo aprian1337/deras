@@ -51,11 +51,15 @@ That is about the machine losing power. When only the node crashes, nothing ackn
 
 The node notes at regular points how far each log is known to be good. At start it reads each partition's files only from its last point on, so a start takes the same time with a gigabyte or a terabyte on disk. A batch torn by the crash was never acknowledged, and it is cut off. `systemctl stop` lets the node finish and leaves a point at the very end, so the next start reads no messages at all.
 
+What was written after the last point could be torn or could be damage, and the two look the same. So each group of batches records that everything before it had reached the disk. If something after a hole says so, the hole is damage: it is reported, and what follows it is kept. The log says how many bytes a start cut, if any.
+
 ## When a disk goes bad
 
 Every batch carries two checksums, its own offset and partition, and a link to the batch before it. That is enough to tell a flipped bit, a write that went to the wrong place, and a write the disk confirmed and lost.
 
-A damaged range is reported and refused, with an error that names the partition and the offsets. Everything around it is served as before. A file is never cut because something in its middle is unreadable: damage there is not the end of the log. On one node there is no second copy to repair it from. From M4 on, replicas have one.
+A damaged range is logged with its partition and offsets, and a fetch of it fails with `data_damaged` and the offset to read on from. A subscription skips it, and the SDK counts and logs the offsets it did not get. Everything around it is served as before. A file is never cut because something in its middle is unreadable: damage there is not the end of the log. On one node there is no second copy to repair it from. From M4 on, replicas have one.
+
+The node does not wait for a reader to find out. It reads through its own data in the background, at 8 MiB a second by default, and checks every batch once a day at most. Requests come first, and [`storage.scrub_bytes_per_sec`](@/docs/reference/configuration.md) sets the rate.
 
 If the disk refuses to make a write permanent, the node stops trusting that partition's log. It refuses to serve it, and says so, until the node is started again and has read back what the disk really holds. Trying the sync again and believing the answer is how databases have lost data.
 
@@ -63,4 +67,4 @@ A full disk is not a failure. Below a reserve, 5% by default, writes are refused
 
 ## How this is tested
 
-The log runs in a [simulator](@/docs/internals/simulation.md) that tears writes, flips bits and loses syncs, with new seeds every night, and as real processes that are killed, and whose power is cut, in the middle of writing. After each, every acknowledged message is there or inside a range the node reported as damaged. The format is specified in [ADR 0006](https://github.com/aprian1337/deras/blob/main/docs/adr/0006-on-disk-format-v1.md), and recovery in [ADR 0010](https://github.com/aprian1337/deras/blob/main/docs/adr/0010-crash-recovery-and-storage-faults.md), which also names the one case that can lose acknowledged messages on a single node: a disk that confirms a write and loses it in the last moments before a crash.
+The log runs in a [simulator](@/docs/internals/simulation.md) that tears writes, flips bits and loses syncs, with new seeds every night, and as real processes that are killed, and whose power is cut, in the middle of writing. After each, every acknowledged message is there or inside a range the node reported as damaged. The format is specified in [ADR 0006](https://github.com/aprian1337/deras/blob/main/docs/adr/0006-on-disk-format-v1.md), and recovery in [ADR 0010](https://github.com/aprian1337/deras/blob/main/docs/adr/0010-crash-recovery-and-storage-faults.md) and [ADR 0017](https://github.com/aprian1337/deras/blob/main/docs/adr/0017-damage-past-the-recovery-point.md). The second also names the one case that can lose acknowledged messages on a single node without a word: a disk that confirms the very last write before a crash and loses it.

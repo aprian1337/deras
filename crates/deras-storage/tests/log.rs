@@ -861,20 +861,20 @@ fn a_hole_before_a_later_flush_is_damage_and_not_the_end() {
     // Batches of several blocks, and a flush with more than one batch.
     let flushes: [&[usize]; 5] = [&[700], &[900], &[600, 800], &[1200], &[500, 400]];
     // The batches hit, and the range of offsets reported.
-    let cases: [(&[usize], &[(u64, u64); 1]); 7] = [
-        (&[0], &[(0, 1)]),
-        (&[1], &[(1, 2)]),
+    let cases: [(&[usize], (u64, u64)); 7] = [
+        (&[0], (0, 1)),
+        (&[1], (1, 2)),
         // The first of a flush, the second, and both.
-        (&[2], &[(2, 3)]),
-        (&[3], &[(3, 4)]),
-        (&[2, 3], &[(2, 4)]),
+        (&[2], (2, 3)),
+        (&[3], (3, 4)),
+        (&[2, 3], (2, 4)),
         // No index says where the batch between two holes belongs: one range
         // holds it too.
-        (&[1, 3], &[(1, 4)]),
-        (&[0, 1, 2, 3, 4], &[(0, 5)]),
+        (&[1, 3], (1, 4)),
+        (&[0, 1, 2, 3, 4], (0, 5)),
     ];
     let mut cache = TailCache::new(1 << 16);
-    for (hit, ranges) in cases {
+    for (hit, range) in cases {
         block_on(async {
             let (mut log, recovery, batches) =
                 damaged_past_the_point(&flushes, hit, &mut cache).await;
@@ -886,7 +886,7 @@ fn a_hole_before_a_later_flush_is_damage_and_not_the_end() {
                 .iter()
                 .map(|d| (d.first.get(), d.resume.get()))
                 .collect();
-            assert_eq!(found, ranges, "{hit:?}");
+            assert_eq!(found, [range], "{hit:?}");
             for (i, (_, batch)) in batches.iter().enumerate() {
                 let mut out = Vec::new();
                 let read = log
@@ -898,7 +898,7 @@ fn a_hole_before_a_later_flush_is_damage_and_not_the_end() {
                         &mut segment_cache(4),
                     )
                     .await;
-                if (ranges[0].0..ranges[0].1).contains(&(i as u64)) {
+                if (range.0..range.1).contains(&(i as u64)) {
                     assert!(
                         matches!(read, Err(StorageError::Damaged(_))),
                         "{hit:?}: {i}"
