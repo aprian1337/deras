@@ -309,6 +309,10 @@ pub(crate) async fn resync<F: File>(
     Ok(None)
 }
 
+/// What a chunk has in common with the next, so that one of them holds a
+/// header whole: all of it but a byte.
+const HEADER_OVERLAP: usize = HEADER_LEN - 1;
+
 /// The batch with the highest offset past `first`, of those that start at
 /// `from` or later and before `until`, whose header says that every batch before it was
 /// durable when it was written, and where it was found.
@@ -325,10 +329,11 @@ pub(crate) async fn last_synced_before<F: File>(
     scratch: &mut Vec<u8>,
 ) -> Result<Option<(u32, HeaderInfo)>, StorageError> {
     let mut last: Option<(u32, HeaderInfo)> = None;
-    let overlap = HEADER_LEN - 1;
+    // Where a header that starts right before `until` ends.
+    let end = u64::from(bounds.end).min(u64::from(until) + HEADER_OVERLAP as u64);
     // Each round moves `from` forward by at least one byte of the file.
-    while from < until && u64::from(from) + HEADER_LEN as u64 <= u64::from(bounds.end) {
-        let want = usize::try_from(bounds.end - from)
+    while u64::from(from) + HEADER_LEN as u64 <= end {
+        let want = usize::try_from(end - u64::from(from))
             .unwrap_or(usize::MAX)
             .min(SEQUENTIAL_CHUNK);
         scratch.clear();
@@ -345,9 +350,6 @@ pub(crate) async fn last_synced_before<F: File>(
             let position = from
                 + u32::try_from(start)
                     .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
-            if position >= until {
-                break;
-            }
             if let Some(header) = scratch[start..].first_chunk::<HEADER_LEN>()
                 && let Ok(info) = decode_header(header, bounds.partition, &bounds.limits)
                 && info.synced_before
@@ -359,7 +361,8 @@ pub(crate) async fn last_synced_before<F: File>(
             }
             at = start + 1;
         }
-        let consumed = scratch.len().saturating_sub(overlap).max(1);
+        // A header the chunk cuts is read whole with the next.
+        let consumed = scratch.len().saturating_sub(HEADER_OVERLAP).max(1);
         from += u32::try_from(consumed)
             .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
     }
