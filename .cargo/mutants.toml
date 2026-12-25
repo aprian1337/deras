@@ -9,8 +9,8 @@
 all_features = true
 
 # Repository tooling is exercised by running it in CI, not by unit tests. The fuzz checks in
-# deras and deras-server and the storage fault and serving scenarios in deras-sim are test code: a mutant
-# there changes which inputs are tried or weakens a check, and only a test of the tests could
+# deras and deras-server, the storage fault, serving and share group scenarios in deras-sim, and
+# the models are test code: a mutant there changes which inputs are tried or weakens a check, and only a test of the tests could
 # catch it. The code they check is mutated as usual, and each scenario's own test plants a bug to
 # show that its checks still fail one. The crash tester (deras-crash) is test code the same way:
 # the storage code it runs is mutated as usual, and its CI job plants a missing data sync in
@@ -31,6 +31,9 @@ exclude_globs = [
   "crates/deras-server/src/fuzzing/**",
   "crates/deras-sim/src/scenario/storage_faults.rs",
   "crates/deras-sim/src/scenario/serving.rs",
+  "crates/deras-sim/src/scenario/share_groups.rs",
+  "crates/deras-sim/src/scenario/share_groups/**",
+  "models/**",
 ]
 
 # Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
