@@ -4,9 +4,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::future::poll_fn;
 use std::io;
 use std::path::{Component, Path};
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 
 use crate::direct::{self, DirectBuf};
 use crate::{BufResult, File, Fs, OpenMode, Space};
@@ -278,6 +280,9 @@ struct Faults {
     lose_next_write: bool,
     /// Changes left before the file system halts; `Some(0)` means halted.
     halt_after: Option<u64>,
+    /// Whether direct reads wait, and those that do.
+    hold_direct_reads: bool,
+    held: Vec<Waker>,
 }
 
 impl Faults {
@@ -639,6 +644,18 @@ impl FsFaults {
     /// Limits the next read to at most `max` bytes.
     pub fn short_next_read(&self, max: usize) {
         self.inner.borrow_mut().faults.short_next_read = Some(max);
+    }
+
+    /// Makes direct reads wait until this is called with `false`, as a busy
+    /// disk does.
+    pub fn hold_direct_reads(&self, hold: bool) {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.hold_direct_reads = hold;
+        if !hold {
+            for waker in inner.faults.held.drain(..) {
+                waker.wake();
+            }
+        }
     }
 
     /// Limits the next write to at most `max` bytes.
@@ -1092,6 +1109,22 @@ impl File for MemFile {
         // read that a file system without direct I/O would let pass.
         if !direct::is_aligned(pos, len) || len > buf.capacity() {
             return (Err(io::ErrorKind::InvalidInput.into()), buf);
+        }
+        let held = poll_fn(|cx| {
+            let held = self.with(|_, faults, _| {
+                if faults.hold_direct_reads {
+                    faults.held.push(cx.waker().clone());
+                }
+                Ok(faults.hold_direct_reads)
+            });
+            match held {
+                Ok(true) => Poll::Pending,
+                Ok(false) => Poll::Ready(Ok(())),
+                Err(e) => Poll::Ready(Err(e)),
+            }
+        });
+        if let Err(e) = held.await {
+            return (Err(e), buf);
         }
         let result = self.with(|contents, faults, stats| {
             let start = index(pos)?;

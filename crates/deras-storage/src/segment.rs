@@ -31,6 +31,7 @@ use crate::segment_cache::{SegmentCache, SegmentTag};
 use crate::space::{DiskFull, FullCause};
 use crate::stage::{Stage, Write};
 use crate::state::{ActiveState, Appended, Tail};
+use crate::write_buffers::WriteBuffers;
 
 /// Pending index bytes written to an active index file at once. Active index
 /// files are rebuilt after a crash, so they are written lazily and unsynced.
@@ -146,7 +147,7 @@ struct Reader<F> {
     log: F,
     /// The log opened for direct I/O, which appends and reads through the
     /// segment cache use when the partition has opened it.
-    direct: Option<F>,
+    direct: Option<Arc<F>>,
     /// The segment's tag in the segment cache that read it last.
     tag: Option<SegmentTag>,
     header: SegmentHeader,
@@ -179,7 +180,10 @@ impl<F: File> Reader<F> {
     /// are as large as direct I/O needs.
     fn writer(&self) -> &F {
         let whole = (self.config.block_bytes as usize).is_multiple_of(DIRECT_ALIGN);
-        self.direct.as_ref().filter(|_| whole).unwrap_or(&self.log)
+        self.direct
+            .as_deref()
+            .filter(|_| whole)
+            .unwrap_or(&self.log)
     }
 
     /// Bounds of a scan from an index entry, through the file.
@@ -191,7 +195,7 @@ impl<F: File> Reader<F> {
     /// segment must have its tag in that cache ([`Self::tag_in`]).
     fn bounds_in<'a>(&'a self, end: u32, cache: Option<&'a mut SegmentCache>) -> Bounds<'a, F> {
         Bounds {
-            source: source(&self.log, self.direct.as_ref(), self.tag, cache),
+            source: source(&self.log, self.direct.as_deref(), self.tag, cache),
             partition: self.header.partition_uid,
             limits: self.config.limits,
             end,
@@ -557,7 +561,7 @@ impl<F: File> Reader<F> {
             // The bounds are spelled out, not taken from `bounds_in`, so
             // that the walk borrows the scratch buffer in place.
             let bounds = Bounds {
-                source: source(&self.log, self.direct.as_ref(), self.tag, cache),
+                source: source(&self.log, self.direct.as_deref(), self.tag, cache),
                 partition: self.header.partition_uid,
                 limits: self.config.limits,
                 end: visible.end,
@@ -1797,7 +1801,12 @@ impl<F: File> ActiveSegment<F> {
 
     /// Gives the segment the handle for direct I/O on its log.
     pub(crate) fn set_direct(&mut self, file: F) {
-        self.reader.direct = Some(file);
+        self.reader.direct = Some(Arc::new(file));
+    }
+
+    /// The handle for direct I/O, once there is one.
+    pub(crate) fn direct(&self) -> Option<Arc<F>> {
+        self.reader.direct.clone()
     }
 
     /// Whether appends bypass the kernel's page cache.
@@ -1944,6 +1953,11 @@ impl<F: File> ActiveSegment<F> {
         self.poisoned = false;
         self.durable_end = self.visible.end;
         Ok(())
+    }
+
+    /// Has appends take turns on `buffers` with other segments.
+    pub(crate) fn share(&mut self, buffers: &WriteBuffers) {
+        self.stage.share(buffers.clone());
     }
 
     /// Stages `bytes` after those staged before, writing whole buffers as
@@ -2802,7 +2816,12 @@ impl<F: File> SealedSegment<F> {
 
     /// Gives the segment the handle for direct I/O on its log.
     pub(crate) fn set_direct(&mut self, file: F) {
-        self.reader.direct = Some(file);
+        self.reader.direct = Some(Arc::new(file));
+    }
+
+    /// The handle for direct I/O, once there is one.
+    pub(crate) fn direct(&self) -> Option<Arc<F>> {
+        self.reader.direct.clone()
     }
 
     /// The first batch whose largest timestamp is at or after `timestamp_ms`,

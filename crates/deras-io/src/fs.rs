@@ -34,8 +34,8 @@ pub enum OpenMode {
     reason = "shard executors are single-threaded; futures are never sent"
 )]
 pub trait Fs {
-    /// An open file.
-    type File: File;
+    /// An open file, which borrows nothing, so an operation on it can go on beside its owner.
+    type File: File + 'static;
 
     /// Opens `path` for reading and writing.
     ///

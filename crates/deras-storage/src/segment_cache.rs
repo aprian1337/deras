@@ -30,6 +30,7 @@ use core::fmt;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use deras_io::{DIRECT_ALIGN, DirectBuf, File};
@@ -257,6 +258,85 @@ impl Ghost {
     }
 }
 
+/// A run of blocks that a read lacked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lacking {
+    tag: SegmentTag,
+    from: u64,
+    to: u64,
+    /// Where the read that lacked them ends; blocks after it are read ahead.
+    stop: u64,
+}
+
+impl Lacking {
+    fn len(&self) -> usize {
+        usize::try_from(self.to - self.from)
+            .unwrap_or_else(|_| unreachable!("a run fits in the landing buffer"))
+    }
+}
+
+/// Blocks that a read needs and the cache lacks, to be read from the file
+/// while the shard does other work
+/// ([`PartitionLog::read_or_cold`](crate::PartitionLog::read_or_cold)).
+///
+/// The file stays open for as long as this lives, so retention can remove
+/// the segment meanwhile.
+#[derive(Debug)]
+pub struct ColdRead<F> {
+    pub(crate) file: Arc<F>,
+    pub(crate) lacking: Lacking,
+}
+
+impl<F: File> ColdRead<F> {
+    /// The blocks to read, the same for two reads that lack the same.
+    #[must_use]
+    pub const fn blocks(&self) -> ColdBlocks {
+        ColdBlocks(self.lacking.tag, self.lacking.from)
+    }
+
+    /// Reads the blocks into `landing`, which must hold
+    /// [`SegmentCacheConfig::read_bytes`].
+    pub async fn run(self, landing: DirectBuf) -> Landed {
+        let len = self.lacking.len();
+        let want = len.next_multiple_of(DIRECT_ALIGN);
+        let (read, landing) = self
+            .file
+            .read_direct(landing, self.lacking.from, want)
+            .await;
+        Landed {
+            lacking: self.lacking,
+            whole: read.is_ok_and(|n| n >= len),
+            landing,
+        }
+    }
+}
+
+/// Names the blocks of a [`ColdRead`], by the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColdBlocks(SegmentTag, u64);
+
+/// What a [`ColdRead`] brought, for [`SegmentCache::keep_cold`].
+#[derive(Debug)]
+pub struct Landed {
+    lacking: Lacking,
+    whole: bool,
+    landing: DirectBuf,
+}
+
+impl Landed {
+    /// The blocks it was to bring.
+    #[must_use]
+    pub const fn blocks(&self) -> ColdBlocks {
+        ColdBlocks(self.lacking.tag, self.lacking.from)
+    }
+
+    /// The buffer again, for the next read.
+    #[must_use]
+    pub fn into_landing(self) -> DirectBuf {
+        self.landing
+    }
+}
+
 /// Blocks of the segment files of one shard's partitions, with S3-FIFO
 /// eviction, and the buffer direct reads land in.
 ///
@@ -290,6 +370,11 @@ pub struct SegmentCache {
     ghost: Ghost,
     /// Lent to a file while a read is in flight.
     landing: Option<DirectBuf>,
+    /// Whether a read stops at the first block it lacks instead of waiting
+    /// for the file.
+    only_memory: bool,
+    /// The blocks such a read lacked.
+    lacking: Option<Lacking>,
     stats: SegmentCacheStats,
 }
 
@@ -334,6 +419,8 @@ impl SegmentCache {
             small_target,
             ghost: Ghost::new(count.saturating_sub(small_target)),
             landing: Some(DirectBuf::new(config.read_bytes)),
+            only_memory: false,
+            lacking: None,
             stats: SegmentCacheStats::default(),
         })
     }
@@ -468,12 +555,67 @@ impl SegmentCache {
                 at = block_start + need;
                 continue;
             }
+            if self.only_memory {
+                let (from, to) = self.plan(tag, at, stop, u64::from(end));
+                self.lacking = Some(Lacking {
+                    tag,
+                    from,
+                    to,
+                    stop,
+                });
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             if let Err(e) = self.fill(file, tag, end, out, &mut at, stop).await {
                 out.truncate(start);
                 return Err(e);
             }
         }
         Ok(())
+    }
+
+    /// Has reads stop at the first block that is not in memory, or, with
+    /// `false`, wait for the file again.
+    pub(crate) fn only_memory(&mut self, only: bool) {
+        self.only_memory = only;
+        self.lacking = None;
+    }
+
+    /// The blocks the last read lacked, if that is why it failed.
+    pub(crate) fn take_lacking(&mut self) -> Option<Lacking> {
+        self.lacking.take()
+    }
+
+    /// How many reads of blocks can be under way beside the cache
+    /// ([`ColdRead`]) without what one brings pushing out what another just
+    /// brought: as many as new blocks have room for, which is none if the
+    /// cache is small.
+    #[must_use]
+    pub const fn cold_reads(&self) -> usize {
+        (self.small_target << self.shift) / self.config.read_bytes
+    }
+
+    /// Keeps the blocks that `read` brought. A read that failed, or was cut
+    /// short, brings none: a read that waits for the file says why.
+    pub fn keep_cold(&mut self, read: &Landed) {
+        let Lacking {
+            tag, from, stop, ..
+        } = read.lacking;
+        if tag.cache != self.id || !read.whole {
+            return;
+        }
+        let bytes = read.landing.filled();
+        self.stats.reads += 1;
+        self.stats.read_bytes += bytes.len() as u64;
+        let len = bytes.len().min(read.lacking.len());
+        self.stats.misses += (len as u64).div_ceil(self.block());
+        self.place(
+            tag,
+            from,
+            &bytes[..len],
+            &mut Vec::new(),
+            &mut { stop },
+            stop,
+        );
     }
 
     const fn block(&self) -> u64 {

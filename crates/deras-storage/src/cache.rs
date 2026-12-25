@@ -15,6 +15,8 @@ use std::collections::VecDeque;
 
 use deras_proto::Offset;
 
+use crate::write_buffers::WriteBuffers;
+
 /// One partition's place in a [`TailCache`], returned by
 /// [`TailCache::register`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +94,9 @@ pub struct TailCache {
     order: VecDeque<Placed>,
     partitions: Vec<Partition>,
     free: Vec<u32>,
+    /// What the partitions write from. They are here because every partition
+    /// of the shard is opened with this cache.
+    write_buffers: WriteBuffers,
     stats: CacheStats,
 }
 
@@ -107,8 +112,14 @@ impl TailCache {
             order: VecDeque::new(),
             partitions: Vec::new(),
             free: Vec::new(),
+            write_buffers: WriteBuffers::default(),
             stats: CacheStats::default(),
         }
+    }
+
+    /// The buffers the shard's partitions write from.
+    pub(crate) const fn write_buffers(&self) -> &WriteBuffers {
+        &self.write_buffers
     }
 
     /// The size of the ring in bytes.

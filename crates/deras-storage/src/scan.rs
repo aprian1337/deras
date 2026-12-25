@@ -83,6 +83,23 @@ impl<F: File> Source<'_, F> {
             Self::Cached { file, cache, tag } => cache.read(*file, *tag, end, buf, pos, len).await,
         }
     }
+
+    /// The same, but may stop early, after the first byte: where a cache
+    /// that does not wait for the file ([`SegmentCache::only_memory`]) lacks
+    /// the next block.
+    async fn read_most_at(
+        &mut self,
+        end: u32,
+        buf: &mut Vec<u8>,
+        pos: u64,
+        len: usize,
+    ) -> io::Result<()> {
+        let start = buf.len();
+        match self.read_exact_at(end, buf, pos, len).await {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && buf.len() > start => Ok(()),
+            read => read,
+        }
+    }
 }
 
 /// The source and the bounds a scan runs in.
@@ -368,7 +385,7 @@ pub(crate) async fn read<F: File>(
     let available = usize::try_from(bounds.end - from).unwrap_or(usize::MAX);
     let first = bounds
         .source
-        .read_exact_at(bounds.end, out, u64::from(from), max_bytes.min(available))
+        .read_most_at(bounds.end, out, u64::from(from), max_bytes.min(available))
         .await;
     first.map_err(StorageError::io("read segment"))?;
     let mut cursor = start;
