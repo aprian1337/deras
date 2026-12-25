@@ -212,7 +212,8 @@ impl Printer {
             self.line(record);
         }
         self.printed += 1;
-        if self.lines.len() >= 64 * 1024 {
+        // More is written when there is nothing else to read.
+        if self.lines.len() >= 65_536 {
             self.flush()?;
         }
         Ok(())

@@ -74,6 +74,8 @@ impl Dev {
             (&ready["kind"], &ready["schema"]),
             (&"dev_node".into(), &1.into())
         );
+        let sample = (!more.contains(&"--no-sample")).then_some("sample");
+        assert_eq!(ready["sample_stream"].as_str(), sample);
         Self {
             child,
             url: ready["url"].as_str().unwrap().to_owned(),
@@ -290,6 +292,9 @@ fn a_node_that_is_not_there_is_named_with_what_to_do() {
     error: cannot connect to ADDRESS: Connection refused (os error 111)
       fix: check that a node runs there, or start one to try with `deras dev`; --server names another address
     ");
+    // Without a server it is the one on this machine, whether or not one runs.
+    let ran = run(&["stream", "list"]);
+    assert_ne!(ran.status, 78, "{}", ran.stderr);
     let ran = run(&["stream", "list", "--server", "http://localhost"]);
     assert_eq!(ran.status, 78);
     insta::assert_snapshot!(ran.stderr, @"

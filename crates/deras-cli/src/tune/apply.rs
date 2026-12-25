@@ -89,6 +89,12 @@ pub(super) fn apply(
     let mut written = Vec::new();
     for (name, text) in files {
         let path = root.join(name);
+        // `/etc/udev` or `/etc/security`: without it, as in a container,
+        // nothing here would read the file.
+        let read_here = path.parent().and_then(Path::parent);
+        if !read_here.is_some_and(Path::is_dir) {
+            continue;
+        }
         if fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
             continue;
         }
@@ -182,7 +188,11 @@ mod tests {
         fs::write(root.join("etc/sysctl.d/10-other.conf"), "a = 1\n").unwrap();
 
         let files = files(&machine(), "deras");
-        assert_eq!(apply(root, &files).unwrap().len(), 3);
+        let written = apply(root, &files).unwrap();
+        assert_eq!(written, [root.join(SYSCTL)], "nothing reads the others");
+        fs::create_dir(root.join("etc/udev")).unwrap();
+        fs::create_dir(root.join("etc/security")).unwrap();
+        assert_eq!(apply(root, &files).unwrap().len(), 2);
         assert_eq!(
             tree(root),
             [LIMITS, "etc/sysctl.d/10-other.conf", SYSCTL, UDEV]

@@ -81,3 +81,29 @@ fn fix(error: &Error) -> String {
     };
     text.to_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every problem comes with something to do about it.
+    #[test]
+    fn a_fix_fits_its_problem() {
+        let refused = |code| Error::Server {
+            api: "Produce",
+            code,
+            message: "no".into(),
+        };
+        let too_large = Error::MessageTooLarge { len: 2, max: 1 };
+        assert!(fix(&too_large).contains("max_message_bytes"));
+        let other = Error::Protocol {
+            address: "a:1".into(),
+            message: "odd".into(),
+        };
+        assert!(fix(&other).contains("same release line"));
+        assert!(fix(&refused(ErrorCode::STREAM_EXISTS)).contains("another name"));
+        assert!(fix(&refused(ErrorCode::UNKNOWN_STREAM)).contains("stream list"));
+        assert!(fix(&refused(ErrorCode::STORAGE_FULL)).starts_with("try again"));
+        assert!(fix(&refused(ErrorCode::INVALID_REQUEST)).starts_with("correct"));
+    }
+}
