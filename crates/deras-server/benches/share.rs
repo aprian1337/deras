@@ -51,7 +51,7 @@ const BATCHES: usize = 8;
 /// Steps served before the measured one.
 const WARM: usize = 64;
 /// Allocations of a round, however many messages it has.
-const ROUND_BLOCKS: u64 = 48;
+const ROUND_BLOCKS: u64 = 56;
 /// Subscriptions made at once.
 const GROUPS: u64 = 256;
 /// Most memory an idle group may take in its partition.

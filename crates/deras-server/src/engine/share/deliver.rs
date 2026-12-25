@@ -205,7 +205,9 @@ impl<R: Clone> Member<R> {
                 claim: shard.unsent.claim_for(Some(&seat.unsent), data.capacity()),
                 data,
             };
-            shard.done.push((seat.reply.clone(), Done::Handed(handed)));
+            shard
+                .done
+                .push((seat.reply.clone(), Done::Handed(Box::new(handed))));
         }
         self.seats = seats;
         delivered
@@ -243,7 +245,9 @@ impl<R: Clone> Member<R> {
                 data: Vec::new(),
                 claim: Claim::none(),
             };
-            shard.done.push((seat.reply.clone(), Done::Handed(notice)));
+            shard
+                .done
+                .push((seat.reply.clone(), Done::Handed(Box::new(notice))));
         }
     }
 

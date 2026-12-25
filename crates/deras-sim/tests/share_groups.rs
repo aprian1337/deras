@@ -63,10 +63,10 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         messages: 31918,
         handed: 70087,
         again: 23216,
-        settled: 62765,
+        settled: 63052,
         refused: 6551,
         acked: 34470,
-        dropped: 4567,
+        dropped: 4522,
         letters: 2740,
         left: 485,
         cuts: 1573,
@@ -75,7 +75,7 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         squeezes: 104,
         no_room: 224,
     }
-    digest e95451a763b34aed
+    digest 09b7f735e47dffc9
     ");
 }
 

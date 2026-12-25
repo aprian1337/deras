@@ -520,7 +520,8 @@ pub enum Done {
     /// A consumer is attached, or not.
     Consuming(Result<(), Failure>),
     /// Messages for a consumer.
-    Handed(HandedDone),
+    /// Boxed, so that it does not make the answers of other requests larger.
+    Handed(Box<HandedDone>),
     /// What was settled is written down.
     Settled(SettleDone),
 }

@@ -541,7 +541,7 @@ impl Session {
                 self.pool.give(push.data);
             }
             Completion::Data(Done::Consuming(result)) => self.consuming(index, result, out),
-            Completion::Data(Done::Handed(handed)) => self.handed(index, handed, out),
+            Completion::Data(Done::Handed(handed)) => self.handed(index, *handed, out),
             Completion::Data(Done::Settled(done)) => {
                 let header = self.calls.get(index).header;
                 consume::answer_settle(out, &header, &done);
@@ -696,11 +696,30 @@ impl Session {
             return;
         }
         let deadline = self.deadline(now, header.deadline_ms);
-        match request {
+        match &request {
+            Request::Produce(produce) => self.produce(header, produce, frame, deadline, out),
+            Request::Fetch(fetch) => self.fetch(now, header, fetch, deadline, out),
+            Request::Settle(settle) => self.settle(header, settle, reply, deadline, out),
+            Request::Credit(credit) => self.credit(credit),
             Request::Hello(_) => self.hello(now, header, out),
             Request::Ping(ping) => send(out, header, &PingResponse::new(Status::OK, ping.echo)),
-            Request::Metadata(metadata) => self.metadata(header, &metadata, out),
-            Request::DescribeStream(describe) => self.describe(header, &describe, out),
+            other => self.rarer(other, frame, deadline, out),
+        }
+    }
+
+    /// Handles the requests that a connection makes now and then, kept apart
+    /// so that the others stay small.
+    fn rarer(
+        &mut self,
+        request: &Request<'_>,
+        frame: &Frame<'_>,
+        deadline: Instant,
+        out: &mut Vec<u8>,
+    ) {
+        let header = &frame.header;
+        match request {
+            Request::Metadata(metadata) => self.metadata(header, metadata, out),
+            Request::DescribeStream(describe) => self.describe(header, describe, out),
             Request::CreateStream(_)
             | Request::AlterStream(_)
             | Request::DeleteStream(_)
@@ -708,18 +727,14 @@ impl Session {
             | Request::AlterSubscription(_)
             | Request::DeleteSubscription(_)
             | Request::InitProducerId(_) => self.admin(header, frame.meta, deadline, out),
-            Request::Produce(produce) => self.produce(header, &produce, frame, deadline, out),
-            Request::Fetch(fetch) => self.fetch(now, header, &fetch, deadline, out),
-            Request::Subscribe(subscribe) => self.subscribe(header, &subscribe, deadline, out),
-            Request::Credit(credit) => self.credit(&credit),
+            Request::Subscribe(subscribe) => self.subscribe(header, subscribe, deadline, out),
             Request::DescribeSubscription(describe) => {
-                describe::describe_subscription(out, header, &describe, &self.view);
+                describe::describe_subscription(out, header, describe, &self.view);
             }
             Request::ListSubscriptions(list) => {
-                describe::list_subscriptions(out, header, &list, &self.view);
+                describe::list_subscriptions(out, header, list, &self.view);
             }
-            Request::Consume(consume) => self.consume(header, &consume, deadline, out),
-            Request::Settle(settle) => self.settle(header, &settle, reply, deadline, out),
+            Request::Consume(consume) => self.consume(header, consume, deadline, out),
             // Refused above: not in SERVED.
             _ => {}
         }

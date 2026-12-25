@@ -196,7 +196,7 @@ mod tests {
         let mut config = GroupConfig::DEFAULT;
         config.max_in_flight = 4;
         assert_eq!(config.max_window(), 10);
-        assert_eq!(MAX_DELAY, Duration::from_secs(90 * 86_400));
+        assert_eq!(MAX_DELAY.as_secs(), 90 * 86_400);
     }
 
     #[test]

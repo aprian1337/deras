@@ -52,12 +52,19 @@ fn an_even_share_goes_to_each_consumer_and_no_more() {
 fn no_more_are_out_than_the_limit_allows() {
     let mut world = World::new(with(|c| c.max_in_flight = 1), keyed(&[0; 4]));
     world.attach(1, 10);
-    load(&mut world, 0..3);
-    assert_eq!(runs(&world.fill()), [(1, 0, 0, 1)]);
+    load(&mut world, 0..1);
+    let mut handed = Vec::new();
+    world.group.fill(world.now, WALL, &mut handed);
     // One more could take some, and none may go out.
     world.attach(2, 10);
     assert_eq!(world.group.wants(), None);
-    assert_eq!(world.fill(), []);
+    load(&mut world, 1..3);
+    world.group.fill(world.now, WALL, &mut handed);
+    assert_eq!(runs(&handed), [(1, 0, 0, 1)]);
+    let mut world = World::new(with(|c| c.max_in_flight = 1), keyed(&[0; 4]));
+    world.attach(1, 10);
+    load(&mut world, 0..3);
+    assert_eq!(runs(&world.fill()), [(1, 0, 0, 1)]);
 }
 
 #[test]
@@ -114,7 +121,9 @@ fn a_group_asks_for_more_only_if_somebody_can_take_it() {
     world.attach(1, 1);
     world.attach(2, 1);
     load(&mut world, 0..1);
-    assert_eq!(runs(&world.fill()), [(1, 0, 0, 1)]);
+    let mut handed = Vec::new();
+    world.group.fill(world.now, WALL, &mut handed);
+    assert_eq!(runs(&handed), [(1, 0, 0, 1)]);
     assert_eq!(world.group.wants(), None, "a standby takes nothing");
 
     let mut world = World::new(with(|c| c.mode = Mode::KeyShared), keyed(&[7, 0, 0]));
@@ -488,4 +497,21 @@ fn a_group_holds_a_million_messages_and_no_more() {
     images.apply(GROUP, &Change::Acquire(to(most))).unwrap();
     let one_more = Change::Acquire(Range::one(most + 1));
     assert!(images.apply(GROUP, &one_more).is_err());
+}
+
+#[test]
+fn bytes_end_a_turn_as_soon_as_they_are_used_up() {
+    let meta = Meta {
+        size: 10,
+        ..Meta::default()
+    };
+    let mut world = World::new(GroupConfig::DEFAULT, vec![Some(meta); 4]);
+    let consumer = Consumer {
+        bytes: 15,
+        ..consumer(1, 10)
+    };
+    world.group.attach(consumer).unwrap();
+    load(&mut world, 0..4);
+    // The second passes the limit and still goes.
+    assert_eq!(runs(&world.fill()), [(1, 0, 1, 1)]);
 }
