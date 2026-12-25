@@ -666,7 +666,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         for member in self.groups.values_mut() {
             // Going back can count something itself, which is not written
             // before the next snapshot.
-            if !self.needs_snapshot && !member.group.has_changes() {
+            if !self.needs_snapshot {
+                debug_assert!(!member.group.has_changes(), "all is written");
                 member.written = *member.group.counts();
             }
             let delivered = member.deliver(home.log, end, shard).await;
@@ -681,11 +682,9 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             let buried = member.bury(home.log, home.stream, shard).await;
             self.active |= buried;
         }
-        if let Err(error) = self.journal.tidy(shard.now, shard.wall_ms).await
-            && self.journal.is_poisoned()
-        {
-            self.fail(&storage_failure(&error), shard.done);
-        }
+        // One that fails is tried again, and if the journal takes nothing
+        // more, the next write says so.
+        let _ = self.journal.tidy(shard.now, shard.wall_ms).await;
         self.publish(home.stream, home.log);
         self.next_at = self
             .groups
@@ -707,7 +706,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
     /// On a full disk the groups go back to what the journal has.
     async fn lost_write(&mut self, error: &StorageError, shard: &mut Shard<'_, R>) -> Failure {
         let failure = storage_failure(error);
-        if !matches!(error, StorageError::DiskFull { .. }) || self.journal.is_poisoned() {
+        if !matches!(error, StorageError::DiskFull { .. }) {
             self.fail(&failure, shard.done);
             return failure;
         }

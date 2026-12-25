@@ -16,7 +16,7 @@ use crate::engine::cold::ColdReads;
 use crate::engine::data::read_log;
 
 /// Bytes read at a time, unless one batch is larger.
-const READ_BYTES: usize = 256 * 1024;
+const READ_BYTES: usize = 262_144;
 
 /// Where reads of the log go through.
 pub(in crate::engine) struct Reads<'a> {
@@ -79,9 +79,6 @@ impl Stretch {
         self.clear();
         self.partition = Some(log.partition());
         let from = Offset::new(offset);
-        if from < log.start_offset() || from >= log.committed_offset() {
-            return Found::Gone;
-        }
         let caches = (&mut *reads.tail, &mut *reads.segments);
         match read_log(log, from, READ_BYTES, &mut self.data, caches, *tries).await {
             Ok(Ok(_)) => *tries = 0,

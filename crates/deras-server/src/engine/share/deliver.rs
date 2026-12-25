@@ -130,7 +130,6 @@ pub(super) struct Delivered {
 }
 
 /// A push being put together.
-#[derive(Default)]
 struct Push {
     data: Vec<u8>,
     batches: u32,
@@ -182,7 +181,9 @@ impl<R: Clone> Member<R> {
             };
             let mut push = Push {
                 data: shard.pool.take(seat.typical),
-                ..Push::default()
+                batches: 0,
+                deliveries: Vec::new(),
+                until: None,
             };
             self.gather(seat, &mut push, room, log, shard, &mut delivered)
                 .await;

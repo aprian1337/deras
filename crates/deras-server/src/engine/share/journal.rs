@@ -292,11 +292,6 @@ impl<S: Fs + Clone> Journal<S> {
         Ok(())
     }
 
-    /// Whether the journal takes nothing more after a failed write.
-    pub(super) fn is_poisoned(&self) -> bool {
-        self.log.is_poisoned()
-    }
-
     /// Bytes of its batches.
     #[cfg(test)]
     pub(super) fn size_bytes(&self) -> u64 {
@@ -363,4 +358,105 @@ pub(super) fn image_of(images: &mut Images, group: SubscriptionUid, end: Offset)
     let mut image = images.remove(group)?;
     image.cut(end.get());
     Some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+
+    use deras_core::share::journal::Writer;
+    use deras_io::mem::{MemFs, block_on};
+    use deras_storage::{FsyncPolicy, SegmentCacheConfig};
+
+    use super::*;
+
+    const P: PartitionUid = PartitionUid::new(7);
+    const NOW: Instant = Instant::from_nanos(0);
+
+    struct World {
+        journal: Journal<MemFs>,
+        tail: TailCache,
+        segments: SegmentCache,
+    }
+
+    impl World {
+        fn new(fsync: FsyncPolicy) -> Self {
+            let mut like = LogConfig::DEFAULT;
+            like.fsync = fsync;
+            like.segment.max_segment_bytes = 1 << 20;
+            like.segment.preallocate_bytes = 64 << 10;
+            let mut tail = TailCache::new(0);
+            let mut segments = SegmentCache::new(SegmentCacheConfig::DEFAULT).unwrap();
+            let caches = (&mut tail, &mut segments);
+            let fs = MemFs::new();
+            let opened = Journal::open(&fs, Path::new(""), P, &like, 5, caches);
+            let (journal, _) = block_on(opened).unwrap();
+            Self {
+                journal,
+                tail,
+                segments,
+            }
+        }
+
+        fn append(&mut self, value: &[u8]) {
+            block_on(self.journal.append(value, 5, &mut self.tail)).unwrap();
+            block_on(self.journal.commit(NOW)).unwrap();
+        }
+    }
+
+    #[test]
+    fn its_batches_have_no_producer() {
+        let mut world = World::new(FsyncPolicy::PerBatch);
+        world.append(b"changes");
+        let (mut data, caches) = (Vec::new(), (&mut world.tail, &mut world.segments));
+        let read = world
+            .journal
+            .log
+            .read(Offset::ZERO, 1, &mut data, caches.0, caches.1);
+        block_on(read).unwrap();
+        let Ok(Decoded::Batch(view, _)) = batch::decode(&data, P, &Limits::DEFAULT) else {
+            panic!("it reads");
+        };
+        let producer = (
+            view.producer_id(),
+            view.producer_epoch(),
+            view.base_sequence(),
+        );
+        assert_eq!(producer, (-1, -1, -1));
+        assert_eq!(view.max_timestamp(), 5);
+    }
+
+    #[test]
+    fn it_syncs_as_the_log_of_the_partition() {
+        let mut world = World::new(FsyncPolicy::Interval {
+            interval_ms: NonZeroU32::new(10).unwrap(),
+        });
+        world.append(b"changes");
+        let due = world.journal.sync_due().unwrap();
+        assert!(!world.journal.wants_commit(NOW));
+        assert!(world.journal.wants_commit(due));
+        block_on(world.journal.commit(due)).unwrap();
+        assert_eq!(world.journal.sync_due(), None);
+        assert_eq!(world.journal.log.durable_offset(), Offset::new(1));
+    }
+
+    #[test]
+    fn a_snapshot_makes_all_segments_before_it_needless() {
+        let mut world = World::new(FsyncPolicy::PerBatch);
+        let changes = vec![0; 600 << 10];
+        for _ in 0..5 {
+            world.append(&changes);
+        }
+        assert!(world.journal.log.segment_count() >= 4);
+        let mut value = Vec::new();
+        Writer::new(&mut value).snapshot();
+        let journal = &mut world.journal;
+        block_on(journal.append_snapshot(&value, 5, &mut world.tail)).unwrap();
+        block_on(journal.commit(NOW)).unwrap();
+        for _ in 0..10 {
+            block_on(journal.tidy(NOW, 5)).unwrap();
+        }
+        assert_eq!(journal.log.segment_count(), 1);
+        assert_eq!(journal.snapshot, None, "there is nothing more to do");
+    }
 }

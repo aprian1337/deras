@@ -15,7 +15,7 @@ use deras_proto::StreamUid;
 use deras_proto::api::{Acks, Delivery};
 use deras_proto::batch::{self, BatchBuilder, BatchEncoder, Decoded, Header, NewRecord, Seal};
 use deras_proto::subject::Pattern;
-use deras_storage::{LogConfig, Partition, PartitionConfig};
+use deras_storage::{LogConfig, Partition, PartitionConfig, SegmentCache, SegmentCacheConfig};
 
 use super::*;
 use crate::engine::budget::Claim;
@@ -852,6 +852,13 @@ fn groups_follow_the_subscriptions_of_the_stream() {
         .follow(vec![subscription(OTHER, GroupConfig::DEFAULT)])
         .unwrap();
     assert_eq!(world.ended(1), Some(ErrorCode::UNKNOWN_SUBSCRIPTION));
+    let (mut tail, segments) = (TailCache::new(0), SegmentCacheConfig::DEFAULT);
+    let mut segments = SegmentCache::new(segments).unwrap();
+    let journal = &mut world.shard.shares_of(P).unwrap().journal;
+    let images = block_on(journal.replay((&mut tail, &mut segments)));
+    let mut images = images.unwrap();
+    assert!(images.remove(SUB).is_none(), "the journal knows as well");
+    assert!(images.remove(OTHER).is_some());
     world.crash();
     // The same name again would be another subscription; the same one starts
     // over, which shows that nothing of it is left.
@@ -978,6 +985,8 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
     assert_eq!(failure.code, ErrorCode::STORAGE_FULL, "the groups rest");
     world.wait(5000);
     assert_eq!(world.got(1), []);
+    world.consume(2, 0).unwrap();
+    world.leave(2, true);
     world.fs.set_capacity(None);
     world.consume(2, 0).unwrap();
     let failure = world.try_settle(0, 1, 1, How::Ack).failure.unwrap();
@@ -993,6 +1002,57 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
     world.crash();
     world.consume(1, 10).unwrap();
     assert_eq!(world.offsets(1), [1]);
+}
+
+#[test]
+fn what_was_about_to_leave_when_the_disk_filled_up_leaves_once() {
+    let mut config = DataConfig::small();
+    config.max_push_bytes = 1;
+    let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
+    for value in ["a", "b", "c", "d"] {
+        world.publish(&[value]);
+    }
+    world.consume(1, 10).unwrap();
+    let held: Vec<_> = world
+        .done
+        .extract_if(.., |(reply, _)| *reply == 1)
+        .collect();
+    assert_eq!(held.len(), 1, "the others wait until it is sent");
+    let faults = world.fs.faults();
+    faults.fail_next_write(std::io::ErrorKind::StorageFull);
+    // It is handed out again in the step that fails, and once more later.
+    assert!(world.try_settle(0, 1, 1, How::Release).failure.is_some());
+    assert_eq!(world.got(1), [], "the groups rest");
+    world.wait(2000);
+    drop(held);
+    world.run();
+    let mut offsets = Vec::new();
+    while let Some(next) = Some(world.offsets(1)).filter(|next| !next.is_empty()) {
+        offsets.extend(next);
+        world.run();
+    }
+    assert_eq!(offsets, [0, 1, 2, 3]);
+}
+
+#[test]
+fn what_was_handed_out_and_not_written_down_leaves_once() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b"]);
+    let faults = world.fs.faults();
+    faults.fail_next_write(std::io::ErrorKind::StorageFull);
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.got(1), []);
+    world.wait(10_000);
+    let pushes: Vec<_> = world
+        .done
+        .iter()
+        .filter_map(|(_, done)| match done {
+            Done::Handed(handed) => Some((handed.batch_count, handed.deliveries.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushes, [(1, 1)], "one push, with one run of deliveries");
+    assert_eq!(world.got(1), [one(0, 1, "a"), one(1, 1, "b")]);
 }
 
 #[test]
@@ -1033,6 +1093,24 @@ fn a_journal_with_no_room_is_made_once_there_is_some() {
     world.fs.set_capacity(None);
     world.consume(1, 10).unwrap();
     assert_eq!(world.offsets(1), [0, 1]);
+}
+
+#[test]
+fn without_a_journal_all_that_the_log_has_may_wait() {
+    let mut settings = StreamSettings::default();
+    settings.retention_bytes = NonZeroU64::new(1);
+    let mut world = World::on(DataConfig::small(), settings, Vec::new());
+    let large = "z".repeat((1 << 20) - 1000);
+    for _ in 0..40 {
+        world.publish(&[&large]);
+    }
+    world.wait(60_000);
+    let start = world.shard.start_of(P).unwrap().get();
+    assert!(start > 0, "old messages went");
+    world.fs.set_capacity(Some(world.fs.used_bytes()));
+    world.follow(vec![shared()]).unwrap_err();
+    let standing = world.standing();
+    assert_eq!((standing.oldest, standing.backlog), (start, 40 - start));
 }
 
 #[test]
@@ -1187,12 +1265,12 @@ fn what_cannot_be_read_is_passed_even_if_it_holds_no_offset() {
 #[test]
 fn counts_add_up_one_by_one() {
     let mut counts = Counts::default();
-    (counts.delivered, counts.redelivered) = (1, 2);
+    (counts.delivered, counts.redelivered) = (1, 7);
     (counts.acked, counts.locks_lost) = (3, 4);
     counts.dropped[1] = 5;
     let mut sum = counts;
     add_counts(&mut sum, &counts);
-    let expected = (2, 4, 6, 8);
+    let expected = (2, 14, 6, 8);
     let got = (sum.delivered, sum.redelivered, sum.acked, sum.locks_lost);
     assert_eq!((got, sum.dropped[1]), (expected, 10));
 }
@@ -1206,6 +1284,28 @@ fn groups_at_rest_ask_for_nothing() {
     let now = at(world.now);
     let shares = world.shard.shares_of(P).unwrap();
     assert!(!shares.is_due(now) && !shares.wants_commit(now) && !shares.is_unfinished());
+}
+
+#[test]
+fn a_push_that_has_all_leaves_nothing_to_do() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    let op = ConsumeOp {
+        partition: P,
+        subscription: SUB,
+        id: SubscriptionId(1),
+        records: 10,
+        bytes: 1 << 30,
+        lock: Duration::from_secs(10),
+    };
+    world.shard.submit(DataOp::Consume(op), 1).unwrap();
+    let mut steps = 0;
+    while world.got(1).is_empty() {
+        block_on(world.shard.step(at(0), WALL));
+        world.done.extend(world.shard.take_done());
+        steps += 1;
+    }
+    assert!(!world.shard.has_work(at(0)), "after {steps} steps");
 }
 
 #[test]
@@ -1306,6 +1406,17 @@ fn a_journal_whose_sync_finds_the_disk_full_is_not_written_again() {
     world.consume(1, 10).unwrap();
     let full = std::io::ErrorKind::StorageFull;
     world.fs.faults().fail_next_sync(full);
-    assert!(world.try_settle(0, 1, 1, How::Ack).failure.is_some());
-    assert!(world.ended(1).is_some());
+    let failure = world.try_settle(0, 1, 1, How::Ack).failure.unwrap();
+    assert_eq!(failure.code, ErrorCode::STORAGE_ERROR);
+    assert_eq!(world.ended(1), Some(ErrorCode::STORAGE_ERROR), "at once");
+}
+
+#[test]
+fn following_the_same_subscriptions_writes_nothing() {
+    let mut world = World::new(vec![shared()]);
+    let shares = world.shard.shares_of(P).unwrap();
+    let before = shares.journal.size_bytes();
+    world.follow(vec![shared()]).unwrap();
+    let shares = world.shard.shares_of(P).unwrap();
+    assert_eq!(shares.journal.size_bytes(), before);
 }

@@ -424,6 +424,20 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_or_an_end_of_use_makes_segments_due() {
+        assert!(Retention::UNLIMITED.is_unlimited());
+        assert!(Retention::UNLIMITED.held_from(Offset::ZERO).is_unlimited());
+        let limited = [
+            Retention::new(NonZeroU64::new(1), None),
+            Retention::new(None, NonZeroU64::new(1)),
+            Retention::UNLIMITED.done_below(Offset::ZERO),
+        ];
+        assert!(limited.iter().all(|retention| !retention.is_unlimited()));
+        let roll = limited[2].roll(&LogConfig::default());
+        assert_eq!(roll.bytes, 67_108_864, "soon enough to give it back");
+    }
+
+    #[test]
     fn time_limit_is_strict_and_survives_extreme_clocks() {
         let retention = Retention::new(NonZeroU64::new(1_000), None);
         assert!(!retention.expired(0, 1_000), "exactly the limit is kept");
