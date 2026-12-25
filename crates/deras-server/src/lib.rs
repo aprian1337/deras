@@ -33,6 +33,8 @@ pub mod engine;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzzing;
+#[doc(hidden)]
+pub mod io_profile;
 mod listen;
 mod log;
 mod notify;
@@ -101,7 +103,7 @@ pub fn main_on<D: Disk>(
     let terminal = Terminal::detect(args.color, &env);
     match args.command {
         Command::Help => stdout(&args::usage(terminal.stdout)),
-        Command::Version => stdout(&format!("deras-server {}\n", env!("CARGO_PKG_VERSION"))),
+        Command::Version => stdout(&format!("deras {}\n", env!("CARGO_PKG_VERSION"))),
         Command::Reference => stdout(&line(&config::reference())),
         Command::Validate => {
             with_config(&args, terminal, |loaded| match (args.output, args.quiet) {
@@ -241,10 +243,11 @@ fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
         config::Shards::Count(_) => format!("{} shards", node.shards),
     };
     log::line(&format!(
-        "deras-server {} starting {shards}, data directory {}",
+        "deras {} starting {shards}, data directory {}",
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
+    io_profile::report(&node.data_dir);
     let supervisor = Supervisor::from_env(node);
     start_shards(node, disk, &supervisor)
 }

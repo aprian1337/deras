@@ -274,11 +274,11 @@ The node checks the whole configuration before it touches the data directory. If
 
 ```sh
 # Check the file, without starting the node.
-deras-server config validate --config deras.toml
+deras config validate --config deras.toml
 # Print every value and where it came from.
-deras-server config show --effective --config deras.toml
+deras config show --effective --config deras.toml
 # The same for a script, as one line of JSON.
-deras-server config show --effective --config deras.toml --output json
+deras config show --effective --config deras.toml --output json
 ```
 
 ## JSON output

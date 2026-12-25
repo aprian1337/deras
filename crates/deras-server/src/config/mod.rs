@@ -29,8 +29,9 @@ use deras_term::Diagnostic;
 
 pub(crate) use options::{OPTIONS, Spec, by_flag};
 
+pub(crate) use options::quote;
 #[cfg(any(test, feature = "fuzzing"))]
-pub(crate) use options::{MAX_SHARDS, SHARDS, Value, quote};
+pub(crate) use options::{MAX_SHARDS, SHARDS, Value};
 pub(crate) use render::{reference, shards_reason, show, show_json, validation_json};
 
 #[cfg(not(any(test, feature = "fuzzing")))]
@@ -357,9 +358,7 @@ fn apply_env(
         let Some(spec) = options::by_env(name) else {
             let fix = match suggest(name, OPTIONS.iter().map(|s| s.env)) {
                 Some(known) => format!("rename it to {known}, or unset it"),
-                None => {
-                    String::from("unset it; `deras-server config reference` lists every option")
-                }
+                None => String::from("unset it; `deras config reference` lists every option"),
             };
             warnings.push(Problem {
                 option: None,

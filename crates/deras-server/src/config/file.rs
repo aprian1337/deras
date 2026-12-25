@@ -64,9 +64,7 @@ fn walk(
                     ),
                     None => format!("remove the quotes, as in `{}`", spec.key),
                 },
-                None => {
-                    String::from("remove it; `deras-server config reference` lists every option")
-                }
+                None => String::from("remove it; `deras config reference` lists every option"),
             };
             problems.push(Problem {
                 option: Some(cut(&full, MAX_QUOTED)),
@@ -99,7 +97,7 @@ fn walk(
         }
         let fix = match suggest(&full, OPTIONS.iter().map(|s| s.key)) {
             Some(known) => format!("rename it to `{known}`, or remove it"),
-            None => String::from("remove it; `deras-server config reference` lists every option"),
+            None => String::from("remove it; `deras config reference` lists every option"),
         };
         problems.push(Problem {
             option: Some(cut(&full, MAX_QUOTED)),
