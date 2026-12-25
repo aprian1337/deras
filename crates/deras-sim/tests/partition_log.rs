@@ -75,7 +75,7 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
         segment_hits: 44157,
         segment_evictions: 39852,
     }
-    digest 21bd89a3f3c9cf43
+    digest cc7ac5ee1ec60422
     ");
 }
 

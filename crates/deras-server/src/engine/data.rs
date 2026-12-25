@@ -142,7 +142,7 @@ impl DataConfig {
         // Room for one read of blocks beside the steps.
         segment_cache.read_bytes = 64 * 1024;
         Self {
-            tail_cache_bytes: 1024 * 1024,
+            tail_cache_bytes: 64 * 1024,
             segment_cache,
             ..Self::DEFAULT
         }
@@ -1133,6 +1133,12 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     #[must_use]
     pub fn reads_files(&self) -> bool {
         self.cold.under_way()
+    }
+
+    /// Reads from the files made beside the steps so far.
+    #[must_use]
+    pub const fn file_reads(&self) -> u64 {
+        self.cold.started()
     }
 
     /// Waits for what gives the next step work without an operation: a read

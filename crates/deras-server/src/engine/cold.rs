@@ -33,6 +33,7 @@ pub(super) struct ColdReads {
     waiting: VecDeque<PartitionUid>,
     /// Buffers of finished reads, for the next ones.
     landings: Vec<DirectBuf>,
+    started: u64,
     /// The most reads under way.
     limit: usize,
     /// The most bytes one read brings.
@@ -56,6 +57,7 @@ impl ColdReads {
             blocks: Vec::new(),
             waiting: VecDeque::new(),
             landings: Vec::new(),
+            started: 0,
             limit,
             read_bytes,
         }
@@ -64,6 +66,11 @@ impl ColdReads {
     /// Whether a read is under way.
     pub(super) fn under_way(&self) -> bool {
         !self.blocks.is_empty()
+    }
+
+    /// Reads started so far.
+    pub(super) const fn started(&self) -> u64 {
+        self.started
     }
 
     /// Starts `read` for `partition`. If its blocks are being read already,
@@ -83,6 +90,7 @@ impl ColdReads {
             }
             return false;
         }
+        self.started += 1;
         self.blocks.push(read.blocks());
         let landing = self
             .landings

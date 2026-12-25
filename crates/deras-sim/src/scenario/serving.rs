@@ -65,6 +65,8 @@ pub struct ServingTally {
     pub crashes: u64,
     /// Requests refused with a retryable error.
     pub refused: u64,
+    /// Reads of blocks that were in no cache, made beside other work.
+    pub file_reads: u64,
 }
 
 /// The result of one run.
@@ -416,7 +418,15 @@ impl State {
         if !self.settled() {
             return Err(self.fail(String::from("requests were still unanswered after the run")));
         }
+        self.count_file_reads();
         self.finish().await
+    }
+
+    /// Counts what the node read, before it goes.
+    fn count_file_reads(&mut self) {
+        for shard in 0..usize::from(SHARDS) {
+            self.tally.file_reads += self.node.shard(shard).file_reads();
+        }
     }
 
     fn settled(&self) -> bool {
@@ -890,6 +900,7 @@ impl State {
     /// Crashes the node, losing what it did not sync, and starts it again.
     async fn crash(&mut self) -> Result<(), Violation> {
         self.tally.crashes += 1;
+        self.count_file_reads();
         self.fs.crash();
         let seed = self.rng.next_u64();
         self.node = open_node(&self.fs, seed, self.now)
