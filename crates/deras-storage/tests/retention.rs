@@ -315,12 +315,14 @@ fn a_log_rolls_as_often_as_its_retention_needs() {
     block_on(async {
         let mut f = Fixture::create(partition_fs(), LogConfig::default()).await;
         let mut roll = Roll::of(&LogConfig::default());
-        (roll.bytes, roll.ms) = (4096 + 3400, 1000);
+        // Exactly three batches after the header.
+        let batch = u32::try_from(produced(1, 900, 0, 0).len()).unwrap();
+        (roll.bytes, roll.ms) = (4096 + 3 * batch, 1000);
         f.log.roll_at(roll);
         for _ in 0..3 {
             f.append(1, 900, 0, 0).await;
         }
-        assert_eq!(f.log.segment_count(), 1, "less than 3,400 bytes");
+        assert_eq!(f.log.segment_count(), 1, "three fit");
         f.append(1, 900, 0, 0).await;
         assert_eq!(f.log.segment_count(), 2);
 

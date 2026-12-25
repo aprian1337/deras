@@ -152,6 +152,8 @@ exclude_re = [
   # A broker that is dropped stops the same way. The rest of `stop` is the error of a node that
   # had failed, which deras-server tests where a test can make a node fail.
   'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',
+  # The stub for systems without CPU sets, which CI does not test; the real one has a test.
+  'deras-server/src/cpus\.rs:3\d:\d+: replace allowed -> Vec<usize> with vec!\[[01]?\]',
   # A file system that opens a file for direct I/O and then says it has none takes a device with
   # blocks over 4 KiB. `alignment_fits`, which reads the answer, has a test.
   'replace match guard linux::takes_direct_io\(&file\) with true in <impl Fs for CompioFs>::open_direct',

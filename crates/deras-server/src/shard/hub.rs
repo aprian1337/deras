@@ -236,6 +236,16 @@ impl Acks {
     }
 }
 
+#[cfg(test)]
+impl Hub {
+    /// Refuses the oldest change that waits for the metadata task.
+    pub(super) async fn refuse_admin(&self) {
+        let (_, reply) = self.admin.pop().await;
+        let failure = Failure::busy("refused by the test");
+        self.answer(reply, Completion::Admin(AdminDone::Failed(failure)));
+    }
+}
+
 /// The answers waiting for each open connection.
 #[derive(Default)]
 struct Mailboxes {

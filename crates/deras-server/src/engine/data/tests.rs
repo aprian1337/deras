@@ -191,12 +191,12 @@ fn a_step_commits_every_partition_it_wrote_to() {
     let fs = MemFs::new();
     let log = small_log();
     let settings = StreamSettings::default();
-    let mut shard = shard_on(&fs, DataConfig::small(), settings.clone(), log);
+    let mut shard = shard_on(&fs, DataConfig::small(), settings, log);
     let mut uids = vec![P];
     for n in 1..40 {
         let uid = PartitionUid::new(P.get() + n);
         let dir = format!("p{n}");
-        open_another(&mut shard, &fs, (uid, &dir), stream(settings.clone()), log);
+        open_another(&mut shard, &fs, (uid, &dir), stream(settings), log);
         uids.push(uid);
     }
     for (reply, uid) in (0..).zip(&uids) {

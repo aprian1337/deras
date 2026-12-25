@@ -7,8 +7,9 @@ use std::task::{Context, Wake};
 
 use deras_io::Network;
 use deras_io::compio::{CompioNetwork, CompioStream, bind_std, runtime};
-use deras_proto::api::{ApiKey, ApiVersions, HelloRequest, List, PingRequest};
+use deras_proto::api::{ApiKey, ApiVersions, DeleteStreamRequest, HelloRequest, List, PingRequest};
 use deras_proto::frame::{self, Decoded, Flags, Kind, PREAMBLE, RequestId};
+use deras_proto::{RequestToken, StreamUid};
 
 use super::*;
 
@@ -50,6 +51,9 @@ fn a_buffer_keeps_only_the_room_of_the_frame_it_is_in() {
     input.truncate(60_000);
     make_room(&mut input, 200_000);
     assert_eq!(input.capacity(), 200_000, "most of the room is used");
+    input.truncate(50_000);
+    make_room(&mut input, 50_000);
+    assert_eq!(input.capacity(), 200_000, "a quarter of it is still used");
 }
 
 #[test]
@@ -230,7 +234,10 @@ fn serve_one<F: Future<Output = ()>>(
 }
 
 fn hello() -> Vec<u8> {
-    let apis = [ApiVersions::new(ApiKey::PING, 0, 0)];
+    let apis = [
+        ApiVersions::new(ApiKey::PING, 0, 0),
+        ApiVersions::new(ApiKey::DELETE_STREAM, 0, 0),
+    ];
     let hello = HelloRequest::new("test", "0.0.1", "client", "app", List::new(&apis));
     let mut out = PREAMBLE.to_vec();
     frame::encode(&mut out, RequestId::new(1), Flags::EMPTY, 0, &hello, 0).unwrap();
@@ -346,6 +353,48 @@ fn a_stopping_node_closes_a_waiting_connection() {
         },
     );
     assert!(ended);
+}
+
+/// Work that ends one piece after the other while the node stops is each
+/// answered as it ends.
+#[test]
+fn a_stopping_connection_answers_everything_that_ends_in_time() {
+    let listener = bind_std("127.0.0.1:0".parse().unwrap(), false).unwrap();
+    let addr = listener.local_addr().unwrap();
+    runtime(deras_io::compio::Driver::Polling)
+        .unwrap()
+        .block_on(async {
+            let mut client = CompioNetwork.connect(addr).await.unwrap();
+            let listener = CompioListener::from_std(listener).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let shard = SLOW.shard();
+            let served = Rc::clone(&shard);
+            compio::runtime::spawn(async move { connection(stream, "", &served).await }).detach();
+            write_all(&mut client, hello()).await.0.unwrap();
+            let mut got = Vec::with_capacity(4096);
+            assert_eq!(answer(&mut client, &mut got, PREAMBLE.len()).await, Some(1));
+            for id in [2, 3, 4] {
+                let mut out = Vec::new();
+                let token = RequestToken::new(u128::from(id));
+                let delete = DeleteStreamRequest::new(StreamUid::new(1), 0, token);
+                frame::encode(&mut out, RequestId::new(id), Flags::EMPTY, 0, &delete, 0).unwrap();
+                write_all(&mut client, out).await.0.unwrap();
+            }
+            // Refused one by one, each once the answer before it arrived.
+            shard.hub.refuse_admin().await;
+            assert_eq!(answer(&mut client, &mut got, 0).await, Some(2));
+            shard.shutdown.trigger();
+            compio::time::sleep(Duration::from_millis(20)).await;
+            for id in [3, 4] {
+                let ends = async {
+                    shard.hub.refuse_admin().await;
+                    answer(&mut client, &mut got, 0).await
+                };
+                let ended = compio::time::timeout(DRAIN_GRACE / 2, ends).await;
+                assert_eq!(ended.unwrap(), Some(id));
+            }
+            assert!(closed(&mut client).await);
+        });
 }
 
 /// A stream in memory takes little until something is written.

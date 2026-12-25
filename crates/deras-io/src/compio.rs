@@ -117,6 +117,10 @@ pub fn os_seeded_rng() -> io::Result<SeededRng> {
 pub struct CompioFs {
     root: PathBuf,
     /// Whether files are never opened for direct I/O.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only Linux has direct I/O here")
+    )]
     buffered: bool,
 }
 
