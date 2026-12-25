@@ -376,3 +376,44 @@ impl ClientBuilder {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use deras_embedded::Broker;
+
+    use super::*;
+    use crate::Message;
+
+    #[tokio::test]
+    async fn a_client_forgets_producers_that_are_gone() {
+        let broker = Broker::start().await.unwrap();
+        broker.stream("orders").await.unwrap();
+        let client = Client::builder(&broker.url())
+            .environment(false)
+            .connect()
+            .await
+            .unwrap();
+        let shown = format!("{client:?}");
+        let port = broker.address().port().to_string();
+        assert!(
+            shown.starts_with("Client { servers: ") && shown.contains(&port),
+            "{shown}"
+        );
+        let kept = || lock(&client.inner.producers).len();
+        let orders = client.stream("orders");
+        let first = orders.producer(Preset::LowLatency).build().await.unwrap();
+        assert_eq!(first.stream(), "orders");
+        assert_eq!(format!("{first:?}"), "Producer { stream: \"orders\", .. }");
+        let second = orders.producer(Preset::LowLatency).build().await.unwrap();
+        assert_eq!(kept(), 2);
+        second.publish(Message::new("x")).await.unwrap();
+        second.close().await.unwrap();
+        let gone = Arc::downgrade(&second.inner);
+        drop(second);
+        while gone.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+        let _third = orders.producer(Preset::LowLatency).build().await.unwrap();
+        assert_eq!(kept(), 2, "the second one made room");
+    }
+}

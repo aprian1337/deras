@@ -6,8 +6,15 @@
 /// The headers that carry the current span's context: none unless a tracer
 /// is installed and a span is active, so an application without tracing
 /// pays for one check.
-#[cfg(feature = "opentelemetry")]
 pub(crate) fn headers() -> Vec<(&'static str, String)> {
+    #[cfg(feature = "opentelemetry")]
+    return current();
+    #[cfg(not(feature = "opentelemetry"))]
+    Vec::new()
+}
+
+#[cfg(feature = "opentelemetry")]
+fn current() -> Vec<(&'static str, String)> {
     use opentelemetry::Context;
     use opentelemetry::trace::TraceContextExt;
 
@@ -33,11 +40,6 @@ pub(crate) fn headers() -> Vec<(&'static str, String)> {
         }
         headers
     })
-}
-
-#[cfg(not(feature = "opentelemetry"))]
-pub(crate) const fn headers() -> Vec<(&'static str, String)> {
-    Vec::new()
 }
 
 #[cfg(all(test, feature = "opentelemetry"))]

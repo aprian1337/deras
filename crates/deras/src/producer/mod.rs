@@ -815,3 +815,134 @@ impl ProducerBuilder {
         Ok(producer)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use deras_embedded::Broker;
+
+    use super::*;
+
+    /// A producer looks its stream up again when the client learned
+    /// something newer about it, or when what it knows is old, and not for
+    /// news about another stream.
+    #[tokio::test]
+    async fn a_producer_is_behind_when_there_is_news_of_its_stream() {
+        let broker = Broker::start().await.unwrap();
+        for stream in ["orders", "payments"] {
+            broker.stream(stream).await.unwrap();
+        }
+        let connect = async |refresh| {
+            Client::builder(&broker.url())
+                .environment(false)
+                .metadata_refresh(refresh)
+                .connect()
+                .await
+                .unwrap()
+        };
+        let client = connect(Duration::from_mins(10)).await;
+        let orders = client.stream("orders").producer(Preset::LowLatency);
+        let orders = orders.build().await.unwrap();
+        orders.publish(Message::new("x")).await.unwrap();
+        assert!(!orders.inner.is_behind());
+
+        let cluster = client.cluster();
+        cluster.refresh("payments", 0).await.unwrap();
+        assert!(!orders.inner.is_behind(), "that is another stream");
+
+        let known = cluster.known("orders").unwrap().generation;
+        cluster.refresh("orders", known).await.unwrap();
+        assert!(orders.inner.is_behind());
+        orders.publish(Message::new("x")).await.unwrap();
+        assert!(!orders.inner.is_behind(), "it caught up");
+        let target = || Arc::clone(&lock(&orders.inner.current).target);
+        let before = target();
+        orders.inner.refresh(known).await.unwrap();
+        assert!(Arc::ptr_eq(&before, &target()), "it knew that already");
+
+        // What it just looked up is not doubted, nor looked up again.
+        let generation = cluster.newest();
+        let wrong = Message::new("x").subject("payments");
+        let error = orders.publish(wrong).await.unwrap_err();
+        assert!(matches!(error, Error::NotCaptured { .. }), "{error}");
+        orders.publish(Message::new("x")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(cluster.newest(), generation);
+
+        let client = connect(Duration::from_millis(100)).await;
+        let orders = client.stream("orders").producer(Preset::LowLatency);
+        let orders = orders.build().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        assert!(orders.inner.is_behind(), "what it knows is old");
+        let looked_up = || lock(&orders.inner.current).target.route.fetched;
+        let before = looked_up();
+        // The first only notes that the client knows no more than it does.
+        for _ in 0..2 {
+            orders.publish(Message::new("x")).await.unwrap();
+        }
+        let lookup = async {
+            while looked_up() == before {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), lookup)
+            .await
+            .unwrap();
+    }
+
+    /// Records without a key fill one partition's batch and then the next.
+    #[tokio::test]
+    async fn records_without_a_key_stay_in_the_batch_they_fill() {
+        let broker = Broker::start().await.unwrap();
+        let client = Client::builder(&broker.url());
+        let client = client.environment(false).connect().await.unwrap();
+        let create = client.admin().create_stream("orders").partitions(3);
+        create.create().await.unwrap();
+        let orders = client.stream("orders").producer(Preset::HighThroughput);
+        let orders = orders.linger(Duration::from_mins(1)).build().await.unwrap();
+        let at = |keyless| {
+            let mut current = lock(&orders.inner.current);
+            current.keyless = keyless;
+            orders.inner.partition_of(&Message::new("x"), &mut current)
+        };
+        assert_eq!(at((2, false)), 2, "the first record starts there");
+        assert_eq!(at((2, true)), 0, "nothing is being filled there");
+        lock(&orders.inner.current).keyless = (2, false);
+        for _ in 0..5 {
+            let delivery = orders.enqueue(Message::new("x")).await.unwrap();
+            assert_eq!(delivery.partition(), 2);
+        }
+        client.close().await.unwrap();
+    }
+
+    /// The room a message takes in the buffer is never less than what it
+    /// takes in a batch, or the buffer would hold more than its limit.
+    #[tokio::test]
+    async fn a_message_takes_as_much_room_as_its_batch() {
+        let broker = Broker::start().await.unwrap();
+        broker.stream("orders").await.unwrap();
+        let client = Client::builder(&broker.url());
+        let client = client.environment(false).connect().await.unwrap();
+        let orders = client.stream("orders").producer(Preset::LowLatency);
+        let orders = orders.build().await.unwrap();
+        for size in [0, 63, 64, 1000, 70_000] {
+            let message = Message::new(vec![b'x'; size]).key("k").header("h", "v");
+            let checked = orders.inner.check(&message).unwrap();
+            let mut builder = BatchBuilder::new();
+            let record = NewRecord {
+                timestamp_ms: checked.timestamp_ms,
+                key: message.key.as_deref(),
+                value: message.value.as_deref(),
+            };
+            let headers = Outbound::new("orders", &checked.trace, &message.headers);
+            builder.push(&record, headers).unwrap();
+            let seal = deras_proto::batch::Seal {
+                partition_uid: deras_proto::PartitionUid::new(1),
+                compression: deras_proto::batch::Compression::None,
+                producer: None,
+            };
+            let mut encoder = deras_proto::batch::BatchEncoder::new();
+            let batch = builder.finish(&seal, &mut encoder).unwrap();
+            assert!(checked.room as usize >= batch.len(), "{size}");
+        }
+    }
+}

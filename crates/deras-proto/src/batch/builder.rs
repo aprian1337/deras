@@ -201,7 +201,7 @@ impl BatchBuilder {
             });
         }
         let mut codec = Compression::None;
-        if !matches!(seal.compression, Compression::None) && records_len > 0 {
+        if !matches!(seal.compression, Compression::None) {
             let mut packed = Vec::with_capacity(MIN_BATCH_LEN + records_len / 2);
             packed.resize(MIN_BATCH_LEN, 0);
             compression::compress(
@@ -335,6 +335,7 @@ mod tests {
                 assert_eq!(builder.batch_len(), before + len);
             }
             assert_eq!(builder.record_count(), 3);
+            assert!(!builder.is_empty());
             let built = builder
                 .finish(&seal(codec), &mut BatchEncoder::new())
                 .unwrap();
@@ -372,16 +373,24 @@ mod tests {
     }
 
     #[test]
-    fn records_a_codec_cannot_shrink_go_as_they_are() {
-        let mut builder = BatchBuilder::new();
-        builder.push(&text(b"ab"), NONE).unwrap();
-        let batch = builder
-            .finish(&seal(Compression::Lz4), &mut BatchEncoder::new())
-            .unwrap();
-        let Ok(Decoded::Batch(view, _)) = decode(&batch, PARTITION, &Limits::DEFAULT) else {
-            panic!("the batch decodes");
+    fn a_codec_is_used_as_soon_as_it_saves_a_byte() {
+        let codec = |value: Option<&[u8]>| {
+            let mut builder = BatchBuilder::new();
+            if let Some(value) = value {
+                builder.push(&text(value), NONE).unwrap();
+            }
+            let batch = builder
+                .finish(&seal(Compression::Lz4), &mut BatchEncoder::new())
+                .unwrap();
+            let Ok(Decoded::Batch(view, _)) = decode(&batch, PARTITION, &Limits::DEFAULT) else {
+                panic!("the batch decodes");
+            };
+            view.attributes().compression().unwrap()
         };
-        assert_eq!(view.attributes().compression(), Ok(Compression::None));
+        assert_eq!(codec(Some(b"ab")), Compression::None);
+        assert_eq!(codec(None), Compression::None);
+        // A few bytes saved, less than the header is long.
+        assert_eq!(codec(Some(&[0; 60])), Compression::Lz4);
     }
 
     #[test]

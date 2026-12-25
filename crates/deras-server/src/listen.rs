@@ -92,8 +92,9 @@ pub(crate) fn bind_free(addr: SocketAddr, shards: usize) -> Result<Bound, String
 fn patient(patience: Duration) -> impl Fn(SocketAddr, bool) -> io::Result<TcpListener> {
     let give_up = Instant::now() + patience;
     move |addr, shared| loop {
+        let time_left = !give_up.duration_since(Instant::now()).is_zero();
         match bind_std(addr, shared) {
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse && Instant::now() < give_up => {
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && time_left => {
                 thread::sleep(Duration::from_millis(2));
             }
             result => return result,

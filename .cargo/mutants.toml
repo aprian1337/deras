@@ -15,9 +15,13 @@ all_features = true
 # show that its checks still fail one. The crash tester (deras-crash) is test code the same way:
 # the storage code it runs is mutated as usual, and its CI job plants a missing data sync in
 # every run to show that its checks still catch one.
+#
+# deras-testcontainers says which image to start and when it is ready. Its test starts the
+# container, which takes Docker and an image, so it is not among the tests mutants run against.
 exclude_globs = [
   "xtask/**",
   "crates/deras-crash/**",
+  "crates/deras-testcontainers/**",
   "crates/deras/src/fuzzing.rs",
   "crates/deras-server/src/fuzzing.rs",
   "crates/deras-server/src/fuzzing/**",
@@ -32,6 +36,9 @@ exclude_re = [
   # A 64 KiB block that compresses to exactly its own size is as valid stored compressed as
   # stored raw, and the frame is the same length either way.
   'replace < with <= in Lz4Encoder::compress',
+  # The same of a whole batch: records that compress to exactly their size are as valid and as
+  # long either way.
+  'replace < with <= in BatchBuilder::finish',
   # A block of at most 64 KiB has a length below the uncompressed bit, and the FLG bits
   # refused together do not overlap: | and ^ give the same value.
   'replace \| with \^ in Lz4Encoder::compress',

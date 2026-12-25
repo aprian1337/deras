@@ -340,3 +340,12 @@ fn a_stopping_node_closes_a_waiting_connection() {
     );
     assert!(ended);
 }
+
+/// A stream in memory takes little until something is written.
+#[test]
+fn segments_in_memory_start_small() {
+    let ahead = |log: LogConfig| log.segment.preallocate_bytes;
+    let on_disk = ahead(Direct("data".into()).log());
+    assert_eq!(on_disk, ahead(LogConfig::DEFAULT));
+    assert!(ahead(Memory.log()) < on_disk);
+}

@@ -255,10 +255,9 @@ impl Admin {
                 .request("Metadata", &request, read_page)
                 .await?;
             streams.extend(page);
-            match next {
-                // A token that repeats would never end.
-                Some(next) if token.as_ref() != Some(&next) => token = Some(next),
-                _ => break,
+            token = next_page(token.as_deref(), next);
+            if token.is_none() {
+                break;
             }
         }
         streams.sort_by(|a, b| a.name.cmp(&b.name));
@@ -309,6 +308,12 @@ pub(crate) fn read_page(meta: &[u8]) -> Result<Result<Page, Refusal>, String> {
         })
         .collect();
     Ok(Ok((streams, response.next_page_token.map(<[u8]>::to_vec))))
+}
+
+/// The page to ask for after the one at `token`, if there is one. A server
+/// that names the same page again would never end, so that ends the list.
+fn next_page(token: Option<&[u8]>, next: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    next.filter(|next| token != Some(next))
 }
 
 /// A stream to create.
@@ -444,5 +449,19 @@ impl AlterStream {
             .await;
         self.admin.cluster().forget(&self.name);
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_goes_on_until_no_page_or_the_same_page_follows() {
+        let page = |name: &str| Some(name.as_bytes().to_vec());
+        assert_eq!(next_page(None, page("b")), page("b"));
+        assert_eq!(next_page(Some(b"b"), page("c")), page("c"));
+        assert_eq!(next_page(Some(b"b"), page("b")), None);
+        assert_eq!(next_page(Some(b"b"), None), None);
     }
 }

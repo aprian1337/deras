@@ -586,13 +586,10 @@ impl Task {
             Ok(incoming) => match stored(&incoming.meta) {
                 Ok(Ok(stored)) => return self.confirmed(awaited.id, stored),
                 Ok(Err(refusal)) => Failure::refused(refusal),
-                Err(message) => Failure {
-                    refused: Refused::Never,
-                    ..Failure::no_answer(Error::Protocol {
-                        address: self.stream.clone(),
-                        message,
-                    })
-                },
+                Err(message) => Failure::no_answer(Error::Protocol {
+                    address: self.stream.clone(),
+                    message,
+                }),
             },
             Err(error) => Failure::no_answer(error),
         };

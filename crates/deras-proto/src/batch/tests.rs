@@ -179,6 +179,10 @@ fn a_view_reads_every_field() {
         assert_eq!(records[1].timestamp_delta, 5);
         assert_eq!(records[1].offset_delta, 1);
         assert_eq!(records[1].headers.clone().collect::<Vec<_>>(), HEADERS);
+        drop(records);
+        assert_eq!(view.packed().is_compressed(), codec != Compression::None);
+        let used = !scratch.is_empty();
+        assert_eq!(used, codec != Compression::None, "read in place if it can");
         view.validate(&mut scratch, &Limits::DEFAULT).unwrap();
     }
 }

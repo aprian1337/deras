@@ -11,7 +11,7 @@
 
 mod support;
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use deras::{
     ByteSize, Client, Error, ErrorCode, Message, Offset, Positions, Preset, Start, Stream,
@@ -400,6 +400,9 @@ async fn partitions_added_later_are_read_from_their_start() {
     seen.sort_unstable();
     assert_eq!(seen, [0, 1, 2]);
     assert_eq!(all.positions().iter().count(), 3);
+    // Looking again adds none of them twice.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    quiet(&mut all).await;
     assert_eq!(values(&mut one, 1).await, ["0"]);
     quiet(&mut one).await;
 }
@@ -469,4 +472,41 @@ async fn a_dropped_consumer_stops_what_the_server_sends() {
         .publish(Message::new("x"))
         .await
         .unwrap();
+}
+
+/// Building a consumer takes no longer than a request may.
+#[tokio::test]
+async fn a_consumer_is_not_built_without_a_node() {
+    let broker = Broker::start().await.unwrap();
+    broker.stream("orders").await.unwrap();
+    let client = Client::builder(&broker.url())
+        .environment(false)
+        .request_timeout(Duration::from_millis(500))
+        .reconnect_backoff(Duration::from_hours(9), Duration::from_hours(9))
+        .connect()
+        .await
+        .unwrap();
+    let orders = client.stream("orders");
+    drop(orders.consumer().build().await.unwrap());
+    broker.stop().await.unwrap();
+    let started = Instant::now();
+    let error = orders.consumer().build().await.unwrap_err();
+    assert!(error.is_retryable(), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+/// A consumer that is built while the node starts again waits for it.
+#[tokio::test]
+async fn a_consumer_is_built_once_the_node_is_back() {
+    let mut broker = Broker::builder().temp_dir().start().await.unwrap();
+    broker.stream("orders").await.unwrap();
+    let client = quick(broker.address()).await;
+    let orders = client.stream("orders");
+    numbers(&orders, 0..1).await;
+    let (restarted, consumer) = tokio::join!(
+        broker.restart(),
+        orders.consumer().start(Start::Earliest).build()
+    );
+    restarted.unwrap();
+    assert_eq!(values(&mut consumer.unwrap(), 1).await, ["0"]);
 }

@@ -282,10 +282,7 @@ impl Follower {
         self.count_returned();
         let share = self.part();
         let missing = share.less(self.window);
-        // Of a share of one, all is half.
-        let worth_it =
-            missing.records > (share.records - 1) / 2 || missing.bytes > (share.bytes - 1) / 2;
-        if !worth_it {
+        if !missing.is_worth_a_frame(share) {
             return None;
         }
         // One of the two may still be over a share that shrank.
@@ -402,7 +399,6 @@ impl Follower {
             Ok(response) => match Refusal::from_status(&response.status) {
                 Some(refusal) => refusal,
                 None if frame.header.flags.contains(Flags::END) => {
-                    open.ended();
                     return Err(Error::ConnectionLost {
                         address: open.address().to_owned(),
                         reason: "the server ended the subscription as it began".into(),
@@ -422,7 +418,6 @@ impl Follower {
                 }
             },
         };
-        open.ended();
         let ended = Ended::from(refusal);
         if ended.stale {
             self.stale = self.stale.max(route.generation);
@@ -440,7 +435,6 @@ impl Follower {
             })
         };
         if frame.header.kind == Kind::Response {
-            open.ended();
             let response = wire::response::<SubscribeResponse<'_>>(&frame.meta).map_err(broken)?;
             let refusal = match response {
                 Err(refusal) => Some(refusal),
@@ -590,4 +584,55 @@ fn credits(amount: Amount) -> Credits {
         u32::try_from(amount.records.max(0)).unwrap_or(u32::MAX),
         unsigned(amount.bytes),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partition_lags_by_what_the_application_has_not_read() {
+        let track = Track::new(0);
+        track.position.store(7, Ordering::Relaxed);
+        assert_eq!(track.lag(), None, "no push told where it ends");
+        track.end.store(10, Ordering::Relaxed);
+        assert_eq!(track.lag(), Some(3));
+        track.position.store(12, Ordering::Relaxed);
+        assert_eq!(track.lag(), Some(0));
+        assert_eq!((unsigned(5), unsigned(-5)), (5, 0));
+    }
+
+    #[test]
+    fn a_subscription_that_ended_is_started_again_when_that_can_help() {
+        let refused = |code, after| {
+            let ended = Ended::from(Refusal::new(code, Some("why"), after));
+            assert!(ended.error.to_string().contains("refused Subscribe: why"));
+            (ended.retry, ended.stale, ended.after)
+        };
+        let after = Some(Duration::from_millis(9));
+        assert_eq!(refused(ErrorCode::STORAGE_ERROR, None), (true, false, None));
+        assert_eq!(
+            refused(ErrorCode::SERVER_BUSY, Some(9)),
+            (true, false, after)
+        );
+        assert_eq!(refused(ErrorCode::NOT_LEADER, None), (true, true, None));
+        assert_eq!(
+            refused(ErrorCode::UNKNOWN_STREAM, None),
+            (false, false, None)
+        );
+        assert_eq!(refused(ErrorCode::new(999), None), (false, false, None));
+        let failed = |error: Error| {
+            let ended = Ended::from(error);
+            (ended.retry, ended.stale, ended.after)
+        };
+        let lost = Error::ConnectionLost {
+            address: "a:1".into(),
+            reason: "reset".into(),
+        };
+        assert_eq!(failed(lost), (true, false, None));
+        // `run` stops by itself when the client is closed.
+        assert_eq!(failed(Error::Closed), (true, false, None));
+        let wrong = Error::InvalidMessage("x".into());
+        assert_eq!(failed(wrong), (false, false, None));
+    }
 }

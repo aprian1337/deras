@@ -134,6 +134,9 @@ mod tests {
         }
         let wait = budget.spend().unwrap_err();
         assert_eq!(wait.as_millis(), 50);
+        tokio::time::advance(20 * MS).await;
+        let wait = budget.spend().unwrap_err();
+        assert!(wait > 29 * MS && wait < 31 * MS, "{wait:?}");
         budget.earn();
         assert_eq!(budget.spend(), Ok(()));
         assert!(budget.spend().is_err());

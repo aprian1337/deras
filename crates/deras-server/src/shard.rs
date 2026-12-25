@@ -101,7 +101,7 @@ pub trait Disk: Clone + Send + 'static {
 
 /// What a partition's segment allocates ahead when it is in memory, where
 /// allocating means writing zeros.
-const MEMORY_PREALLOCATE: u32 = 1024 * 1024;
+const MEMORY_PREALLOCATE: u32 = 1_048_576;
 
 /// The files of a directory, as the operating system has them.
 #[derive(Clone, Debug)]

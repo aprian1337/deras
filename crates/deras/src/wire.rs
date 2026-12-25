@@ -194,6 +194,17 @@ mod tests {
     }
 
     #[test]
+    fn there_is_always_room_to_read_a_good_part_into() {
+        let mut inbound = Inbound::new();
+        let room = |buf: &BytesMut| buf.capacity() - buf.len();
+        assert_eq!(room(inbound.buffer()), 65_536);
+        inbound.buffer().extend_from_slice(&vec![0; 65_535]);
+        assert_eq!(room(inbound.buffer()), 1, "a buffer with room is not grown");
+        inbound.buffer().extend_from_slice(&[0]);
+        assert!(room(inbound.buffer()) >= 65_536);
+    }
+
+    #[test]
     fn a_server_that_is_not_deras_or_too_new_is_refused() {
         let mut inbound = Inbound::new();
         inbound.buffer().extend_from_slice(b"HTTP/1.1 400");

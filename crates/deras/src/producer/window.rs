@@ -176,14 +176,6 @@ impl<T> Window<T> {
         id
     }
 
-    /// Whether a batch before the one at `at` has a stamp and no answer.
-    fn earlier_open(&self, at: usize) -> bool {
-        self.entries
-            .iter()
-            .take(at)
-            .any(|entry| entry.state != State::Done && entry.stamp.is_some())
-    }
-
     /// The first batch waiting to be sent, now counted as sent, with the
     /// stamp it must carry.
     pub(crate) fn send_next(&mut self) -> Option<(BatchId, &mut T, Option<Stamp>)> {
@@ -192,7 +184,8 @@ impl<T> Window<T> {
             .entries
             .iter()
             .position(|entry| entry.state == State::Waiting)?;
-        let in_turn = !self.earlier_open(at);
+        // The oldest batch in the window never has its answer.
+        let in_turn = at == 0;
         let entry = self.entries.get_mut(at)?;
         if idempotent && entry.stamp.is_none() {
             return None;
@@ -283,13 +276,9 @@ impl<T> Window<T> {
             self.unstamp(at);
             return Some(Verdict::Again);
         }
-        // A batch before it that was on its way too may be the one the
-        // server missed.
-        let earlier_open = self.earlier_open(at);
         let in_turn = entry.in_turn;
         let again = match why {
             Refused::Retry => true,
-            Refused::Gap | Refused::UnknownProducer if earlier_open => true,
             // The batch before it was given up, so the gap was expected, and
             // the refusal shows this one was not written. The same holds for
             // a producer the server does not know: it remembers one far
@@ -298,6 +287,8 @@ impl<T> Window<T> {
                 self.unstamp(at);
                 return Some(Verdict::Again);
             }
+            // A batch before it was on its way too when it was sent, and may
+            // be the one the server missed.
             Refused::Gap | Refused::UnknownProducer if !in_turn => true,
             Refused::UnknownProducer => {
                 self.broken = true;
@@ -427,10 +418,13 @@ mod tests {
         sent(&mut window);
         assert_eq!(window.refuse(b, Refused::Gap), Some(Verdict::Again));
         assert_eq!(window.refuse(a, Refused::Retry), Some(Verdict::Again));
+        window.admit("c", 1);
+        assert!(window.next_was_sent());
         assert_eq!(sent(&mut window), Some(("a", 1, 0)));
         assert_eq!(sent(&mut window), Some(("b", 1, 1)));
         assert_eq!(window.confirm(a), Some("a"));
         assert_eq!(window.confirm(b), Some("b"));
+        assert!(!window.next_was_sent(), "only `c` is left, and it is new");
     }
 
     #[test]

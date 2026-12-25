@@ -547,9 +547,10 @@ fn wanted(
 /// everything in it was published while this consumer was reading.
 async fn watch(
     shared: Weak<Shared>,
-    mut route: Arc<StreamRoute>,
+    route: Arc<StreamRoute>,
     events: mpsc::UnboundedSender<Event>,
 ) {
+    let mut known = route.partitions.len();
     loop {
         let Some((cluster, stream)) = shared
             .upgrade()
@@ -572,7 +573,7 @@ async fn watch(
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        for partition in now.partitions.iter().skip(route.partitions.len()) {
+        for partition in now.partitions.iter().skip(known) {
             shared.partitions.fetch_add(1, Ordering::Relaxed);
             let track = Arc::new(Track::new(partition.index));
             let follower = Follower::new(
@@ -585,8 +586,36 @@ async fn watch(
             let _ = events.send(Event::Added(track));
             tokio::spawn(follower.run(None));
         }
-        if now.partitions.len() > route.partitions.len() {
-            route = now;
+        // An old answer may still show fewer.
+        known = known.max(now.partitions.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A partition that fails ends the consumer only when no other is left.
+    #[tokio::test]
+    async fn a_consumer_ends_with_its_last_partition() {
+        let broker = deras_embedded::Broker::start().await.unwrap();
+        broker.stream("orders").await.unwrap();
+        let client = Client::connect(&broker.url()).await.unwrap();
+        let consumer = client.stream("orders").consumer().build();
+        let mut consumer = consumer.await.unwrap();
+        assert_eq!(consumer.stream(), "orders");
+        assert!(format!("{consumer:?}").contains("orders"));
+        let (events, receiver) = mpsc::unbounded_channel();
+        consumer.events = receiver;
+        let failed = |what: &str| Event::Failed(Error::InvalidMessage(what.into()));
+        let added = Event::Added(Arc::new(Track::new(1)));
+        for event in [added, failed("first"), failed("last"), failed("late")] {
+            assert!(events.send(event).is_ok());
         }
+        for expected in ["first", "last", "last"] {
+            let error = consumer.recv().await.unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        assert_eq!(consumer.positions().iter().count(), 2);
     }
 }

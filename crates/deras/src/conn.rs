@@ -43,7 +43,7 @@ const WRITE_QUEUE: usize = 256;
 /// The most frames one write takes along.
 const WRITE_FRAMES: usize = 32;
 /// The most bytes one write takes along, past the frame that reaches it.
-const WRITE_BYTES: usize = 1024 * 1024;
+const WRITE_BYTES: usize = 1_048_576;
 /// How often a quiet connection is pinged: often enough that a server that
 /// is gone without a word is noticed within a request timeout.
 const PING_EVERY: Duration = Duration::from_secs(15);
@@ -451,7 +451,6 @@ impl Conn {
                 shared: Arc::clone(&self.shared),
                 frames: self.frames.clone(),
                 sent: false,
-                done: false,
             },
         };
         let head = self
@@ -524,7 +523,6 @@ impl Conn {
                 shared: Arc::clone(&self.shared),
                 frames: self.frames.clone(),
                 sent: false,
-                done: false,
             },
             _slot: slot,
         };
@@ -566,19 +564,18 @@ impl Conn {
 }
 
 /// A request in flight: forgotten, and cancelled on the server, if whoever
-/// waits for it gives up.
+/// waits for it gives up. What the server has ended is forgotten already.
 struct Pending {
     id: u32,
     api: ApiKey,
     shared: Arc<Shared>,
     frames: mpsc::Sender<Outgoing>,
     sent: bool,
-    done: bool,
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if self.done || self.shared.forget(self.id).is_none() || !self.sent {
+        if self.shared.forget(self.id).is_none() || !self.sent {
             return;
         }
         let header = Header::cancel(self.api, RequestId::new(self.id));
@@ -605,7 +602,6 @@ impl Future for Answer {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let answer = std::task::ready!(Pin::new(&mut self.receiver).poll(cx));
-        self.pending.done = true;
         Poll::Ready(answer.unwrap_or_else(|_| Err(self.pending.shared.lost("it was closed"))))
     }
 }
@@ -626,11 +622,6 @@ impl Subscription {
             .conn
             .encode(0, Flags::NO_REPLY, Duration::ZERO, &request, 0)?;
         self.conn.queue(head, Bytes::new(), None).await
-    }
-
-    /// Notes that the server ended the subscription itself.
-    pub(crate) const fn ended(&mut self) {
-        self.pending.done = true;
     }
 
     pub(crate) fn address(&self) -> &str {
@@ -791,15 +782,7 @@ async fn write(
             }
             () = shared.stopped() => return,
         }
-        let mut bytes = batch
-            .iter()
-            .map(|f| f.head.len() + f.data.len())
-            .sum::<usize>();
-        while batch.len() < WRITE_FRAMES && bytes < WRITE_BYTES {
-            let Ok(frame) = queue.try_recv() else { break };
-            bytes += frame.head.len() + frame.data.len();
-            batch.push(frame);
-        }
+        fill(&mut batch, &mut queue);
         let written = tokio::select! {
             written = write_all(&mut writer, &mut batch) => written,
             () = shared.stopped() => return,
@@ -816,6 +799,17 @@ async fn write(
     shared.fail(&error);
     // Lets the server see a clean end; it has nothing more to hear.
     let _ = writer.shutdown().await;
+}
+
+/// Takes along what else waits, up to what one write should hold.
+fn fill(batch: &mut Vec<Outgoing>, queue: &mut mpsc::Receiver<Outgoing>) {
+    let len = |frame: &Outgoing| frame.head.len() + frame.data.len();
+    let mut room = WRITE_BYTES.saturating_sub(batch.iter().map(len).sum());
+    while batch.len() != WRITE_FRAMES && room != 0 {
+        let Ok(frame) = queue.try_recv() else { break };
+        room = room.saturating_sub(len(&frame));
+        batch.push(frame);
+    }
 }
 
 fn ping(shared: &Shared) -> Result<(u32, Outgoing), Error> {
@@ -855,7 +849,7 @@ async fn write_all(writer: &mut OwnedWriteHalf, batch: &mut [Outgoing]) -> std::
             }
         }
         let mut written = writer.write_vectored(&slices[..used]).await?;
-        if written == 0 && used > 0 {
+        if written == 0 {
             return Err(std::io::ErrorKind::WriteZero.into());
         }
         while let Some(frame) = batch.get_mut(first) {
@@ -872,3 +866,6 @@ async fn write_all(writer: &mut OwnedWriteHalf, batch: &mut [Outgoing]) -> std::
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -235,13 +235,14 @@ mod tests {
     fn a_node_starts_logs_where_it_is_told_and_stops() {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&lines);
-        let node = Embedded::start(&Options {
+        let options = Options {
             log: Some(Arc::new(move |line| {
                 sink.lock().unwrap().push(line.to_owned());
             })),
             ..Options::default()
-        })
-        .unwrap();
+        };
+        assert!(format!("{options:?}").contains("127.0.0.1:0"));
+        let node = Embedded::start(&options).unwrap();
         let address = node.address();
         assert_ne!(address.port(), 0);
         assert!(node.is_running());
@@ -251,6 +252,43 @@ mod tests {
         let lines = lines.lock().unwrap();
         assert!(lines[0].starts_with("listening on 127.0.0.1:"), "{lines:?}");
         assert!(lines[0].ends_with(", 0 partitions"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_node_without_one_of_its_shards_is_not_running() {
+        let directory = std::env::temp_dir().join(format!("deras-embed-{}", std::process::id()));
+        let node = Embedded::start(&Options {
+            data_dir: Some(directory.clone()),
+            shards: NonZeroUsize::new(2).unwrap(),
+            ..Options::default()
+        });
+        let node = node.unwrap();
+        assert!(node.is_running());
+        node.shards[1].stop.stop();
+        while !node.shards[1].thread.as_ref().unwrap().is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!node.is_running());
+        let address = node.address();
+        drop(node);
+        TcpStream::connect(address).unwrap_err();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_shard_that_failed_is_named_when_the_node_stops() {
+        let ended = |shard: fn() -> Result<(), ()>| {
+            let mut node = Embedded::start(&Options::default()).unwrap();
+            node.end().unwrap();
+            node.shards[0].thread = Some(thread::spawn(shard));
+            node.stop()
+        };
+        assert_eq!(ended(|| Ok(())), Ok(()));
+        let failed = "shard 0 failed; its log says why";
+        assert_eq!(ended(|| Err(())), Err(failed.into()));
+        // Without the panic hook, which would print it.
+        let panicked = ended(|| std::panic::resume_unwind(Box::new(())));
+        assert_eq!(panicked, Err("shard 0 panicked".into()));
     }
 
     #[test]

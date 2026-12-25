@@ -218,6 +218,44 @@ async fn a_message_that_cannot_be_sent_is_refused_with_the_reason() {
         .subject("payments")
         .build();
     assert!(matches!(build.await, Err(Error::NotCaptured { .. })));
+
+    // A producer's own subject is checked when it is built, and the stream's
+    // name, which it may not capture, only when a message uses it.
+    let builder = client.stream("orders").producer(Preset::Default);
+    let builder = builder.subject("orders.eu");
+    assert_eq!(
+        format!("{builder:?}"),
+        "ProducerBuilder { stream: \"orders\", subject: Some(\"orders.eu\"), .. }"
+    );
+    let europe = builder.build().await.unwrap();
+    assert!(europe.publish(Message::new("x")).await.is_ok());
+    let create = client.admin().create_stream("log").subjects(["lines.>"]);
+    create.create().await.unwrap();
+    let log = client.stream("log").producer(Preset::Default);
+    let log = log.build().await.unwrap();
+    let error = log.publish(Message::new("x")).await.unwrap_err();
+    assert!(matches!(error, Error::NotCaptured { .. }), "{error}");
+    let line = Message::new("x").subject("lines.a");
+    assert_eq!(log.publish(line).await.unwrap().partition(), 0);
+}
+
+/// A stream may take more than a request can hold; then the request's limit
+/// counts.
+#[tokio::test]
+async fn a_message_has_to_fit_a_request() {
+    let broker = Broker::start().await.unwrap();
+    let client = broker.client().await.unwrap();
+    let create = client.admin().create_stream("huge");
+    let create = create.setting("max_message_bytes", "68157440");
+    create.create().await.unwrap();
+    let huge = client.stream("huge").producer(Preset::Default);
+    let huge = huge.buffer_max_bytes(ByteSize::mib(64));
+    let huge = huge.build().await.unwrap();
+    let error = huge.publish(Message::new(vec![0; 17 * 1024 * 1024]));
+    let Error::MessageTooLarge { max, .. } = error.await.unwrap_err() else {
+        panic!("it was refused for another reason");
+    };
+    assert_eq!(max, 16 * 1024 * 1024 - 1024);
 }
 
 #[tokio::test]
@@ -523,6 +561,35 @@ async fn without_acks_records_still_arrive_and_have_no_offset() {
     assert_eq!(receipt.offset(), None);
     producer.publish(Message::new("b")).await.unwrap();
     assert_eq!(values(&mut consumer, 2).await, ["a", "b"]);
+}
+
+/// Without idempotence a batch that may have been written is given up, but
+/// one that never left is sent again like any other.
+#[tokio::test]
+async fn without_idempotence_what_was_never_sent_is_retried() {
+    let data = tempfile::tempdir().unwrap();
+    let broker = Broker::builder().data_dir(data.path()).start();
+    let broker = broker.await.unwrap();
+    let address = broker.address();
+    broker.stream("orders").await.unwrap();
+    let client = quick(address).await;
+    let producer = client
+        .stream("orders")
+        .producer(Preset::Default)
+        .idempotence(false)
+        .build()
+        .await
+        .unwrap();
+    broker.stop().await.unwrap();
+    // Until the client has seen that its connections ended.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    producer.send(Message::new("a")).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(producer.metrics().records_failed, 0);
+    let again = Broker::builder().data_dir(data.path()).listen(address);
+    let _broker = again.start().await.unwrap();
+    producer.flush().await.unwrap();
+    assert_eq!(producer.metrics().records_confirmed, 1);
 }
 
 #[tokio::test]

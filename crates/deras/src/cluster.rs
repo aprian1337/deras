@@ -263,7 +263,7 @@ impl Cluster {
         lock(&self.state)
             .indirect
             .get(&node)
-            .is_some_and(|until| Instant::now() < *until)
+            .is_some_and(|until| !until.duration_since(Instant::now()).is_zero())
     }
 
     /// A connection of `slot` that `fits`, or the one `dial` opens. Dials of
@@ -358,10 +358,8 @@ impl Cluster {
     /// the other from a random one, until one answers.
     async fn dial_entry(&self) -> Result<Arc<Conn>, Error> {
         let mut addresses = self.settings.servers.clone();
-        if !addresses.is_empty() {
-            let first = fastrand::usize(..addresses.len());
-            addresses.rotate_left(first);
-        }
+        let first = fastrand::usize(..addresses.len().max(1));
+        addresses.rotate_left(first);
         let known: Vec<_> = lock(&self.state).reached.values().cloned().collect();
         for address in known {
             if !addresses.contains(&address) {
@@ -552,7 +550,8 @@ impl Cluster {
             (state.streams.get(name).cloned(), state.doubted)
         };
         let fresh = |route: &StreamRoute| {
-            route.generation > doubted && route.fetched.elapsed() < self.settings.metadata_refresh
+            let old = route.fetched.elapsed() >= self.settings.metadata_refresh;
+            route.generation > doubted && !old
         };
         match known {
             Some(route) if fresh(&route) => Ok(route),
@@ -714,4 +713,354 @@ pub(crate) fn read_metadata(meta: &[u8]) -> Result<Result<Metadata, Refusal>, St
         });
     }
     Ok(Ok((nodes, streams)))
+}
+
+#[cfg(test)]
+mod tests {
+    use deras_embedded::Broker;
+
+    use super::*;
+    use crate::{Client, Message};
+
+    fn refused(code: ErrorCode, after: Option<u32>) -> Failure {
+        Failure::Refused(Refusal::new(code, None, after))
+    }
+
+    #[test]
+    fn a_request_is_tried_again_when_that_can_help_and_not_too_soon() {
+        let now = Some(Duration::ZERO);
+        let ms = |ms| Some(Duration::from_millis(ms));
+        let lost = |call: fn(Error) -> CallError, error| Failure::Call(call(error));
+        for (failure, after) in [
+            (refused(ErrorCode::STORAGE_ERROR, None), now),
+            (refused(ErrorCode::NOT_LEADER, Some(70)), now),
+            (refused(ErrorCode::SERVER_BUSY, Some(70)), ms(70)),
+            (refused(ErrorCode::SERVER_BUSY, None), now),
+            (refused(ErrorCode::UNKNOWN_STREAM, None), None),
+            (refused(ErrorCode::new(999), None), None),
+            (
+                lost(
+                    CallError::NoAnswer,
+                    Error::ConnectionLost {
+                        address: "a:1".into(),
+                        reason: "reset".into(),
+                    },
+                ),
+                now,
+            ),
+            (lost(CallError::NotSent, Error::Closed), None),
+        ] {
+            assert_eq!(failure.retry_after(), after, "{failure:?}");
+        }
+    }
+
+    /// A partition is asked for at the port of its shard while that can be
+    /// reached, and through the shared port for a while after it could not.
+    #[tokio::test]
+    async fn a_shard_is_reached_directly_unless_that_failed_lately() {
+        let broker = Broker::builder()
+            .temp_dir()
+            .shards(4)
+            .start()
+            .await
+            .unwrap();
+        let shared = broker.address().port();
+        let connect = async || {
+            Client::builder(&broker.url())
+                .environment(false)
+                .connect()
+                .await
+                .unwrap()
+        };
+        let client = connect().await;
+        client
+            .admin()
+            .create_stream("orders")
+            .partitions(8)
+            .create()
+            .await
+            .unwrap();
+        let shown = format!("{:?}", client.cluster());
+        assert!(shown.contains(&shared.to_string()), "{shown}");
+
+        for indirect in [false, true] {
+            let client = connect().await;
+            let cluster = client.cluster();
+            let route = cluster.stream("orders").await.unwrap();
+            let entry = cluster.any().await.unwrap();
+            let own = (entry.greeting().node, entry.greeting().shard);
+            // The entry connection serves its own shard, so take others.
+            let others: Vec<_> = route
+                .partitions
+                .iter()
+                .filter(|partition| (partition.leader, partition.shard) != own)
+                .collect();
+            assert_ne!(others, [] as [&PartitionRoute; 0]);
+            if indirect {
+                let until = Instant::now() + RETRY_DIRECT_AFTER;
+                lock(&cluster.state).indirect.insert(own.0, until);
+            }
+            assert_eq!(cluster.is_indirect(own.0), indirect);
+            for partition in others {
+                let key = (partition.leader, partition.shard);
+                let conn = cluster.to_shard_of(partition).await.unwrap();
+                assert!(at_shard(&conn, key));
+                assert_eq!(conn.dialed.port == shared, indirect);
+                let conn = cluster.to_partition(partition).await.unwrap();
+                assert!(at_shard(&conn, key), "it is open already");
+            }
+            if indirect {
+                lock(&cluster.state).indirect.insert(own.0, Instant::now());
+                assert!(!cluster.is_indirect(own.0), "the time is up");
+            }
+            client.close().await.unwrap();
+        }
+    }
+
+    async fn one_broker() -> (Broker, ClientSettings) {
+        let broker = Broker::start().await.unwrap();
+        let client = Client::builder(&broker.url())
+            .environment(false)
+            .connect()
+            .await
+            .unwrap();
+        let settings = client.cluster().settings.clone();
+        (broker, settings)
+    }
+
+    fn at(address: std::net::SocketAddr) -> Address {
+        Address {
+            host: address.ip().to_string(),
+            port: address.port(),
+        }
+    }
+
+    /// An address where nothing listens.
+    fn nobody() -> Address {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        at(gone.local_addr().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_kept_for_its_own_shard_too() {
+        let (broker, settings) = one_broker().await;
+        let cluster = Cluster::new(settings);
+        let count = |slot: &Slot| lock(&slot.conns).len();
+        let open = async || {
+            Conn::open(&at(broker.address()), &cluster.settings)
+                .await
+                .unwrap()
+        };
+        let (first, second) = (open().await, open().await);
+        let own = cluster.slot((first.greeting().node, first.greeting().shard));
+        cluster.keep(&cluster.entry, &first);
+        assert_eq!((count(&cluster.entry), count(&own)), (1, 1));
+        cluster.keep(&cluster.entry, &second);
+        assert_eq!((count(&cluster.entry), count(&own)), (2, 1));
+        cluster.keep(&own, &second);
+        assert_eq!((count(&cluster.entry), count(&own)), (2, 2));
+        first.close();
+        cluster.keep(&own, &open().await);
+        assert_eq!(count(&own), 2, "the closed one is gone");
+        cluster.close();
+        let late = open().await;
+        cluster.keep(&cluster.entry, &late);
+        assert!(!late.is_open(), "it came after the client closed");
+    }
+
+    /// Clients spread over the servers they are given, and know the ones
+    /// those told of.
+    #[tokio::test]
+    async fn any_server_that_answers_will_do() {
+        let (one, settings) = one_broker().await;
+        let (two, _) = one_broker().await;
+        let reach = async |servers: Vec<Address>, told: Option<Address>| {
+            let mut settings = settings.clone();
+            settings.servers = servers;
+            let cluster = Cluster::new(settings);
+            lock(&cluster.state)
+                .reached
+                .extend(told.map(|address| (NodeId::new(7), address)));
+            let conn = cluster.dial_entry().await.unwrap();
+            conn.dialed.port
+        };
+        let both = vec![at(one.address()), at(two.address())];
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            seen.insert(reach(both.clone(), None).await);
+        }
+        assert_eq!(seen.len(), 2);
+        let told = Some(at(two.address()));
+        assert_eq!(reach(vec![nobody()], told).await, two.address().port());
+    }
+
+    /// A client whose requests keep failing stops repeating them long before
+    /// their time is up: it has spent its retries.
+    #[tokio::test]
+    async fn a_client_out_of_retries_gives_up_at_once() {
+        let (_, mut settings) = one_broker().await;
+        settings.servers = vec![nobody()];
+        settings.request_timeout = Duration::from_mins(10);
+        let cluster = Cluster::new(settings);
+        while cluster.budget.spend().is_ok() {}
+        let ended = tokio::time::timeout(Duration::from_secs(20), cluster.stream("orders"));
+        let error = ended.await.unwrap().unwrap_err();
+        assert!(matches!(error, Error::Connect { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_for_a_node_that_restarts_and_no_longer_than_its_time() {
+        let mut broker = Broker::builder().temp_dir().start().await.unwrap();
+        broker.stream("orders").await.unwrap();
+        let (_, mut settings) = one_broker().await;
+        settings.servers = vec![at(broker.address())];
+        settings.reconnect_backoff = (Duration::from_millis(1), Duration::from_millis(20));
+        let cluster = Cluster::new(settings.clone());
+        cluster.any().await.unwrap();
+        let (restarted, route) = tokio::join!(broker.restart(), cluster.stream("orders"));
+        restarted.unwrap();
+        route.unwrap();
+
+        settings.servers = vec![nobody()];
+        settings.request_timeout = Duration::from_millis(200);
+        settings.reconnect_backoff = (Duration::from_hours(9), Duration::from_hours(9));
+        let cluster = Cluster::new(settings);
+        let ended = tokio::time::timeout(Duration::from_secs(20), cluster.stream("orders"));
+        let error = ended.await.unwrap().unwrap_err();
+        assert!(matches!(error, Error::Connect { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_looked_up_again_when_what_is_known_is_old_or_doubted() {
+        let (broker, mut settings) = one_broker().await;
+        broker.stream("orders").await.unwrap();
+        settings.metadata_refresh = Duration::from_millis(200);
+        let cluster = Cluster::new(settings);
+        let look = async || cluster.stream("orders").await.unwrap().generation;
+        assert_eq!((look().await, look().await), (1, 1));
+        lock(&cluster.state).doubted = 1;
+        assert_eq!((look().await, look().await), (2, 2));
+        tokio::time::sleep(Duration::from_millis(210)).await;
+        assert_eq!(look().await, 3);
+        let again = cluster.refresh("orders", 2).await.unwrap();
+        assert_eq!(again.generation, 3, "that is newer than 2 already");
+
+        // A stream that is gone is an error, and a server that is gone not
+        // yet: what is known may still be right.
+        let admin = broker.client().await.unwrap().admin();
+        admin.delete_stream("orders").await.unwrap();
+        lock(&cluster.state).doubted = 3;
+        let error = cluster.stream("orders").await.unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::UNKNOWN_STREAM));
+        drop(broker);
+        while cluster.budget.spend().is_ok() {}
+        assert_eq!(look().await, 3);
+    }
+
+    /// After a server could not be reached, the next attempt waits, and
+    /// whoever waited for the first shares its answer.
+    #[tokio::test]
+    async fn dials_that_fail_are_spaced() {
+        let (_, mut settings) = one_broker().await;
+        settings.servers = vec![nobody()];
+        settings.reconnect_backoff = (Duration::from_hours(1), Duration::from_hours(1));
+        let cluster = Cluster::new(settings);
+        let before = Instant::now();
+        let (first, second) = tokio::join!(cluster.any(), cluster.any());
+        for ended in [first, second] {
+            assert!(matches!(ended, Err(Error::Connect { .. })), "{ended:?}");
+        }
+        let not_before = cluster.entry.dialing.lock().await.not_before;
+        assert!(not_before.unwrap() > before);
+        let (third, ()) = tokio::join!(cluster.any(), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cluster.close();
+        });
+        assert!(matches!(third, Err(Error::Closed)), "{third:?}");
+    }
+
+    /// A shard's port that leads to another shard is not used, and what a
+    /// client finds on its way through the shared port is kept.
+    #[tokio::test]
+    async fn a_port_that_leads_to_the_wrong_shard_is_not_used() {
+        let broker = Broker::builder()
+            .temp_dir()
+            .shards(4)
+            .start()
+            .await
+            .unwrap();
+        let mut kept = false;
+        for attempt in 0..20 {
+            let client = Client::builder(&broker.url())
+                .environment(false)
+                .connect()
+                .await
+                .unwrap();
+            let cluster = client.cluster();
+            if attempt == 0 {
+                let create = client.admin().create_stream("orders").partitions(8);
+                create.create().await.unwrap();
+            }
+            let route = cluster.stream("orders").await.unwrap();
+            let entry = cluster.any().await.unwrap();
+            let own = (entry.greeting().node, entry.greeting().shard);
+            let node = own.0;
+            for node in lock(&cluster.state).nodes.values_mut() {
+                node.shard_ports.rotate_left(1);
+            }
+            let filled = || {
+                let state = lock(&cluster.state);
+                let slots = state.slots.values();
+                slots.filter(|slot| !lock(&slot.conns).is_empty()).count()
+            };
+            let wanted = route
+                .partitions
+                .iter()
+                .find(|partition| (partition.leader, partition.shard) != own)
+                .unwrap();
+            let conn = cluster.to_shard_of(wanted).await.unwrap();
+            assert!(at_shard(&conn, (node, wanted.shard)));
+            assert_eq!(conn.dialed.port, broker.address().port());
+            assert!(cluster.is_indirect(node));
+            // Its own, the one asked for, and any met before that one.
+            kept |= filled() > 2;
+            client.close().await.unwrap();
+            if kept {
+                return;
+            }
+        }
+        panic!("the shared port led to the right shard twenty times in a row");
+    }
+
+    /// Without the shard's port, a partition is still asked for: any shard
+    /// forwards the request.
+    #[tokio::test]
+    async fn a_partition_is_asked_for_through_any_shard_if_need_be() {
+        let broker = Broker::start().await.unwrap();
+        broker.stream("orders").await.unwrap();
+        let client = Client::builder(&broker.url())
+            .environment(false)
+            .connect()
+            .await
+            .unwrap();
+        let cluster = client.cluster();
+        let route = cluster.stream("orders").await.unwrap();
+        let mut partition = route.partitions[0];
+        let entry = cluster.any().await.unwrap();
+        // No node runs this shard, so its slot has no connection.
+        partition.shard = ShardId::new(9);
+        lock(&cluster.state)
+            .indirect
+            .insert(partition.leader, Instant::now() + RETRY_DIRECT_AFTER);
+        let conn = cluster.to_partition(&partition).await.unwrap();
+        assert!(Arc::ptr_eq(&conn, &entry));
+        client
+            .stream("orders")
+            .publish(Message::new("x"))
+            .await
+            .unwrap();
+        cluster.close();
+        assert!(cluster.is_closed() && !entry.is_open());
+        assert!(matches!(cluster.any().await, Err(Error::Closed)));
+    }
 }

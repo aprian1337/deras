@@ -28,6 +28,12 @@ impl Amount {
         }
     }
 
+    /// Whether giving this much back is worth a frame: it is over half of
+    /// `share`, in records or in bytes. Of a share of one, all is half.
+    pub(crate) const fn is_worth_a_frame(self, share: Self) -> bool {
+        self.records > (share.records - 1) / 2 || self.bytes > (share.bytes - 1) / 2
+    }
+
     /// Whether the server may push with this much credit.
     pub(crate) const fn allows_a_push(self) -> bool {
         self.records > 0 && self.bytes > 0
@@ -110,6 +116,24 @@ impl Drop for Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credit_is_given_back_once_it_is_half_of_the_share() {
+        let amount = |records, bytes| Amount { records, bytes };
+        let share = amount(100, 1000);
+        for (records, bytes, worth) in [
+            (0, 0, false),
+            (49, 499, false),
+            (50, 0, true),
+            (0, 500, true),
+            (50, 500, true),
+            (-3, 499, false),
+        ] {
+            assert_eq!(amount(records, bytes).is_worth_a_frame(share), worth);
+        }
+        assert!(amount(1, 0).is_worth_a_frame(amount(1, 1000)));
+        assert!(!amount(0, 0).is_worth_a_frame(amount(1, 1)));
+    }
 
     #[test]
     fn consumers_share_what_the_client_may_hold() {
