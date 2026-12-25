@@ -1,6 +1,6 @@
 # 0014. The Rust SDK runs on tokio, sends each partition from one queue, and is tested against an embedded node
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Issue: #184
 

@@ -25,5 +25,5 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Accepted |
 | [0012](0012-serving-requests-across-shards.md) | Serving requests across shards: sessions ask, shards answer over bounded rings | Accepted |
 | [0013](0013-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |
-| [0014](0014-rust-sdk-and-embedded-node.md) | The Rust SDK runs on tokio, sends each partition from one queue, and is tested against an embedded node | Proposed |
-| [0015](0015-release-list-and-self-update.md) | One signed list tells every tool about releases, and `deras upgrade` runs the release's own installer | Proposed |
+| [0014](0014-rust-sdk-and-embedded-node.md) | The Rust SDK runs on tokio, sends each partition from one queue, and is tested against an embedded node | Accepted |
+| [0015](0015-release-list-and-self-update.md) | One signed list tells every tool about releases, and `deras upgrade` runs the release's own installer | Accepted |

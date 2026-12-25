@@ -1,6 +1,6 @@
 # 0015. One signed list tells every tool about releases, and `deras upgrade` runs the release's own installer
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Issue: #185
 
