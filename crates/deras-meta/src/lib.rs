@@ -44,7 +44,7 @@ pub use producers::{
     ProducerIdError, ProducerIdLimits, ProducerIdSnapshot, ProducerIds, ProducerName,
     ProducerNameError,
 };
-pub use settings::{Explicit, Source, StreamSettings, TimestampType};
+pub use settings::{Explicit, OfStream, Source, StreamSettings, TimestampType};
 pub use shards::ShardMap;
 pub use store::{NodeStore, Outcome, Recovery, StoreError, StoreOptions};
 pub use subscription::{

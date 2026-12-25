@@ -934,7 +934,7 @@ mod tests {
         put_str("interval:0250", &mut body);
         let (bytes, at) = reader(&body);
         assert_eq!(
-            Reader::new(&bytes).unwrap().settings(),
+            Reader::new(&bytes).unwrap().settings::<crate::OfStream>(),
             Err(DecodeError::Invalid {
                 what: "setting",
                 at: at + 1
