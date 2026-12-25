@@ -1,0 +1,461 @@
+// SPDX-FileCopyrightText: 2026 The Deras Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The load: producers that send on a fixed schedule whatever the node does
+//! (an open loop), and consumers that read what they sent.
+//!
+//! Each producer has a thread that sleeps until its next record is due, and
+//! a task for each partition that waits for the acknowledgements, which come
+//! in order there. A record carries the time it was due in its first eight
+//! bytes, so whoever reads it knows how long it took from end to end. All of
+//! it runs in one process, on one clock.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use deras::{Client, Compression, Consumer, Delivery, Message, Preset, Producer};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+use crate::node::Usage;
+use crate::record::{self, Recorder, Tally, Window};
+
+/// Every record starts with the time it was due.
+const STAMP: usize = 8;
+/// Values start at random places in this much noise, so that a file system
+/// or disk that compresses has nothing to gain.
+const NOISE: usize = 1 << 20;
+/// How long records still under way may take once the producers have stopped.
+const DRAIN: Duration = Duration::from_secs(30);
+/// A run that is this far behind will not catch up.
+const HOPELESS: Duration = Duration::from_secs(5);
+
+/// The load of one run.
+#[derive(Clone, Debug)]
+pub(crate) struct Load {
+    pub(crate) url: String,
+    pub(crate) stream: String,
+    pub(crate) value_bytes: usize,
+    pub(crate) partitions: u32,
+    pub(crate) producers: usize,
+    pub(crate) consumers: usize,
+    pub(crate) preset: Preset,
+    /// Records per second of all producers together. `None` sends as fast as
+    /// the node takes them (a closed loop), which says how much that is and
+    /// nothing about latency.
+    pub(crate) rate: Option<u64>,
+    pub(crate) warm_up: Duration,
+    pub(crate) window: Duration,
+}
+
+/// One second of a run.
+#[derive(Clone, Debug)]
+pub(crate) struct Second {
+    /// Seconds since the load started.
+    pub(crate) at: f64,
+    /// Whether it is in the measured window.
+    pub(crate) measured: bool,
+    pub(crate) acked: u64,
+    pub(crate) consumed: u64,
+    /// Records due and not consumed yet.
+    pub(crate) backlog: u64,
+    pub(crate) usage: Usage,
+}
+
+/// What a run measured.
+#[derive(Debug)]
+pub(crate) struct Outcome {
+    /// Records due in the window that were acknowledged, and how long it took.
+    pub(crate) acked: Tally,
+    /// Records due in the window that were consumed, and how long it took.
+    pub(crate) consumed: Tally,
+    /// Records due in the window.
+    pub(crate) due: u64,
+    /// Records the node did not take.
+    pub(crate) failed: u64,
+    pub(crate) first_failure: Option<String>,
+    pub(crate) seconds: Vec<Second>,
+    /// The latencies of each second, in the order of `seconds`.
+    pub(crate) by_second: Vec<(record::Latencies, record::Latencies)>,
+    /// What the node had used when the window began and ended.
+    pub(crate) usage: (Usage, Usage),
+    pub(crate) window: Duration,
+    /// Whether the backlog stayed under a second of load throughout.
+    pub(crate) kept_up: bool,
+}
+
+/// The time since the load started, in nanoseconds.
+#[derive(Clone, Copy, Debug)]
+struct Clock(Instant);
+
+impl Clock {
+    fn now(self) -> u64 {
+        u64::try_from(self.0.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+/// What the producers share.
+struct Sending {
+    clock: Clock,
+    noise: Vec<u8>,
+    value_bytes: usize,
+    /// When the last record is due.
+    end: u64,
+    window: Window,
+    /// Set once the run is hopeless.
+    stop: AtomicBool,
+    /// Records due so far.
+    due: AtomicU64,
+    /// Those of them due in the window.
+    due_in_window: AtomicU64,
+    failures: Failures,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: AtomicU64,
+    first: std::sync::OnceLock<String>,
+}
+
+impl Failures {
+    fn add(&self, error: &deras::Error) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.first.get_or_init(|| error.to_string());
+    }
+}
+
+/// When the records of one producer are due.
+#[derive(Clone, Copy, Debug)]
+struct Schedule {
+    /// The next one, counted over all producers.
+    next: u64,
+    producers: u64,
+    /// Records per second of all producers.
+    rate: u64,
+}
+
+impl Schedule {
+    /// When the next record is due, in nanoseconds.
+    fn due(&self) -> u64 {
+        let nanos = u128::from(self.next) * 1_000_000_000 / u128::from(self.rate.max(1));
+        u64::try_from(nanos).unwrap_or(u64::MAX)
+    }
+
+    fn advance(&mut self) {
+        self.next += self.producers;
+    }
+}
+
+/// Runs `load`; `usage` says what the node has used so far.
+pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcome, String> {
+    let failed = |what: &str, e: &deras::Error| format!("{what}: {e}");
+    let connect = async || {
+        let client = Client::builder(&load.url)
+            .environment(false)
+            .connect()
+            .await;
+        client.map_err(|e| failed("a client could not connect", &e))
+    };
+    let mut clients = Vec::new();
+    let mut producers = Vec::new();
+    for _ in 0..load.producers {
+        let client = connect().await?;
+        let producer = client.stream(&load.stream).producer(load.preset);
+        let producer = producer.compression(Compression::None).build().await;
+        producers.push(producer.map_err(|e| failed("a producer could not start", &e))?);
+        clients.push(client);
+    }
+    let mut consumers = Vec::new();
+    for index in 0..load.consumers {
+        let client = connect().await?;
+        let own = (0..load.partitions).filter(|p| *p as usize % load.consumers == index);
+        let consumer = client.stream(&load.stream).consumer().partitions(own);
+        let consumer = consumer.build().await;
+        consumers.push(consumer.map_err(|e| failed("a consumer could not start", &e))?);
+        clients.push(client);
+    }
+
+    let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+    let window = Window {
+        from: nanos(load.warm_up),
+        to: nanos(load.warm_up + load.window),
+    };
+    let mut noise = vec![0; NOISE + load.value_bytes];
+    fastrand::fill(&mut noise);
+    let sending = Arc::new(Sending {
+        clock: Clock(Instant::now()),
+        noise,
+        value_bytes: load.value_bytes.max(STAMP),
+        end: window.to,
+        window,
+        stop: AtomicBool::new(false),
+        due: AtomicU64::new(0),
+        due_in_window: AtomicU64::new(0),
+        failures: Failures::default(),
+    });
+    let recorders = |count| -> Vec<Arc<Recorder>> {
+        (0..count)
+            .map(|_| Arc::new(Recorder::new(window)))
+            .collect()
+    };
+    let (acks, reads) = (recorders(load.producers), recorders(load.consumers));
+
+    let mut reading = JoinSet::new();
+    for (consumer, recorder) in consumers.into_iter().zip(&reads) {
+        reading.spawn(consume(consumer, sending.clock, Arc::clone(recorder)));
+    }
+    let threads = producers.into_iter().zip(&acks).zip(0_u64..);
+    let threads: Vec<_> = threads
+        .map(|((producer, recorder), index)| {
+            let schedule = load.rate.map(|rate| Schedule {
+                next: index,
+                producers: load.producers as u64,
+                rate,
+            });
+            let (sending, recorder) = (Arc::clone(&sending), Arc::clone(recorder));
+            let handle = Handle::current();
+            thread::Builder::new()
+                .name(format!("producer-{index}"))
+                .spawn(move || handle.block_on(produce(&producer, schedule, &sending, &recorder)))
+                .map_err(|e| format!("cannot start a thread: {e}"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut watch = Watch::new(load, &sending, usage);
+    watch.until_the_end(&acks, &reads).await;
+    // The producers wait for what they sent, however long that takes.
+    let joined = tokio::task::spawn_blocking(|| threads.into_iter().all(|t| t.join().is_ok()));
+    if !matches!(joined.await, Ok(true)) {
+        return Err("a producer thread panicked".into());
+    }
+    watch.drain(&acks, &reads).await;
+    if let Some(Ok(Err(error))) = reading.try_join_next() {
+        return Err(failed("a consumer stopped", &error));
+    }
+    reading.shutdown().await;
+    for client in clients {
+        let _ = client.close().await;
+    }
+    Ok(watch.outcome(&acks, &reads))
+}
+
+/// Sends the records of one producer when they are due, and waits until all
+/// of them are answered.
+async fn produce(
+    producer: &Producer,
+    mut schedule: Option<Schedule>,
+    sending: &Arc<Sending>,
+    recorder: &Arc<Recorder>,
+) {
+    let clock = sending.clock;
+    let mut waiting = HashMap::new();
+    let mut answers = JoinSet::new();
+    while !sending.stop.load(Ordering::Relaxed) {
+        let due = schedule.map_or_else(|| clock.now(), |s| s.due());
+        if due >= sending.end {
+            break;
+        }
+        let early = due.saturating_sub(clock.now());
+        if early > 0 {
+            // This thread has nothing else to do, and the system's sleep is
+            // far finer than the runtime's timer.
+            thread::sleep(Duration::from_nanos(early));
+        }
+        if let Some(schedule) = &mut schedule {
+            schedule.advance();
+        }
+        sending.due.fetch_add(1, Ordering::Relaxed);
+        if sending.window.holds(due) {
+            sending.due_in_window.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut value = Vec::with_capacity(sending.value_bytes);
+        value.extend_from_slice(&due.to_le_bytes());
+        let at = fastrand::usize(..NOISE);
+        let rest = sending.value_bytes - STAMP;
+        value.extend_from_slice(&sending.noise[at..at + rest]);
+        match producer.enqueue(Message::new(value)).await {
+            Ok(delivery) => {
+                let partition = waiting.entry(delivery.partition()).or_insert_with(|| {
+                    // Bounded by the producer's own buffer.
+                    let (sender, deliveries) = mpsc::unbounded_channel();
+                    let (sending, recorder) = (Arc::clone(sending), Arc::clone(recorder));
+                    answers.spawn(acknowledged(deliveries, sending, recorder));
+                    sender
+                });
+                let _ = partition.send((due, delivery));
+            }
+            Err(error) => sending.failures.add(&error),
+        }
+    }
+    drop(waiting);
+    while answers.join_next().await.is_some() {}
+    let _ = producer.close().await;
+}
+
+/// Waits for the answers of one partition, which come in order.
+async fn acknowledged(
+    mut deliveries: mpsc::UnboundedReceiver<(u64, Delivery)>,
+    sending: Arc<Sending>,
+    recorder: Arc<Recorder>,
+) {
+    while let Some((due, delivery)) = deliveries.recv().await {
+        match delivery.await {
+            Ok(_) => recorder.record(due, sending.clock.now()),
+            Err(error) => sending.failures.add(&error),
+        }
+    }
+}
+
+async fn consume(
+    mut consumer: Consumer,
+    clock: Clock,
+    recorder: Arc<Recorder>,
+) -> Result<(), deras::Error> {
+    loop {
+        let record = consumer.recv().await?;
+        let stamp = record.value().first_chunk::<STAMP>();
+        recorder.record(stamp.map_or(0, |due| u64::from_le_bytes(*due)), clock.now());
+    }
+}
+
+/// Looks at the run once a second.
+struct Watch<'a, U> {
+    load: &'a Load,
+    sending: &'a Sending,
+    usage: U,
+    began: Option<Usage>,
+    ended: Usage,
+    seconds: Vec<Second>,
+    by_second: Vec<(record::Latencies, record::Latencies)>,
+    consumed: u64,
+    kept_up: bool,
+}
+
+impl<'a, U: Fn() -> Usage> Watch<'a, U> {
+    fn new(load: &'a Load, sending: &'a Sending, usage: U) -> Self {
+        Self {
+            load,
+            sending,
+            ended: usage(),
+            usage,
+            began: None,
+            seconds: Vec::new(),
+            by_second: Vec::new(),
+            consumed: 0,
+            kept_up: true,
+        }
+    }
+
+    async fn until_the_end(&mut self, acks: &[Arc<Recorder>], reads: &[Arc<Recorder>]) {
+        let end = Duration::from_nanos(self.sending.end);
+        for second in 1.. {
+            let at = Duration::from_secs(second).min(end);
+            let left = at.saturating_sub(self.sending.clock.0.elapsed());
+            tokio::time::sleep(left).await;
+            self.look(acks, reads);
+            if at == end || self.sending.stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+    }
+
+    fn look(&mut self, acks: &[Arc<Recorder>], reads: &[Arc<Recorder>]) {
+        let now = self.sending.clock.now();
+        let window = self.sending.window;
+        let usage = (self.usage)();
+        // The look at the end of a second counts for that second.
+        let measured = window.from < now && now <= window.to + 500_000_000;
+        if now <= window.from + 500_000_000 || self.began.is_none() {
+            self.began = Some(usage);
+        }
+        self.ended = usage;
+        let acked = record::recent(acks.iter().map(|r| &**r));
+        let consumed = record::recent(reads.iter().map(|r| &**r));
+        self.consumed += consumed.records;
+        // By the schedule, not by what was sent: a producer that is held up
+        // is behind too.
+        let due = self.load.rate.map_or_else(
+            || self.sending.due.load(Ordering::Relaxed),
+            |rate| {
+                let nanos = u128::from(now.min(self.sending.end));
+                u64::try_from(nanos * u128::from(rate) / 1_000_000_000).unwrap_or(u64::MAX)
+            },
+        );
+        let backlog = due.saturating_sub(self.consumed);
+        if let Some(rate) = self.load.rate {
+            self.kept_up &= !(measured && backlog > rate);
+            if backlog > rate.saturating_mul(HOPELESS.as_secs()) {
+                self.kept_up = false;
+                self.sending.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        self.seconds.push(Second {
+            at: Duration::from_nanos(now).as_secs_f64(),
+            measured,
+            acked: acked.records,
+            consumed: consumed.records,
+            backlog,
+            usage,
+        });
+        self.by_second.push((acked.latencies, consumed.latencies));
+    }
+
+    /// Waits until everything that was acknowledged has been read.
+    async fn drain(&mut self, acks: &[Arc<Recorder>], reads: &[Arc<Recorder>]) {
+        let started = Instant::now();
+        let window =
+            |recorders: &[Arc<Recorder>]| record::window(recorders.iter().map(|r| &**r)).records;
+        let acked = window(acks);
+        while window(reads) < acked && started.elapsed() < DRAIN {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn outcome(self, acks: &[Arc<Recorder>], reads: &[Arc<Recorder>]) -> Outcome {
+        Outcome {
+            acked: record::window(acks.iter().map(|r| &**r)),
+            consumed: record::window(reads.iter().map(|r| &**r)),
+            due: self.sending.due_in_window.load(Ordering::Relaxed),
+            failed: self.sending.failures.count.load(Ordering::Relaxed),
+            first_failure: self.sending.failures.first.get().cloned(),
+            seconds: self.seconds,
+            by_second: self.by_second,
+            usage: (self.began.unwrap_or(self.ended), self.ended),
+            window: self.load.window,
+            kept_up: self.kept_up,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn producers_take_turns_at_an_even_pace() {
+        let mut schedules = [0, 1].map(|next| Schedule {
+            next,
+            producers: 2,
+            rate: 1000,
+        });
+        let mut due = Vec::new();
+        for _ in 0..3 {
+            for schedule in &mut schedules {
+                due.push(schedule.due());
+                schedule.advance();
+            }
+        }
+        assert_eq!(due, [0, 1, 2, 3, 4, 5].map(|ms| ms * 1_000_000));
+        // No error adds up, whatever the rate.
+        let far = Schedule {
+            next: 3_000_000_000,
+            producers: 16,
+            rate: 3,
+        };
+        assert_eq!(far.due(), 1_000_000_000_000_000_000);
+    }
+}
