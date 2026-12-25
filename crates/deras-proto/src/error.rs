@@ -316,6 +316,10 @@ mod tests {
             (42, "unknown_producer", Some(Fatal)),
             (43, "too_many_producers", Some(Throttled)),
             (60, "unknown_subscription", Some(Fatal)),
+            (61, "subscription_exists", Some(Fatal)),
+            (62, "subscription_in_use", Some(Retryable)),
+            (63, "too_many_consumers", Some(Throttled)),
+            (64, "lock_lost", Some(Fatal)),
         ];
         assert_eq!(ErrorCode::ALL.len(), adr.len());
         for (code, &(number, name, class)) in ErrorCode::ALL.iter().zip(adr) {
@@ -329,7 +333,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_are_fatal_and_keep_their_number() {
-        for number in [17, 19, 37, 44, 61, 999, u16::MAX] {
+        for number in [17, 19, 37, 44, 65, 999, u16::MAX] {
             let code = ErrorCode::from(number);
             assert_eq!(code.name(), None);
             assert_eq!(code.meaning(), None);

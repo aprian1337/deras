@@ -195,7 +195,11 @@ Codes are grouped by range: 1-19 connection and request, 20-39 streams, partitio
 | 41 | `producer_fenced` | fatal | A newer instance with the same producer name took over |
 | 42 | `unknown_producer` | fatal | The producer ID expired or was never issued; call `InitProducerId` again |
 | 43 | `too_many_producers` | throttled | The partition, or the node's list of named producers, holds as many producers as it may, none idle long enough to drop; retry later (#86) |
-| 60 | `unknown_subscription` | fatal | `Credit` or `Cancel` named no live subscription |
+| 60 | `unknown_subscription` | fatal | The stream has no such subscription, or `Credit` or `Cancel` named none that is open |
+| 61 | `subscription_exists` | fatal | The stream has a subscription with this name (ADR 0018) |
+| 62 | `subscription_in_use` | retryable | The subscription is exclusive and has its consumer (ADR 0018) |
+| 63 | `too_many_consumers` | throttled | The subscription has as many consumers as its `max_consumers` allows (ADR 0018) |
+| 64 | `lock_lost` | fatal | The message was settled already, or went to somebody else since (ADR 0018) |
 
 The SDK retries only `retryable`, `refresh_and_retry`, and `throttled` errors, and retries writes only when they are idempotent (PLAN 16.3). Codes marked M5 or M4 are reserved now so their numbers are stable.
 
@@ -218,6 +222,18 @@ All at version 0. Field lists name the fixed fields; anything optional is a tagg
 | 10 | `Subscribe` | `partition_uid`, position, `filter`, initial credits (records, bytes) | first response: the resolved start offset. Pushes: `partition_uid`, batch count, `high_watermark`; data: the batches. Final response: the reason it ended |
 | 11 | `Credit` | subscription `request_id`, records, bytes | none (`no_reply`) |
 | 12 | `InitProducerId` | `producer_name` (optional), current `producer_id` and `producer_epoch` (optional) | `producer_id`, `producer_epoch` |
+
+M2 adds these, also at version 0 (ADR 0018):
+
+| Key | API | Request | Response |
+|---:|---|---|---|
+| 13 | `CreateSubscription` | `stream_uid`, name, mode, `filter`, start (`earliest`, `latest`, or a timestamp), config, `request_token` | the subscription as `DescribeSubscription` returns it |
+| 14 | `AlterSubscription` | `stream_uid`, name, expected epoch, changed config, new `filter`, `request_token` | the subscription after the change |
+| 15 | `DeleteSubscription` | `stream_uid`, name, `request_token` | `error_code` only |
+| 16 | `DescribeSubscription` | `stream_uid` or stream name, name | name, `subscription_uid`, epoch, mode, filter, start, config with the source of each value, and per partition the oldest message not done, the backlog, and the counts of messages in flight, waiting, and dying, and of consumers |
+| 17 | `ListSubscriptions` | `stream_uid` or stream name | per subscription: name, `subscription_uid`, epoch, mode, backlog, in flight, consumers |
+| 18 | `Consume` | `partition_uid`, `subscription_uid`, capacity (records, bytes), `lock_ms` | first response: attached. Pushes: batch count, `lock_ms`, how many more are ready, and the ranges handed out, each with its attempt and deliveries; data: the batches, cut to those messages. Final response: the reason it ended |
+| 19 | `Settle` | `partition_uid`, `subscription_uid`, settlements (first offset, count, attempt, verdict), a consumer's new capacity | the ranges that did not count, with `lock_lost`; none with `no_reply` |
 
 - **Admin requests are idempotent.** `CreateStream`, `AlterStream`, and `DeleteStream` take a `request_token` chosen by the client, so a retry after a lost response does not act twice (PLAN 16.4). `AlterStream` and `DeleteStream` take the epoch from `DescribeStream` and fail with `invalid_request` if the stream changed in between.
 - **`acks=quorum`** is the default. On one node it means the same as `leader` (#88).

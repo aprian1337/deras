@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The messages of the native protocol's M1 APIs (ADR 0007), one type per
+//! The messages of the native protocol's APIs (ADR 0007), one type per
 //! message and version, and the version table the handshake announces.
 //!
 //! A message is the `meta` section of a frame. Its fixed fields come first,
@@ -49,6 +49,7 @@ mod produce;
 mod producer;
 #[cfg(test)]
 mod reference;
+mod share;
 mod stream;
 mod subscribe;
 #[cfg(test)]
@@ -65,6 +66,14 @@ pub use produce::{
 pub use producer::{
     InitProducerIdRequest, InitProducerIdResponse, ProducerEpoch, ProducerId, ProducerIdentity,
     Sequence,
+};
+pub use share::{
+    AlterSubscriptionRequest, AlterSubscriptionResponse, ConsumePush, ConsumeRequest,
+    ConsumeResponse, ConsumerCapacity, CreateSubscriptionRequest, CreateSubscriptionResponse,
+    DeleteSubscriptionRequest, DeleteSubscriptionResponse, Delivery, DescribeSubscriptionRequest,
+    DescribeSubscriptionResponse, ListSubscriptionsRequest, ListSubscriptionsResponse, OffsetRange,
+    SettleRequest, SettleResponse, Settlement, SubscriptionDescription, SubscriptionMode,
+    SubscriptionPartition, SubscriptionStart, SubscriptionSummary, Verdict,
 };
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
@@ -122,6 +131,20 @@ api_keys! {
     CREDIT = 11, "Credit";
     /// Issues or bumps an idempotent producer's identity.
     INIT_PRODUCER_ID = 12, "InitProducerId";
+    /// Creates a subscription.
+    CREATE_SUBSCRIPTION = 13, "CreateSubscription";
+    /// Changes a subscription's configuration or filter.
+    ALTER_SUBSCRIPTION = 14, "AlterSubscription";
+    /// Deletes a subscription.
+    DELETE_SUBSCRIPTION = 15, "DeleteSubscription";
+    /// One subscription, its configuration, and where it stands.
+    DESCRIBE_SUBSCRIPTION = 16, "DescribeSubscription";
+    /// The subscriptions of a stream.
+    LIST_SUBSCRIPTIONS = 17, "ListSubscriptions";
+    /// Takes messages of a subscription one by one.
+    CONSUME = 18, "Consume";
+    /// Says how the work on them went.
+    SETTLE = 19, "Settle";
 }
 
 impl ApiKey {
@@ -175,6 +198,13 @@ pub const SUPPORTED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::SUBSCRIBE, 0, 0),
     ApiVersions::new(ApiKey::CREDIT, 0, 0),
     ApiVersions::new(ApiKey::INIT_PRODUCER_ID, 0, 0),
+    ApiVersions::new(ApiKey::CREATE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::ALTER_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DELETE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DESCRIBE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::LIST_SUBSCRIPTIONS, 0, 0),
+    ApiVersions::new(ApiKey::CONSUME, 0, 0),
+    ApiVersions::new(ApiKey::SETTLE, 0, 0),
 ];
 
 impl ApiVersions {
@@ -890,11 +920,11 @@ macro_rules! dispatch {
         /// A push of any API, as a client receives it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[non_exhaustive]
-        pub enum Push {
+        pub enum Push<'a> {
             $( #[doc = concat!("A `", stringify!($pvariant), "` push.")] $pvariant($pty), )*
         }
 
-        impl Push {
+        impl<'a> Push<'a> {
             /// Decodes a push's `meta` by the frame's `api_key` and
             /// `api_version`.
             ///
@@ -902,11 +932,11 @@ macro_rules! dispatch {
             ///
             /// [`MessageError`] if the API or version is not known, the API
             /// has no push, or the message is malformed.
-            pub fn decode(api_key: ApiKey, api_version: u16, meta: &[u8]) -> Result<Self, MessageError> {
+            pub fn decode(api_key: ApiKey, api_version: u16, meta: &'a [u8]) -> Result<Self, MessageError> {
                 ApiVersions::check(api_key, api_version)?;
                 $(
-                    if api_key == <$pty as Message<'_>>::API_KEY {
-                        return <$pty as Message<'_>>::decode(meta).map(Self::$pvariant);
+                    if api_key == <$pty as Message<'a>>::API_KEY {
+                        return <$pty as Message<'a>>::decode(meta).map(Self::$pvariant);
                     }
                 )*
                 Err(MessageError::NoSuchMessage { api_key, kind: Kind::Push })
@@ -947,6 +977,13 @@ dispatch! {
         Subscribe(SubscribeRequest<'a>),
         Credit(CreditRequest),
         InitProducerId(InitProducerIdRequest<'a>),
+        CreateSubscription(CreateSubscriptionRequest<'a>),
+        AlterSubscription(AlterSubscriptionRequest<'a>),
+        DeleteSubscription(DeleteSubscriptionRequest<'a>),
+        DescribeSubscription(DescribeSubscriptionRequest<'a>),
+        ListSubscriptions(ListSubscriptionsRequest<'a>),
+        Consume(ConsumeRequest),
+        Settle(SettleRequest<'a>),
     }
     responses {
         Hello(HelloResponse<'a>),
@@ -960,21 +997,29 @@ dispatch! {
         Fetch(FetchResponse<'a>),
         Subscribe(SubscribeResponse<'a>),
         InitProducerId(InitProducerIdResponse<'a>),
+        CreateSubscription(CreateSubscriptionResponse<'a>),
+        AlterSubscription(AlterSubscriptionResponse<'a>),
+        DeleteSubscription(DeleteSubscriptionResponse<'a>),
+        DescribeSubscription(DescribeSubscriptionResponse<'a>),
+        ListSubscriptions(ListSubscriptionsResponse<'a>),
+        Consume(ConsumeResponse<'a>),
+        Settle(SettleResponse<'a>),
     }
     pushes {
         Subscribe(SubscribePush),
+        Consume(ConsumePush<'a>),
     }
 }
 
 impl Request<'_> {
     /// Whether the request may set `no_reply`: only `Produce` with
-    /// `acks=none` and `Credit` (ADR 0007). A server refuses the flag on
-    /// any other request.
+    /// `acks=none`, `Credit` and `Settle` (ADR 0007). A server refuses the
+    /// flag on any other request.
     #[must_use]
     pub const fn allows_no_reply(&self) -> bool {
         match self {
             Self::Produce(produce) => matches!(produce.acks, Acks::None),
-            Self::Credit(_) => true,
+            Self::Credit(_) | Self::Settle(_) => true,
             Self::Hello(_)
             | Self::Ping(_)
             | Self::Metadata(_)
@@ -984,7 +1029,13 @@ impl Request<'_> {
             | Self::DescribeStream(_)
             | Self::Fetch(_)
             | Self::Subscribe(_)
-            | Self::InitProducerId(_) => false,
+            | Self::InitProducerId(_)
+            | Self::CreateSubscription(_)
+            | Self::AlterSubscription(_)
+            | Self::DeleteSubscription(_)
+            | Self::DescribeSubscription(_)
+            | Self::ListSubscriptions(_)
+            | Self::Consume(_) => false,
         }
     }
 }

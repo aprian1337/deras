@@ -17,7 +17,7 @@ use crate::{ClusterId, NodeId, Offset, PartitionUid, RequestToken, StreamUid};
 /// Encodes `message`, then checks that it decodes to itself by its type and
 /// by its API key, that both re-encode to the same bytes, and that the bytes
 /// cut short or with one more byte do not decode.
-fn round_trip<'a, M>(message: M, meta: &'a mut Vec<u8>) -> M
+pub(super) fn round_trip<'a, M>(message: M, meta: &'a mut Vec<u8>) -> M
 where
     M: Message<'a> + PartialEq + Debug,
 {
@@ -78,7 +78,7 @@ fn decode_any<'a, M: Message<'a>>(meta: &[u8]) -> Result<(), MessageError> {
 }
 
 /// The bytes of a message.
-fn encoded<'a, M: Message<'a>>(message: &M) -> Vec<u8> {
+pub(super) fn encoded<'a, M: Message<'a>>(message: &M) -> Vec<u8> {
     let mut out = Vec::new();
     message.encode(&mut out);
     out
@@ -492,10 +492,10 @@ fn values_the_protocol_does_not_define_are_out_of_range() {
     };
     assert_eq!(source(2), Ok(Some(ConfigSource::Stream)));
     assert_eq!(
-        source(3),
+        source(4),
         Err(MessageError::OutOfRange {
             field: "ConfigValue.source",
-            value: 3
+            value: 4
         })
     );
 }
@@ -552,21 +552,26 @@ fn enums_round_trip_through_their_bytes() {
         assert_eq!(usize::from(source.to_u8()), i);
         assert_eq!(ConfigSource::from_u8(source.to_u8()), Some(*source));
     }
-    assert_eq!(ConfigSource::from_u8(3), None);
+    assert_eq!(ConfigSource::from_u8(4), None);
     assert_eq!(Acks::ALL, [Acks::None, Acks::Leader, Acks::Quorum]);
 }
 
 #[test]
-fn every_m1_api_is_served_at_version_0() {
+fn every_api_is_served_at_version_0() {
     let keys: Vec<u16> = SUPPORTED.iter().map(|api| api.key.get()).collect();
-    assert_eq!(keys, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(
+        keys,
+        [
+            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+        ]
+    );
     for api in SUPPORTED {
         assert_eq!((api.min, api.max), (0, 0), "{}", api.key);
         assert!(api.key.name().is_some());
         assert_eq!(ApiVersions::supported(api.key), Some(*api));
     }
     assert_eq!(ApiVersions::supported(ApiKey::AUTHENTICATE), None);
-    assert_eq!(ApiVersions::supported(ApiKey::new(13)), None);
+    assert_eq!(ApiVersions::supported(ApiKey::new(20)), None);
 }
 
 #[test]
@@ -574,7 +579,7 @@ fn every_message_type_names_a_served_api() {
     for (key, kind, _) in messages() {
         assert!(ApiVersions::supported(key).is_some(), "{key} {kind:?}");
     }
-    // Every API but Credit answers; only Subscribe pushes.
+    // Every API but Credit answers; only Subscribe and Consume push.
     let of_kind = |wanted: Kind| -> Vec<ApiKey> {
         messages()
             .into_iter()
@@ -586,7 +591,7 @@ fn every_message_type_names_a_served_api() {
     assert_eq!(of_kind(Kind::Request), answered);
     answered.retain(|key| *key != ApiKey::CREDIT);
     assert_eq!(of_kind(Kind::Response), answered);
-    assert_eq!(of_kind(Kind::Push), [ApiKey::SUBSCRIBE]);
+    assert_eq!(of_kind(Kind::Push), [ApiKey::SUBSCRIBE, ApiKey::CONSUME]);
 }
 
 #[test]
@@ -741,7 +746,7 @@ fn api_keys_print_their_names() {
     assert_eq!(ApiKey::new(500).to_string(), "api 500");
     assert_eq!(ApiKey::new(500).name(), None);
     assert_eq!(ApiKey::AUTHENTICATE.name(), Some("Authenticate"));
-    let names: Vec<_> = (0..13)
+    let names: Vec<_> = (0..20)
         .map(|key| ApiKey::new(key).name().unwrap())
         .collect();
     assert_eq!(
@@ -760,6 +765,13 @@ fn api_keys_print_their_names() {
             "Subscribe",
             "Credit",
             "InitProducerId",
+            "CreateSubscription",
+            "AlterSubscription",
+            "DeleteSubscription",
+            "DescribeSubscription",
+            "ListSubscriptions",
+            "Consume",
+            "Settle",
         ]
     );
 }
@@ -838,7 +850,7 @@ fn lists_compare_by_their_elements_whatever_their_form() {
 
 /// Names like subjects, or any characters at all. Built from characters
 /// rather than a regex, which is slow to generate from under Miri.
-fn text() -> impl Strategy<Value = String> {
+pub(super) fn text() -> impl Strategy<Value = String> {
     let name = prop_oneof![
         8 => proptest::char::range('a', 'z'),
         1 => Just('.'),
@@ -864,9 +876,9 @@ fn api_versions() -> impl Strategy<Value = Vec<ApiVersions>> {
     )
 }
 
-type StatusSpec = (u16, Option<String>, Option<u32>, Option<u16>);
+pub(super) type StatusSpec = (u16, Option<String>, Option<u32>, Option<u16>);
 
-fn status_spec() -> impl Strategy<Value = StatusSpec> {
+pub(super) fn status_spec() -> impl Strategy<Value = StatusSpec> {
     (
         any::<u16>(),
         option::of(text()),
@@ -875,7 +887,7 @@ fn status_spec() -> impl Strategy<Value = StatusSpec> {
     )
 }
 
-fn status(spec: &StatusSpec) -> Status<'_> {
+pub(super) fn status(spec: &StatusSpec) -> Status<'_> {
     Status {
         code: ErrorCode::new(spec.0),
         message: spec.1.as_deref(),
@@ -893,7 +905,7 @@ fn position() -> impl Strategy<Value = Position> {
     ]
 }
 
-fn credits() -> impl Strategy<Value = Credits> {
+pub(super) fn credits() -> impl Strategy<Value = Credits> {
     (any::<u32>(), any::<u64>()).prop_map(|(records, bytes)| Credits::new(records, bytes))
 }
 
@@ -1291,7 +1303,7 @@ proptest! {
     /// a message that re-encodes to bytes that decode to the same message.
     #[test]
     fn decoding_any_bytes_never_panics_and_re_encodes_canonically(
-        key in 0u16..14,
+        key in 0u16..21,
         kind in 0u8..3,
         meta in vec(any::<u8>(), 0..64),
     ) {
