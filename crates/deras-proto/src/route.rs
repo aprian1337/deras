@@ -29,6 +29,7 @@
 
 use core::fmt;
 use core::num::NonZeroU32;
+use std::borrow::Cow;
 
 /// How a key is hashed into the key-hash space.
 ///
@@ -134,15 +135,15 @@ pub enum RangeError {
 
 /// Routes keys of one stream to its partitions.
 ///
-/// Built over the stream's range starts, which it borrows: partition `i`
-/// owns the hashes from `starts[i]` up to `starts[i + 1]`, and the last one
+/// Built over the stream's range starts, which it borrows or, after
+/// [`Router::into_owned`], keeps: partition `i` owns the hashes from `starts[i]` up to `starts[i + 1]`, and the last one
 /// up to `u64::MAX`. When the ranges are the even ones of [`even_starts`],
 /// as every range is until partitions split, routing is a multiplication;
 /// otherwise a binary search.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Router<'a> {
     version: HashVersion,
-    starts: &'a [u64],
+    starts: Cow<'a, [u64]>,
     /// The partition count when the ranges are even.
     even: Option<NonZeroU32>,
 }
@@ -171,9 +172,20 @@ impl<'a> Router<'a> {
         }
         Ok(Self {
             version,
-            starts,
+            starts: Cow::Borrowed(starts),
             even: even.then_some(count),
         })
+    }
+
+    /// The same router with its own copy of the starts, for a client that
+    /// routes many messages by one stream's metadata.
+    #[must_use]
+    pub fn into_owned(self) -> Router<'static> {
+        Router {
+            version: self.version,
+            starts: Cow::Owned(self.starts.into_owned()),
+            even: self.even,
+        }
     }
 
     /// How keys are hashed.
@@ -193,7 +205,7 @@ impl<'a> Router<'a> {
     /// The first and last hash, inclusive, of each partition's range, in
     /// partition order, as `PartitionMetadata` carries them.
     pub fn ranges(&self) -> impl ExactSizeIterator<Item = (u64, u64)> + '_ {
-        let starts = self.starts;
+        let starts = &*self.starts;
         (0..starts.len()).map(move |i| {
             // Starts rise strictly, so the next one is above zero.
             let last = starts.get(i + 1).map_or(u64::MAX, |&next| next - 1);
@@ -391,6 +403,11 @@ mod tests {
         let starts = [0, 1 << 62, 3 << 61, 1 << 63, 3 << 62];
         let router = Router::new(HashVersion::Xxh3, &starts).unwrap();
         assert!(router.even.is_none());
+        let owned = router.clone().into_owned();
+        assert_eq!(owned.partition_of_hash(3 << 61), 2);
+        assert_eq!(owned.partitions(), router.partitions());
+        assert_eq!(owned.version(), router.version());
+        assert!(owned.ranges().eq(router.ranges()));
         assert_eq!(router.partition_of_hash(0), 0);
         assert_eq!(router.partition_of_hash((1 << 62) - 1), 0);
         assert_eq!(router.partition_of_hash(1 << 62), 1);

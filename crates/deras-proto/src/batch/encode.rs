@@ -16,8 +16,8 @@ use crate::{Offset, Term};
 #[derive(Debug, Default)]
 pub struct BatchEncoder {
     scratch: Vec<u8>,
-    lz4: Lz4Encoder,
-    limits: Limits,
+    pub(super) lz4: Lz4Encoder,
+    pub(super) limits: Limits,
 }
 
 impl BatchEncoder {
@@ -114,30 +114,39 @@ impl BatchEncoder {
                 max: max_batch,
             });
         }
-        let body_crc = crc32c::crc32c(&out[start + HEADER_LEN..]);
-        let flags = if records.iter().any(has_queue_field) {
-            FLAG_QUEUE_FIELDS
-        } else {
-            0
-        };
-        let mut header = [0; HEADER_LEN];
-        header[..4].copy_from_slice(&MAGIC);
-        header[at::VERSION] = HEADER_VERSION;
-        header[at::FLAGS] = flags;
-        put(&mut header, at::HEADER_LEN, &64_u16.to_le_bytes());
-        // batch_len is at most max_batch_len, a u32.
-        let batch_len = u32::try_from(batch_len).unwrap_or(u32::MAX);
-        put(&mut header, at::BATCH_LEN, &batch_len.to_le_bytes());
-        put(&mut header, at::BODY_CRC, &body_crc.to_le_bytes());
-        put(
-            &mut header,
-            at::PARTITION_UID,
-            &info.partition_uid.to_le_bytes(),
-        );
-        let link = set_position(&mut header, info.base_offset, info.term, info.prev_link);
+        let queue_fields = records.iter().any(has_queue_field);
+        let (header, link) = header_of(info, &out[start + HEADER_LEN..], queue_fields);
         out[start..start + HEADER_LEN].copy_from_slice(&header);
         Ok(link)
     }
+}
+
+/// The header of a batch with this `body`, and its link. The caller checked
+/// that the batch is within a `u32`.
+pub(super) fn header_of(
+    info: &BatchInfo,
+    body: &[u8],
+    queue_fields: bool,
+) -> ([u8; HEADER_LEN], Link) {
+    let mut header = [0; HEADER_LEN];
+    header[..4].copy_from_slice(&MAGIC);
+    header[at::VERSION] = HEADER_VERSION;
+    header[at::FLAGS] = if queue_fields { FLAG_QUEUE_FIELDS } else { 0 };
+    put(&mut header, at::HEADER_LEN, &64_u16.to_le_bytes());
+    let batch_len = u32::try_from(HEADER_LEN + body.len()).unwrap_or(u32::MAX);
+    put(&mut header, at::BATCH_LEN, &batch_len.to_le_bytes());
+    put(
+        &mut header,
+        at::BODY_CRC,
+        &crc32c::crc32c(body).to_le_bytes(),
+    );
+    put(
+        &mut header,
+        at::PARTITION_UID,
+        &info.partition_uid.to_le_bytes(),
+    );
+    let link = set_position(&mut header, info.base_offset, info.term, info.prev_link);
+    (header, link)
 }
 
 /// Writes a batch's position in its partition into its header, recomputes
@@ -193,11 +202,11 @@ pub fn set_log_append_time(batch: &mut [u8], wall_ms: i64) {
     put(header, at::HEADER_CRC, &header_crc.to_le_bytes());
 }
 
-fn put<const N: usize>(block: &mut [u8; N], at: usize, bytes: &[u8]) {
+pub(super) fn put<const N: usize>(block: &mut [u8; N], at: usize, bytes: &[u8]) {
     block[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-fn write_body_fixed(out: &mut Vec<u8>, info: &BatchInfo, count: i32) {
+pub(super) fn write_body_fixed(out: &mut Vec<u8>, info: &BatchInfo, count: i32) {
     let before = out.len();
     out.extend_from_slice(&info.attributes.get().to_be_bytes());
     out.extend_from_slice(&info.last_offset_delta.to_be_bytes());

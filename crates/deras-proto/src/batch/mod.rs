@@ -77,6 +77,7 @@ use core::fmt;
 
 use crate::{Offset, PartitionUid, Term};
 
+mod builder;
 mod compression;
 mod encode;
 mod lz4;
@@ -88,8 +89,9 @@ mod tests;
 mod varint;
 mod view;
 
+pub use builder::{BatchBuilder, NewRecord, Seal};
 pub use encode::{BatchEncoder, set_log_append_time, set_position};
-pub use producer::{ProducerBatch, producer_of};
+pub use producer::{ProducerBatch, producer_of, set_producer};
 pub use record::{Header, Headers, Record, RecordView, Records};
 pub use view::{BatchView, Decoded, decode};
 

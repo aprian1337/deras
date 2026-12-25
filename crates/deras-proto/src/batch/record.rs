@@ -69,17 +69,31 @@ fn write_nullable(out: &mut Vec<u8>, field: Option<&[u8]>) {
     }
 }
 
-impl Record<'_> {
+/// A record's fields apart from its headers, which [`Fields::write`] takes
+/// from any iterator, so a caller need not collect them into a slice first.
+#[derive(Clone, Copy)]
+pub(super) struct Fields<'a> {
+    pub(super) attributes: i8,
+    pub(super) timestamp_delta: i64,
+    pub(super) offset_delta: i32,
+    pub(super) key: Option<&'a [u8]>,
+    pub(super) value: Option<&'a [u8]>,
+}
+
+impl Fields<'_> {
     /// Bytes after the length field.
-    fn body_len(&self) -> Result<usize, EncodeError> {
-        let count = i32::try_from(self.headers.len()).map_err(|_| EncodeError::FieldTooLong)?;
+    fn body_len<'h>(
+        &self,
+        headers: impl ExactSizeIterator<Item = Header<'h>>,
+    ) -> Result<usize, EncodeError> {
+        let count = i32::try_from(headers.len()).map_err(|_| EncodeError::FieldTooLong)?;
         let mut len = 1
             + varint::len(self.timestamp_delta)
             + varint::len(i64::from(self.offset_delta))
             + nullable_len(self.key)?
             + nullable_len(self.value)?
             + varint::len(i64::from(count));
-        for header in self.headers {
+        for header in headers {
             len = len
                 .checked_add(nullable_len(Some(header.key))? + nullable_len(header.value)?)
                 .ok_or(EncodeError::FieldTooLong)?;
@@ -90,9 +104,22 @@ impl Record<'_> {
         Ok(len)
     }
 
+    /// Bytes the whole record takes, its length field included.
+    pub(super) fn encoded_len<'h>(
+        &self,
+        headers: impl ExactSizeIterator<Item = Header<'h>>,
+    ) -> Result<usize, EncodeError> {
+        let len = self.body_len(headers)?;
+        Ok(varint::len(i64::try_from(len).map_err(|_| EncodeError::FieldTooLong)?) + len)
+    }
+
     /// Appends the record, length first.
-    pub(super) fn write(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let len = self.body_len()?;
+    pub(super) fn write<'h>(
+        &self,
+        headers: impl ExactSizeIterator<Item = Header<'h>> + Clone,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EncodeError> {
+        let len = self.body_len(headers.clone())?;
         varint::write(
             out,
             i64::try_from(len).map_err(|_| EncodeError::FieldTooLong)?,
@@ -103,8 +130,8 @@ impl Record<'_> {
         varint::write(out, i64::from(self.offset_delta));
         write_nullable(out, self.key);
         write_nullable(out, self.value);
-        varint::write(out, i64::try_from(self.headers.len()).unwrap_or(i64::MAX));
-        for header in self.headers {
+        varint::write(out, i64::try_from(headers.len()).unwrap_or(i64::MAX));
+        for header in headers {
             write_nullable(out, Some(header.key));
             write_nullable(out, header.value);
         }
@@ -114,6 +141,20 @@ impl Record<'_> {
             "a record takes the bytes body_len computed for it"
         );
         Ok(())
+    }
+}
+
+impl Record<'_> {
+    /// Appends the record, length first.
+    pub(super) fn write(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let fields = Fields {
+            attributes: self.attributes,
+            timestamp_delta: self.timestamp_delta,
+            offset_delta: self.offset_delta,
+            key: self.key,
+            value: self.value,
+        };
+        fields.write(self.headers.iter().copied(), out)
     }
 }
 
@@ -255,6 +296,26 @@ impl<'a> RecordView<'a> {
 pub struct Headers<'a> {
     buf: &'a [u8],
     remaining: usize,
+}
+
+impl<'a> Headers<'a> {
+    /// The encoded headers not yet read, for a reader that keeps the bytes
+    /// and reads the headers later with [`Headers::from_encoded`].
+    #[must_use]
+    pub const fn encoded(&self) -> &'a [u8] {
+        self.buf
+    }
+
+    /// Reads `count` headers from `encoded`, which [`Headers::encoded`]
+    /// gave. Bytes from elsewhere are safe to pass too: the iterator ends at
+    /// the first header that cannot be read.
+    #[must_use]
+    pub const fn from_encoded(encoded: &'a [u8], count: usize) -> Self {
+        Self {
+            buf: encoded,
+            remaining: count,
+        }
+    }
 }
 
 impl<'a> Iterator for Headers<'a> {
@@ -400,6 +461,9 @@ mod tests {
         let (view, used) = RecordView::parse(&wire).unwrap();
         assert_eq!(used, len);
         assert_eq!(view.headers.len(), 2);
+        let again = Headers::from_encoded(view.headers.encoded(), 2);
+        assert!(again.eq(view.headers.clone()));
+        assert_eq!(Headers::from_encoded(&[9], 1).next(), None);
         let mut collected = Vec::new();
         assert_eq!(view.to_record(&mut collected), record);
     }
