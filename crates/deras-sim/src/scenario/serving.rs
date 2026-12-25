@@ -38,9 +38,9 @@ const TICK: Duration = Duration::from_millis(5);
 const ROUNDS: u64 = 400;
 /// Batches a producer keeps in flight, as the SDK.
 const IN_FLIGHT: usize = 5;
-const SHARDS: u16 = 2;
+pub(super) const SHARDS: u16 = 2;
 const PARTITIONS: u32 = 4;
-const WALL: i64 = 1_700_000_000_000;
+pub(super) const WALL: i64 = 1_700_000_000_000;
 
 /// What the scenario saw, beyond whether its invariants held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,11 +210,11 @@ async fn run(seed: u64, plant: ServingPlant) -> ServingOutcome {
     }
 }
 
-fn violation(at: Instant, message: String) -> Violation {
+pub(super) fn violation(at: Instant, message: String) -> Violation {
     Violation { at, message }
 }
 
-async fn open_node(fs: &MemFs, seed: u64, now: Instant) -> Result<Local<MemFs>, String> {
+pub(super) async fn open_node(fs: &MemFs, seed: u64, now: Instant) -> Result<Local<MemFs>, String> {
     let mut store = StoreOptions::new(NonZeroU16::new(SHARDS).unwrap_or(NonZeroU16::MIN));
     // Small blocks and segments: the in-memory disk zeroes what a segment
     // reserves, and small segments roll during the run.
@@ -238,7 +238,7 @@ async fn open_node(fs: &MemFs, seed: u64, now: Instant) -> Result<Local<MemFs>, 
     .map_err(|e| format!("the node did not open: {e}"))
 }
 
-fn node_info(shard: u16) -> Rc<Node> {
+pub(super) fn node_info(shard: u16) -> Rc<Node> {
     Rc::new(Node {
         version: "0.0.0",
         shard: ShardId::new(shard),
@@ -251,7 +251,7 @@ fn node_info(shard: u16) -> Rc<Node> {
     })
 }
 
-fn hello() -> Vec<u8> {
+pub(super) fn hello() -> Vec<u8> {
     let apis = [ApiVersions::new(ApiKey::PING, 0, 0)];
     let mut out = PREAMBLE.to_vec();
     let hello = HelloRequest::new("sim", "0", "", "", List::new(&apis));
@@ -1042,7 +1042,7 @@ fn parse(value: &[u8]) -> Option<(i64, u32)> {
 }
 
 /// The whole frames in `out`, after a preamble if it starts with one.
-fn frames(out: &[u8]) -> Vec<(Header, Vec<u8>, Vec<u8>)> {
+pub(super) fn frames(out: &[u8]) -> Vec<(Header, Vec<u8>, Vec<u8>)> {
     let mut rest = out.strip_prefix(&PREAMBLE[..]).unwrap_or(out);
     let mut frames = Vec::new();
     while let Ok(frame::Decoded::Frame(frame, len)) = frame::decode(rest, u32::MAX) {
@@ -1061,7 +1061,7 @@ fn first_value(view: &batch::BatchView<'_>) -> Option<Vec<u8>> {
 }
 
 /// The offset after a batch's last record.
-fn after(view: &batch::BatchView<'_>) -> Offset {
+pub(super) fn after(view: &batch::BatchView<'_>) -> Offset {
     let last = u64::try_from(view.last_offset_delta()).unwrap_or(0);
     Offset::new(view.base_offset().get() + last + 1)
 }
