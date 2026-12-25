@@ -907,6 +907,17 @@ jobs:
           python3 .github/scripts/collect.py --check "Resource budgets" --parser budgets \
             --input "${RUNNER_TEMP}/budgets.json" -- \
             cargo xtask budgets "${baseline[@]}" --report "${RUNNER_TEMP}/budgets.json" --summary "${GITHUB_STEP_SUMMARY}"
+      # A few seconds of W1 fill every cache and buffer. The node logs what they take at
+      # most, and may take a tenth more for everything else.
+      - name: Memory under load
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          python3 .github/scripts/collect.py --check "Resource budgets" --parser generic \
+            --fix "Run cargo xtask bench run W1 --profile smoke --check-memory, and give what grew a limit that DataConfig::memory_bytes counts." -- \
+            cargo xtask bench run W1 --profile smoke --skip-disk --check-memory --driver io_uring,polling \
+              --data-root "${RUNNER_TEMP}" --out "${RUNNER_TEMP}/bench" 2>&1 | tee "${RUNNER_TEMP}/bench.txt"
+          { echo; echo "### Memory under load"; echo; echo '```text'; grep '^W1' "${RUNNER_TEMP}/bench.txt"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings

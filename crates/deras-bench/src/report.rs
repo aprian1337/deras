@@ -48,15 +48,18 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
         "\n## Every number\n\n\
          - [results.json]({files}/results.json): each run second by second, the machine, and every option of the node.\n"
     );
-    for run in &results.runs {
-        let _ = writeln!(
-            out,
-            "- [{name}.hlog]({files}/{name}.hlog): the latency histograms of {name}.",
-            name = run.name
-        );
-    }
+    let histograms: Vec<String> = results
+        .runs
+        .iter()
+        .map(|run| format!("[{0}]({files}/{0}.hlog)", run.name))
+        .collect();
+    let _ = writeln!(
+        out,
+        "- Latency histograms of each run: {}.",
+        histograms.join(", ")
+    );
     out.push_str(
-        "\nThe histograms are HdrHistogram interval logs, which `HistogramLogAnalyzer` and other tools read.\n\n\
+        "\nThe histograms are `HdrHistogram` interval logs, which its log analyzer and other tools read.\n\n\
          ## Run it yourself\n\n\
          ```sh\n\
          cargo xtask bench run --data-root /path/on/the/disk/to/measure\n\
@@ -95,7 +98,7 @@ fn section(out: &mut String, workload: Workload, results: &Results) {
         let load = match run.target_rate {
             None => format!("{:.0} MB/s, as fast as it goes", run.megabytes()),
             Some(rate) => {
-                let rate = rate * run.value_bytes as u64 / MB;
+                let rate = (rate * run.value_bytes as u64 + MB / 2) / MB;
                 let kept = if run.kept_up {
                     ""
                 } else {

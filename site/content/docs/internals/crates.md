@@ -19,6 +19,7 @@ The workspace keeps protocol and consensus logic apart from anything that does I
 | `deras` | The Rust SDK, published for users |
 | `deras-embedded` | A whole node inside another program, for tests |
 | `deras-testcontainers` | The container image as a Testcontainers module |
+| `deras-bench` | The load generator: it sends at a fixed rate, times each record from when it was due, and writes the report |
 | `deras-crash` | The tester that kills a node, or cuts its power, and checks what is left |
 
 ## State machines without I/O
