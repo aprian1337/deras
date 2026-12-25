@@ -5,8 +5,8 @@
 
 use super::{
     Arc, BTreeMap, Burial, ConsumeOp, Counts, Done, ErrorCode, Failure, Fs, Home, Instant, Notice,
-    PartitionUid, Partitions, Path, Reads, Served, SettleDone, SettleOp, Shard, Shares, StreamUid,
-    StreamView, SubscriptionUid, in_lanes,
+    PartitionUid, Partitions, Path, Reads, Served, SettleDone, SettleOp, Shard, Shares, Standing,
+    StreamUid, StreamView, SubscriptionUid, in_lanes,
 };
 
 /// The served partitions, what of the shard their groups work with, and
@@ -256,7 +256,29 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
                 .map(|shares| self.shares = Some(Box::new(shares))),
         };
         self.unshared = result.as_ref().err().cloned();
+        if self.shares.is_none() {
+            self.publish_unshared();
+        }
         result
+    }
+
+    /// Nobody knows which messages the groups are done with, so all that the
+    /// log has may wait.
+    fn publish_unshared(&self) {
+        let log = self.partition.log();
+        let (start, end) = (log.start_offset().get(), log.committed_offset().get());
+        let Some(index) = self.stream.index_of(log.partition()) else {
+            return;
+        };
+        for view in &self.stream.subscriptions {
+            if let Some(standings) = view.standings.get(index) {
+                standings.set(Standing {
+                    oldest: start,
+                    backlog: end.saturating_sub(start),
+                    ..Standing::default()
+                });
+            }
+        }
     }
 
     /// Makes sure that the partition has the group of a subscription its

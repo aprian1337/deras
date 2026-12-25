@@ -30,6 +30,9 @@ const SEGMENT_BYTES: u32 = 8 << 20;
 /// subscriptions takes on the disk.
 const PREALLOCATE_BYTES: u32 = 1 << 20;
 
+/// Where a journal is made before it is moved to its place.
+const ASIDE: &str = "share.new";
+
 /// Bytes read from the journal at a time when it is opened.
 const READ_BYTES: usize = 1 << 20;
 
@@ -77,18 +80,6 @@ impl<S: Fs + Clone> Journal<S> {
         wall_ms: i64,
         caches: Caches<'_>,
     ) -> Result<(Self, Images), JournalFailure> {
-        let io = |op| move |source| StorageError::Io { op, source };
-        let dir = partition_dir.join(DIR);
-        let there = fs.list_dirs(partition_dir).await;
-        let there = there.map_err(io("list the partition's directory"))?;
-        if !there.iter().any(|name| name == DIR) {
-            fs.create_dir(&dir)
-                .await
-                .map_err(io("create the journal's directory"))?;
-            fs.sync_dir(partition_dir)
-                .await
-                .map_err(io("sync the partition's directory"))?;
-        }
         let mut config = LogConfig::DEFAULT;
         config.fsync = like.fsync;
         // A snapshot can be larger than any batch of the partition.
@@ -98,16 +89,36 @@ impl<S: Fs + Clone> Journal<S> {
         segment.max_segment_bytes = own.max_segment_bytes;
         segment.limits = own.limits;
         let (tail, segments) = caches;
-        let opened = PartitionLog::open(fs.clone(), &dir, partition, config, wall_ms, tail).await;
-        let mut log = match opened {
-            Ok((log, _)) => log,
-            Err(StorageError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                PartitionLog::create(fs.clone(), &dir, partition, config, wall_ms, tail).await?
+        let dir = partition_dir.join(DIR);
+        let there = fs.list_dirs(partition_dir).await;
+        let there = there.map_err(io("list the partition's directory"))?;
+        let has = |dir| there.iter().any(|name| name == dir);
+        if !has(DIR) {
+            // It is made aside, so that one that is there was made to its
+            // end: a journal that lacks something is damaged, and never new.
+            let aside = partition_dir.join(ASIDE);
+            if has(ASIDE) {
+                empty(fs, &aside)
+                    .await
+                    .map_err(io("clear a journal that was not made"))?;
+            } else {
+                fs.create_dir(&aside)
+                    .await
+                    .map_err(io("create the journal's directory"))?;
             }
-            Err(error) => return Err(error.into()),
-        };
+            PartitionLog::create(fs.clone(), &aside, partition, config, wall_ms, tail)
+                .await?
+                .close(tail)
+                .await?;
+            fs.rename(&aside, &dir)
+                .await
+                .map_err(io("move the journal to its place"))?;
+            fs.sync_dir(partition_dir)
+                .await
+                .map_err(io("sync the partition's directory"))?;
+        }
+        let opened = PartitionLog::open(fs.clone(), &dir, partition, config, wall_ms, tail).await;
+        let (mut log, _) = opened?;
         let mut roll = Roll::of(&config);
         roll.bytes = SEGMENT_BYTES.min(like.segment.max_segment_bytes);
         log.roll_at(roll);
@@ -305,6 +316,18 @@ impl<S: Fs + Clone> Journal<S> {
     ) -> impl Future<Output = Result<(), StorageError>> + use<S> {
         self.log.close(tail)
     }
+}
+
+fn io(op: &'static str) -> impl FnOnce(std::io::Error) -> StorageError {
+    move |source| StorageError::Io { op, source }
+}
+
+/// Removes the files of a directory.
+async fn empty<S: Fs>(fs: &S, dir: &Path) -> std::io::Result<()> {
+    for name in fs.list(dir).await? {
+        fs.remove(&dir.join(name)).await?;
+    }
+    Ok(())
 }
 
 enum Replayed {

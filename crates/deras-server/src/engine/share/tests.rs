@@ -30,6 +30,13 @@ const SUB: SubscriptionUid = SubscriptionUid::new(5);
 const OTHER: SubscriptionUid = SubscriptionUid::new(6);
 const WALL: i64 = 1_700_000_000_000;
 
+/// A new file costs memory for all that it allocates ahead.
+fn log_config() -> LogConfig {
+    let mut config = LogConfig::DEFAULT;
+    config.segment.preallocate_bytes = 64 << 10;
+    config
+}
+
 fn at(ms: u64) -> Instant {
     Instant::from_nanos(ms * 1_000_000)
 }
@@ -116,7 +123,7 @@ impl World {
         block_on(async {
             let mut tail = TailCache::new(0);
             fs.create_dir(Path::new("p")).await.unwrap();
-            let config = PartitionConfig::new(LogConfig::DEFAULT, config.producers);
+            let config = PartitionConfig::new(log_config(), config.producers);
             let created = Partition::create(fs.clone(), "p", P, config, WALL, &mut tail).await;
             created.unwrap().close(at(0), &mut tail).await.unwrap();
             fs.sync_dir(Path::new("")).await.unwrap();
@@ -138,7 +145,7 @@ impl World {
         let open = OpenPartition {
             uid: P,
             dir: "p".into(),
-            log: LogConfig::DEFAULT,
+            log: log_config(),
             stream: Arc::clone(&self.stream),
             offsets: Arc::new(Offsets::new()),
         };
@@ -649,6 +656,31 @@ fn without_a_dead_letter_stream_dying_messages_wait_for_one() {
 }
 
 #[test]
+fn a_dying_message_that_retention_removes_leaves_nothing_to_do() {
+    let mut settings = StreamSettings::default();
+    settings.retention_bytes = NonZeroU64::new(1);
+    settings.keep_unread = false;
+    let mut world = World::on(DataConfig::small(), settings, vec![shared()]);
+    let mut view = Arc::into_inner(stream(settings, vec![shared()])).unwrap();
+    view.dead_letters.clear();
+    let view = Arc::new(view);
+    world.shard.update_streams(|_| Some(&view));
+    let large = "z".repeat((1 << 20) - 1000);
+    world.publish(&[&large]);
+    world.consume(1, 1).unwrap();
+    // It waits for a dead-letter stream, and tries again in a while.
+    world.settle(0, 1, 1, How::Reject(None));
+    for _ in 0..70 {
+        world.publish(&[&large]);
+    }
+    for _ in 0..40 {
+        world.now += 1000;
+        world.run();
+    }
+    assert!(world.shard.start_of(P).unwrap().get() > 0);
+}
+
+#[test]
 fn a_message_that_failed_comes_back_after_its_wait() {
     let schedule = [Duration::from_secs(2), Duration::from_secs(5)];
     let mut world = World::new(vec![with(|config| {
@@ -922,8 +954,10 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
     world.consume(1, 1).unwrap();
     world.fs.set_capacity(Some(world.fs.used_bytes()));
     // What fits in the space the file has already is still taken.
+    let mut delivered = 0;
     let failure = (0..10_000).find_map(|_| {
         let got = world.got(1);
+        delivered += 1;
         world
             .try_settle(got[0].offset, 1, got[0].attempt, How::Release)
             .failure
@@ -940,9 +974,66 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
     assert_eq!((got.len(), got[0].offset), (1, 0));
     world.settle(0, 1, got[0].attempt, How::Ack);
     assert_eq!(world.offsets(1), [1]);
+    let counts = world.shard.shared().next().unwrap().counts;
+    assert_eq!((counts.delivered, counts.acked), (delivered + 2, 1));
     world.crash();
     world.consume(1, 10).unwrap();
     assert_eq!(world.offsets(1), [1]);
+}
+
+#[test]
+fn a_journal_with_no_room_is_made_once_there_is_some() {
+    let mut world = World::new(Vec::new());
+    world.publish(&["a", "b"]);
+    world.fs.set_capacity(Some(world.fs.used_bytes()));
+    let refused = world.follow(vec![shared()]).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::STORAGE_FULL, "{refused:?}");
+    assert!(refused.retry_after_ms.is_some());
+    let standing = world.standing();
+    assert_eq!((standing.oldest, standing.backlog), (0, 2), "all may wait");
+    assert_eq!(world.consume(1, 10), Err(ErrorCode::STORAGE_FULL));
+    world.fs.set_capacity(None);
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [0, 1]);
+}
+
+#[test]
+fn a_crash_while_a_journal_is_made_leaves_none() {
+    let mut finished = false;
+    for halt in 0..200 {
+        for survives in [false, true] {
+            let mut world = World::new(Vec::new());
+            world.publish(&["a"]);
+            world.fs.faults().halt_after(halt);
+            let made = world.follow(vec![shared()]).is_ok();
+            finished |= made;
+            world.fs.crash_with(512, || survives);
+            world.shard = Partitions::new(world.fs.clone(), world.config).unwrap();
+            world.open();
+            world.done.clear();
+            world.consume(1, 10).unwrap();
+            assert_eq!(world.offsets(1), [0], "after {halt} changes");
+        }
+        if finished {
+            return;
+        }
+    }
+    panic!("the journal was never made");
+}
+
+#[test]
+fn a_journal_that_lost_its_files_is_not_started_over() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    block_on(async {
+        let dir = Path::new("p/share");
+        for name in world.fs.list(dir).await.unwrap() {
+            world.fs.remove(&dir.join(name)).await.unwrap();
+        }
+        world.fs.sync_dir(dir).await.unwrap();
+    });
+    world.crash();
+    assert_eq!(world.consume(1, 10), Err(ErrorCode::STORAGE_ERROR));
 }
 
 #[test]

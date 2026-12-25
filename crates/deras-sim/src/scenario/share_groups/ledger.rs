@@ -97,6 +97,17 @@ enum Fate {
     Rejected,
 }
 
+/// Whether an attempt was given back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Back {
+    #[default]
+    No,
+    /// It counts as a delivery.
+    Counted,
+    /// It does not.
+    Uncounted,
+}
+
 /// What happened to one message of one subscription.
 #[derive(Clone, Copy, Debug, Default)]
 struct Story {
@@ -106,13 +117,15 @@ struct Story {
     out: Option<(Holder, Instant)>,
     /// How long it is locked.
     lock: Duration,
-    /// The newest attempt can no longer be settled.
-    over: bool,
-    /// The newest attempt does not count as a delivery.
-    uncounted: bool,
+    /// Whether the newest attempt was given back, so no longer counts when
+    /// it is settled.
+    back: Back,
     /// It was settled as the node crashed, or too late and with no answer
     /// asked for: nobody knows whether that counts.
     unsure: bool,
+    /// The node may have gone back to what it had written, so its lock may
+    /// have ended early, or not.
+    lapsed: bool,
     /// How often the node crashed since it was handed out. Each time can
     /// cost a delivery that was counted and never sent.
     crashes: u32,
@@ -191,16 +204,22 @@ impl Ledger {
     /// Nobody has the message any more, and it is not done: unless it is out
     /// of deliveries, the later ones of its lane go back with it.
     fn back(&mut self, place: Place) {
-        let (sub, partition, offset) = place;
         let Some(story) = self.stories.get_mut(&place) else {
             return;
         };
         story.out = None;
-        let dies = !story.uncounted && story.deliveries >= self.rules[sub].max_deliveries;
+        if story.back == Back::Uncounted || story.deliveries < self.rules[place.0].max_deliveries {
+            self.break_lane(place);
+        }
+    }
+
+    /// The messages after this one of its lane go back.
+    fn break_lane(&mut self, place: Place) {
+        let (sub, partition, offset) = place;
         let Some(message) = self.messages.get(&(partition, offset)).copied() else {
             return;
         };
-        if dies || self.rules[sub].mode == SubscriptionMode::Shared {
+        if self.rules[sub].mode == SubscriptionMode::Shared {
             return;
         }
         let later: Vec<Place> = self
@@ -215,9 +234,16 @@ impl Ledger {
                 && let Some(story) = self.stories.get_mut(&place)
             {
                 story.out = None;
-                story.over = true;
-                story.uncounted = true;
+                story.back = Back::Uncounted;
             }
+        }
+    }
+
+    /// The disk is full, and the groups may have gone back to what they had
+    /// written: every lock ends there, whoever holds it.
+    pub(super) fn lapse(&mut self) {
+        for story in self.stories.values_mut() {
+            story.lapsed |= story.out.take().is_some();
         }
     }
 
@@ -235,8 +261,12 @@ impl Ledger {
         }
     }
 
-    /// A consumer leaves in order: what it has goes back, uncounted.
-    pub(super) fn left(&mut self, holder: Holder) {
+    /// A consumer leaves in order: what it has goes back, uncounted, unless
+    /// the node `refuses` to write that down.
+    pub(super) fn left(&mut self, holder: Holder, refuses: bool) {
+        if refuses {
+            return self.lapse();
+        }
         let had: Vec<Place> = self
             .stories
             .iter()
@@ -244,14 +274,13 @@ impl Ledger {
             .map(|(&place, _)| place)
             .collect();
         for place in had {
-            self.give_back(place, true);
+            self.give_back(place, Back::Uncounted);
         }
     }
 
-    fn give_back(&mut self, place: Place, uncounted: bool) {
+    fn give_back(&mut self, place: Place, back: Back) {
         if let Some(story) = self.stories.get_mut(&place) {
-            story.over = true;
-            story.uncounted = uncounted;
+            story.back = back;
         }
         self.back(place);
     }
@@ -277,7 +306,9 @@ impl Ledger {
         if matches!(story.fate, Fate::Acked | Fate::Rejected) {
             return fail("it was handed out after it was settled for good".into());
         }
-        if let Some((other, _)) = story.out {
+        if let Some((other, _)) = story.out
+            && !self.after_a_lapse(place, &message)
+        {
             return fail(format!("it went to {holder:?} while {other:?} has it"));
         }
         if handed.attempt <= story.attempt {
@@ -289,10 +320,11 @@ impl Ledger {
                 handed.deliveries, rules.max_deliveries
             ));
         }
-        let counted = story.deliveries + u32::from(!story.uncounted);
+        let counted = story.deliveries + u32::from(story.back != Back::Uncounted);
         if rules.mode == SubscriptionMode::Shared
             && story.attempt > 0
             && story.crashes == 0
+            && !story.lapsed
             && handed.deliveries != counted
         {
             return fail(format!(
@@ -306,6 +338,10 @@ impl Ledger {
         if message.expired(wall_ms) {
             return fail(format!("it was handed out past its time at {wall_ms}"));
         }
+        if story.lapsed {
+            // It went back, and the later ones of its lane with it.
+            self.break_lane(place);
+        }
         self.lane_is_free(place, &message, holder, wall_ms)?;
         self.stories.insert(
             place,
@@ -318,6 +354,16 @@ impl Ledger {
             },
         );
         Ok(())
+    }
+
+    /// Whether an earlier message of the lane may be out still, and take this
+    /// one back with it at any time.
+    fn after_a_lapse(&self, (sub, partition, offset): Place, message: &Message) -> bool {
+        self.stories
+            .range((sub, partition, 0)..(sub, partition, offset))
+            .filter(|(_, story)| story.lapsed && story.fate == Fate::Open)
+            .filter_map(|(place, _)| self.messages.get(&(partition, place.2)))
+            .any(|other| self.same_lane(sub, message, other))
     }
 
     /// Every earlier message of the lane is done, or with the same consumer,
@@ -348,6 +394,7 @@ impl Ledger {
             let with = story.out.map(|(who, _)| who);
             let open = story.fate == Fate::Open
                 && !story.unsure
+                && !story.lapsed
                 && !other.expired(wall_ms)
                 && story.deliveries + story.crashes < self.rules[sub].max_deliveries;
             if with.is_some_and(|who| who != holder) || (at < offset && open && with.is_none()) {
@@ -361,21 +408,23 @@ impl Ledger {
         Ok(())
     }
 
-    /// A settlement reaches the node. Returns the messages it is about, and
-    /// whether it has to count, or `None` if it cannot.
+    /// A settlement reaches the node, which may refuse any if it `refuses`.
+    /// Returns the messages it is about, and whether it has to count, or
+    /// `None` if it cannot.
     pub(super) fn settling(
         &mut self,
         place: Place,
         attempt: u32,
         how: How,
         (now, wall_ms): (Instant, i64),
+        refuses: bool,
     ) -> (Vec<Place>, Option<bool>) {
         let (sub, partition, offset) = place;
         let Some(story) = self.stories.get(&place).copied() else {
             return (vec![place], None);
         };
         let max = self.rules[sub].max_deliveries;
-        let open = story.attempt == attempt && story.fate == Fate::Open && !story.over;
+        let open = story.attempt == attempt && story.fate == Fate::Open && story.back == Back::No;
         // Once its lock is gone, it is only there to settle while it may be
         // handed out again.
         let message = self.messages.get(&(partition, offset));
@@ -384,22 +433,30 @@ impl Ledger {
             return (vec![place], None);
         }
         // A crash can cost an attempt that nobody saw.
-        let counts = story.crashes == 0 && (story.out.is_some() || (how != How::Touch && !gone));
+        let counts = story.crashes == 0
+            && !story.lapsed
+            && (story.out.is_some() || (how != How::Touch && !gone));
         let about = match how {
             How::AckThrough => self
                 .stories
                 .range((sub, partition, 0)..=place)
-                .filter(|(at, story)| **at == place || story.out.is_some())
+                .filter(|(at, story)| {
+                    let lapsed = story.lapsed && story.fate == Fate::Open;
+                    **at == place || story.out.is_some() || lapsed
+                })
                 .map(|(&at, _)| at)
                 .collect(),
             _ => vec![place],
         };
-        if story.unsure || (story.out.is_none() && (gone || story.crashes > 0)) {
+        if refuses
+            || story.unsure
+            || (story.out.is_none() && (gone || story.lapsed || story.crashes > 0))
+        {
             return (about, Some(false));
         }
         match how {
-            How::Nack => self.give_back(place, false),
-            How::Release => self.give_back(place, true),
+            How::Nack => self.give_back(place, Back::Counted),
+            How::Release => self.give_back(place, Back::Uncounted),
             _ => {}
         }
         // One that is out is settled for sure, and what comes next in the
@@ -434,6 +491,17 @@ impl Ledger {
                 "{name} at {place:?}: settled, but never handed out"
             ));
         };
+        if !sure && matches!(how, How::Nack | How::Release) {
+            // It is still out, or not.
+            story.lapsed = true;
+            story.out = None;
+            return Ok(());
+        }
+        if how == How::AckThrough && story.lapsed {
+            // It was acked if it was still out.
+            story.unsure = true;
+            return Ok(());
+        }
         if answered && matches!(story.fate, Fate::Acked | Fate::Rejected) {
             return Err(format!(
                 "{name} at {place:?}: {how:?} counted after {story:?}"
@@ -454,13 +522,14 @@ impl Ledger {
         Ok(())
     }
 
-    /// A copy is in the dead-letter stream.
+    /// A copy is in the dead-letter stream, maybe not the first if it
+    /// `repeats`.
     pub(super) fn buried(
         &mut self,
         place: Place,
         message: Message,
         reason: &str,
-        crashed: bool,
+        repeats: bool,
     ) -> Result<(), String> {
         let (sub, partition, offset) = place;
         self.stored(partition, offset, message)?;
@@ -471,15 +540,14 @@ impl Ledger {
                 story.unsure || matches!(story.fate, Fate::Rejected | Fate::Told { rejected: true })
             }
             "max_deliveries" => {
-                matches!(story.fate, Fate::Open | Fate::Told { .. })
-                    && (story.deliveries..=story.deliveries + story.crashes)
-                        .contains(&rules.max_deliveries)
+                let unseen = story.deliveries + story.crashes >= rules.max_deliveries;
+                matches!(story.fate, Fate::Open | Fate::Told { .. }) && (unseen || story.lapsed)
             }
             _ => false,
         };
         let letter = self.letters.entry(place).or_default();
         *letter += 1;
-        if !right || !rules.dead_letter || (*letter > 1 && !crashed) {
+        if !right || !rules.dead_letter || (*letter > 1 && !repeats) {
             return Err(format!(
                 "{} at {place:?}: copy {letter} in the dead-letter stream, for {reason}: {story:?}",
                 rules.name
@@ -531,7 +599,7 @@ impl Ledger {
                     }
                     Fate::Open => {
                         dropped += 1;
-                        message.expired(wall_ms) || (!rules.dead_letter && spent)
+                        message.expired(wall_ms) || (!rules.dead_letter && (spent || story.lapsed))
                     }
                 };
                 if !fine {

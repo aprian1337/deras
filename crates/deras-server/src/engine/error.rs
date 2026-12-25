@@ -11,7 +11,7 @@ use deras_storage::{AppendError, PartitionError, StorageError};
 use super::data::Failure;
 
 /// How long a producer waits before it retries on a full disk.
-const DISK_FULL_RETRY_MS: u32 = 1000;
+pub(super) const DISK_FULL_RETRY_MS: u32 = 1000;
 
 /// The answer to a storage error.
 #[must_use]

@@ -60,7 +60,7 @@ use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::share::{
     Burial, ConsumeOp, HandedDone, Home, Reads, SettleDone, SettleOp, Shard, Shares, Stretch,
 };
-use super::view::{Offsets, StreamView};
+use super::view::{Offsets, Standing, StreamView};
 
 /// How long a client waits before it retries work a full queue refused.
 const BUSY_RETRY_MS: u32 = 10;

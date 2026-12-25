@@ -23,7 +23,7 @@ use std::sync::Arc;
 use deras_core::share::journal::{Change, Images, Range, Writer};
 use deras_core::share::{self, AttachError, Consumer, Counts, Group, Handed, How, Mode};
 use deras_core::subject::{FilterBuffers, SubjectFilter};
-use deras_io::{Fs, Instant};
+use deras_io::{Fs, Instant, is_no_space};
 use deras_meta::Start;
 use deras_proto::batch::{Limits, RecordView, reserved::Reserved};
 use deras_proto::error::ErrorCode;
@@ -38,7 +38,7 @@ use self::stretch::Found;
 pub(super) use self::stretch::{Reads, Stretch};
 use super::budget::Budget;
 use super::data::{DataOp, Done, Failure, SubscriptionId};
-use super::error::storage_failure;
+use super::error::{DISK_FULL_RETRY_MS, storage_failure};
 use super::pool::Pool;
 use super::view::{Standing, StreamView, SubscriptionView};
 
@@ -157,6 +157,8 @@ struct Member<R> {
     bury_wait: Duration,
     /// What became of its messages before the group was last read back.
     counted: Counts,
+    /// What the group had counted when the journal was last written.
+    written: Counts,
 }
 
 /// The share groups of one partition.
@@ -657,6 +659,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         let end = home.log.committed_offset().get();
         for member in self.groups.values_mut() {
+            member.written = *member.group.counts();
             let delivered = member.deliver(home.log, end, shard).await;
             self.deliver |= delivered.more;
             self.held_back |= delivered.held_back;
@@ -678,7 +681,11 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         self.next_at = self
             .groups
             .values()
-            .flat_map(|member| [member.group.next_deadline(), member.bury_at])
+            .flat_map(|member| {
+                // Without dying messages there is nothing to try again.
+                let bury_at = member.bury_at.filter(|_| member.group.has_burials());
+                [member.group.next_deadline(), bury_at]
+            })
             .flatten()
             .chain(self.rests_until)
             .min();
@@ -722,8 +729,11 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             let config = member.view.config.clone();
             let group = Group::restore(config, image, seed, shard.now, shard.wall_ms);
             let before = core::mem::replace(&mut member.group, group);
-            add_counts(&mut member.counted, before.counts());
+            // What was not written did not happen.
+            let written = core::mem::take(&mut member.written);
+            add_counts(&mut member.counted, &written);
             member.burying = 0;
+            member.bury_at = None;
             for seat in &mut member.seats {
                 seat.empty();
                 if let Some(consumer) = before.consumer(seat.id.0) {
@@ -814,6 +824,7 @@ impl<R: Clone> Member<R> {
             bury_at: None,
             bury_wait: BURIAL_WAITS.0,
             counted: Counts::default(),
+            written: Counts::default(),
         }
     }
 
@@ -989,6 +1000,20 @@ pub(super) fn unknown(subscription: SubscriptionUid) -> Failure {
 }
 
 fn unusable(error: &JournalFailure) -> Failure {
+    let full = match error {
+        JournalFailure::Storage(StorageError::DiskFull { .. }) => true,
+        JournalFailure::Storage(StorageError::Io { source, .. }) => is_no_space(source),
+        _ => false,
+    };
+    if full {
+        let failure = Failure::new(
+            ErrorCode::STORAGE_FULL,
+            format!(
+                "the partition's subscriptions are not served until the disk has room: {error}"
+            ),
+        );
+        return failure.retry_after(DISK_FULL_RETRY_MS);
+    }
     Failure::new(
         ErrorCode::STORAGE_ERROR,
         format!(

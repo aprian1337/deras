@@ -40,7 +40,7 @@ const ROUNDS: u64 = 400;
 const IN_FLIGHT: usize = 5;
 pub(super) const SHARDS: u16 = 2;
 const PARTITIONS: u32 = 4;
-pub(super) const WALL: i64 = 1_700_000_000_000;
+const WALL: i64 = 1_700_000_000_000;
 
 /// What the scenario saw, beyond whether its invariants held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,6 +210,11 @@ async fn run(seed: u64, plant: ServingPlant) -> ServingOutcome {
     }
 }
 
+/// The wall clock at `now`, in ms since the epoch.
+pub(super) fn wall_ms(now: Instant) -> i64 {
+    WALL + i64::try_from(now.as_nanos() / 1_000_000).unwrap_or(0)
+}
+
 pub(super) fn violation(at: Instant, message: String) -> Violation {
     Violation { at, message }
 }
@@ -231,7 +236,7 @@ pub(super) async fn open_node(fs: &MemFs, seed: u64, now: Instant) -> Result<Loc
         MetaConfig::new(store),
         DataConfig::small(),
         seed,
-        WALL,
+        wall_ms(now),
         now,
     )
     .await
@@ -289,7 +294,7 @@ impl State {
     }
 
     fn wall_ms(&self) -> i64 {
-        WALL + i64::try_from(self.now.as_nanos() / 1_000_000).unwrap_or(0)
+        wall_ms(self.now)
     }
 
     /// One admin call on a connection of its own, run to its answer.

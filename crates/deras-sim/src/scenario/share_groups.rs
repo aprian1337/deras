@@ -31,7 +31,7 @@ use deras_server::conn::{Session, Step};
 use deras_server::engine::local::Local;
 
 use self::ledger::{Handed, Holder, How, Ledger, Message, Place, Rules};
-use super::serving::{SHARDS, WALL, after, frames, hello, node_info, open_node, violation};
+use super::serving::{SHARDS, after, frames, hello, node_info, open_node, violation, wall_ms};
 use super::{Outcome, Violation, index};
 use crate::TraceHash;
 
@@ -74,6 +74,10 @@ pub struct ShareTally {
     pub crashes: u64,
     /// Crashes in the middle of a write.
     pub halts: u64,
+    /// Times the disk was nearly full for a while.
+    pub squeezes: u64,
+    /// Settlements refused because the disk was full.
+    pub no_room: u64,
 }
 
 /// The result of one run.
@@ -211,6 +215,11 @@ struct State {
     now: Instant,
     serial: u64,
     connections: u64,
+    /// Rounds for which something else on the disk takes nearly all of it.
+    squeezed: u64,
+    /// Until then the node may refuse settlements, and says so only if it
+    /// was asked to answer.
+    refuses_until: Instant,
     trace: TraceHash,
     steps: u64,
     tally: ShareTally,
@@ -238,6 +247,8 @@ impl State {
             now: Instant::ZERO,
             serial: 0,
             connections: 0,
+            squeezed: 0,
+            refuses_until: Instant::ZERO,
             trace: TraceHash::new(),
             steps: 0,
             tally: ShareTally::default(),
@@ -251,7 +262,7 @@ impl State {
     }
 
     fn wall_ms(&self) -> i64 {
-        WALL + i64::try_from(self.now.as_nanos() / 1_000_000).unwrap_or(0)
+        wall_ms(self.now)
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -476,6 +487,7 @@ impl State {
 
     async fn round(&mut self, chaos: bool) -> Result<(), Violation> {
         self.now = self.now.saturating_add(TICK);
+        self.squeeze(chaos);
         for i in 0..self.clients.len() {
             self.act(i, chaos)?;
         }
@@ -739,7 +751,8 @@ impl State {
             let bytes = match sent {
                 Sent::Frame(bytes) => bytes,
                 Sent::Cancel(bytes) => {
-                    self.ledger.left(holder);
+                    let refuses = self.refuses();
+                    self.ledger.left(holder, refuses);
                     self.tally.left += 1;
                     bytes
                 }
@@ -748,10 +761,12 @@ impl State {
                         continue;
                     };
                     let times = (self.now, self.wall_ms());
+                    let refuses = self.refuses();
                     let mut asked = Vec::new();
                     for (offset, attempt, how) in said {
                         let place = (sub, partition, offset);
-                        let (about, counts) = self.ledger.settling(place, attempt, how, times);
+                        let (about, counts) =
+                            self.ledger.settling(place, attempt, how, times, refuses);
                         if answered {
                             asked.push((how, offset, about, counts));
                         } else if let Some(sure) = counts {
@@ -780,6 +795,9 @@ impl State {
     /// whether or not anybody gets it.
     async fn step(&mut self) -> Result<(), Violation> {
         self.steps += 1;
+        if self.refuses() {
+            self.ledger.lapse();
+        }
         // What was asked for comes before the time that passed.
         self.ledger.pass(self.now);
         let wall = self.wall_ms();
@@ -792,6 +810,9 @@ impl State {
         )
         .await;
         let mut pushes = Vec::new();
+        if self.refuses() {
+            self.ledger.lapse();
+        }
         for i in 0..self.clients.len() {
             let out = core::mem::take(&mut self.outs[i]);
             self.trace.write(&out);
@@ -806,6 +827,9 @@ impl State {
         }
         for (i, meta, data) in pushes {
             self.check_push(i, &meta, &data)?;
+        }
+        if self.refuses() {
+            self.ledger.lapse();
         }
         Ok(())
     }
@@ -867,6 +891,14 @@ impl State {
                 }
                 Ok(())
             }
+            // The disk is full: the node wrote nothing down.
+            _ if header.api_key == ApiKey::SETTLE
+                && self.code(header, meta)? == ErrorCode::STORAGE_FULL =>
+            {
+                self.asked.remove(&((i, self.clients[i].connection), id));
+                self.tally.no_room += 1;
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -883,6 +915,9 @@ impl State {
         let mut messages = messages.into_iter();
         let times = (self.now, self.wall_ms());
         let lock = Duration::from_millis(push.lock_ms.into());
+        if self.refuses() {
+            self.ledger.lapse();
+        }
         for delivery in &push.deliveries {
             let base = delivery.base_offset.get();
             for offset in base..base + u64::from(delivery.count) {
@@ -1022,6 +1057,32 @@ impl State {
 
     // ---- what goes wrong ----
 
+    /// Whether the groups may go back to what they had written, or refuse
+    /// what they are asked.
+    fn refuses(&self) -> bool {
+        self.squeezed > 0 || self.now < self.refuses_until
+    }
+
+    /// Now and then the disk has hardly any room for a while.
+    fn squeeze(&mut self, chaos: bool) {
+        if self.squeezed > 0 {
+            // The groups rest for a second after a write that failed.
+            self.refuses_until = self.now.saturating_add(Duration::from_millis(1100));
+        }
+        let ends = self.squeezed == 1 || !chaos;
+        self.squeezed = self.squeezed.saturating_sub(1);
+        if ends {
+            self.squeezed = 0;
+            self.fs.set_capacity(None);
+        } else if self.squeezed == 0 && self.rng.chance(1, 150) {
+            self.squeezed = 5 + self.rng.below(40);
+            let left = self.rng.below(16 * 1024);
+            let used = self.fs.used_bytes();
+            self.fs.set_capacity(Some(used + left));
+            self.tally.squeezes += 1;
+        }
+    }
+
     /// Cuts client `i`'s connection. What was on the wire is lost.
     async fn cut(&mut self, i: usize) -> Result<(), Violation> {
         self.tally.cuts += 1;
@@ -1125,6 +1186,8 @@ impl State {
         }
         self.tally.letters = u64::try_from(found.len()).unwrap_or(0);
         let crashed = self.tally.crashes > 0;
+        // Then a copy can be written and what says so not, too.
+        let repeats = crashed || self.tally.squeezes > 0;
         for (_, message, origin) in found {
             let place = self.origin(&origin).ok_or_else(|| {
                 self.fail(format!(
@@ -1132,7 +1195,7 @@ impl State {
                 ))
             })?;
             self.ledger
-                .buried(place, message, &origin.reason, crashed)
+                .buried(place, message, &origin.reason, repeats)
                 .map_err(|e| self.fail(e))?;
         }
         let totals = self

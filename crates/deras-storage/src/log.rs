@@ -1718,8 +1718,12 @@ async fn create_segment<S: Fs>(
         Err(StorageError::Io { source, .. }) if is_no_space(&source) => {
             // A crash before the removal is durable leaves a log file
             // without a synced header, which opening the partition removes
-            // and creates again.
+            // and creates again. Once this log is opened again instead, it
+            // goes on in the segment before, and the file must not come back.
             segment::remove_files(fs, dir, header.base_offset).await?;
+            fs.sync_dir(dir)
+                .await
+                .map_err(StorageError::io("sync partition directory"))?;
             Err(StorageError::DiskFull {
                 full: DiskFull {
                     path: Arc::from(dir),
