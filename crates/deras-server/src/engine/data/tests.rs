@@ -1620,6 +1620,18 @@ fn offsets(batches: &[u8]) -> Vec<u64> {
 }
 
 #[test]
+fn a_reader_has_two_pushes_on_their_way() {
+    let push = 2 * SMALL_READ;
+    assert_eq!(room_for(0, false, push), Some(push));
+    assert_eq!(room_for(2 * push - 1, false, push), Some(push));
+    assert_eq!(room_for(2 * push, false, push), None);
+    // While all readers together have too much, one small push.
+    assert_eq!(room_for(0, true, push), Some(SMALL_READ));
+    assert_eq!(room_for(0, true, 10), Some(10));
+    assert_eq!(room_for(1, true, push), None);
+}
+
+#[test]
 fn a_reader_far_behind_holds_up_neither_writes_nor_other_readers() {
     let fs = MemFs::new();
     let mut shard = cold_shard(&fs, one_cold_read());

@@ -50,9 +50,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_thread_that_was_pinned_has_that_cpu_only() {
-        use rustix::thread::{CpuSet, sched_setaffinity};
+        use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
 
-        let last = *allowed().last().unwrap();
+        // The last, which on most machines is neither CPU 0 nor 1.
+        let all = sched_getaffinity(None).unwrap();
+        let last = (0..CpuSet::MAX_CPU).rfind(|cpu| all.is_set(*cpu)).unwrap();
         let mut one = CpuSet::new();
         one.set(last);
         sched_setaffinity(None, &one).unwrap();

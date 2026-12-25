@@ -648,11 +648,12 @@ async fn read_log<S: Fs + Clone>(
     }
 }
 
-/// The most the next push to `sub` may bring, or `None` if it has to wait
-/// until more was sent: a reader has at most two pushes on their way, and
-/// one small one while all readers together have too much.
-fn room_for<R>(sub: &Subscription<R>, unsent: &Budget, max_push: usize) -> Option<usize> {
-    match (sub.unsent.used(), unsent.is_spent()) {
+/// The most the next push to a reader may bring that has `used` bytes on
+/// their way, or `None` if it has to wait until more was sent: a reader has
+/// at most two pushes on their way, and one small one while all readers
+/// together have too much (`spent`).
+fn room_for(used: usize, spent: bool, max_push: usize) -> Option<usize> {
+    match (used, spent) {
         (0, true) => Some(max_push.min(SMALL_READ)),
         (used, false) if used < 2 * max_push => Some(max_push),
         _ => None,
@@ -1644,7 +1645,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 if !sub.has_credit() || sub.next == committed {
                     continue;
                 }
-                let Some(room) = room_for(sub, &self.unsent, max_push) else {
+                let Some(room) = room_for(sub.unsent.used(), self.unsent.is_spent(), max_push)
+                else {
                     (served.held_back, self.held_back) = (true, true);
                     continue;
                 };

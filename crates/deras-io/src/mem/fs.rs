@@ -1223,6 +1223,62 @@ mod tests {
         });
     }
 
+    #[test]
+    fn writes_are_counted_by_the_handle_they_go_through() {
+        let fs = MemFs::new();
+        block_on(async {
+            let path = Path::new("a");
+            let file = fs.open(path, OpenMode::Create).await.unwrap();
+            let direct = fs.open_direct(path).await.unwrap();
+            let mut buf = DirectBuf::new(DIRECT_ALIGN);
+            buf.push(&[1; DIRECT_ALIGN]);
+            for handle in [&file, &direct, &direct] {
+                let (n, back) = handle.write_direct(buf, 0, 0).await;
+                assert_eq!(n.unwrap(), DIRECT_ALIGN);
+                buf = back;
+            }
+            let stats = fs.stats();
+            assert_eq!((stats.writes, stats.direct_writes), (3, 2));
+        });
+    }
+
+    #[test]
+    fn held_direct_reads_go_on_once_they_are_let_go() {
+        use std::task::{Context, Wake, Waker};
+
+        #[derive(Default)]
+        struct Woken(std::sync::atomic::AtomicBool);
+        impl Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let fs = MemFs::new();
+        let file = block_on(async {
+            let path = Path::new("a");
+            let file = fs.open(path, OpenMode::Create).await.unwrap();
+            file.write_at(vec![7; DIRECT_ALIGN], 0).await.0.unwrap();
+            fs.open_direct(path).await.unwrap()
+        });
+        fs.faults().hold_direct_reads(true);
+        let woken = std::sync::Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut read =
+            std::pin::pin!(file.read_direct(DirectBuf::new(DIRECT_ALIGN), 0, DIRECT_ALIGN));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        fs.faults().hold_direct_reads(true);
+        let is_woken = || woken.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!is_woken(), "still held");
+        fs.faults().hold_direct_reads(false);
+        assert!(is_woken());
+        let Poll::Ready((n, _)) = read.as_mut().poll(&mut cx) else {
+            panic!("nothing holds it any more");
+        };
+        assert_eq!(n.unwrap(), DIRECT_ALIGN);
+    }
+
     /// Syncs copy only what changed; random writes, length changes, syncs,
     /// and crashes leave the same contents as copying the whole file.
     #[test]

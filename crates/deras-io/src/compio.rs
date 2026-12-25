@@ -419,8 +419,9 @@ impl File for CompioFile {
         from: usize,
         pos: u64,
     ) -> (io::Result<usize>, DirectBuf) {
-        let len = buf.filled().len() - from;
-        if self.direct && !(direct::is_aligned(pos, len) && direct::is_aligned(0, from)) {
+        // `from` and the end both on a block are a whole number of blocks.
+        let aligned = direct::is_aligned(pos, buf.filled().len()) && direct::is_aligned(0, from);
+        if self.direct && !aligned {
             return (Err(io::ErrorKind::InvalidInput.into()), buf);
         }
         let (bytes, pad, capacity) = buf.into_parts();
@@ -706,9 +707,13 @@ mod tests {
         ));
         assert_eq!(n.unwrap(), crate::DIRECT_ALIGN);
         assert!(buf.filled().iter().all(|&b| b == 7));
-        let (n, _) = rt.block_on(file.write_direct(buf, 0, 1));
+        let (n, buf) = rt.block_on(file.write_direct(buf, 0, 1));
         if file.is_direct() {
-            assert_eq!(n.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            for refused in [n, rt.block_on(file.write_direct(buf, 1, 0)).0] {
+                let e = refused.unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(e.raw_os_error(), None, "the kernel is not asked");
+            }
         } else {
             assert_eq!(n.unwrap(), crate::DIRECT_ALIGN);
         }
