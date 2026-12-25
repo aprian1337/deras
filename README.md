@@ -29,7 +29,7 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 - **Built for tail latency.** One thread per core, each owning its partitions, memory, and I/O. Nothing on the data path takes a lock.
 - **Correctness you can check.** Every core state machine is pure and deterministic, so whole clusters can be simulated under faults and replayed from a seed.
 - **Yours to run.** Self-hosted on your servers, VMs, or Kubernetes, with no license key and no paid edition: everything is Apache-2.0. Nothing depends on a service the project runs.
-- **Light to run.** One native binary with no runtime underneath, built to idle under 100 MiB. That is a target until a benchmark measures it; see [Performance](#performance).
+- **Light to run.** One native binary with no runtime underneath, that idles at about 8 MiB. CI checks that on every change; see [Performance](#performance).
 
 ## Try it today
 
@@ -172,7 +172,20 @@ The full design lives in [PLAN.md](PLAN.md).
 
 ## Performance
 
-Deras is built to be fast and light, and no number here is a result yet. These are the targets the design aims for. Each one is replaced by a measured value, with a link to its configuration and raw histograms, once a published benchmark backs it.
+### What has been measured
+
+<!-- benchmarks: written by `cargo xtask bench publish` -->
+<!-- benchmarks end -->
+
+[Benchmark results](https://deras.aprian1337.dev/docs/how-it-works/benchmarks/) has every run, its configuration, its raw histograms, and what the numbers do not say. To measure your own disk:
+
+```sh
+cargo xtask bench run --data-root /path/on/the/disk/to/measure
+```
+
+### Targets
+
+These are what the design aims for. Each one is replaced by a measured value once a published benchmark on reference hardware backs it.
 
 | What | Target |
 |---|---|
@@ -183,7 +196,7 @@ Deras is built to be fast and light, and no number here is a result yet. These a
 | Idle memory, one node with defaults | ≤ 100 MiB |
 | Restart with 1 TiB on disk | Serving within 10 s |
 
-`deras-bench` ships with 0.0.2 and records the first single-node numbers. The first public report, across eleven workloads on fixed hardware, comes with M5. Workloads, fairness rules, and hardware profiles are in [PLAN.md](PLAN.md), sections 8 and 9. Until then, CI counts the instructions of hot paths on every pull request and fails a change that makes one more than 2% more expensive.
+The first report that compares Deras with other brokers, across eleven workloads on fixed hardware, comes with M5. Workloads, fairness rules, and hardware profiles are in [PLAN.md](PLAN.md), sections 8 and 9. CI counts the instructions of hot paths on every pull request and fails a change that makes one more than 2% more expensive.
 
 ## Status
 

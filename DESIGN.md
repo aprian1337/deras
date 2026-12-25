@@ -39,7 +39,7 @@ Looked at and not taken: the chart's magenta, which fights the logo's orange, so
 2. **The picture is made of the product.** The river is offsets on water; the buoy is the committed offset; the window is the log model in `site/src/scripts/logsim/sim.ts`. No orb, glow, gradient or stock picture.
 3. **Each section has its own ground.** Hero on land, the window at night over white, the reading modes on white with three coloured panels, the promise at night, testing on land, the roadmap on white, contributing on shallows, the footer at night. Two neighbours never share a ground.
 4. **Three colours with jobs, plus ink.** Blue is water and what has been read; buff is land and ground to stand on; orange marks the one primary action, the buoy, dead letters and the current milestone. Green means an invariant held, and nothing else.
-5. **Say what is real.** No release yet, no benchmark yet. Planned features carry the milestone that builds them.
+5. **Say what is real.** No release yet, and numbers only from the published benchmark. Planned features carry the milestone that builds them.
 6. **Sentence case, no full stop on short strings.** Headlines, labels, buttons and captions end without a period; paragraphs keep theirs.
 
 ## Color
@@ -144,6 +144,8 @@ Plain, short, second person, using the glossary's terms. Headlines are sentence-
 Starlight in the same tokens, by day by default and at night when the visitor's system or the theme menu asks for it. Headings in JetBrains Mono, reading text in IBM Plex Sans. By day the header sits on land and the current sidebar item on shallow with an orange edge; at night both use the night tokens. The header carries the sections as links (Start here, Concepts, Reference, Contributing) beside the search; the current section is underlined in orange.
 
 The sections, in order: Start here, Concepts, Guides, Reference (generated from the code) and Contributing. The front page follows ui-ux-pro-max's documentation pattern: a search box first ("/" opens it), the goals to start from, every section as a card with its page count, the questions people ask first, and where to report a problem. By day the section cards take shallow, land and night in turn.
+
+**The benchmark figure.** One line for each load, acknowledgement latency on a log scale over percentiles that get rarer to the right, as HdrHistogram's own plots draw it. Each line carries its name at its end, so no legend and no colour is needed to read it: W1 #1f5fa8, W2 #d9560f, W3 #1a9a86 by day, #4a86d8, #e0692c, #1fa58f at night, told apart under every colour-vision deficiency; the higher rate of a workload is dashed. Text stays in the ink ramp. On a phone the figure scrolls sideways like the tables, which hold the same numbers.
 
 ## Console (from M3)
 

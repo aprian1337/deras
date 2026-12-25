@@ -75,7 +75,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] | bench show DIR | bench report DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] | bench show DIR | bench publish DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
     );
 }
 

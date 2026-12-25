@@ -232,3 +232,24 @@ starlight-toc a[aria-current='true'] { color: var(--docs-link); }
 .docs-sections li { transition: transform var(--change) var(--ease), border-color var(--press) var(--ease); }
 .docs-sections li:hover { transform: translateY(-2px); }
 :root[data-theme='light'] .docs-search__button { background: var(--paper); }
+
+/* The latency figure on the benchmark page, written by `cargo xtask bench publish`. The names
+   at the ends of the lines say which is which, so the colours only help the eye follow. */
+.bench-figure { margin: 24px 0 32px; }
+.bench-figure figcaption { font-size: 0.875rem; line-height: 1.4; color: var(--sl-color-gray-3); }
+.bench-figure > div { overflow-x: auto; margin-top: 12px; border-radius: var(--r-card); }
+.bench-figure > div:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 4px; }
+.bench-figure svg { display: block; width: 100%; min-width: 640px; height: auto; font-family: var(--font-text); }
+.bench-grid { stroke: var(--sl-color-hairline-light); stroke-width: 1; }
+.bench-axis { font-size: 13px; fill: var(--sl-color-gray-3); font-variant-numeric: tabular-nums; }
+.bench-series text { font-size: 14px; fill: var(--sl-color-white); font-variant-numeric: tabular-nums; }
+.bench-series polyline { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.bench-series circle { fill: var(--series); stroke: var(--sl-color-bg); stroke-width: 2; }
+/* One colour for a workload; its higher rate is dashed. */
+.bench-w1 { --series: #1f5fa8; }
+.bench-w2 { --series: #d9560f; }
+.bench-w3 { --series: #1a9a86; }
+:root[data-theme='dark'] .bench-w1 { --series: #4a86d8; }
+:root[data-theme='dark'] .bench-w2 { --series: #e0692c; }
+:root[data-theme='dark'] .bench-w3 { --series: #1fa58f; }
+.bench-higher polyline { stroke-dasharray: 6 5; }

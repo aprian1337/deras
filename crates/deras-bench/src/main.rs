@@ -51,13 +51,13 @@ enum Command {
         /// The directory `run` wrote
         directory: PathBuf,
     },
-    /// Print the results in a directory as a page of the documentation
-    Report {
+    /// Show the results in a directory in the documentation and the README
+    Publish {
         /// The directory `run` wrote
         directory: PathBuf,
-        /// Where the documentation serves the files of that directory
-        #[arg(long, value_name = "URL")]
-        data: String,
+        /// The repository to write them into
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        repository: PathBuf,
     },
 }
 
@@ -179,8 +179,10 @@ fn main() -> ExitCode {
                 }
             })
         }
-        Command::Report { directory, data } => results::Results::read(&directory)
-            .map(|results| print!("{}", report::page(&results, data.trim_end_matches('/')))),
+        Command::Publish {
+            directory,
+            repository,
+        } => report::publish(&directory, &repository),
         Command::Show { directory } => results::Results::read(&directory).map(|results| {
             for run in &results.runs {
                 println!("{}", run::describe(run));

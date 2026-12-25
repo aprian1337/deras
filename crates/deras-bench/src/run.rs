@@ -18,7 +18,7 @@ use crate::workload::{MB, Rates, Shape, Workload};
 
 /// The share of the closed loop's throughput that the search for the highest
 /// rate tries, one after the other.
-const TRIES: [u64; 9] = [100, 95, 90, 85, 80, 70, 60, 50, 40];
+const TRIES: [u64; 12] = [130, 120, 110, 100, 95, 90, 85, 80, 70, 60, 50, 40];
 /// How long a closed loop runs to see what the node takes at all.
 const PROBE: (Duration, Duration) = (Duration::from_secs(5), Duration::from_secs(15));
 
