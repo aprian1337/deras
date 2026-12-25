@@ -414,7 +414,7 @@ impl<W> Desk<W> {
 
     /// What to send next. Nothing more is sent until it is
     /// [`answered`](Self::answered) or [`failed`](Self::failed).
-    pub(super) fn next(&mut self, now: Instant) -> Vec<Line> {
+    pub(super) fn next(&mut self, now: Instant, told: &mut Vec<(W, Fate)>) -> Vec<Line> {
         let mut lines: Vec<Line> = Vec::new();
         if !self.sent.is_empty() {
             return lines;
@@ -431,10 +431,8 @@ impl<W> Desk<W> {
         {
             let (receipt, what, touch) = match item {
                 Item::Settle(receipt) => {
-                    let Some(held) = self.held.get(&receipt.offset) else {
-                        continue;
-                    };
-                    let Some(settled) = &held.settled else {
+                    let held = self.held.get(&receipt.offset);
+                    let Some(settled) = held.and_then(|held| held.settled.as_ref()) else {
                         continue;
                     };
                     (receipt, What::Settle(settled.verdict.clone()), None)
@@ -444,6 +442,16 @@ impl<W> Desk<W> {
                     lock,
                     tell,
                 } => {
+                    let held = self.held.get(&receipt.offset);
+                    let held = held.filter(|held| held.serial == receipt.serial);
+                    if held.is_none_or(|held| held.settled.is_some()) {
+                        // It went back with one before it, or it is settled
+                        // and needs no lock any more. An answer names messages
+                        // only, so the two do not go into one request.
+                        let fate = held.map_or(Fate::Lost { unsure: false }, |_| Fate::Counted);
+                        told.extend(tell.map(|tell| (tell, fate)));
+                        continue;
+                    }
                     let touch = (lock.unwrap_or(self.lock), tell);
                     (receipt, What::Touch(lock), Some(touch))
                 }
@@ -667,3 +675,6 @@ fn add(lines: &mut Vec<Line>, offset: u64, attempt: u32, what: What) {
         what,
     });
 }
+
+#[cfg(test)]
+mod tests;

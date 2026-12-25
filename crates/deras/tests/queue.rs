@@ -168,6 +168,7 @@ async fn a_handler_gets_every_message_and_its_word_counts() {
     .await;
     handle.stop();
     timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
+    assert_eq!(backlog(&queue).await, 0);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 300);
     for (n, &tries) in seen.iter() {
@@ -179,7 +180,6 @@ async fn a_handler_gets_every_message_and_its_word_counts() {
         assert_eq!(tries, expected, "{n}");
     }
     assert!((9..=16).contains(&most.load(Ordering::SeqCst)), "{most:?}");
-    assert_eq!(backlog(&queue).await, 0);
 }
 
 /// The work of a handler, noted as it goes: message, attempt.
@@ -411,7 +411,7 @@ async fn a_consumer_that_stops_finishes_its_work_and_gives_back_the_rest() {
 
 #[tokio::test]
 async fn a_handler_that_outlasts_the_grace_period_is_ended() {
-    let (_broker, client, queue) = jobs(1).await;
+    let (broker, client, queue) = jobs(1).await;
     numbers(&queue, 0..1, 1).await;
     let consumer = queue.consumer().shutdown_grace(100 * MS);
     let consumer = consumer.build().await.unwrap();
@@ -421,7 +421,7 @@ async fn a_handler_that_outlasts_the_grace_period_is_ended() {
     // Closing the client stops its consumers in order.
     timeout(PATIENCE, client.close()).await.unwrap().unwrap();
     timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
-    let client = quick(_broker.address()).await;
+    let client = quick(broker.address()).await;
     let mut other = client.queue("jobs").consumer().build().await.unwrap();
     let again = next(&mut other).await;
     assert_eq!(again.deliveries(), 2, "it was begun, so it counts");
@@ -623,10 +623,9 @@ async fn a_handler_can_settle_by_itself() {
     let handle = consumer.stop_handle();
     let work = tokio::spawn(consumer.consume(|message: QueueMessage| async move {
         match (text(&message).as_str(), message.deliveries()) {
-            ("0", _) => drop(message.ack()),
             // Without a word it failed.
             ("1", 1) => drop(message),
-            ("1", _) => drop(message.ack()),
+            ("0" | "1", _) => drop(message.ack()),
             _ => message.reject("no").await.unwrap(),
         }
     }));

@@ -113,7 +113,7 @@ mod tests {
         // Two share, and what the smaller one does not need goes on.
         let busy = [part(4, 1, 0), part(4, 4, 90), idle];
         assert_eq!(share_out(12, &busy, 0), [1, 11, 0]);
-        assert_eq!(share_out(5, &[], 0), []);
+        assert_eq!(share_out(5, &[], 0), [] as [u32; 0]);
     }
 
     #[test]

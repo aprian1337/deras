@@ -770,6 +770,7 @@ async fn report(
     loop {
         let seat = seats.borrow_and_update().clone();
         let seat = seat.filter(|seat| seat.conn.is_open());
+        let mut heard = Vec::new();
         let (lines, capacity, room) = {
             let mut desk = station.desk();
             let now = Instant::now();
@@ -783,12 +784,13 @@ async fn report(
             });
             let room = station.room.load(Ordering::Relaxed);
             let lines = if desk.wants_to_send(now) {
-                desk.next(now)
+                desk.next(now, &mut heard)
             } else {
                 Vec::new()
             };
             (lines, capacity, room)
         };
+        station.tell(shared, heard);
         if lines.is_empty() && capacity.is_none() {
             let next = station.desk().next_touch();
             tokio::select! {

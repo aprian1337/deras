@@ -837,7 +837,9 @@ name = "deras"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "deras-core",
  "deras-embedded",
+ "deras-io",
  "deras-proto",
  "fastrand",
  "futures-core",
