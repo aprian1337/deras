@@ -18,13 +18,14 @@ use std::io;
 use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
-use deras_io::{File, Fs, Instant, OpenMode};
+use deras_io::{DirectBuf, File, Fs, Instant, OpenMode};
 use deras_proto::batch::{Attributes, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog,
     PendingAppends, Recovery, Retained, Retention, RetentionReason, SEAL_LEN, SEAL_MAGIC,
-    STATE_FILE_NAMES, SealError, StorageError, TailCache, file_name,
+    STATE_FILE_NAMES, SealError, SegmentCache, SegmentCacheConfig, StorageError, TailCache,
+    file_name,
 };
 use support::{PARTITION, partition_fs, produced, seal_trailer, segment_cache};
 
@@ -287,6 +288,61 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
                 .await,
             Err(StorageError::OffsetOutOfRange { .. })
         ));
+    });
+}
+
+/// Reading every batch beside other work brings the same bytes as waiting
+/// for the file does, and the cache counts what was read.
+#[test]
+fn cold_reads_bring_what_reads_that_wait_do() {
+    let fs = partition_fs();
+    let mut tail = TailCache::new(0);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut tail).await;
+        for i in 0..100 {
+            let mut batch = produced(1 + i % 3, 300, 0, 0);
+            log.append(&mut batch, T1, 0, &mut tail).await.unwrap();
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        assert!(log.segment_count() > 3);
+        let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
+
+        let mut config = SegmentCacheConfig::DEFAULT;
+        config.capacity_bytes = 1 << 20;
+        (config.block_bytes, config.read_bytes) = (4096, 2 * 4096);
+        config.read_ahead_bytes = 0;
+        let mut segments = SegmentCache::new(config).unwrap();
+        let mut landing = DirectBuf::new(config.read_bytes);
+        let before = fs.stats();
+        let (mut out, mut next) = (Vec::new(), Offset::ZERO);
+        let (mut cold, mut blocks) = (0, 0);
+        while next < log.committed_offset() {
+            let read = log
+                .read_or_cold(next, 1 << 20, &mut out, &mut tail, &mut segments)
+                .await
+                .unwrap();
+            match read {
+                Ok(read) => next = read.next_offset,
+                Err(lacking) => {
+                    // A read that is cut short brings nothing, and is made again.
+                    if cold == 0 {
+                        fs.faults().short_next_read(512);
+                    }
+                    cold += 1;
+                    let read = fs.stats().bytes_read;
+                    let landed = lacking.run(landing).await;
+                    blocks += (fs.stats().bytes_read - read).div_ceil(4096);
+                    segments.keep_cold(&landed);
+                    landing = landed.into_landing();
+                }
+            }
+        }
+        assert_eq!(out, all);
+        let (stats, files) = (segments.stats(), fs.stats());
+        assert_eq!(files.reads - before.reads, cold);
+        assert_eq!(stats.reads, cold - 1, "all but the one cut short");
+        assert_eq!(stats.read_bytes, files.bytes_read - before.bytes_read - 512);
+        assert_eq!(stats.misses, blocks - 1);
     });
 }
 

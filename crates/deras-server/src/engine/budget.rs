@@ -223,6 +223,23 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_grows_with_what_it_is_for() {
+        let budget = Budget::new(10);
+        let share = Share::default();
+        let mut claim = budget.claim_for(Some(&share), 4);
+        assert_eq!(claim, budget.claim(4));
+        claim.grow(3);
+        assert_eq!((budget.used(), share.used()), (7, 7));
+        assert_ne!(claim, budget.claim(4));
+        assert_eq!(claim, budget.claim(7));
+        drop(claim);
+        assert_eq!((budget.used(), share.used()), (0, 0));
+        let mut nothing = Claim::none();
+        nothing.grow(3);
+        assert_eq!(nothing, Claim::none());
+    }
+
+    #[test]
     fn those_who_wait_for_room_are_woken_when_there_is_some() {
         let budget = Budget::new(10);
         let count = Arc::new(Count::default());

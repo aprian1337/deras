@@ -58,12 +58,14 @@ impl WriteBuffers {
 
     /// Takes a buffer back, unless enough are kept.
     pub(crate) fn give(&self, mut buf: DirectBuf) {
-        let mut free = self.0.borrow_mut();
-        let size = size_for(buf.capacity());
-        if size < SIZES && free.bytes + buf.capacity() <= KEPT_BYTES {
+        let free = &mut *self.0.borrow_mut();
+        let bytes = free.bytes + buf.capacity();
+        if bytes <= KEPT_BYTES
+            && let Some(kept) = free.sizes.get_mut(size_for(buf.capacity()))
+        {
             buf.clear();
-            free.bytes += buf.capacity();
-            free.sizes[size].push(buf);
+            free.bytes = bytes;
+            kept.push(buf);
         }
     }
 
