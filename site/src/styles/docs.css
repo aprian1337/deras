@@ -124,6 +124,8 @@ starlight-toc a[aria-current='true'] { color: var(--docs-link); }
 
 /* Tables: hairline rows, no zebra, numbers in one column. */
 .sl-markdown-content table { display: block; overflow-x: auto; font-size: 0.9375rem; border-collapse: collapse; }
+/* A table that scrolls sideways has room for its first column to read as words, not letters. */
+.sl-markdown-content td:first-child { min-width: 7.5rem; }
 .sl-markdown-content :is(th, td) { border: 0; border-bottom: 1px solid var(--docs-line); padding: 0.625rem 1rem 0.625rem 0; }
 .sl-markdown-content th { background: transparent; font-weight: 500; color: var(--docs-text); }
 .sl-markdown-content tr:nth-child(2n) { background: transparent; }

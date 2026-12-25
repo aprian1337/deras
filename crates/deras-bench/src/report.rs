@@ -133,6 +133,15 @@ fn speed(run: &Run) -> String {
     }
 }
 
+/// The same in as few words as fit beside a line of the figure.
+fn short_speed(run: &Run) -> String {
+    let speed = speed(run);
+    match speed.split_once(", ") {
+        Some((_, records)) => records.to_owned(),
+        None => speed,
+    }
+}
+
 /// Bytes as megabytes.
 #[expect(clippy::cast_precision_loss, reason = "a rate is far from 2^52")]
 fn bytes(bytes: u64) -> f64 {
@@ -213,14 +222,16 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
         "\n## Every number\n\n\
          - [results.json]({files}/results.json): each run second by second, the machine, and every option of the node.\n"
     );
-    let histograms: Vec<String> = results
-        .runs
-        .iter()
+    let histograms: Vec<String> = workload::ALL
+        .into_iter()
+        .flat_map(|workload| shown(results, workload))
+        .flat_map(|group| group.runs)
         .map(|run| format!("[{0}]({files}/{0}.hlog)", run.name))
         .collect();
     let _ = writeln!(
         out,
-        "- Latency histograms of each run over the time it was measured: {}.",
+        "- Latency histograms of each run in the tables, over the time it was measured: {}. Those of \
+         the tries on the way to the highest rate are beside them, under their names in `results.json`.",
         histograms.join(", ")
     );
     out.push_str(
@@ -400,7 +411,7 @@ fn figure(out: &mut String, results: &Results) {
             let ack = &group.median.ack;
             Line {
                 workload: workload.id,
-                name: format!("{}, {}", workload.id, speed(group.median)),
+                name: format!("{}, {}", workload.id, short_speed(group.median)),
                 points: [ack.p50, ack.p90, ack.p99, ack.p999, ack.p9999].map(|us| us / 1000.0),
             }
         })
