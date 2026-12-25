@@ -89,6 +89,7 @@ def load_verdict(raw):
             result = job.get("result") if job.get("result") in ("success", "failure", "cancelled", "skipped") else "failure"
             jobs.append({"id": F.one_line(job.get("id"), 60) or "", "name": F.one_line(job["name"], 100) or "?", "result": result})
     found = F.load_list(raw.get("findings"))
+    until = raw.get("light_until")
     improvements = [F.one_line(i, 200) for i in (raw.get("improvements") or [])[:20] if isinstance(i, str)]
     return {
         "schema": F.SCHEMA,
@@ -96,6 +97,7 @@ def load_verdict(raw):
         "findings": sorted(found, key=F.sort_key),
         "improvements": [i for i in improvements if i],
         "jobs": jobs[:60],
+        "light_until": until if isinstance(until, str) and F.UTC_TIME.fullmatch(until) else "",
     }
 
 

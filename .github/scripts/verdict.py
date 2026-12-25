@@ -81,6 +81,12 @@ def merge(found):
     return sorted(merged.values(), key=F.sort_key)
 
 
+def light_until(mode):
+    """When light mode ends, if this run is in it: only a UTC time counts."""
+    until = mode.get("light_until") or ""
+    return until if mode.get("full") == "false" and F.UTC_TIME.fullmatch(until) else ""
+
+
 def decide(needs, reports, names):
     found, improvements, reported_jobs = [], [], {}
     for report, items in reports:
@@ -108,6 +114,7 @@ def decide(needs, reports, names):
                                 "process ran out of memory: look for a loop that can grow without end. If the job "
                                 "broke before its check ran for another reason, re-run it once, and open an issue "
                                 "if it fails the same way again."))
+    mode = ((needs.get("mode") or {}).get("outputs") or {}) if isinstance(needs.get("mode"), dict) else {}
     found = merge(found)
     blocking = [f for f in found if F.blocks(f)]
     return {
@@ -120,6 +127,7 @@ def decide(needs, reports, names):
         "findings": found,
         "improvements": improvements,
         "jobs": jobs,
+        "light_until": light_until(mode),
     }
 
 

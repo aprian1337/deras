@@ -16,6 +16,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "Also run the checks that compare with a base (mutation testing, instruction counts, fuzz smoke) for every change since this commit: its full SHA"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -31,8 +36,52 @@ env:
   # One nightly for fuzzing and Miri, so a new nightly cannot fail a pull request that did not
   # change. Move it forward on purpose, in a pull request of its own.
   NIGHTLY: nightly-2026-12-14
+  # Light mode: a pull request run that starts before this time leaves out the slow checks, and
+  # the verdict names them. It ends by itself; set a new time, in UTC, to turn it on again. What
+  # merged in the meantime gets the full set from a manual run with `base` set to the last commit
+  # that had it. CONTRIBUTING.md, "Light mode", has the steps.
+  LIGHT_UNTIL: "2026-12-25T07:00:00Z"
 
 jobs:
+  mode:
+    name: Checks to run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      full: ${{ steps.mode.outputs.full }}
+      light_until: ${{ steps.mode.outputs.light_until }}
+      test_os: ${{ steps.mode.outputs.test_os }}
+      base: ${{ steps.mode.outputs.base }}
+    steps:
+      - name: Full set or light mode?
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+        run: |
+          full=true
+          light_until=
+          test_os='["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]'
+          if [ "${EVENT}" = pull_request ] && [ "$(date -u +%s)" -lt "$(date -u -d "${LIGHT_UNTIL}" +%s)" ]; then
+            full=false
+            light_until="${LIGHT_UNTIL}"
+            test_os='["ubuntu-latest"]'
+            echo "::notice::Light mode until ${LIGHT_UNTIL}: the slow checks do not run."
+          fi
+          base="${PR_BASE:-${INPUT_BASE}}"
+          if [ -n "${base}" ] && ! [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::base must be a full commit SHA of 40 hex digits"
+            exit 1
+          fi
+          {
+            echo "full=${full}"
+            echo "light_until=${light_until}"
+            echo "test_os=${test_os}"
+            echo "base=${base}"
+          } >> "${GITHUB_OUTPUT}"
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -84,6 +133,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
+    needs: mode
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -91,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: ${{ fromJSON(needs.mode.outputs.test_os) }}
     env:
       CHECK: Test (${{ matrix.os }})
     steps:
@@ -319,7 +369,8 @@ jobs:
 
   mutants-plan:
     name: Mutation testing plan
-    if: github.event_name == 'pull_request'
+    needs: mode
+    if: needs.mode.outputs.full == 'true' && needs.mode.outputs.base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -339,8 +390,8 @@ jobs:
       - name: Count the mutants of the changed lines
         id: plan
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
           count=0
@@ -355,7 +406,7 @@ jobs:
   # GitHub adds the shard number to the name, as in "Mutation testing (2)".
   mutants:
     name: Mutation testing
-    needs: mutants-plan
+    needs: [mode, mutants-plan]
     if: needs.mutants-plan.outputs.shards != '[]' && needs.mutants-plan.outputs.shards != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -380,8 +431,8 @@ jobs:
       # .cargo/mutants.toml. A mutant that makes a test hang counts as caught (a Suggestion).
       - name: Every mutant of the changed code is caught
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
@@ -401,7 +452,8 @@ jobs:
 
   bench:
     name: Instruction counts
-    if: github.event_name == 'pull_request'
+    needs: mode
+    if: needs.mode.outputs.full == 'true' && needs.mode.outputs.base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -429,7 +481,7 @@ jobs:
       # bench targets that are not Gungraun's ignore them.
       - name: Baseline from the base branch
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
           GUNGRAUN_SAVE_BASELINE: main
         run: |
           git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
@@ -447,7 +499,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""')" || body="${PR_BODY}"
+          body="${PR_BODY}"
+          if [ -n "${PR_NUMBER}" ]; then
+            body="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""')" || body="${PR_BODY}"
+          fi
           accepted=()
           if printf '%s\n' "${body}" | grep -qi '^accepted regression:'; then
             accepted=(--accepted)
@@ -462,7 +517,8 @@ jobs:
 
   fuzz:
     name: Fuzz smoke
-    if: github.event_name == 'pull_request'
+    needs: mode
+    if: needs.mode.outputs.full == 'true' && needs.mode.outputs.base != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -482,7 +538,7 @@ jobs:
       # again is a Suggestion, and one the base branch has too is shown but does not block.
       - name: Run each fuzz target for 60 seconds
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ needs.mode.outputs.base }}
         run: .github/scripts/fuzz-smoke.sh "${RUNNER_TEMP}/fuzz" 60 "${BASE_SHA}"
       - name: Findings
         if: ${{ !cancelled() }}
@@ -509,6 +565,8 @@ jobs:
   # The nightly runs thousands of cycles per pair (nightly.yml).
   crash:
     name: Crash tests (${{ matrix.fs }}, ${{ matrix.driver }})
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -599,6 +657,8 @@ jobs:
 
   miri:
     name: Miri
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -750,6 +810,8 @@ jobs:
 
   budgets:
     name: Resource budgets
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -801,6 +863,8 @@ jobs:
 
   release-paths:
     name: Release changes
+    needs: mode
+    if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -851,7 +915,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, systemd, budgets, release-paths, release]
+    needs: [mode, fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, systemd, budgets, release-paths, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

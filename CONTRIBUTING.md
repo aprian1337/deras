@@ -70,6 +70,16 @@ The resource budgets check starts the release node five times per driver, altern
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
+### Light mode
+
+When short pull request runs matter more than complete ones for a few hours, set `LIGHT_UNTIL` at the top of `.github/workflows/ci.yml` to a UTC time. Until then a pull request runs the build, lints, tests on Linux, docs, and dependency checks, and leaves out mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, and the other systems' tests. The verdict lists what did not run. Light mode ends by itself and never applies to pushes to `main`.
+
+Run what it leaves out on your own machine before you merge. Afterwards, run the full set on `main` for everything that merged in the meantime, where the base is the last commit that had a full run:
+
+```sh
+gh workflow run ci.yml --ref main -f base=<full commit SHA>
+```
+
 ### Command output
 
 Anything a command prints follows [docs/terminal-output.md](docs/terminal-output.md): results on stdout, problems on stderr as `error:` and `fix:` lines, color only on a terminal and never with `NO_COLOR`, stable JSON with `--output json`, and one table of exit statuses. Use the `deras-term` crate rather than writing escape codes or exit codes by hand.
