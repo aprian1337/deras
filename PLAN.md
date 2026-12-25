@@ -564,7 +564,7 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 | Kubernetes operator | Kubernetes, with upgrades and scaling handled for you | M9 |
 
 - Binaries for every platform in 6.2 come from GitHub Releases. `dist` builds the archives, the shell and PowerShell installers, and the Homebrew formula; `cargo-deb` and `cargo-generate-rpm` build the packages, so the release tooling stays in Rust. The install script checks the archive against the release's SHA-256 checksums before installing; every archive also has a build provenance attestation and a Sigstore signature, verified in the release workflow and checkable by users with `gh attestation verify` or `cosign verify-blob`.
-- The apt and dnf repositories are signed and their setup instructions never use `trusted=yes` or `gpgcheck=0`.
+- The apt and dnf repositories are signed and their setup instructions never use `trusted=yes` or `gpgcheck=0`. They are an index on a branch, over the packages in the GitHub Releases (ADR 0016).
 - Multi-arch container image (amd64, arm64) on a distroless base, running as a non-root user with a read-only root filesystem, signed, with an SBOM attached.
 - A bare-metal install guide covers the same steps by hand.
 
@@ -948,7 +948,8 @@ deras/
 │   ├── deras-sim/                 deterministic simulation harness and scenarios
 │   └── deras-bench/               load generator, report builder
 ├── operator/                      Kubernetes operator (kube-rs) and CRDs
-├── deploy/                        Helm chart, container image, systemd unit, examples
+├── packaging/                     systemd unit, .deb and .rpm packages, container image
+├── deploy/                        Helm chart, examples
 ├── bench/                         cross-system benchmark suite (see section 9)
 ├── models/                        stateright models of Raft, share groups, transactions
 ├── fuzz/                          cargo-fuzz targets (codecs, record batches, Kafka requests)

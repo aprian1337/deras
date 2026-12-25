@@ -13,8 +13,8 @@ There is no release yet. This page describes how deployment works from 0.0.2 on,
 | Path | When to use it | Arrives in |
 |---|---|---|
 | [Install script, Homebrew, or `cargo binstall`](@/docs/internals/releases.md) | A laptop, a VM, a first look | M1 (0.0.2) |
-| `.deb` or `.rpm` package from the signed apt or dnf repository | Servers you manage with a package manager; includes the systemd unit | M1 |
-| Container image | Containers on one host | M1 |
+| [`.deb` or `.rpm` package](#from-a-package) from the signed apt or dnf repository | Servers you manage with a package manager; includes the systemd unit | M1 |
+| [Container image](#in-a-container), with a compose file for one node | Containers on one host | M1 |
 | Compose file with three nodes | A local cluster | M4 |
 | Helm chart | Kubernetes | M4 |
 | Kubernetes operator | Kubernetes, with upgrades and scaling handled for you | M9 |
@@ -35,9 +35,48 @@ Every archive is checked against the release's SHA-256 checksums by the install 
 
 `deras tune --disk` measures the data disk for about a minute and writes `io-profile.toml` to the data directory. The node logs it at every start, so the log says what the disk can do, and the I/O scheduler will use it once it exists. Nodes on identical hardware can copy the file instead of measuring again.
 
+## From a package
+
+The packages work on Debian 12, Ubuntu 22.04, Fedora 44, Rocky Linux 9, and anything newer, on x86_64 and aarch64. The repositories and the packages are signed, and apt and dnf check that.
+
+On Debian and Ubuntu, where the service starts right away:
+
+```sh
+sudo curl -fsSLo /etc/apt/keyrings/deras.asc https://deras.aprian1337.dev/deras.asc
+sudo curl -fsSLo /etc/apt/sources.list.d/deras.sources https://deras.aprian1337.dev/deras.sources
+sudo apt update && sudo apt install deras
+```
+
+On Fedora and Rocky Linux, where dnf shows the key and asks before it trusts it:
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/deras.repo https://deras.aprian1337.dev/deras.repo
+sudo dnf install deras
+sudo systemctl enable --now deras
+```
+
+The node listens on `127.0.0.1` until you change `listen.native` in `/etc/deras/deras.toml`. There is no authentication yet, so give it another address only on a network you trust.
+
+An upgrade keeps your configuration and restarts the node. Removing the package, or purging it, keeps `/var/lib/deras`: delete that directory yourself once nobody needs the streams.
+
+## In a container
+
+The image `ghcr.io/aprian1337/deras` holds the program and nothing else, not even a shell. It runs as user 65532 and writes to `/var/lib/deras` only, so its own file system can be read-only. To run one node, get the [compose file](https://github.com/aprian1337/deras/blob/main/packaging/container/compose.yaml) and the [seccomp profile](https://github.com/aprian1337/deras/blob/main/packaging/container/seccomp.json) it names, and start it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/aprian1337/deras/v0.0.2/packaging/container/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/aprian1337/deras/v0.0.2/packaging/container/seccomp.json
+docker compose up --detach --wait
+docker compose exec deras deras stream create orders
+```
+
+The profile is Docker's own and the three system calls of `io_uring`. Without it, as with a plain `docker run`, the node runs on its slower polling driver and logs a warning that says so. Every [option](@/docs/reference/configuration.md) can be set with its environment variable.
+
+The compose file publishes port 7400 on the host's own address only. Clients on the host reach every partition through that one port; other services in the same network connect to `deras://deras:7400`.
+
 ## Running it as a service
 
-The packages install a systemd unit, `deras.service`, that runs Deras as its own `deras` user in a tight sandbox: the data directory is the only writable path, there are no extra capabilities, and system calls are limited to what a service needs plus `io_uring`. CI scores the unit with `systemd-analyze security` on every change and fails it above an exposure of 2.0, then starts a node under it on a real systemd. Until the packages ship, the unit and its user definition are in the repository under [`packaging/systemd`](https://github.com/aprian1337/deras/tree/main/packaging/systemd).
+The packages install a systemd unit, `deras.service`, that runs Deras as its own `deras` user in a tight sandbox: the data directory is the only writable path, there are no extra capabilities, and system calls are limited to what a service needs plus `io_uring`. CI scores the unit with `systemd-analyze security` on every change and fails it above an exposure of 2.0, then starts a node under it on a real systemd.
 
 | What | Where |
 |---|---|

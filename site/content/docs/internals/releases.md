@@ -10,7 +10,7 @@ Deras has no release yet. The first one, 0.0.2, ships with milestone M1. This pa
 
 1. A maintainer starts the Release workflow (`release-plz.yml`) when a milestone is done or a fix is due. It opens one pull request, `chore: release vX.Y.Z`, with the next version and a changelog built from the Conventional Commits since the last release. Merge commits and release commits are left out, and each entry is only a commit's subject line.
 2. Merging that pull request is the decision to release. The workflow publishes the crates to crates.io through trusted publishing, so no registry token is stored anywhere, then creates the `vX.Y.Z` tag and a draft GitHub Release with the changelog.
-3. It then starts `release-binaries.yml` on the tag. That workflow builds every archive, installer, and the Homebrew formula, installs each one, signs and attests every file, attaches them to the draft, and publishes it. Then it adds the release to the [signed release list](#how-programs-learn-about-a-release) and pushes the new formula to the Homebrew tap.
+3. It then starts `release-binaries.yml` on the tag. That workflow builds every archive, installer, and the Homebrew formula, installs each one, signs and attests every file, attaches them to the draft, and publishes it. Then it pushes the container image, writes the apt and dnf repositories, adds the release to the [signed release list](#how-programs-learn-about-a-release), and pushes the new formula to the Homebrew tap.
 
 Until every file is attached, the release stays a draft that only maintainers can see, so nobody downloads a release without its binaries. No tag is ever created by hand, and a merge to `main` releases nothing on its own.
 
@@ -25,12 +25,15 @@ A release ships one program, `deras`, which is both the node and the command lin
 | `deras-cli-x86_64-unknown-linux-gnu.tar.xz` | Linux x86_64 |
 | `deras-cli-aarch64-unknown-linux-gnu.tar.xz` | Linux aarch64 |
 | `deras-cli-aarch64-apple-darwin.tar.xz` | macOS on Apple silicon |
+| `deras_0.0.2-1_amd64.deb`, `deras_0.0.2-1_arm64.deb` | Debian 12, Ubuntu 22.04, and newer |
+| `deras-0.0.2-1.x86_64.rpm`, `deras-0.0.2-1.aarch64.rpm` | Rocky Linux 9, Fedora 44, and newer |
+| `deras-cli-*.cdx.json` | What each program was built from, as a CycloneDX SBOM |
 | `deras-cli-installer.sh` | The install script |
 | `deras.rb` | The Homebrew formula, also pushed to the tap |
 | `source.tar.gz` | The source the binaries were built from |
 | `sha256.sum` | SHA-256 checksums of the archives and the source |
 
-Every file comes with a Sigstore signature bundle (`.sigstore.json`) and a build provenance attestation stored by GitHub, which records the workflow, the tag, the commit, and the runner that built it. Each archive also has its own `.sha256` file. The workflow verifies every signature and attestation before it publishes anything.
+Every file comes with a Sigstore signature bundle (`.sigstore.json`) and a build provenance attestation stored by GitHub, which records the workflow, the tag, the commit, and the runner that built it. Each archive and package also has its own `.sha256` file. The workflow verifies every signature and attestation before it publishes anything.
 
 ## Install
 
@@ -51,6 +54,8 @@ With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall). The program
 ```sh
 cargo binstall --git https://github.com/aprian1337/deras --tag v0.0.2 deras-cli
 ```
+
+On a server, use a package or the container image; [Self-hosting](@/docs/get-started/self-hosting.md) shows both.
 
 ## Upgrade
 
@@ -93,9 +98,23 @@ cosign verify-blob deras-cli-x86_64-unknown-linux-gnu.tar.xz \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
+The container image is signed the same way, for the index and for each platform, and every platform carries its SBOM as a signed attestation:
+
+```sh
+cosign verify ghcr.io/aprian1337/deras:0.0.2 \
+  --certificate-identity https://github.com/aprian1337/deras/.github/workflows/release-binaries.yml@refs/tags/v0.0.2 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`cosign verify-attestation --type cyclonedx` with the same options and the digest of a platform's image prints the SBOM. The programs name the crates they were built from, so `cargo audit bin deras` works on any of them.
+
+The apt and dnf repositories are signed with an OpenPGP key, and apt and dnf check that by themselves.
+
 ## How the pipeline is tested
 
 - `release-build.yml` builds every archive and installer, serves them from a local web server laid out like GitHub Releases, and installs the program with the install script, `cargo binstall`, and Homebrew. It also gives the install script an archive with one changed byte and checks that it refuses to install it. CI runs it on every pull request that changes the release configuration, the toolchain, or the dependencies.
+- The same workflow packs the `.deb` and `.rpm` files, writes repositories signed with a key made for the test, and installs from them in clean containers of the oldest and newest supported Debian, Ubuntu, Fedora, and Rocky Linux (`packaging/test-packages.sh`). It writes records to a node, upgrades, reads them back, and removes the package. A repository signed with another key has to be refused.
+- `packaging/container/test-image.sh` runs the container image with the compose file on every pull request, and again on the image that was pushed.
 - `release-binaries.yml`, started by hand on a branch, is the dry run: the same build, installs, signatures, and attestations, all verified, with the files kept as workflow artifacts for seven days and nothing published.
 - The update check runs in the tests against lists that are changed, signed by someone else, older, expired, too large, or never arrive, and the upgrade against an installer with a changed byte.
 
@@ -107,5 +126,7 @@ Publishing needs a few things set up once in the repository settings:
 - The `aprian1337/homebrew-tap` repository, which Homebrew users tap as `aprian1337/tap`. It needs at least one commit, such as a README, because the Homebrew job checks it out.
 - The `release-binaries` environment, limited to `v*` tags, which the publish and Homebrew jobs run in.
 - The keys that sign the release list. Run `cargo run -p deras-release -- key` twice. Put the two public keys in `crates/deras-cli/release-keys.txt`, before the first release is built. Put both private keys, with a space between them, in the secret `RELEASE_MANIFEST_KEYS` of a new environment `release-manifest`, limited to `main` and `v*` tags, and keep a copy offline. Without them releases work, but `deras version --check` and `deras upgrade` do not.
-- The repository has to be public for the list to be readable, since the site redirects to a branch of it.
+- The key that signs the packages. Run `packaging/signing-key.sh Deras deras.asc private.asc`. Commit `deras.asc` as `site/public/deras.asc`, which publishes it. Put the contents of `private.asc` in the secret `PACKAGE_SIGNING_KEY` of a new environment `packages`, limited to `main` and `v*` tags, delete the file, and keep a copy of the whole key offline: `private.asc` holds only the subkey, which signs for two years. Before it runs out, add another with `gpg --quick-add-key FINGERPRINT rsa4096 sign 2y`, export both files again, and replace them. Without the key, releases work and there are no repositories.
+- The container package `deras` on ghcr.io, which is private when the first release makes it. Make it public in the package's settings.
+- The repository has to be public for the list and the package repositories to be readable, since the site redirects to branches of it.
 - The crates.io trusted publishers for `deras` and `deras-proto`, bound to `release-plz.yml` and the `release` environment.

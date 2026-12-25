@@ -27,3 +27,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0013](0013-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |
 | [0014](0014-rust-sdk-and-embedded-node.md) | The Rust SDK runs on tokio, sends each partition from one queue, and is tested against an embedded node | Accepted |
 | [0015](0015-release-list-and-self-update.md) | One signed list tells every tool about releases, and `deras upgrade` runs the release's own installer | Accepted |
+| [0016](0016-packages-and-container-image.md) | The package repositories are an index over the GitHub Releases, and the image only packs their binaries | Proposed |
