@@ -227,6 +227,33 @@ pub(crate) fn write_histograms(path: &Path, outcome: &Outcome) -> Result<(), Str
 }
 
 impl Results {
+    /// What the node said its caches and buffers take at most.
+    pub(crate) fn memory_limit_mib(&self) -> Option<u64> {
+        self.node_log.iter().find_map(|line| {
+            let (_, rest) = line.split_once("caches and buffers take up to ")?;
+            rest.split(' ').next()?.parse().ok()
+        })
+    }
+
+    /// Checks that no run took more memory than that and a tenth.
+    pub(crate) fn check_memory(&self) -> Result<(), String> {
+        let limit = self
+            .memory_limit_mib()
+            .ok_or("the node did not log what its caches and buffers take")?;
+        let allowed = limit + limit / 10;
+        for run in &self.runs {
+            let peak = run.peak_rss_kib.div_ceil(1024);
+            if peak > allowed {
+                return Err(format!(
+                    "{} took {peak} MiB; its caches and buffers take up to {limit} MiB, and with a tenth \
+                     for everything else that is {allowed} MiB",
+                    run.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn write(&self, directory: &Path) -> Result<(), String> {
         let path = directory.join("results.json");
         let failed = |e: String| format!("cannot write {}: {e}", path.display());

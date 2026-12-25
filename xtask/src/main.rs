@@ -60,6 +60,7 @@ fn main() -> ExitCode {
         Some("sans-io") => report(checks::sans_io()),
         Some("site") => site(&args[1..]),
         Some("budgets") => budgets(&args[1..]),
+        Some("bench") => bench(&args[1..]),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -74,7 +75,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and idle memory (Linux)\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] | bench show DIR | bench report DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
     );
 }
 
@@ -102,6 +103,59 @@ fn sim(args: &[String]) -> ExitCode {
             eprintln!("could not start the simulator: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Builds a release node and `deras-bench`, and passes the arguments to the latter.
+fn bench(args: &[String]) -> ExitCode {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let cargo = env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
+    let build = Command::new(cargo)
+        .args(["build", "--release", "--locked"])
+        .args(["-p", "deras-cli", "-p", "deras-bench"])
+        .env("DERAS_BENCH_COMMIT", commit(&root))
+        .current_dir(&root)
+        .status();
+    match build {
+        Ok(status) if status.success() => {}
+        Ok(_) => return ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), Into::into);
+    let release = target.join("release");
+    let mut run = Command::new(release.join("deras-bench"));
+    run.args(args);
+    if args.first().is_some_and(|task| task == "run") {
+        run.arg("--deras").arg(release.join("deras"));
+    }
+    match run.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("could not start deras-bench: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The commit of the working tree, marked if files differ from it.
+fn commit(root: &Path) -> String {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).current_dir(root).output();
+        output
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let Some(commit) = git(&["rev-parse", "HEAD"]) else {
+        return String::from("unknown");
+    };
+    match git(&["status", "--porcelain", "--untracked-files=no"]) {
+        Some(changes) if changes.is_empty() => commit,
+        _ => format!("{commit}, changed"),
     }
 }
 

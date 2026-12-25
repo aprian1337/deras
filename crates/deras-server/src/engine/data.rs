@@ -53,7 +53,7 @@ use deras_storage::{
 use super::budget::{Budget, Claim, Share};
 use super::cold::ColdReads;
 use super::error::{partition_failure, storage_failure};
-use super::pool::Pool;
+use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::view::{Offsets, StreamView};
 
 /// How long a client waits before it retries work a full queue refused.
@@ -133,6 +133,26 @@ impl DataConfig {
 }
 
 impl DataConfig {
+    /// The most memory a shard's caches and buffers take, besides what each
+    /// connection has of its own and the bookkeeping: the caches, the blocks
+    /// read beside the steps, the requests and answers under way with their
+    /// copies in the buffers they are written from, and the free buffers.
+    #[must_use]
+    pub const fn memory_bytes(&self) -> usize {
+        let segments = self.segment_cache;
+        // A tenth of the cache may be on its way into it, and one more read
+        // waits for the file.
+        let landing = segments.capacity_bytes / 10 + segments.read_bytes;
+        // A buffer is at most twice as large as what it holds.
+        let writes = self.max_unwritten_bytes + 2 * self.max_unwritten_bytes;
+        self.tail_cache_bytes
+            + segments.capacity_bytes
+            + landing
+            + writes
+            + self.max_unsent_bytes
+            + SHARD_POOL_BYTES
+    }
+
     /// Small caches, for tests and the simulator, where a node lives for
     /// a moment and many run at once.
     #[must_use]

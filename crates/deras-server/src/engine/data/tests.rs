@@ -643,6 +643,7 @@ fn a_produce_answer_hands_its_buffer_back() {
 fn the_defaults_are_as_documented() {
     let d = DataConfig::DEFAULT;
     assert_eq!(d.max_push_bytes, 1 << 20);
+    assert_eq!(d.memory_bytes() >> 20, 295);
     assert_eq!(d.tail_cache_bytes, 64 << 20);
     let small = DataConfig::small();
     assert_eq!(small.tail_cache_bytes, 1 << 20);

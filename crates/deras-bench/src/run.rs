@@ -35,6 +35,8 @@ pub(crate) struct Plan {
     /// The most bytes a partition keeps. `None` keeps all.
     pub(crate) retention_bytes: Option<u64>,
     pub(crate) skip_disk: bool,
+    /// Whether to keep the runs that are in `out` already.
+    pub(crate) add: bool,
     pub(crate) note: Option<String>,
     pub(crate) out: PathBuf,
 }
@@ -44,6 +46,10 @@ pub(crate) struct Plan {
 pub(crate) async fn run(plan: Plan) -> Result<Results, String> {
     fs::create_dir_all(&plan.out)
         .map_err(|e| format!("cannot create {}: {e}", plan.out.display()))?;
+    let mut earlier = plan.add.then(|| Results::read(&plan.out)).transpose()?;
+    let known_disk = earlier
+        .as_mut()
+        .and_then(|earlier| earlier.machine.disk.take());
     if !plan.skip_disk {
         say("measuring the disk by itself, which takes a minute");
     }
@@ -77,10 +83,16 @@ pub(crate) async fn run(plan: Plan) -> Result<Results, String> {
             node_config: serde_json::Value::Null,
             warm_up_s: plan.shape.warm_up.as_secs(),
             window_s: plan.shape.window.as_secs(),
-            runs: Vec::new(),
+            runs: earlier.map_or_else(Vec::new, |earlier| earlier.runs),
         },
         plan,
     };
+    // One disk measurement holds for the runs added later.
+    if let Some(disk) = known_disk
+        && runner.results.machine.disk.is_none()
+    {
+        runner.results.machine.disk = Some(disk);
+    }
     for driver in runner.plan.drivers.clone() {
         for workload in runner.plan.workloads.clone() {
             runner.workload(workload, &driver).await?;
@@ -152,6 +164,10 @@ impl Runner {
         name: String,
         rate: Option<u64>,
     ) -> Result<Run, String> {
+        let name = match self.plan.retention_bytes {
+            Some(bytes) => format!("{name}-keep{}MiB", bytes >> 20),
+            None => name,
+        };
         let setup = Setup {
             driver: driver.to_owned(),
             ..self.plan.setup.clone()

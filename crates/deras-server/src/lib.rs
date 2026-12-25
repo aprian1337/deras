@@ -250,6 +250,11 @@ fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
+    let each = engine::DataConfig::DEFAULT.memory_bytes() >> 20;
+    log::line(&format!(
+        "caches and buffers take up to {} MiB, {each} MiB on each shard",
+        each * node.shards
+    ));
     #[cfg(target_os = "linux")]
     open_files::raise();
     io_profile::report(&node.data_dir);

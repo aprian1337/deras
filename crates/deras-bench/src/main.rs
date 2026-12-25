@@ -15,6 +15,7 @@ mod load;
 mod machine;
 mod node;
 mod record;
+mod report;
 mod results;
 mod run;
 mod workload;
@@ -49,6 +50,14 @@ enum Command {
     Show {
         /// The directory `run` wrote
         directory: PathBuf,
+    },
+    /// Print the results in a directory as a page of the documentation
+    Report {
+        /// The directory `run` wrote
+        directory: PathBuf,
+        /// Where the documentation serves the files of that directory
+        #[arg(long, value_name = "URL")]
+        data: String,
     },
 }
 
@@ -100,6 +109,13 @@ struct RunArgs {
     /// Do not measure the disk first; the results cannot be judged without
     #[arg(long)]
     skip_disk: bool,
+    /// Fail if the node took more memory than it says its caches and buffers
+    /// take, plus a tenth
+    #[arg(long)]
+    check_memory: bool,
+    /// Add to the results that are in the directory already
+    #[arg(long)]
+    add: bool,
     /// What a reader of the results has to know, such as what machine it was
     #[arg(long, value_name = "TEXT")]
     note: Option<String>,
@@ -144,6 +160,7 @@ impl RunArgs {
             load_cpus,
             retention_bytes: self.retention_bytes,
             skip_disk: self.skip_disk,
+            add: self.add,
             note: self.note,
             out: self.out,
         }
@@ -152,7 +169,18 @@ impl RunArgs {
 
 fn main() -> ExitCode {
     let done = match Cli::parse().command {
-        Command::Run(args) => measure(args.plan()),
+        Command::Run(args) => {
+            let check_memory = args.check_memory;
+            measure(args.plan()).and_then(|results| {
+                if check_memory {
+                    results.check_memory()
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        Command::Report { directory, data } => results::Results::read(&directory)
+            .map(|results| print!("{}", report::page(&results, data.trim_end_matches('/')))),
         Command::Show { directory } => results::Results::read(&directory).map(|results| {
             for run in &results.runs {
                 println!("{}", run::describe(run));
@@ -168,7 +196,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn measure(plan: Plan) -> Result<(), String> {
+fn measure(plan: Plan) -> Result<results::Results, String> {
     // Every thread of the load inherits this.
     plan.load_cpus.confine()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -177,7 +205,7 @@ fn measure(plan: Plan) -> Result<(), String> {
         .build()
         .map_err(|e| format!("cannot start: {e}"))?;
     let out = plan.out.clone();
-    runtime.block_on(run::run(plan))?;
+    let results = runtime.block_on(run::run(plan))?;
     println!("the results are in {}", out.display());
-    Ok(())
+    Ok(results)
 }
