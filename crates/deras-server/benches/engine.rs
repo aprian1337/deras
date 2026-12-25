@@ -32,8 +32,8 @@ use deras_proto::api::{Acks, Position};
 use deras_proto::subject::Pattern;
 use deras_proto::{Offset, PartitionUid, StreamUid};
 use deras_server::engine::{
-    DataConfig, DataOp, Done, Offsets, OpenPartition, Partitions, ProduceOp, ReadOp, StreamView,
-    sample,
+    Claim, DataConfig, DataOp, Done, Offsets, OpenPartition, Partitions, ProduceOp, ReadOp,
+    StreamView, sample,
 };
 use deras_storage::{LogConfig, Partition, PartitionConfig, ProducerConfig, TailCache};
 use gungraun::{
@@ -111,6 +111,7 @@ fn round(busy: &mut Busy) {
         batches.clear();
         batches.extend_from_slice(&busy.batch);
         let op = DataOp::Produce(ProduceOp {
+            claim: Claim::none(),
             partition: P,
             acks: Acks::Quorum,
             batches,

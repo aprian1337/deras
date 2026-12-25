@@ -439,13 +439,7 @@ async fn start_tasks<F: Fs + Clone + 'static>(
             (start, None)
         }
     };
-    let hub = Rc::new(Hub::new(
-        ring,
-        clock,
-        pool,
-        start.view,
-        data_config.max_jobs,
-    ));
+    let hub = Rc::new(Hub::new(ring, clock, pool, start.view, &data_config));
     let opened = start.partitions.len();
     hub::open_partitions(&hub, &mut data, start.partitions).await?;
     let seeded = match meta {
@@ -615,8 +609,7 @@ impl Drop for Open {
 /// in while the answers to earlier ones are on their way; the other half
 /// writes. The session's answers come from its mailbox on the hub.
 async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
-    let hub = &shard.hub;
-    let clock = shard.clock;
+    let (hub, clock) = (&shard.hub, shard.clock);
     let (conn, number) = hub.open();
     let mut session = Session::open(
         Rc::clone(&shard.node),
@@ -625,9 +618,12 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
         host,
         clock.now(),
     )
-    .with_pool(hub.pool().clone());
+    .with_pool(hub.pool().clone())
+    .with_budget(hub.unwritten().clone());
     let (reader, mut writer) = stream.split();
-    let mut output = Vec::new();
+    let mut output;
+    // How much was written at a time lately, as a guess at the next.
+    let mut typical = 0;
     let mut reading = pin!(read_from(reader, Vec::with_capacity(READ_BUFFER)));
     let mut timer = Timer::new(clock, wake_at(&session));
     let mut stop = pin!(shard.shutdown.wait());
@@ -646,7 +642,9 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
             if timer.sleep.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(Wake::Timer);
             }
-            if let Poll::Ready(read) = reading.as_mut().poll(cx) {
+            if hub.unwritten().poll_room(cx).is_ready()
+                && let Poll::Ready(read) = reading.as_mut().poll(cx)
+            {
                 return Poll::Ready(Wake::Read(read));
             }
             waited = true;
@@ -661,6 +659,9 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
         if !waited {
             yield_now().await;
         }
+        // A buffer is taken for the answers only while there are some, so
+        // that connections with nothing to say hold none.
+        output = hub.pool().take(typical);
         let keep = match event {
             Wake::Read((reader, (result, mut input))) => {
                 let mut open = matches!(result, Ok(n) if n > 0);
@@ -669,7 +670,8 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
                 while open {
                     let next = take_input(&mut session, hub, conn, clock, &mut input, &mut output);
                     open = next != Step::Close
-                        && write_out(&mut writer, &mut output, &session, &mut timer).await;
+                        && write_out(&mut writer, &mut output, &session, &mut timer, &mut typical)
+                            .await;
                     if let Step::Read { .. } = next {
                         break;
                     }
@@ -684,7 +686,7 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
             Wake::Mail => {
                 hub.deliver(conn, &mut session, &mut output);
                 hub.dispatch(conn, &mut session, &mut output);
-                write_out(&mut writer, &mut output, &session, &mut timer).await
+                write_out(&mut writer, &mut output, &session, &mut timer, &mut typical).await
             }
             Wake::Timer => {
                 let now = clock.now();
@@ -694,7 +696,7 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
                     session.expire(now, &mut output);
                     hub.dispatch(conn, &mut session, &mut output);
                     timer = Timer::new(clock, wake_at(&session));
-                    write_out(&mut writer, &mut output, &session, &mut timer).await
+                    write_out(&mut writer, &mut output, &session, &mut timer, &mut typical).await
                 }
             }
             Wake::Stop => {
@@ -707,6 +709,7 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
                 false
             }
         };
+        hub.pool().give(output);
         if !keep {
             break;
         }
@@ -775,16 +778,19 @@ fn take_input(
 /// Writes what the session answered. A write is not interrupted by
 /// shutdown, since half a frame would leave the client unable to read the
 /// rest, but a client that stops reading is closed at the session's expiry.
-/// Returns whether the connection stays open.
+/// Returns whether the connection stays open, and leaves in `typical` how
+/// much was written.
 async fn write_out<S: Stream>(
     writer: &mut S,
     output: &mut Vec<u8>,
     session: &Session,
     timer: &mut Timer,
+    typical: &mut usize,
 ) -> bool {
     if output.is_empty() {
         return true;
     }
+    *typical = output.len();
     let mut write = pin!(write_all(writer, core::mem::take(output)));
     loop {
         match first(write.as_mut(), timer.sleep.as_mut()).await {
@@ -816,6 +822,7 @@ async fn drain<S: Stream>(
     output: &mut Vec<u8>,
 ) {
     let mut grace = pin!(compio::time::sleep(DRAIN_GRACE));
+    let mut typical = 0;
     while session.in_flight() > 0 {
         let mail = poll_fn(|cx| hub.poll_mail(conn, cx));
         if let Either::Right(()) = first(mail, grace.as_mut()).await {
@@ -823,6 +830,12 @@ async fn drain<S: Stream>(
         }
         hub.deliver(conn, session, output);
         hub.dispatch(conn, session, output);
+        // Written as it comes: the hub delivers no more than a write takes.
+        let mut never = Timer::new(clock, Instant::from_nanos(u64::MAX));
+        let written = write_out(writer, output, session, &mut never, &mut typical);
+        if !matches!(first(written, grace.as_mut()).await, Either::Left(true)) {
+            return;
+        }
     }
     session.end_all(
         ErrorCode::SHUTTING_DOWN,
@@ -831,7 +844,7 @@ async fn drain<S: Stream>(
     );
     hub.dispatch(conn, session, output);
     let mut never = Timer::new(clock, Instant::from_nanos(u64::MAX));
-    let _ = write_out(writer, output, session, &mut never).await;
+    let _ = write_out(writer, output, session, &mut never, &mut typical).await;
 }
 
 /// When the connection next has something to do without input: its

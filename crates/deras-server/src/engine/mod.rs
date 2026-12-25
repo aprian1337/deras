@@ -20,6 +20,8 @@
 //! repository; it is not a stable API.
 
 pub mod admin;
+mod budget;
+mod cold;
 mod data;
 mod error;
 pub mod local;
@@ -28,6 +30,7 @@ mod pool;
 pub mod sample;
 mod view;
 
+pub use budget::{Budget, Claim};
 pub use data::{
     DataConfig, DataOp, Done, Failure, OpenPartition, Partitions, ProduceDone, ProduceOp, PushDone,
     ReadDone, ReadOp, Removed, SubscribeOp, SubscriptionId, busy,

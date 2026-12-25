@@ -182,9 +182,9 @@ struct State {
 
 async fn run(seed: u64, plant: ServingPlant) -> ServingOutcome {
     let fs = MemFs::new();
-    let result = match State::open(seed, plant, fs).await {
+    let result = match Box::pin(State::open(seed, plant, fs)).await {
         Ok(mut state) => {
-            let result = state.run().await;
+            let result = Box::pin(state.run()).await;
             return ServingOutcome {
                 outcome: Outcome {
                     seed,
@@ -278,7 +278,7 @@ impl State {
             steps: 0,
             tally: ServingTally::default(),
         };
-        state.setup().await?;
+        Box::pin(state.setup()).await?;
         Ok(state)
     }
 
@@ -300,14 +300,13 @@ impl State {
         let mut out = Vec::new();
         session.receive(self.now, &input, &mut out);
         let mut outs = [out];
-        self.node
-            .run(
-                core::slice::from_mut(&mut session),
-                &mut outs,
-                self.now,
-                self.wall_ms(),
-            )
-            .await;
+        Box::pin(self.node.run(
+            core::slice::from_mut(&mut session),
+            &mut outs,
+            self.now,
+            self.wall_ms(),
+        ))
+        .await;
         let [out] = outs;
         let frames = frames(&out);
         let Some((_, meta, _)) = frames.into_iter().find(|(h, _, _)| h.request_id.get() == 1)
@@ -459,9 +458,11 @@ impl State {
             self.outs[i] = out;
         }
         let wall = self.wall_ms();
-        self.node
-            .run(&mut self.sessions, &mut self.outs, self.now, wall)
-            .await;
+        Box::pin(
+            self.node
+                .run(&mut self.sessions, &mut self.outs, self.now, wall),
+        )
+        .await;
         // Answers travel back a piece at a time too, so a cut loses some.
         for i in 0..self.clients.len() {
             let out = core::mem::take(&mut self.outs[i]);
@@ -846,9 +847,11 @@ impl State {
         let mut out = Vec::new();
         self.sessions[i].end_all(ErrorCode::CANCELLED, "cut", &mut out);
         let wall = self.wall_ms();
-        self.node
-            .run(&mut self.sessions, &mut self.outs, self.now, wall)
-            .await;
+        Box::pin(
+            self.node
+                .run(&mut self.sessions, &mut self.outs, self.now, wall),
+        )
+        .await;
         self.outs[i].clear();
         self.reconnect(i);
     }
@@ -952,14 +955,13 @@ impl State {
                 session.receive(self.now, &input, &mut out);
                 let mut outs = [out];
                 let wall = self.wall_ms();
-                self.node
-                    .run(
-                        core::slice::from_mut(&mut session),
-                        &mut outs,
-                        self.now,
-                        wall,
-                    )
-                    .await;
+                Box::pin(self.node.run(
+                    core::slice::from_mut(&mut session),
+                    &mut outs,
+                    self.now,
+                    wall,
+                ))
+                .await;
                 let [out] = outs;
                 let Some((_, _, data)) = frames(&out)
                     .into_iter()

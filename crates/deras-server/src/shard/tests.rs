@@ -150,9 +150,12 @@ impl Served {
         let hub = Rc::new(Hub::new(
             ring,
             clock,
-            Pool::new(4, 1024),
+            Pool::own(),
             Arc::default(),
-            64,
+            &DataConfig {
+                max_jobs: 64,
+                ..DataConfig::small()
+            },
         ));
         Rc::new(Shard {
             node: Rc::new(conn::Node {
@@ -358,4 +361,33 @@ fn a_node_that_was_not_told_to_poll_fell_back() {
     assert!(!fell_back(1, Driver::Auto, Polling), "one says it");
     assert!(!fell_back(0, Driver::Auto, IoUring));
     assert!(!fell_back(0, Driver::Polling, Polling));
+}
+
+#[test]
+fn a_connection_reads_no_requests_while_too_much_waits_to_be_written() {
+    let listener = bind_std("127.0.0.1:0".parse().unwrap(), false).unwrap();
+    let addr = listener.local_addr().unwrap();
+    runtime(deras_io::compio::Driver::Polling)
+        .unwrap()
+        .block_on(async {
+            let mut client = CompioNetwork.connect(addr).await.unwrap();
+            let listener = CompioListener::from_std(listener).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let shard = SLOW.shard();
+            let claim = shard.hub.unwritten().claim(usize::MAX / 2);
+            let served = Rc::clone(&shard);
+            compio::runtime::spawn(async move { connection(stream, "", &served).await }).detach();
+            write_all(&mut client, hello()).await.0.unwrap();
+            let mut got = Vec::with_capacity(4096);
+            {
+                let early = answer(&mut client, &mut got, PREAMBLE.len());
+                let early = compio::time::timeout(Duration::from_millis(100), early).await;
+                assert!(early.is_err(), "answered before there is room");
+            }
+            drop(claim);
+            got = Vec::with_capacity(4096);
+            let late = answer(&mut client, &mut got, PREAMBLE.len());
+            let late = compio::time::timeout(Duration::from_secs(5), late).await;
+            assert_eq!(late.unwrap(), Some(1));
+        });
 }

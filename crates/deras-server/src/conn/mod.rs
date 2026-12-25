@@ -60,7 +60,8 @@ use deras_proto::frame::{
 use deras_proto::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid};
 
 use crate::engine::{
-    DataOp, Done, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp, SubscriptionId, View,
+    Budget, DataOp, Done, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp, SubscriptionId,
+    View,
 };
 use calls::{Kind as CallKind, Part, Slots};
 
@@ -262,6 +263,10 @@ pub struct Session {
     calls: Slots,
     work: Vec<Work>,
     pool: Pool,
+    /// Counts the batches taken in and not yet written.
+    unwritten: Budget,
+    /// How much the last read brought, as a guess at the next.
+    typical_read: usize,
     /// Reused to encode responses with a part per partition.
     produce_parts: Vec<ProducePartitionResponse<'static>>,
     fetch_parts: Vec<FetchPartitionResponse>,
@@ -292,6 +297,8 @@ impl Session {
             calls,
             work: Vec::new(),
             pool: Pool::own(),
+            unwritten: Budget::new(usize::MAX),
+            typical_read: 0,
             produce_parts: Vec::new(),
             fetch_parts: Vec::new(),
         }
@@ -361,6 +368,14 @@ impl Session {
     #[must_use]
     pub fn with_pool(mut self, pool: Pool) -> Self {
         self.pool = pool;
+        self
+    }
+
+    /// Counts the batches it takes in against `unwritten` from now on. The
+    /// driver reads no more requests while that is spent.
+    #[must_use]
+    pub fn with_budget(mut self, unwritten: Budget) -> Self {
+        self.unwritten = unwritten;
         self
     }
 
@@ -750,7 +765,7 @@ impl Session {
         let Some(index) = self.take_slot(header, CallKind::Admin, deadline, out) else {
             return;
         };
-        let mut copy = self.pool.take();
+        let mut copy = self.pool.take(meta.len());
         copy.extend_from_slice(meta);
         let slot = self.calls.get_mut(index);
         slot.outstanding = 1;
@@ -825,11 +840,11 @@ impl Session {
         let mut batches = frame.batches();
         let mut forwarded = Forwarded::None;
         for (part, partition) in request.partitions.iter().enumerate() {
-            let mut buffer = self.pool.take();
-            for _ in 0..partition.batch_count {
-                if let Some(Ok(batch)) = batches.next() {
-                    buffer.extend_from_slice(batch);
-                }
+            let count = partition.batch_count as usize;
+            let len = batches.clone().take(count).flatten().map(<[u8]>::len).sum();
+            let mut buffer = self.pool.take(len);
+            for batch in batches.by_ref().take(count).flatten() {
+                buffer.extend_from_slice(batch);
             }
             let call = match index {
                 Some(index) => {
@@ -857,6 +872,7 @@ impl Session {
                 op: WorkOp::Data(DataOp::Produce(ProduceOp {
                     partition: partition.partition_uid,
                     acks: request.acks,
+                    claim: self.unwritten.claim(buffer.capacity()),
                     batches: buffer,
                     count: partition.batch_count,
                 })),
@@ -1009,7 +1025,7 @@ impl Session {
                 position: part.position,
                 max_bytes: part.max.saturating_sub(held),
                 filter: filter.clone(),
-                out: self.pool.take(),
+                out: self.pool.take(self.typical_read),
             });
             self.work.push(Work {
                 call,
@@ -1032,6 +1048,7 @@ impl Session {
         done: ReadDone,
         out: &mut Vec<u8>,
     ) {
+        self.typical_read = done.data.len();
         let slot = self.calls.get_mut(index);
         // An answer from an earlier round of the fetch is stale.
         let part = slot.parts.get_mut(call.part as usize);
@@ -1049,13 +1066,14 @@ impl Session {
         // round adds to it.
         if part.data.is_empty() {
             let empty = core::mem::replace(&mut part.data, done.data);
+            part.claim = done.claim;
             self.pool.give(empty);
         } else {
             // Only the first batch of a part may go past its limit: what a
             // later read brings beyond it waits for the next fetch.
             let mut total = part.data.len();
             let (bytes, _) = keep_within(&done.data, &mut total, part.max as usize);
-            match deras_proto::batch::decode(
+            let taken = match deras_proto::batch::decode(
                 &done.data[bytes..],
                 part.partition,
                 &deras_proto::batch::Limits::DEFAULT,
@@ -1063,14 +1081,16 @@ impl Session {
                 Ok(deras_proto::batch::Decoded::Batch(view, _)) => {
                     part.next_offset = view.base_offset();
                     part.position = Position::Offset(part.next_offset);
-                    part.data.extend_from_slice(&done.data[..bytes]);
                     part.full = true;
+                    &done.data[..bytes]
                 }
                 // Nothing was left out, or the batch left out is one this
                 // node cannot read here: the read is returned whole, so that
                 // the fetch never skips a batch.
-                _ => part.data.extend_from_slice(&done.data),
-            }
+                _ => &done.data[..],
+            };
+            part.data.extend_from_slice(taken);
+            part.claim.grow(taken.len());
             self.pool.give(done.data);
         }
         if self.calls.get(index).outstanding == 0 {
