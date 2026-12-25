@@ -153,3 +153,11 @@ fn scenario_outcomes_are_pinned() {
     seed 3: trace f3ef8d049dc8e254, 209 steps, Ok(())
     ");
 }
+
+/// A seed a nightly run found: halts armed while recovering interrupt the
+/// closing of the log over and over.
+#[test]
+fn a_log_closes_after_many_interruptions() {
+    let run = scenario::partition_log(24_974_589_156);
+    assert!(run.outcome.result.is_ok(), "{:?}", run.outcome.result);
+}

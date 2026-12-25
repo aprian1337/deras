@@ -49,7 +49,7 @@ fn a_replay_larger_than_the_cache_leaves_recent_reads_in_memory() {
         hot_file_reads: 0,
         evictions: 14825,
     }
-    digest 727220922b2d058c
+    digest 72556c5c82d0062d
     ");
 }
 
@@ -74,5 +74,15 @@ fn planted_flaws_are_caught() {
             })
             .count();
         assert!(caught >= 6, "{plant:?} caught on {caught} of 8 seeds");
+    }
+}
+
+/// Seeds a nightly run found: the smallest caches with the widest index
+/// intervals and large batches.
+#[test]
+fn the_smallest_cache_has_recent_data_to_read() {
+    for seed in [24_974_602_902, 24_975_052_568, 24_974_904_417] {
+        let run = scenario::cold_reads(seed);
+        assert!(run.outcome.result.is_ok(), "{:?}", run.outcome.result);
     }
 }

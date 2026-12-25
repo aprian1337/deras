@@ -32,7 +32,7 @@ seed 7: partition log: 350 steps, trace e8e12c387d86408e
 seed 7: retention: 439 steps, trace a8bfaa637568e778
 seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
 seed 7: stream catalog: 239 steps, trace bfc6c4e38eae0125
-seed 7: cold reads: 619 steps, trace f0f445d1bb9ac4dd
+seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
 seed 7: serving: 406 steps, trace 6f7ec79fb92bb0c8
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
