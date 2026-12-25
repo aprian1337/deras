@@ -419,8 +419,10 @@ impl Cluster {
         // The node may have started again somewhere else.
         let newest = self.newest();
         lock(&self.state).doubted = newest;
-        // Only when the node itself can be reached is its port the problem.
-        if pick(&self.entry, open).is_some() {
+        // Only when the node itself can be reached is its port the problem,
+        // and only if it still is its port: others may have asked meanwhile.
+        let current = self.addresses(key).is_ok_and(|(_, now)| now == own);
+        if current && pick(&self.entry, open).is_some() {
             lock(&self.state)
                 .indirect
                 .insert(key.0, Instant::now() + RETRY_DIRECT_AFTER);
