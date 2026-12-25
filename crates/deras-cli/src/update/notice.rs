@@ -40,8 +40,11 @@ impl Notice {
             command,
             Command::Version(_) | Command::Upgrade(_) | Command::Reference
         );
-        let terminal = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
-        let person = terminal && !own && !out.is_quiet() && !out.is_json();
+        let terminals = [
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+        ];
+        let person = terminals == [true; 2] && !own && !out.is_quiet() && !out.is_json();
         if !person || !allowed(|name| std::env::var(name).ok()) || trust().is_empty() {
             return Self::Unwanted;
         }

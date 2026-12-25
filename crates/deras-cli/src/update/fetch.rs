@@ -20,8 +20,8 @@ const URL_VARIABLE: &str = "DERAS_UPDATE_URL";
 /// How long the list may take, and a file of a release.
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const FILE_TIMEOUT: Duration = Duration::from_mins(10);
-/// The largest installer script anyone downloads.
-const MAX_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
+/// The largest installer script anyone downloads, 4 MiB.
+const MAX_SCRIPT_BYTES: usize = 4_194_304;
 
 /// Where the release list is.
 #[derive(Clone, Debug, PartialEq, Eq)]
