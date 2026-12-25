@@ -57,9 +57,9 @@ const questions = [
   },
   {
     q: 'How is a share group different from a consumer group?',
-    a: 'A consumer group splits partitions across its members, and each reads its partitions in order. A share group hands out single records, so many workers can share one partition and acknowledge each record on its own. Both arrive in M2.',
-    href: '/docs/how-it-works/delivery-semantics/',
-    link: 'Delivery semantics',
+    a: 'A consumer group splits partitions across its members, and each reads its partitions in order. A share group hands out single records, so many workers can share one partition and acknowledge each record on its own. Share groups work today, as queues; consumer groups come next.',
+    href: '/docs/how-it-works/subscriptions/',
+    link: 'Subscriptions',
   },
   {
     q: 'What does it run on?',

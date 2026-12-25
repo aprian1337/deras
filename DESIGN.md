@@ -84,7 +84,7 @@ Shared:
 
 Hover shades: `accent` #ff7c33 for the primary button, `raised` #21476f for night buttons.
 
-The diagram in the window: ready records #1d2740 with a #3a4763 outline; in flight #33507a with #6f8fbf; acknowledged #141c2e with #2a3550 (also the outline of an empty slot); falling records #a7b8d0; the workers' lines #5d7091.
+The diagram in the window: ready records #1d2740 with a #3a4763 outline; in flight #33507a with #6f8fbf; waiting for another try, the ready fill with the in-flight outline; acknowledged #141c2e with #2a3550 (also the outline of an empty slot); falling records #a7b8d0; the workers' lines #5d7091.
 
 Docs only, for Starlight's grey and accent steps. By day: #1c3550, #8094a8, #c9d8e4, #ecf5fa, and accent shades #fde3d1 and #6b2405. At night: #e2e8f0, #6a8099, #24456a, and accent shades #3b1d0c and #ffd0b3.
 

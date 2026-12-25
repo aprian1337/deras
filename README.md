@@ -47,9 +47,13 @@ In a second terminal:
 deras stream create orders --partitions 3
 deras produce orders '{"id":7}' --key customer-1
 deras consume orders
+
+deras queue create emails      # work that is handed out, acked and retried
+deras produce emails '{"to":"ana@example.com"}'
+deras queue consume emails
 ```
 
-The [quickstart](https://deras.aprian1337.dev/docs/get-started/quickstart/) goes on from there, and a [tutorial](https://deras.aprian1337.dev/docs/get-started/rust-program/) builds two small Rust programs on it. The simulator and the full test suite run from the same clone:
+The [quickstart](https://deras.aprian1337.dev/docs/get-started/quickstart/) goes on from there. The tutorials cover [streams](https://deras.aprian1337.dev/docs/get-started/first-stream/), [queues](https://deras.aprian1337.dev/docs/get-started/first-queue/), and programs in Rust for [both](https://deras.aprian1337.dev/docs/get-started/rust-program/) [of them](https://deras.aprian1337.dev/docs/get-started/first-worker/). The simulator and the full test suite run from the same clone:
 
 ```sh
 cargo xtask sim --seeds 1000   # 1000 simulated runs under network faults
@@ -65,8 +69,8 @@ seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
 seed 7: stream catalog: 239 steps, trace 979088fe9a2bd3a6
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
-seed 7: serving: 406 steps, trace 29ff7d07a4894a69
-seed 7: share groups: 350 steps, trace c52c1f85b7705624
+seed 7: serving: 406 steps, trace f6ce3181df4b2f78
+seed 7: share groups: 350 steps, trace 7d77c4eecad74c48
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
 all invariants held
 ```
@@ -229,7 +233,7 @@ The first report that compares Deras with other brokers, across eleven workloads
 
 ## Status
 
-The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. M2, queues and consumer groups, is in progress. The first release, 0.0.2, has both.
+The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. Of M2, queues work, and consumer groups are next. The first release, 0.0.2, has both.
 
 Each milestone from M2 ships as one release on the 0.0 line: M1 and M2 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
 

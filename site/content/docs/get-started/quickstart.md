@@ -90,5 +90,6 @@ Problems go to standard error, and the [exit status](@/docs/reference/command-ou
 ## Where to go next
 
 - [Your first stream](@/docs/get-started/first-stream.md): what partitions, keys and offsets do, and how to read history again.
+- [Your first queue](@/docs/get-started/first-queue.md): work that is handed out, acked and retried.
 - [Your first Rust program](@/docs/get-started/rust-program.md): the same from code.
 - [Deploy one node](@/docs/guides/single-node.md): a node that keeps its data and starts with the machine.

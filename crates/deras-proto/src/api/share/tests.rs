@@ -319,5 +319,15 @@ proptest! {
             .collect();
         let mut meta = Vec::new();
         round_trip(SettleResponse::new(status(&status_spec), List::new(&lost)), &mut meta);
+        for to in [
+            SubscriptionStart::Earliest,
+            SubscriptionStart::Latest,
+            SubscriptionStart::Timestamp(i64::from(numbers[0])),
+        ] {
+            let mut meta = Vec::new();
+            round_trip(PurgeSubscriptionRequest::new(partition, subscription, to), &mut meta);
+        }
+        let mut meta = Vec::new();
+        round_trip(PurgeSubscriptionResponse::new(status(&status_spec), numbers[1].into()), &mut meta);
     }
 }

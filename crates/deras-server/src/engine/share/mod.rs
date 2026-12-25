@@ -36,7 +36,7 @@ use self::deliver::Seat;
 use self::journal::{Journal, JournalFailure, image_of};
 use self::stretch::Found;
 pub(super) use self::stretch::{Reads, Stretch};
-use super::budget::Budget;
+use super::budget::{Budget, Claim};
 use super::data::{DataOp, Done, Failure, SubscriptionId};
 use super::error::{DISK_FULL_RETRY_MS, storage_failure};
 use super::pool::Pool;
@@ -46,6 +46,12 @@ pub use self::deliver::HandedDone;
 
 /// Bytes of the log that one group looks at in a step.
 const LOOK_BYTES: usize = 1 << 20;
+
+/// What a stray takes in memory.
+const STRAY_BYTES: usize = 100;
+
+/// Strays a group may have whatever others do.
+const OWN_STRAYS: usize = 1000;
 
 /// How long the groups of a partition rest after the disk had no room for
 /// their journal.
@@ -86,13 +92,36 @@ pub struct SettleOp {
     pub answered: bool,
 }
 
-/// Which settlements counted.
+/// Drops the messages of a group before a point of the log.
+#[derive(Clone, Copy, Debug)]
+pub struct PurgeOp {
+    /// The partition.
+    pub partition: PartitionUid,
+    /// The subscription.
+    pub subscription: SubscriptionUid,
+    /// The first message it keeps.
+    pub to: Start,
+}
+
+/// Which settlements counted, or what a purge came to.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SettleDone {
     /// `None` when the settlements are written, or why nothing was settled.
     pub failure: Option<Failure>,
     /// Those that did not count.
     pub lost: Vec<Range>,
+    /// Messages that a purge dropped.
+    pub purged: u64,
+}
+
+impl SettleDone {
+    /// Nothing was done, because of `failure`.
+    pub(crate) fn failed(failure: Failure) -> Self {
+        Self {
+            failure: Some(failure),
+            ..Self::default()
+        }
+    }
 }
 
 /// A copy of dying messages, on its way to the dead-letter stream.
@@ -135,6 +164,7 @@ pub(super) struct Shard<'a, R> {
     pub(super) buffers: &'a mut FilterBuffers,
     pub(super) pool: &'a Pool,
     pub(super) unsent: &'a Budget,
+    pub(super) waiting: &'a Budget,
     pub(super) max_push: usize,
     pub(super) done: &'a mut Vec<(R, Done)>,
     pub(super) burials: &'a mut Vec<Burial>,
@@ -148,6 +178,9 @@ struct Member<R> {
     view: Arc<SubscriptionView>,
     group: Group,
     seats: Vec<Seat<R>>,
+    /// The strays the shard's budget counts, and its claim on them, if there
+    /// are any. Boxed, since most groups have none.
+    waiting: Option<Box<(usize, Claim)>>,
     /// Reads for the group that waited for the disk.
     tries: u8,
     /// Dying messages whose copy is under way.
@@ -309,17 +342,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         let mut new = Vec::new();
         for view in &home.stream.subscriptions {
             if !self.groups.contains_key(&view.uid) {
-                let start = match view.start {
-                    Start::Earliest => home.log.start_offset(),
-                    Start::Latest => home.log.committed_offset(),
-                    Start::Timestamp(ms) => home
-                        .log
-                        .offset_for_time(ms)
-                        .await
-                        .map_err(|e| storage_failure(&e))?
-                        .unwrap_or_else(|| home.log.committed_offset()),
-                };
-                new.push((view, start.get()));
+                let start = begin(home.log, view.start).await?;
+                new.push((view, start));
             }
         }
         if gone.is_empty() && new.is_empty() && !self.needs_snapshot {
@@ -466,16 +490,13 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         match settled {
             Ok(lost) => {
-                let failure = None;
-                self.replies.push((reply, SettleDone { failure, lost }));
-            }
-            Err(failure) => {
                 let answer = SettleDone {
-                    failure: Some(failure),
-                    lost: Vec::new(),
+                    lost,
+                    ..SettleDone::default()
                 };
-                done.push((reply, Done::Settled(answer)));
+                self.replies.push((reply, answer));
             }
+            Err(failure) => done.push((reply, Done::Settled(SettleDone::failed(failure)))),
         }
     }
 
@@ -485,13 +506,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         now: Instant,
         wall_ms: i64,
     ) -> Result<Vec<Range>, Failure> {
-        if self.rests_until.is_some() {
-            return Err(Failure::new(
-                ErrorCode::STORAGE_FULL,
-                "the disk has no room to write down what was settled; retry once it has",
-            )
-            .retry_after(u32::try_from(FULL_WAIT.as_millis()).unwrap_or(u32::MAX)));
-        }
+        self.takes_changes()?;
         let member = self.member(op.subscription)?;
         let group = &mut member.group;
         let through = |s: &share::Settlement| s.how == How::AckThrough;
@@ -515,6 +530,39 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         self.active = true;
         Ok(lost)
+    }
+
+    /// Whether there is room to write down what changes.
+    fn takes_changes(&self) -> Result<(), Failure> {
+        if self.rests_until.is_none() {
+            return Ok(());
+        }
+        Err(Failure::new(
+            ErrorCode::STORAGE_FULL,
+            "the disk has no room to write down what was settled; retry once it has",
+        )
+        .retry_after(u32::try_from(FULL_WAIT.as_millis()).unwrap_or(u32::MAX)))
+    }
+
+    /// Drops the messages of a group before a point of `log`; the answer
+    /// waits for the journal.
+    pub(super) async fn purge(
+        &mut self,
+        op: &PurgeOp,
+        log: &mut PartitionLog<S>,
+        reply: &R,
+    ) -> Result<(), Failure> {
+        self.takes_changes()?;
+        self.member(op.subscription)?;
+        let to = begin(log, op.to).await?;
+        let purged = self.member(op.subscription)?.group.purge_below(to);
+        self.active = true;
+        let answer = SettleDone {
+            purged,
+            ..SettleDone::default()
+        };
+        self.replies.push((reply.clone(), answer));
+        Ok(())
     }
 
     fn member(&mut self, subscription: SubscriptionUid) -> Result<&mut Member<R>, Failure> {
@@ -606,6 +654,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             for handed in self.handed.drain(..) {
                 member.assign(&handed, shard.now);
             }
+            member.claim(shard.waiting);
             changed |= member.group.has_changes();
         }
         if changed {
@@ -711,8 +760,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             return failure;
         }
         for (_, answer) in &mut self.replies {
-            answer.failure = Some(failure.clone());
-            answer.lost.clear();
+            *answer = SettleDone::failed(failure.clone());
         }
         let caches = (&mut *shard.no_tail, &mut *shard.reads.segments);
         match self.journal.replay(caches).await {
@@ -757,9 +805,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
     /// Stops serving the groups: every consumer learns why.
     pub(super) fn fail(&mut self, failure: &Failure, done: &mut Vec<(R, Done)>) {
         self.failed.get_or_insert_with(|| failure.clone());
-        for (reply, mut answer) in self.replies.drain(..) {
-            answer.failure = Some(failure.clone());
-            answer.lost.clear();
+        for (reply, _) in self.replies.drain(..) {
+            let answer = SettleDone::failed(failure.clone());
             done.push((reply, Done::Settled(answer)));
         }
         for member in self.groups.values_mut() {
@@ -827,6 +874,7 @@ impl<R: Clone> Member<R> {
             view: Arc::clone(view),
             group,
             seats: Vec::new(),
+            waiting: None,
             tries: 0,
             burying: 0,
             bury_at: None,
@@ -861,6 +909,10 @@ impl<R: Clone> Member<R> {
         let mut looked = Looked::default();
         let mut left = LOOK_BYTES;
         while let Some(from) = self.group.wants() {
+            // The locks and waits of its own strays bring the group back.
+            if self.group.strays() >= OWN_STRAYS && shard.waiting.is_spent() {
+                break;
+            }
             if from >= log.committed_offset().get() {
                 break;
             }
@@ -875,6 +927,7 @@ impl<R: Clone> Member<R> {
                 Found::Here(at) => {
                     left = left.saturating_sub(shard.stretch.batch(at).2.len());
                     self.load(at, log.partition(), shard);
+                    self.claim(shard.waiting);
                 }
                 Found::Damaged(damage) => {
                     self.lose(from, &damage);
@@ -889,6 +942,19 @@ impl<R: Clone> Member<R> {
             }
         }
         looked
+    }
+
+    /// Counts what the group keeps in memory now.
+    fn claim(&mut self, budget: &Budget) {
+        let strays = self.group.strays();
+        if strays == 0 {
+            self.waiting = None;
+            return;
+        }
+        let waiting = self.waiting.get_or_insert_default();
+        if strays != waiting.0 {
+            **waiting = (strays, budget.claim(strays * STRAY_BYTES));
+        }
     }
 
     /// Passes over what the disk damaged, from `from` on.
@@ -994,6 +1060,20 @@ fn meta_of(
         deliver_at_ms: fields.deliver_at_ms.unwrap_or(0),
         expires_at_ms: fields.expires_at_ms.unwrap_or(0),
     })
+}
+
+/// The offset where a group that begins at `start` begins.
+async fn begin<S: Fs + Clone>(log: &mut PartitionLog<S>, start: Start) -> Result<u64, Failure> {
+    let offset = match start {
+        Start::Earliest => log.start_offset(),
+        Start::Latest => log.committed_offset(),
+        Start::Timestamp(ms) => log
+            .offset_for_time(ms)
+            .await
+            .map_err(|e| storage_failure(&e))?
+            .unwrap_or_else(|| log.committed_offset()),
+    };
+    Ok(offset.get())
 }
 
 fn add_counts(to: &mut Counts, from: &Counts) {

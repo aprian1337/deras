@@ -255,6 +255,48 @@ impl Cluster {
         .await
     }
 
+    /// A connection to the shard that serves a partition of `stream`, for a
+    /// request `api` that no other shard takes, and the generation of the
+    /// knowledge that led there. Knowledge up to `stale` was found wrong.
+    pub(crate) async fn to_served(
+        &self,
+        stream: &str,
+        (uid, partition): (StreamUid, PartitionUid),
+        stale: u64,
+        api: &'static str,
+    ) -> Result<(Arc<Conn>, u64), Error> {
+        let route = if stale == 0 {
+            self.stream(stream).await?
+        } else {
+            self.refresh(stream, stale).await?
+        };
+        let find = |route: &StreamRoute| {
+            let mut partitions = route.partitions.iter();
+            partitions
+                .find(|other| other.uid == partition)
+                .filter(|_| route.uid == uid)
+                .copied()
+                .ok_or_else(|| Error::Server {
+                    api,
+                    code: ErrorCode::UNKNOWN_STREAM,
+                    message: format!("stream {stream} was deleted, and another has its name now"),
+                })
+        };
+        match self.to_shard_of(&find(&route)?).await {
+            Ok(conn) => Ok((conn, route.generation)),
+            Err(error) => {
+                // The node may have started again with other ports. Failing to
+                // reach it makes the client ask, so look once at the answer.
+                let newer = self.stream(stream).await?;
+                if newer.generation == route.generation {
+                    return Err(error);
+                }
+                let conn = self.to_shard_of(&find(&newer)?).await?;
+                Ok((conn, newer.generation))
+            }
+        }
+    }
+
     fn slot(&self, key: (NodeId, ShardId)) -> Arc<Slot> {
         Arc::clone(lock(&self.state).slots.entry(key).or_default())
     }

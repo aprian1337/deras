@@ -5,8 +5,8 @@
 
 use super::{
     Arc, BTreeMap, Burial, ConsumeOp, Counts, Done, ErrorCode, Failure, Fs, Home, Instant, Notice,
-    PartitionUid, Partitions, Path, Reads, Served, SettleDone, SettleOp, Shard, Shares, Standing,
-    StreamUid, StreamView, SubscriptionUid, in_lanes,
+    PartitionUid, Partitions, Path, PurgeOp, Reads, Served, SettleDone, SettleOp, Shard, Shares,
+    Standing, StreamUid, StreamView, SubscriptionUid, in_lanes,
 };
 
 /// The served partitions, what of the shard their groups work with, and
@@ -45,6 +45,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             buffers: &mut self.filter_buffers,
             pool: &self.pool,
             unsent: &self.unsent,
+            waiting: &self.waiting,
             max_push: self.config.max_push_bytes as usize,
             done: &mut self.done,
             burials: &mut self.burials,
@@ -128,21 +129,31 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     shares.settle(op, reply, (now, wall_ms), &mut self.done);
                     return;
                 }
-                served
-                    .failed
-                    .as_ref()
-                    .or(served.unshared.as_ref())
-                    .cloned()
-                    .unwrap_or_else(|| super::super::share::unknown(op.subscription))
+                served.why_unshared(op.subscription)
             }
         };
         if op.answered {
-            let answer = SettleDone {
-                failure: Some(failure),
-                lost: Vec::new(),
-            };
+            let answer = SettleDone::failed(failure);
             self.done.push((reply, Done::Settled(answer)));
         }
+    }
+
+    pub(super) async fn purge(&mut self, op: PurgeOp, reply: R) {
+        let failure = match self.served.get_mut(&op.partition) {
+            None => Failure::unknown(op.partition),
+            Some(served) => match served.shares.as_mut() {
+                None => served.why_unshared(op.subscription),
+                Some(shares) => {
+                    let log = served.partition.log_mut();
+                    match shares.purge(&op, log, &reply).await {
+                        Ok(()) => return,
+                        Err(failure) => failure,
+                    }
+                }
+            },
+        };
+        let answer = SettleDone::failed(failure);
+        self.done.push((reply, Done::Settled(answer)));
     }
 
     /// The groups of a partition, for the tests.
@@ -260,6 +271,15 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
             self.publish_unshared();
         }
         result
+    }
+
+    /// Why the partition, which has no groups, does not have that of
+    /// `subscription`.
+    fn why_unshared(&self, subscription: SubscriptionUid) -> Failure {
+        let known = self.failed.as_ref().or(self.unshared.as_ref());
+        known
+            .cloned()
+            .unwrap_or_else(|| super::super::share::unknown(subscription))
     }
 
     /// Nobody knows which messages the groups are done with, so all that the

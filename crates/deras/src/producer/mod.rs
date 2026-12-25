@@ -429,7 +429,7 @@ impl Inner {
             key: message.key.as_deref(),
             value: message.value.as_deref(),
         };
-        let headers = Outbound::new(self.subject_of(message), &trace, &message.headers);
+        let headers = Outbound::new(self.subject_of(message), &trace, message);
         let len = BatchBuilder::new()
             .len_of(&record, headers)
             .map_err(|e| Error::InvalidMessage(e.to_string()))?
@@ -496,7 +496,7 @@ impl Inner {
         let settings = &self.context.settings;
         lane.append(
             message,
-            Outbound::new(self.subject_of(message), &checked.trace, &message.headers),
+            Outbound::new(self.subject_of(message), &checked.trace, message),
             checked.timestamp_ms,
             room,
             BatchLimit {
@@ -945,7 +945,7 @@ mod tests {
                 key: message.key.as_deref(),
                 value: message.value.as_deref(),
             };
-            let headers = Outbound::new("orders", &checked.trace, &message.headers);
+            let headers = Outbound::new("orders", &checked.trace, &message);
             builder.push(&record, headers).unwrap();
             let seal = deras_proto::batch::Seal {
                 partition_uid: deras_proto::PartitionUid::new(1),

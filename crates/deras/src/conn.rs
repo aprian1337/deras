@@ -627,6 +627,11 @@ impl Subscription {
     pub(crate) fn address(&self) -> &str {
         self.conn.address()
     }
+
+    /// The connection it is on, and its number there.
+    pub(crate) fn place(&self) -> (Arc<Conn>, RequestId) {
+        (Arc::clone(&self.conn), RequestId::new(self.pending.id))
+    }
 }
 
 impl Drop for Subscription {

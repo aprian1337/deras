@@ -1,7 +1,7 @@
 +++
 title = "Self-hosting"
 description = "Deras runs on your own machines. What that takes, and which way to deploy it."
-weight = 5
+weight = 7
 +++
 
 Deras is self-hosted. You run it on your own servers, VMs, or Kubernetes cluster. Nothing in it depends on a service run by the project, there is no license key, and no feature is kept for a paid edition: the whole product is Apache-2.0. The only outbound request it makes by default is a check for new releases, which you can turn off or point at your own mirror.

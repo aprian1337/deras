@@ -26,9 +26,9 @@ function describe(e: SimEvent): { kind: string; text: string } | null {
     case 'ack':
       return null;
     case 'fail':
-      return { kind: 'failed', text: `${pad(e.offset)} on worker ${e.worker + 1}` };
+      return { kind: 'failed', text: `${pad(e.offset)} on worker ${e.worker + 1}${e.wait === null ? '' : `, again in ${e.wait / 1000} s`}` };
     case 'expire':
-      return { kind: 'lease', text: `${pad(e.offset)} ran out${e.worker >= 0 ? ` on worker ${e.worker + 1}` : ''}, handed back` };
+      return { kind: 'lock', text: `${pad(e.offset)} ran out${e.worker >= 0 ? ` on worker ${e.worker + 1}` : ''}, handed back` };
     case 'crash':
       return { kind: 'stopped', text: `worker ${e.worker + 1}` };
     case 'recover':

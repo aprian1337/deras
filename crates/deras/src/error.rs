@@ -146,6 +146,25 @@ pub enum Error {
         /// The offset the next record gets.
         latest: Offset,
     },
+    /// A message of a queue was not the consumer's any more when it was
+    /// settled: its lock had run out and somebody else got it, or it was
+    /// settled before. If it was acked, the work may be done again.
+    #[error(
+        "the message at offset {offset} of partition {partition} of stream {stream} was not \
+         this consumer's any more{}",
+        if *unsure { ", unless an earlier try whose answer was lost settled it" } else { "" }
+    )]
+    LockLost {
+        /// The stream.
+        stream: String,
+        /// The message's partition.
+        partition: u32,
+        /// The message's offset.
+        offset: Offset,
+        /// Whether an earlier try to settle it had no answer, and may have
+        /// counted.
+        unsure: bool,
+    },
     /// A value could not be serialized.
     #[error("the message could not be serialized: {0}")]
     Serialize(String),
@@ -203,6 +222,7 @@ impl Error {
             | Self::NotCaptured { .. }
             | Self::UnknownPartition { .. }
             | Self::OffsetOutOfRange { .. }
+            | Self::LockLost { .. }
             | Self::Serialize(_)
             | Self::Deserialize { .. }
             | Self::Protocol { .. }

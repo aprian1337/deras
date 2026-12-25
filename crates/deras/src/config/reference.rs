@@ -31,6 +31,7 @@ fn page() -> String {
         ("Client", None),
         ("Producer", Some("producer.")),
         ("Consumer", Some("consumer.")),
+        ("Queue consumer", Some("queue.")),
     ] {
         let _ = writeln!(out, "## {title}\n");
         let of_part = |option: &&Spec| match prefix {
@@ -81,6 +82,8 @@ fn accepts(option: &Spec) -> &'static str {
             "`key_hash` (one key, one partition; without a key, a batch each in turn) or \
              `round_robin`"
         }
+        "AckMode" => "`auto` (by what the handler returns) or `manual` (the handler settles it)",
+        "OnDecodeError" => "`reject` (to the dead-letter stream) or `retry` (again after a wait)",
         other => panic!("the reference does not say what `{other}` takes"),
     }
 }

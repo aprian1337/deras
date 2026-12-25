@@ -450,7 +450,7 @@ fn mode_of(mode: SubscriptionMode) -> Result<Mode, Failure> {
     }
 }
 
-fn start_of(start: SubscriptionStart) -> Result<Start, Failure> {
+pub(crate) fn start_of(start: SubscriptionStart) -> Result<Start, Failure> {
     match start {
         SubscriptionStart::Earliest => Ok(Start::Earliest),
         SubscriptionStart::Latest => Ok(Start::Latest),

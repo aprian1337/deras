@@ -814,7 +814,8 @@ impl Catalog {
             });
         }
         // Dead letters wait for somebody to look at them.
-        let settings = Explicit::parse([("retention_ms", "-1")])?;
+        // Limits that somebody sets later win over whoever reads them.
+        let settings = Explicit::parse([("retention_ms", "-1"), ("keep_unread", "false")])?;
         Ok(Some(self.new_stream(
             name,
             Vec::new(),

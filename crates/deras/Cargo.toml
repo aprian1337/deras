@@ -38,10 +38,13 @@ tracing.workspace = true
 # Only by path, so that publishing leaves it out: it holds deras-server, which
 # is not on crates.io.
 deras-embedded = { path = "../deras-embedded" }
+# The server's share group, which the queue consumer is tested against.
+deras-core = { path = "../deras-core" }
+deras-io = { path = "../deras-io" }
 opentelemetry.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "test-util"] }
 
 [features]
 default = ["opentelemetry"]

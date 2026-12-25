@@ -21,6 +21,7 @@
 //! so that tests and fuzz targets can reach the configuration and the
 //! command line without starting a process.
 
+mod ahead;
 mod args;
 mod config;
 #[doc(hidden)]
@@ -54,6 +55,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ahead::Ahead;
 use args::{Args, Command, Rejected};
 use config::{Inputs, Loaded, Node, Problem};
 use deras_term::{
@@ -339,6 +341,7 @@ fn start_shards(node: &Node, disk: &impl Disk, supervisor: &Supervisor) -> ExitC
     // One clock for every shard: work that moves between them keeps its
     // deadlines.
     let epoch = Instant::now();
+    let ahead = Arc::new(Ahead::new(Duration::ZERO, node.shards));
     let stops = shard::Stops::new(node.shards);
     let rings = ring::ports(node.shards, ring::capacity_for(node.shards));
     let wiring = bound
@@ -359,6 +362,7 @@ fn start_shards(node: &Node, disk: &impl Disk, supervisor: &Supervisor) -> ExitC
                 ports: bound.ports.clone(),
                 pulse,
                 epoch,
+                ahead: Arc::clone(&ahead),
                 ring,
                 boot,
                 stops: Arc::clone(&stops),

@@ -127,12 +127,14 @@ impl Drop for Dev {
 /// Replaces what differs from run to run.
 fn steady(text: &str) -> String {
     let mut text = text.to_owned();
-    for (field, value) in [("\"id\":\"", "ID"), ("\"timestamp_ms\":", "0")] {
+    for (field, value) in [("\"id\":\"", "ID"), ("timestamp_ms\":", "0")] {
         let mut from = 0;
         while let Some(at) = text[from..].find(field) {
             let start = from + at + field.len();
             let len = text[start..].find([',', '"', '}']).unwrap();
-            text.replace_range(start..start + len, value);
+            if &text[start..start + len] != "null" {
+                text.replace_range(start..start + len, value);
+            }
             from = start;
         }
     }
@@ -240,7 +242,7 @@ fn a_wrong_command_line_gets_one_problem_and_its_fix() {
     ");
     insta::assert_snapshot!(wrong(&["stream", "delete", "a"]), @"
     error: deleting stream `a` removes every record in it, and nobody is there to ask
-      fix: add --yes to delete it without asking
+      fix: add --yes to do it without asking
     ");
     insta::assert_snapshot!(wrong(&["produce", "a", "b", "--file", "x"]), @"
     error: VALUE and --file PATH cannot be used together
@@ -674,4 +676,221 @@ fn a_closed_pipe_ends_the_command() {
     std::thread::sleep(Duration::from_millis(50));
     dev.run(&["produce", "sample", "more"]);
     assert_eq!(consume.wait().unwrap().code(), Some(1));
+}
+
+/// A queue from the terminal: made, watched, worked on, and its dead letters
+/// given back.
+#[test]
+fn a_session_with_a_queue() {
+    let dev = Dev::start(&["--no-sample"]);
+    let made = dev.run(&["queue", "create", "jobs", "--set", "max_deliveries=1"]);
+    assert_eq!(
+        made,
+        (
+            String::new(),
+            "created queue jobs with 1 partition\n".into()
+        )
+    );
+    let (_, said) = dev.run(&["queue", "consume", "jobs"]);
+    assert_eq!(said, "took 0 messages from jobs\n");
+    dev.run(&["produce", "jobs", "a", "b", "c", "d"]);
+    let (printed, said) = dev.run(&["queue", "consume", "jobs", "-n", "1"]);
+    assert_eq!(
+        (printed.as_str(), said.as_str()),
+        ("a\n", "took 1 message from jobs\n")
+    );
+
+    let (shown, _) = dev.run(&["queue", "describe", "jobs"]);
+    insta::assert_snapshot!(steady_table(&shown), @"
+    subscription  jobs
+    stream        jobs
+    id            ID
+    mode          shared
+    filter        >
+    consumers     0
+    not done      3
+    oldest        AGO
+
+    Settings:
+      dead_letter                 true                     default
+      dead_letter_expired         false                    default
+      lock_max_ms                 43200000                 default
+      lock_min_ms                 1000                     default
+      max_consumers               -1                       default
+      max_deliveries              1                        subscription
+      max_in_flight               2000                     default
+      max_in_flight_per_consumer  1000                     default
+      paused                      false                    default
+      retry                       exponential:1000:300000  default
+
+    Partitions:
+      partition  ready  in flight  waiting  dying  oldest offset  oldest
+      0          3      0          0        0      1              AGO
+    ");
+    let paused = dev.run(&["queue", "pause", "jobs"]).1;
+    assert_eq!(paused, "paused jobs\n");
+    assert_eq!(dev.run(&["queue", "consume", "jobs"]).0, "");
+    assert_eq!(dev.run(&["queue", "resume", "jobs"]).1, "resumed jobs\n");
+    let printed = dev.run(&["queue", "consume", "jobs", "-n", "2"]).0;
+    assert_eq!(printed, "b\nc\n");
+
+    let refused = deras(&["queue", "purge", "jobs", "--server", &dev.url]).output();
+    let refused = Ran::from(refused.unwrap());
+    assert_eq!(refused.status, 2);
+    insta::assert_snapshot!(refused.stderr, @"
+    error: purging `jobs` drops messages that nobody handled, and nobody is there to ask
+      fix: add --yes to do it without asking
+    ");
+    let kept = dev
+        .run(&["queue", "purge", "jobs", "--yes", "--before", "1h"])
+        .1;
+    assert_eq!(kept, "dropped 0 messages from jobs\n");
+    let purged = dev.run(&["queue", "purge", "jobs", "--yes"]).1;
+    assert_eq!(purged, "dropped 1 message from jobs\n");
+    assert_eq!(
+        dev.run(&["queue", "dead-letters", "jobs"]).1,
+        "jobs gave up on no message\n"
+    );
+    assert_eq!(
+        dev.run(&["queue", "redrive", "jobs"]).1,
+        "published 0 messages to jobs again\n"
+    );
+
+    dev.run(&["produce", "jobs", "e", "f", "g"]);
+    let no = ["queue", "consume", "jobs", "-n", "2", "--reject", "no\nway"];
+    assert_eq!(dev.run(&no).0, "e\nf\n");
+    let letters = until(|| {
+        let letters = dev.run(&["queue", "dead-letters", "jobs"]).0;
+        (letters.lines().count() == 3).then_some(letters)
+    });
+    let rows: Vec<_> = letters.lines().skip(1).collect();
+    let row = |line: &str| {
+        line.split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    for (row, (at, value)) in rows
+        .iter()
+        .map(|line| row(line))
+        .zip([("0/4", "e"), ("0/5", "f")])
+    {
+        assert_eq!((row[0].as_str(), row[2].as_str()), (at, "1"));
+        assert_eq!(row[3..], ["rejected:", "no…", value]);
+    }
+    let one = ["queue", "dead-letters", "jobs", "-n", "1"];
+    assert_eq!(dev.run(&one).1, "there may be more; -n N shows them\n");
+    let mut json = one.to_vec();
+    json.extend(["--output", "json"]);
+    insta::assert_snapshot!(steady(&dev.run(&json).0), @r#"{"kind":"dead_letter","schema":1,"stream":"jobs.dlq","partition":0,"offset":0,"timestamp_ms":0,"subject":"jobs","key":null,"key_base64":null,"value":"e","value_base64":null,"headers":[{"name":"x-deras-origin-stream","value":"jobs","value_base64":null},{"name":"x-deras-origin-partition","value":"0","value_base64":null},{"name":"x-deras-origin-offset","value":"4","value_base64":null},{"name":"x-deras-origin-subscription","value":"jobs","value_base64":null},{"name":"x-deras-origin-deliveries","value":"1","value_base64":null},{"name":"x-deras-origin-reason","value":"rejected","value_base64":null},{"name":"x-deras-origin-reason-text","value":"no\nway","value_base64":null}],"origin":{"stream":"jobs","partition":0,"offset":4,"subscription":"jobs","deliveries":1,"reason":"rejected","reason_text":"no\nway"}}"#);
+    let some = dev.run(&["queue", "redrive", "jobs", "-n", "1"]).1;
+    assert_eq!(some, "published 1 message to jobs again\n");
+    let rest = dev.run(&["queue", "redrive", "jobs", "--output", "json"]).0;
+    insta::assert_snapshot!(rest, @r#"{"kind":"redriven","schema":1,"stream":"jobs","subscription":"jobs","messages":1}"#);
+    assert_eq!(dev.run(&["queue", "consume", "jobs"]).0, "g\ne\nf\n");
+}
+
+#[test]
+fn a_session_with_subscriptions() {
+    let dev = Dev::start(&["--no-sample"]);
+    dev.run(&["stream", "create", "orders", "--partitions", "2"]);
+    let none = dev.run(&["subscription", "list", "orders"]).1;
+    insta::assert_snapshot!(none, @"stream orders has no subscriptions; deras subscription create STREAM NAME makes one");
+    let made = dev.run(&[
+        "subscription",
+        "create",
+        "orders",
+        "eu",
+        "--mode",
+        "key-shared",
+        "--filter",
+        "orders.eu.>",
+        "--from",
+        "latest",
+    ]);
+    assert_eq!(made.1, "created subscription eu of stream orders\n");
+    dev.run(&["subscription", "create", "orders", "all"]);
+    dev.run(&["produce", "orders", "x", "--partition", "1"]);
+    insta::assert_snapshot!(dev.run(&["subscription", "list", "orders"]).0, @"
+    subscription  mode        not done  in flight
+    eu            key-shared  1         0
+    all           shared      1         0
+    ");
+    let changed = dev.run(&[
+        "subscription",
+        "alter",
+        "orders",
+        "eu",
+        "--set",
+        "max_deliveries=3",
+        "--filter",
+        ">",
+    ]);
+    insta::assert_snapshot!(steady_table(&changed.0), @"
+    subscription  eu
+    stream        orders
+    id            ID
+    mode          key-shared
+    filter        >
+    consumers     0
+    not done      1
+    oldest        AGO
+
+    Settings:
+      dead_letter                 true                     default
+      dead_letter_expired         false                    default
+      lock_max_ms                 43200000                 default
+      lock_min_ms                 1000                     default
+      max_consumers               -1                       default
+      max_deliveries              3                        subscription
+      max_in_flight               2000                     default
+      max_in_flight_per_consumer  1000                     default
+      paused                      false                    default
+      retry                       exponential:1000:300000  default
+
+    Partitions:
+      partition  ready  in flight  waiting  dying  oldest offset  oldest
+      0          0      0          0        0      0              -
+      1          1      0          0        0      0              AGO
+    ");
+    let purged = dev
+        .run(&["subscription", "purge", "orders", "all", "--yes"])
+        .1;
+    assert_eq!(purged, "dropped 1 message from all\n");
+    let deleted = dev
+        .run(&["subscription", "delete", "orders", "all", "--yes"])
+        .1;
+    assert_eq!(deleted, "deleted subscription all\n");
+    let json = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.extend(["--output", "json"]);
+        steady(&dev.run(&args).0)
+    };
+    insta::assert_snapshot!(json(&["subscription", "describe", "orders", "eu"]), @r#"{"kind":"subscription","schema":1,"stream":"orders","name":"eu","id":"ID","mode":"key-shared","filter":null,"consumers":0,"backlog":1,"oldest_timestamp_ms":0,"settings":[{"name":"dead_letter","value":"true","source":"default"},{"name":"dead_letter_expired","value":"false","source":"default"},{"name":"lock_max_ms","value":"43200000","source":"default"},{"name":"lock_min_ms","value":"1000","source":"default"},{"name":"max_consumers","value":"-1","source":"default"},{"name":"max_deliveries","value":"3","source":"subscription"},{"name":"max_in_flight","value":"2000","source":"default"},{"name":"max_in_flight_per_consumer","value":"1000","source":"default"},{"name":"paused","value":"false","source":"default"},{"name":"retry","value":"exponential:1000:300000","source":"default"}],"partitions":[{"partition":0,"backlog":0,"ready":0,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":null},{"partition":1,"backlog":1,"ready":1,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":0}]}"#);
+    insta::assert_snapshot!(json(&["subscription", "list", "orders"]), @r#"{"kind":"subscription_list","schema":1,"stream":"orders","subscriptions":[{"name":"eu","id":"ID","mode":"key-shared","backlog":1,"in_flight":0}]}"#);
+    insta::assert_snapshot!(json(&["subscription", "purge", "orders", "eu", "--yes"]), @r#"{"kind":"purged","schema":1,"stream":"orders","subscription":"eu","messages":1}"#);
+    insta::assert_snapshot!(json(&["subscription", "delete", "orders", "eu", "--yes"]), @r#"{"kind":"subscription_deleted","schema":1,"stream":"orders","name":"eu"}"#);
+}
+
+/// What `look` finds, once it does.
+fn until<T>(mut look: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..200 {
+        if let Some(found) = look() {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("it never came");
+}
+
+/// The tables of `describe` without what differs from run to run.
+fn steady_table(text: &str) -> String {
+    let id = text
+        .lines()
+        .find_map(|line| line.strip_prefix("id "))
+        .unwrap()
+        .trim();
+    let text = text.replace(id, "ID");
+    (0..60).rev().fold(text, |text, seconds| {
+        text.replace(&format!("{seconds}s ago"), "AGO")
+    })
 }

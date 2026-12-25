@@ -20,6 +20,7 @@ use crate::config::{
 use crate::consumer::{ClientBudget, ConsumerBuilder};
 use crate::message::IntoMessage;
 use crate::producer::{Inner as ProducerInner, Producer, ProducerBuilder, Receipt};
+use crate::queue::{Queue, Shared as QueueShared};
 use crate::{Error, lock};
 
 /// A connection to a Deras node or cluster, for any number of producers and
@@ -56,6 +57,8 @@ struct Inner {
     defaults: Mutex<HashMap<String, Arc<OnceCell<Producer>>>>,
     /// Every producer there is, to flush on close.
     producers: Mutex<Vec<Weak<ProducerInner>>>,
+    /// The consumers of queues, to stop on close; `None` from then on.
+    queues: Mutex<Option<Vec<Weak<QueueShared>>>>,
 }
 
 impl fmt::Debug for Client {
@@ -107,7 +110,14 @@ impl Client {
         }
     }
 
-    /// Creates, changes and looks up streams.
+    /// The queue with this name: a stream whose messages are handed out one
+    /// by one.
+    #[must_use]
+    pub fn queue(&self, name: impl Into<String>) -> Queue {
+        Queue::new(self, name.into())
+    }
+
+    /// Creates, changes and looks up streams and their subscriptions.
     #[must_use]
     pub fn admin(&self) -> Admin {
         Admin::new(self.clone())
@@ -119,14 +129,28 @@ impl Client {
         &self.inner.effective
     }
 
-    /// Sends what every producer has buffered, waits until it is confirmed,
-    /// and closes the connections, for every clone. Consumers stop.
+    /// Stops the consumers of queues, each within its
+    /// `queue.shutdown_grace_ms`, sends what every producer has buffered,
+    /// waits until it is confirmed, and closes the connections, for every
+    /// clone. Consumers of streams stop at once.
     ///
     /// # Errors
     ///
     /// The first record nobody waited for that could not be delivered, as
     /// for [`Producer::flush`]. The client is closed all the same.
     pub async fn close(&self) -> Result<(), Error> {
+        let queues: Vec<_> = lock(&self.inner.queues)
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|queue| queue.upgrade())
+            .collect();
+        for queue in &queues {
+            queue.stop();
+        }
+        for queue in queues {
+            queue.ended().await;
+        }
         let producers: Vec<_> = lock(&self.inner.producers)
             .drain(..)
             .filter_map(|producer| producer.upgrade())
@@ -138,6 +162,16 @@ impl Client {
         }
         self.inner.cluster.close();
         result
+    }
+
+    /// Remembers a consumer of a queue, to stop it on close. One that comes
+    /// after that is refused.
+    pub(crate) fn adopt_queue(&self, queue: &Arc<QueueShared>) -> Result<(), Error> {
+        let mut queues = lock(&self.inner.queues);
+        let queues = queues.as_mut().ok_or(Error::Closed)?;
+        queues.retain(|other| other.strong_count() > 0);
+        queues.push(Arc::downgrade(queue));
+        Ok(())
     }
 
     pub(crate) fn cluster(&self) -> &Arc<Cluster> {
@@ -172,6 +206,10 @@ impl Stream {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) const fn client(&self) -> &Client {
+        &self.client
     }
 
     /// Publishes a message with the client's options and waits until it is
@@ -372,6 +410,7 @@ impl ClientBuilder {
                 budget,
                 defaults: Mutex::default(),
                 producers: Mutex::default(),
+                queues: Mutex::new(Some(Vec::new())),
             }),
         })
     }

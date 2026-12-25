@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use deras_io::compio::Driver;
 
+use crate::ahead::Ahead;
 use crate::engine::DataConfig;
 use crate::log::Sink;
 use crate::shard::{self, Direct, Disk, Event, Memory, Stop};
@@ -39,6 +40,9 @@ pub struct Options {
     pub shards: NonZeroUsize,
     /// How long connections get to finish when the node stops.
     pub drain_timeout: Duration,
+    /// How far ahead of this machine's clock the node's starts. See
+    /// [`Embedded::advance`].
+    pub ahead: Duration,
     /// Called with every line the node logs.
     pub log: Option<Sink>,
 }
@@ -50,6 +54,7 @@ impl Default for Options {
             data_dir: None,
             shards: NonZeroUsize::MIN,
             drain_timeout: Duration::from_secs(5),
+            ahead: Duration::ZERO,
             log: None,
         }
     }
@@ -62,6 +67,7 @@ impl fmt::Debug for Options {
             .field("data_dir", &self.data_dir)
             .field("shards", &self.shards)
             .field("drain_timeout", &self.drain_timeout)
+            .field("ahead", &self.ahead)
             .finish_non_exhaustive()
     }
 }
@@ -71,6 +77,7 @@ impl fmt::Debug for Options {
 pub struct Embedded {
     address: SocketAddr,
     shards: Vec<Shard>,
+    ahead: Arc<Ahead>,
 }
 
 #[derive(Debug)]
@@ -114,6 +121,7 @@ impl Embedded {
         let (ready_tx, ready) = mpsc::channel();
         let (events, _) = mpsc::channel::<Event>();
         let epoch = Instant::now();
+        let ahead = Arc::new(Ahead::new(options.ahead, shards));
         let stops = shard::Stops::new(shards);
         let rings = ring::ports(shards, ring::capacity_for(shards));
         let wiring = bound
@@ -125,6 +133,7 @@ impl Embedded {
         let mut node = Self {
             address,
             shards: Vec::with_capacity(shards),
+            ahead: Arc::clone(&ahead),
         };
         for (index, ((listeners, ring), boot)) in wiring.enumerate() {
             let flag = Arc::new(StopFlag::default());
@@ -141,6 +150,7 @@ impl Embedded {
                 stop: Stop::Flag(Arc::clone(&flag)),
                 data,
                 epoch,
+                ahead: Arc::clone(&ahead),
                 ring,
                 boot,
                 stops: Arc::clone(&stops),
@@ -187,6 +197,28 @@ impl Embedded {
                 .as_ref()
                 .is_some_and(|thread| !thread.is_finished())
         })
+    }
+
+    /// Moves the node's clock on and returns where it is then, for
+    /// [`followed`](Self::followed).
+    ///
+    /// The partitions go by it, with their locks, delays and retention.
+    /// Connections go by the machine's clock.
+    #[must_use]
+    pub fn advance(&self, by: Duration) -> Duration {
+        self.ahead.advance(by)
+    }
+
+    /// Whether the partitions did what was due when the clock was at `at`.
+    #[must_use]
+    pub fn followed(&self, at: Duration) -> bool {
+        self.ahead.followed(at)
+    }
+
+    /// How far the node's clock is ahead of the machine's.
+    #[must_use]
+    pub fn ahead(&self) -> Duration {
+        self.ahead.by()
     }
 
     /// Finishes the requests under way, ends every connection, and waits for

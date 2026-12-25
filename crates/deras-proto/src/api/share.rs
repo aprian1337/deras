@@ -3,7 +3,8 @@
 
 //! Subscriptions that hand out messages one by one (ADR 0018):
 //! `CreateSubscription`, `AlterSubscription`, `DeleteSubscription`,
-//! `DescribeSubscription`, `ListSubscriptions`, `Consume`, and `Settle`.
+//! `DescribeSubscription`, `ListSubscriptions`, `Consume`, `Settle`, and
+//! `PurgeSubscription`.
 
 use crate::api::{
     ConfigChange, ConfigEntry, ConfigValue, Credits, List, MessageError, StreamRef, enum_wire,
@@ -29,7 +30,8 @@ wire_enum! {
     }
 }
 
-/// Where a new subscription begins on each partition.
+/// Where a new subscription begins on each partition, or goes on after a
+/// purge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SubscriptionStart {
@@ -466,6 +468,27 @@ message! {
         /// Messages that were settled before, or went to somebody else after
         /// their lock ran out. The status is `lock_lost` if there are any.
         pub lost: List<'a, OffsetRange>,
+    }
+}
+
+message! {
+    /// Drops messages of a subscription on one partition, whether they wait or
+    /// are out with a consumer. They stay in the stream.
+    request PURGE_SUBSCRIPTION pub struct PurgeSubscriptionRequest {
+        /// The partition.
+        pub partition_uid: PartitionUid,
+        /// The subscription.
+        pub subscription_uid: SubscriptionUid,
+        /// The first message it keeps, as for a new subscription.
+        pub to: SubscriptionStart,
+    }
+}
+
+message! {
+    /// The messages are dropped, and stay so after a crash.
+    response PURGE_SUBSCRIPTION pub struct PurgeSubscriptionResponse<'a> {
+        /// How many messages were dropped.
+        pub purged: u64,
     }
 }
 

@@ -127,7 +127,7 @@ A **Queue** is a convenience: creating queue `jobs` creates stream `jobs` plus a
 | Idempotent producer (default on) | no duplicates from retries | Producer ID + epoch + per-partition sequence |
 | Transactions | exactly-once read-process-write | Transaction coordinator, atomic multi-partition writes + offset commits |
 | Share groups | at-least-once, bounded redelivery | Acquisition locks, delivery counts, at-least-once dead-lettering |
-| Share groups with `ack_confirm` | effectively-once processing | Acks are confirmed by the broker; an ack on an expired lock fails, so the consumer knows the message may be redelivered |
+| Share groups with awaited acks | effectively-once processing | Every ack is confirmed by the broker, and `message.ack().await` says how it went; an ack on an expired lock fails, so the consumer knows the message may be redelivered |
 
 The full durability contract, failure model, and the lessons from other systems' data-loss bugs are in [5.18](#518-durability-and-failure-model).
 
@@ -719,8 +719,7 @@ Per message, a publish can also set a key, headers, `dedup_id`, `group_id` (FIFO
 | `retry` | exponential, 1 s to 5 min with jitter | Backoff after a nack; or a fixed schedule such as 1 s, 10 s, 1 min, 10 min |
 | `max_deliveries` | 10 | Attempts before the message moves to the dead-letter stream |
 | `dead_letter` | on, stream `<name>.dlq` | Where rejected and exhausted messages go |
-| `ack` | `auto` | `auto`: Ok acks, Err nacks with backoff. `manual`: the handler acks, nacks, releases, rejects, or touches itself |
-| `ack_confirm` | off | Waits for the server to confirm each ack, for effectively-once processing (section 3, delivery guarantees) |
+| `ack` | `auto` | `auto`: Ok acks, Err nacks with backoff. `manual`: the handler acks, nacks, releases, rejects, or touches itself, and can await each to know that the server took it, for effectively-once processing (section 3, delivery guarantees) |
 | `on_decode_error` | `reject` | A message that does not deserialize goes straight to the dead-letter stream with the reason |
 | `rate_limit` | none | Maximum messages per second for this consumer |
 | `shutdown_grace` | 30 s | On shutdown: stop taking new messages, finish running handlers, then release the rest so another consumer gets them at once |
@@ -1612,7 +1611,7 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Redelivery controls | NATS JetStream: AckWait, MaxDeliver, per-attempt BackOff list, InProgress | Backoff schedules, `touch`, delivery limits | [NATS acks](https://docs.nats.io/learn/jetstream/acknowledgment), [Synadia on DLQ](https://www.synadia.com/blog/jetstream-reliable-delivery-dlq-replay) |
 | Subscription modes, retry topics | Pulsar: exclusive, failover, shared, key_shared; negative-ack backoff; retry letter and dead letter topics | Same modes; retries wait in the subscription, by offset | [Pulsar messaging](https://pulsar.apache.org/docs/concepts-messaging) |
 | Enterprise queue features | Azure Service Bus: sessions, deferral, auto-forward, duplicate detection window | FIFO groups, deferral, DLQ auto-forward, dedup window | [Service Bus features](https://learn.microsoft.com/azure/service-bus-messaging/advanced-features-overview), [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) |
-| Replay and exactly-once acks | Google Pub/Sub: seek to time or snapshot; exactly-once delivery fails acks on expired IDs | Seek, snapshots, `ack_confirm` | [Pub/Sub seek](https://docs.cloud.google.com/pubsub/docs/replay-overview), [exactly-once](https://docs.cloud.google.com/pubsub/docs/exactly-once-delivery) |
+| Replay and exactly-once acks | Google Pub/Sub: seek to time or snapshot; exactly-once delivery fails acks on expired IDs | Seek, snapshots, awaited acks | [Pub/Sub seek](https://docs.cloud.google.com/pubsub/docs/replay-overview), [exactly-once](https://docs.cloud.google.com/pubsub/docs/exactly-once-delivery) |
 | KV on streams | NATS KV and object store are layers over streams (per-subject last value, CAS, history) | KV store on compacted streams | [NATS KV](https://docs.nats.io/nats-concepts/jetstream/key-value-store), [object store](https://docs.nats.io/learn/object-store) |
 | Security: SSRF and file read via config | CVE-2025-27817: Kafka client OAUTHBEARER URLs could read files and reach internal hosts; fixed with an allow-list | Single egress policy with allow-lists and blocked private ranges | [NVD CVE-2025-27817](https://nvd.nist.gov/vuln/detail/CVE-2025-27817) |
 | Security: code loading via config | CVE-2025-27818: unsafe deserialization through a configurable JAAS login module in Kafka Connect | No dynamic code loading; WASM only | [IBM bulletin](https://www.ibm.com/support/pages/node/7248593) |

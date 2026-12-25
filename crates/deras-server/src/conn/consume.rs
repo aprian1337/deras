@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `Consume` and `Settle`: the consumers of share groups on one connection
+//! `Consume`, `Settle` and `PurgeSubscription`: the consumers of share groups on one connection
 //! (ADR 0018).
 
 use std::time::Duration;
@@ -10,8 +10,8 @@ use deras_core::share::journal::Range;
 use deras_core::share::{How, Settlement};
 use deras_io::Instant;
 use deras_proto::api::{
-    ConsumePush, ConsumeRequest, ConsumeResponse, List, OffsetRange, SettleRequest, SettleResponse,
-    Status, Verdict,
+    ConsumePush, ConsumeRequest, ConsumeResponse, List, OffsetRange, PurgeSubscriptionRequest,
+    PurgeSubscriptionResponse, SettleRequest, SettleResponse, Status, Verdict,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::{self, Flags, Header};
@@ -20,7 +20,9 @@ use super::calls::{CallRef, Kind as CallKind};
 use super::{
     Session, Target, Work, WorkOp, error, send, send_failure, subscription_id, unknown_partition,
 };
-use crate::engine::{ConsumeOp, DataOp, Failure, HandedDone, SettleDone, SettleOp};
+use crate::engine::{
+    ConsumeOp, DataOp, Failure, HandedDone, PurgeOp, SettleDone, SettleOp, start_of,
+};
 
 /// Bytes of a rejection's reason that are kept.
 const MAX_REASON_BYTES: usize = 256;
@@ -169,6 +171,41 @@ impl Session {
         });
     }
 
+    pub(super) fn purge(
+        &mut self,
+        header: &Header,
+        request: &PurgeSubscriptionRequest,
+        deadline: Instant,
+        out: &mut Vec<u8>,
+    ) {
+        let to = match start_of(request.to) {
+            Ok(to) => to,
+            Err(failure) => {
+                send_failure(out, header, &failure);
+                return;
+            }
+        };
+        let Some(shard) = self.view.route(request.partition_uid).map(|r| r.shard) else {
+            send_failure(out, header, &unknown_partition(request.partition_uid));
+            return;
+        };
+        let Some(index) = self.take_slot(header, CallKind::Purge, deadline, out) else {
+            return;
+        };
+        let slot = self.calls.get_mut(index);
+        slot.outstanding = 1;
+        let call = slot.call_ref(0);
+        self.work.push(Work {
+            call,
+            target: Target::Shard(shard),
+            op: WorkOp::Data(DataOp::Purge(PurgeOp {
+                partition: request.partition_uid,
+                subscription: request.subscription_uid,
+                to,
+            })),
+        });
+    }
+
     /// Detaches the consumer in slot `index`, if there is one.
     pub(super) fn leave(&mut self, index: usize, releases: bool) {
         if let CallKind::Consume { partition, .. } = self.calls.get(index).kind {
@@ -183,6 +220,19 @@ impl Session {
             });
         }
     }
+}
+
+/// Answers a `PurgeSubscription`.
+pub(super) fn answer_purge(out: &mut Vec<u8>, header: &Header, done: &SettleDone) {
+    if let Some(failure) = &done.failure {
+        send_failure(out, header, failure);
+        return;
+    }
+    send(
+        out,
+        header,
+        &PurgeSubscriptionResponse::new(Status::OK, done.purged),
+    );
 }
 
 /// Answers a `Settle`.

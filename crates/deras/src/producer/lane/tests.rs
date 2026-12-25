@@ -39,7 +39,7 @@ async fn append((lane, buffer): &(Lane, Arc<Semaphore>), limit: BatchLimit) -> (
     });
     let room = Arc::clone(buffer).try_acquire_owned().unwrap();
     let message = Message::new("ten bytes!");
-    let headers = Outbound::new("s", &[], &[]);
+    let headers = Outbound::new("s", &[], &message);
     let _delivery = lane
         .append(&message, headers, 5, room, limit, &reports)
         .unwrap();
@@ -62,7 +62,9 @@ async fn a_batch_is_sealed_when_it_is_full() {
             value: message.value.as_deref(),
         };
         for _ in 0..records {
-            builder.push(&record, Outbound::new("s", &[], &[])).unwrap();
+            builder
+                .push(&record, Outbound::new("s", &[], &message))
+                .unwrap();
         }
         builder.batch_len()
     };
@@ -121,7 +123,7 @@ fn publish(task: &Task, since: Instant) -> Delivery {
         records: 9,
     };
     let message = Message::new("x");
-    let headers = Outbound::new("orders", &[], &[]);
+    let headers = Outbound::new("orders", &[], &message);
     let reports = &task.context.reports;
     let delivery = task
         .lane

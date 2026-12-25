@@ -58,7 +58,8 @@ use super::error::{partition_failure, storage_failure};
 use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::share::{
-    Burial, ConsumeOp, HandedDone, Home, Reads, SettleDone, SettleOp, Shard, Shares, Stretch,
+    Burial, ConsumeOp, HandedDone, Home, PurgeOp, Reads, SettleDone, SettleOp, Shard, Shares,
+    Stretch,
 };
 use super::view::{Offsets, Standing, StreamView};
 
@@ -104,6 +105,11 @@ pub struct DataConfig {
     /// Past them, pushes wait and reads are cut short, each reader still
     /// getting 64 KiB or one batch at a time.
     pub max_unsent_bytes: usize,
+    /// Bytes that messages which lag behind their subscription may take:
+    /// those that wait for a time, and those out for long while the rest
+    /// went on. Past them, a subscription with 1,000 of its own looks at no
+    /// more until some are done.
+    pub max_waiting_bytes: usize,
     /// Bytes of the shard's cache of the newest batches.
     pub tail_cache_bytes: usize,
     /// The shard's cache of older segment blocks.
@@ -132,6 +138,7 @@ impl DataConfig {
         max_push_bytes: 1024 * 1024,
         max_unwritten_bytes: 32 * 1024 * 1024,
         max_unsent_bytes: 32 * 1024 * 1024,
+        max_waiting_bytes: 64 * 1024 * 1024,
         tail_cache_bytes: 64 * 1024 * 1024,
         segment_cache: SegmentCacheConfig::DEFAULT,
         producers: ProducerConfig::DEFAULT,
@@ -342,6 +349,8 @@ pub enum DataOp {
     Consume(ConsumeOp),
     /// Settle messages of a share group.
     Settle(SettleOp),
+    /// Drop messages of a share group. Answered as a settlement is.
+    Purge(PurgeOp),
     /// Detach a consumer from its share group. Never answered.
     Leave {
         /// The partition.
@@ -395,12 +404,10 @@ impl DataOp {
             Self::Watch { .. } => Some(Done::Watched { fired: false }),
             Self::Subscribe(_) => Some(Done::Subscribed(Err(failure))),
             Self::Consume(_) => Some(Done::Consuming(Err(failure))),
-            Self::Settle(op) => op.answered.then(|| {
-                Done::Settled(SettleDone {
-                    failure: Some(failure),
-                    lost: Vec::new(),
-                })
-            }),
+            Self::Settle(op) => op
+                .answered
+                .then(|| Done::Settled(SettleDone::failed(failure))),
+            Self::Purge(_) => Some(Done::Settled(SettleDone::failed(failure))),
             Self::Unwatch { .. }
             | Self::Credit { .. }
             | Self::Unsubscribe { .. }
@@ -420,6 +427,7 @@ impl DataOp {
                 | Self::Subscribe(_)
                 | Self::Consume(_)
                 | Self::Bury(_)
+                | Self::Purge(_)
                 | Self::Settle(SettleOp { answered: true, .. })
         )
     }
@@ -431,6 +439,7 @@ impl DataOp {
             Self::Produce(op) | Self::Bury(op) => op.partition,
             Self::Consume(op) => op.partition,
             Self::Settle(op) => op.partition,
+            Self::Purge(op) => op.partition,
             Self::Read(op) => op.partition,
             Self::Subscribe(op) => op.partition,
             Self::Watch { partition, .. }
@@ -857,6 +866,8 @@ pub struct Partitions<S: Fs + Clone, R> {
     done: Vec<(R, Done)>,
     /// What was read and is not yet sent.
     unsent: Budget,
+    /// Counts the messages that lag behind their subscriptions.
+    waiting: Budget,
     /// Whether a partition holds back a subscription.
     held_back: bool,
     cold: ColdReads,
@@ -930,6 +941,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             batch: VecDeque::new(),
             done: Vec::new(),
             unsent: Budget::new(config.max_unsent_bytes),
+            waiting: Budget::new(config.max_waiting_bytes),
             held_back: false,
             cold: ColdReads::new(cold_reads, config.segment_cache.read_bytes),
             resumed: Vec::new(),
@@ -1316,6 +1328,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     Box::pin(self.consume(op, reply, now, wall_ms)).await;
                 }
                 DataOp::Settle(op) => self.settle(&op, reply, now, wall_ms),
+                DataOp::Purge(op) => Box::pin(self.purge(op, reply)).await,
                 DataOp::Leave {
                     partition,
                     id,

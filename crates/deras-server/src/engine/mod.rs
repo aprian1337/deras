@@ -39,9 +39,10 @@ pub use data::{
 };
 pub use error::{partition_failure, storage_failure};
 pub use health::{Finding, Notice, StorageHealth};
+pub(crate) use meta::start_of;
 pub use meta::{Changed, Meta, MetaConfig, MetaError, Removal};
 pub use pool::Pool;
-pub use share::{Burial, ConsumeOp, HandedDone, SettleDone, SettleOp};
+pub use share::{Burial, ConsumeOp, HandedDone, PurgeOp, SettleDone, SettleOp};
 pub use view::{
     Offsets, PartitionView, Published, Route, Standing, Standings, StreamView, SubscriptionView,
     View,

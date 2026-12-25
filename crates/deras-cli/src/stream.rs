@@ -106,26 +106,35 @@ async fn delete(args: Delete, out: Out) -> Outcome {
 /// Asks the person at the terminal for the stream's name, since a deleted
 /// stream cannot be brought back.
 fn confirm(name: &str) -> Result<(), Failed> {
+    ask(
+        name,
+        &format!("deleting stream `{name}` removes every record in it"),
+        &format!(
+            "this deletes stream {} and every record in it, for good",
+            Painter::PLAIN.plain(name)
+        ),
+    )
+}
+
+/// Has the person at the terminal type `name` before something is done that
+/// cannot be undone: `what` says so where nobody is there, and `warning`
+/// where somebody is.
+pub(crate) fn ask(name: &str, what: &str, warning: &str) -> Result<(), Failed> {
     let input = std::io::stdin();
     if !input.is_terminal() {
         return Err(Failed::usage(
-            format!(
-                "deleting stream `{name}` removes every record in it, and nobody is there to ask"
-            ),
-            "add --yes to delete it without asking",
+            format!("{what}, and nobody is there to ask"),
+            "add --yes to do it without asking",
         ));
     }
-    write_stderr(&format!(
-        "this deletes stream {} and every record in it, for good; type its name to go on: ",
-        Painter::PLAIN.plain(name)
-    ));
+    write_stderr(&format!("{warning}; type its name to go on: "));
     let mut answer = String::new();
     let read = input.lock().read_line(&mut answer);
     if read.is_ok() && answer.trim_end_matches(['\r', '\n']) == name {
         return Ok(());
     }
     Err(Failed::new(
-        "that is not the stream's name; nothing was deleted",
+        "that is not its name; nothing was done",
         format!("run the command again and type `{name}`"),
     ))
 }
@@ -180,10 +189,11 @@ fn strings(object: &mut Object<'_>, key: &str, values: &[String]) {
     }
 }
 
-const fn source(source: SettingSource) -> &'static str {
+pub(crate) const fn source(source: SettingSource) -> &'static str {
     match source {
         SettingSource::Node => "node",
         SettingSource::Stream => "stream",
+        SettingSource::Subscription => "subscription",
         _ => "default",
     }
 }

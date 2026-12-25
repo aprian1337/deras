@@ -75,6 +75,16 @@ fn fix(error: &Error) -> String {
             Some(ErrorCode::STREAM_EXISTS) => {
                 "pick another name, or change the stream with `deras stream alter`"
             }
+            Some(ErrorCode::UNKNOWN_SUBSCRIPTION) => {
+                "`deras subscription list STREAM` shows those there are; `deras subscription \
+                 create` makes one, and `deras queue create` a queue"
+            }
+            Some(ErrorCode::SUBSCRIPTION_EXISTS) => {
+                "pick another name, or change it with `deras subscription alter`"
+            }
+            Some(ErrorCode::SUBSCRIPTION_IN_USE) => {
+                "stop the consumer it has, or use a subscription that several can share"
+            }
             _ if error.is_retryable() => "try again; the node's log says more",
             _ => "correct the request, and run the command again",
         },
@@ -102,6 +112,13 @@ mod tests {
         };
         assert!(fix(&other).contains("same release line"));
         assert!(fix(&refused(ErrorCode::STREAM_EXISTS)).contains("another name"));
+        for (code, says) in [
+            (ErrorCode::UNKNOWN_SUBSCRIPTION, "deras queue create"),
+            (ErrorCode::SUBSCRIPTION_EXISTS, "subscription alter"),
+            (ErrorCode::SUBSCRIPTION_IN_USE, "stop the consumer"),
+        ] {
+            assert!(fix(&refused(code)).contains(says), "{code}");
+        }
         assert!(fix(&refused(ErrorCode::UNKNOWN_STREAM)).contains("stream list"));
         assert!(fix(&refused(ErrorCode::STORAGE_FULL)).starts_with("try again"));
         assert!(fix(&refused(ErrorCode::INVALID_REQUEST)).starts_with("correct"));

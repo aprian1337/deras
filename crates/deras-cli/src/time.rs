@@ -80,6 +80,17 @@ pub(crate) fn rfc3339(at: SystemTime) -> String {
     Timestamp::try_from(at).map_or_else(|_| "unknown time".to_owned(), |at| format!("{at:.3}"))
 }
 
+/// How long ago `at` was, in the largest unit that fits, such as `15m`.
+pub(crate) fn ago(at: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(at).unwrap_or_default().as_secs();
+    match seconds {
+        0..60 => format!("{seconds}s ago"),
+        60..3_600 => format!("{}m ago", seconds / 60),
+        3_600..86_400 => format!("{}h ago", seconds / 3_600),
+        _ => format!("{}d ago", seconds / 86_400),
+    }
+}
+
 /// Milliseconds since the Unix epoch, before it if negative.
 pub(crate) fn unix_ms(at: SystemTime) -> i64 {
     let ms = |d: Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
@@ -131,6 +142,23 @@ mod tests {
         assert_eq!(Place::Ago(Duration::from_mins(1)).start(now), at(940));
         let time = Place::Time("1970-01-01T00:00:07Z".parse().unwrap());
         assert_eq!(time.start(now), at(7));
+    }
+
+    #[test]
+    fn an_age_is_in_the_largest_unit_that_fits() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        for (seconds, text) in [
+            (0, "0s ago"),
+            (59, "59s ago"),
+            (60, "1m ago"),
+            (3_599, "59m ago"),
+            (3_600, "1h ago"),
+            (86_399, "23h ago"),
+            (200_000, "2d ago"),
+        ] {
+            assert_eq!(ago(now - Duration::from_secs(seconds), now), text);
+        }
+        assert_eq!(ago(now + Duration::from_secs(9), now), "0s ago");
     }
 
     #[test]

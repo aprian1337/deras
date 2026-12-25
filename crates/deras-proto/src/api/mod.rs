@@ -42,6 +42,8 @@ use crate::wire::{self, EnumShape, Field, FieldShape, Reader, Shape, VariantShap
 
 pub use crate::wire::{Iter, List};
 
+#[cfg(test)]
+mod errors_page;
 mod fetch;
 mod handshake;
 mod metadata;
@@ -72,8 +74,9 @@ pub use share::{
     ConsumeResponse, ConsumerCapacity, CreateSubscriptionRequest, CreateSubscriptionResponse,
     DeleteSubscriptionRequest, DeleteSubscriptionResponse, Delivery, DescribeSubscriptionRequest,
     DescribeSubscriptionResponse, ListSubscriptionsRequest, ListSubscriptionsResponse, OffsetRange,
-    SettleRequest, SettleResponse, Settlement, SubscriptionDescription, SubscriptionMode,
-    SubscriptionPartition, SubscriptionStart, SubscriptionSummary, Verdict,
+    PurgeSubscriptionRequest, PurgeSubscriptionResponse, SettleRequest, SettleResponse, Settlement,
+    SubscriptionDescription, SubscriptionMode, SubscriptionPartition, SubscriptionStart,
+    SubscriptionSummary, Verdict,
 };
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
@@ -145,6 +148,8 @@ api_keys! {
     CONSUME = 18, "Consume";
     /// Says how the work on them went.
     SETTLE = 19, "Settle";
+    /// Drops messages of a subscription that are not done.
+    PURGE_SUBSCRIPTION = 20, "PurgeSubscription";
 }
 
 impl ApiKey {
@@ -205,6 +210,7 @@ pub const SUPPORTED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::LIST_SUBSCRIPTIONS, 0, 0),
     ApiVersions::new(ApiKey::CONSUME, 0, 0),
     ApiVersions::new(ApiKey::SETTLE, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_SUBSCRIPTION, 0, 0),
 ];
 
 impl ApiVersions {
@@ -984,6 +990,7 @@ dispatch! {
         ListSubscriptions(ListSubscriptionsRequest<'a>),
         Consume(ConsumeRequest),
         Settle(SettleRequest<'a>),
+        PurgeSubscription(PurgeSubscriptionRequest),
     }
     responses {
         Hello(HelloResponse<'a>),
@@ -1004,6 +1011,7 @@ dispatch! {
         ListSubscriptions(ListSubscriptionsResponse<'a>),
         Consume(ConsumeResponse<'a>),
         Settle(SettleResponse<'a>),
+        PurgeSubscription(PurgeSubscriptionResponse<'a>),
     }
     pushes {
         Subscribe(SubscribePush),
@@ -1035,7 +1043,8 @@ impl Request<'_> {
             | Self::DeleteSubscription(_)
             | Self::DescribeSubscription(_)
             | Self::ListSubscriptions(_)
-            | Self::Consume(_) => false,
+            | Self::Consume(_)
+            | Self::PurgeSubscription(_) => false,
         }
     }
 }

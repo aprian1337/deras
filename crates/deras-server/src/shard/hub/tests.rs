@@ -5,8 +5,8 @@ use std::num::NonZeroU16;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use deras_io::SeededRng;
 use deras_io::mem::{MemFs, block_on};
-use deras_io::{Instant, SeededRng};
 use deras_meta::{Catalog, Change, CreateStream, Explicit, Plan, ShardMap, StreamSettings};
 use deras_proto::api::ApiKey;
 use deras_proto::error::ErrorCode;
@@ -27,7 +27,7 @@ fn hubs(shards: usize, capacity: usize, max_jobs: usize) -> Vec<Hub> {
         .map(|port| {
             Hub::new(
                 port,
-                Clock::new(),
+                (Clock::new(), Arc::new(Ahead::new(Duration::ZERO, 1))),
                 Pool::own(),
                 Arc::default(),
                 &DataConfig {

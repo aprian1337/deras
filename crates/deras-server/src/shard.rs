@@ -28,6 +28,7 @@ use deras_proto::ShardId;
 use deras_proto::error::ErrorCode;
 use deras_storage::LogConfig;
 
+use crate::ahead::Ahead;
 use crate::config::Node;
 use crate::conn::{self, Limits, Session, Step};
 use crate::cpus;
@@ -84,6 +85,7 @@ pub(crate) struct Config {
     /// When the node's clock starts, the same for every shard: work that
     /// moves between shards carries its deadlines with it.
     pub(crate) epoch: std::time::Instant,
+    pub(crate) ahead: Arc<Ahead>,
     /// This shard's end of the rings.
     pub(crate) ring: Ring,
     /// How this shard learns what it serves at startup.
@@ -222,6 +224,7 @@ pub(crate) struct Wiring {
     pub(crate) ports: Vec<u16>,
     pub(crate) pulse: Option<Pulse>,
     pub(crate) epoch: std::time::Instant,
+    pub(crate) ahead: Arc<Ahead>,
     pub(crate) ring: Ring,
     pub(crate) boot: Boot,
     pub(crate) stops: Arc<Stops>,
@@ -246,6 +249,7 @@ impl Config {
             stop: Stop::Signal,
             data,
             epoch: wiring.epoch,
+            ahead: wiring.ahead,
             ring: wiring.ring,
             boot: wiring.boot,
             stops: wiring.stops,
@@ -261,13 +265,13 @@ pub(crate) fn boots(shards: usize) -> Vec<Boot> {
         .collect()
 }
 
-/// The node's time, as milliseconds since the Unix epoch, for record
-/// timestamps and the metadata log.
-pub(crate) fn wall_ms() -> i64 {
+/// The node's time, `ahead` of the machine's, as milliseconds since the Unix
+/// epoch, for record timestamps and the metadata log.
+fn wall_ms(ahead: Duration) -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            i64::try_from(since.saturating_add(ahead).as_millis()).unwrap_or(i64::MAX)
         })
 }
 
@@ -364,10 +368,10 @@ async fn serve<F: Fs + Clone + 'static>(
     let started = start_tasks(
         fs.clone(),
         config.data_dir.as_deref(),
-        (config.data, log),
+        (&config.data, log),
         config.ring,
         config.boot,
-        clock,
+        (clock, config.ahead),
     );
     let (hub, opened) = match started.await {
         Ok(started) => started,
@@ -489,14 +493,14 @@ fn cut_off(past_deadline: bool, open: usize) -> Option<String> {
 async fn start_tasks<F: Fs + Clone + 'static>(
     fs: F,
     disk: Option<&Path>,
-    (data_config, log_config): (DataConfig, LogConfig),
+    (data_config, log_config): (&DataConfig, LogConfig),
     ring: Ring,
     boot: Boot,
-    clock: Clock,
+    (clock, ahead): (Clock, Arc<Ahead>),
 ) -> Result<(Rc<Hub>, usize), String> {
     let shards = ring.shards();
     let pool = Pool::for_shard();
-    let mut data = Partitions::new(fs.clone(), data_config)
+    let mut data = Partitions::new(fs.clone(), *data_config)
         .map_err(|e| format!("cannot set up its caches: {e}"))?
         .with_pool(pool.clone());
     if let Some(dir) = disk {
@@ -519,7 +523,13 @@ async fn start_tasks<F: Fs + Clone + 'static>(
             (start, None)
         }
     };
-    let hub = Rc::new(Hub::new(ring, clock, pool, start.view, &data_config));
+    let hub = Rc::new(Hub::new(
+        ring,
+        (clock, ahead),
+        pool,
+        start.view,
+        data_config,
+    ));
     let opened = start.partitions.len();
     hub::open_partitions(&hub, &mut data, start.partitions).await?;
     let read = data.health().recovery_bytes;

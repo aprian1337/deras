@@ -1,7 +1,7 @@
 +++
 title = "Run from source"
 description = "Clone the repository, run a node, replay a cluster under faults, and pick a first issue."
-weight = 6
+weight = 8
 +++
 
 Build Deras yourself to run its simulator and its tests, or to try what has not been released yet. It is also the setup for contributing.
@@ -52,8 +52,8 @@ seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
 seed 7: stream catalog: 239 steps, trace 979088fe9a2bd3a6
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
-seed 7: serving: 406 steps, trace 29ff7d07a4894a69
-seed 7: share groups: 350 steps, trace c52c1f85b7705624
+seed 7: serving: 406 steps, trace f6ce3181df4b2f78
+seed 7: share groups: 350 steps, trace 7d77c4eecad74c48
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
 all invariants held
 ```

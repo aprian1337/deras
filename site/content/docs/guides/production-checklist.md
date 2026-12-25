@@ -1,7 +1,7 @@
 +++
 title = "Production checklist"
 description = "What to settle before you rely on a node: durability, the machine, access, limits, and what to watch."
-weight = 4
+weight = 6
 +++
 
 Deras is before 0.1.0, the first release that promises compatibility. Until then a release can change formats and APIs, one node holds the only copy of its data, and there is no authentication. If you run it for something that matters all the same, go through this list first.

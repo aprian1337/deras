@@ -32,10 +32,12 @@ let order: Order = orders.recv().await?.json()?;
   be written always reaches you as an error.
 - **Consumers** start from an offset, a time, or either end of the stream, filter by subject on the
   server, and hold no more than the budget you give them.
+- **Queues** hand each message to one consumer. A handler that returns acks it, one that fails gets it
+  again after a wait, and what never works is kept with the reason.
 - **Options** come from presets, a TOML file, `DERAS_*` environment variables or code, and
   `client.effective_config()` shows each one with where it came from.
 
-The SDK runs on tokio. Queues arrive with a later milestone. Deras is in early development, and until
-1.0 the API may change with every release.
+The SDK runs on tokio. Deras is in early development, and until 1.0 the API may change with every
+release.
 
 License: Apache-2.0

@@ -20,7 +20,7 @@ deras.workspace = true
 deras-server.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }

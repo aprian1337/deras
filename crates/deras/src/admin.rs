@@ -4,7 +4,7 @@
 //! Creating, changing and looking up streams.
 
 use deras_proto::api::{
-    AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource,
+    AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
     CreateStreamRequest, CreateStreamResponse, DeleteStreamRequest, DeleteStreamResponse,
     DescribeStreamRequest, DescribeStreamResponse, List, MetadataRequest, MetadataResponse, Status,
     StreamDescription, StreamRef,
@@ -17,7 +17,7 @@ use crate::client::Client;
 use crate::cluster::Cluster;
 use crate::wire::{self, Refusal};
 
-/// Where the value of a stream's setting comes from.
+/// Where the value of a setting comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -28,9 +28,11 @@ pub enum SettingSource {
     Node,
     /// The stream itself.
     Stream,
+    /// The subscription itself.
+    Subscription,
 }
 
-/// One setting of a stream, as it is in force.
+/// One setting of a stream or a subscription, as it is in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Setting {
@@ -40,6 +42,23 @@ pub struct Setting {
     pub value: String,
     /// Where the value comes from.
     pub source: SettingSource,
+}
+
+impl Setting {
+    pub(crate) fn new(config: &ConfigValue<'_>) -> Self {
+        Self {
+            name: config.name.to_owned(),
+            value: config.value.to_owned(),
+            source: match config.source {
+                ConfigSource::Default => SettingSource::Default,
+                ConfigSource::Node => SettingSource::Node,
+                ConfigSource::Stream => SettingSource::Stream,
+                // Or the newest source there is, if this build does not know
+                // it: the most specific one.
+                _ => SettingSource::Subscription,
+            },
+        }
+    }
 }
 
 /// One partition of a stream and what it holds.
@@ -60,7 +79,10 @@ pub struct PartitionInfo {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde passes the field by reference"
 )]
-fn number<S: serde::Serializer>(offset: &Offset, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn number<S: serde::Serializer>(
+    offset: &Offset,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_u64(offset.get())
 }
 
@@ -105,17 +127,7 @@ impl StreamInfo {
             settings: description
                 .configs
                 .iter()
-                .map(|config| Setting {
-                    name: config.name.to_owned(),
-                    value: config.value.to_owned(),
-                    source: match config.source {
-                        ConfigSource::Default => SettingSource::Default,
-                        ConfigSource::Node => SettingSource::Node,
-                        // The newest source there is, if this build does not
-                        // know it: the most specific one.
-                        _ => SettingSource::Stream,
-                    },
-                })
+                .map(|config| Setting::new(&config))
                 .collect(),
             partitions: description
                 .partitions
@@ -157,11 +169,11 @@ pub(crate) async fn describe(cluster: &Cluster, name: &str) -> Result<StreamInfo
 
 /// Names one change, so that sending it again after a lost answer does not
 /// do it twice.
-fn token() -> RequestToken {
+pub(crate) fn token() -> RequestToken {
     RequestToken::new(fastrand::u128(1..))
 }
 
-/// Creates, changes and looks up streams.
+/// Creates, changes and looks up streams and their subscriptions.
 ///
 /// ```
 /// # #[tokio::main]
@@ -206,7 +218,7 @@ impl Admin {
         Self { client }
     }
 
-    fn cluster(&self) -> &Cluster {
+    pub(crate) fn cluster(&self) -> &Cluster {
         self.client.cluster()
     }
 
