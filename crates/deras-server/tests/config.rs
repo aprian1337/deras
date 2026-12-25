@@ -236,6 +236,7 @@ fn show_effective_names_every_source() {
     [storage]
     disk_reserve_percent = 5  # default
     disk_check_interval_ms = 1000  # default
+    scrub_bytes_per_sec = 8388608  # default
     "#);
 
     let out = dir.run(&["config", "show", "--config", "deras.toml"], &[]);
@@ -497,7 +498,7 @@ fn show_prints_json_on_request() {
     assert_eq!(doc["effective"], true);
     assert_eq!(doc["file"], serde_json::Value::Null);
     let options = doc["options"].as_array().unwrap();
-    assert_eq!(options.len(), 8);
+    assert_eq!(options.len(), 9);
     let shards = &options[2];
     assert_eq!(shards["key"], "runtime.shards");
     assert!(shards["value"].is_u64(), "{shards}");

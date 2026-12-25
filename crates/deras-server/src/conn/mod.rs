@@ -52,6 +52,7 @@ use deras_proto::api::{
     ProducePartitionResponse, ProduceRequest, ProduceResponse, ProducerIdentity, Request, Status,
     SubscribePush, SubscribeRequest, SubscribeResponse,
 };
+use deras_proto::batch;
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::{
     self, DecodeError, Decoded, Flags, Frame, HEADER_LEN, Header, Kind, PREAMBLE, PREAMBLE_LEN,
@@ -1058,6 +1059,18 @@ impl Session {
         };
         part.high_watermark = done.high_watermark;
         part.log_start_offset = done.log_start_offset;
+        let damaged = |failure: &Failure| failure.code == ErrorCode::DATA_DAMAGED;
+        if !part.data.is_empty() && done.failure.as_ref().is_some_and(damaged) {
+            // The fetch returns the batches before the damage, and the next
+            // one, which starts at it, learns of it.
+            part.full = true;
+            slot.outstanding = slot.outstanding.saturating_sub(1);
+            self.pool.give(done.data);
+            if self.calls.get(index).outstanding == 0 {
+                self.after_reads(now, index, out);
+            }
+            return;
+        }
         part.failure = done.failure;
         part.position = Position::Offset(done.next_offset);
         part.next_offset = done.next_offset;
@@ -1073,22 +1086,19 @@ impl Session {
             // later read brings beyond it waits for the next fetch.
             let mut total = part.data.len();
             let (bytes, _) = keep_within(&done.data, &mut total, part.max as usize);
-            let taken = match deras_proto::batch::decode(
-                &done.data[bytes..],
-                part.partition,
-                &deras_proto::batch::Limits::DEFAULT,
-            ) {
-                Ok(deras_proto::batch::Decoded::Batch(view, _)) => {
-                    part.next_offset = view.base_offset();
-                    part.position = Position::Offset(part.next_offset);
-                    part.full = true;
-                    &done.data[..bytes]
-                }
-                // Nothing was left out, or the batch left out is one this
-                // node cannot read here: the read is returned whole, so that
-                // the fetch never skips a batch.
-                _ => &done.data[..],
-            };
+            let taken =
+                match batch::decode(&done.data[bytes..], part.partition, &batch::Limits::DEFAULT) {
+                    Ok(batch::Decoded::Batch(view, _)) => {
+                        part.next_offset = view.base_offset();
+                        part.position = Position::Offset(part.next_offset);
+                        part.full = true;
+                        &done.data[..bytes]
+                    }
+                    // Nothing was left out, or the batch left out is one this
+                    // node cannot read here: the read is returned whole, so that
+                    // the fetch never skips a batch.
+                    _ => &done.data[..],
+                };
             part.data.extend_from_slice(taken);
             part.claim.grow(taken.len());
             self.pool.give(done.data);
@@ -1210,6 +1220,13 @@ impl Session {
         let mut total = 0_usize;
         for part in &mut slot.parts {
             let (bytes, batches) = keep_within(&part.data, &mut total, max_bytes);
+            // The next fetch starts with the first batch left out.
+            if let Some(header) = part.data[bytes..].first_chunk()
+                && let Ok(left_out) =
+                    batch::decode_header(header, part.partition, &batch::Limits::DEFAULT)
+            {
+                part.next_offset = left_out.base_offset;
+            }
             part.data.truncate(bytes);
             part.batch_count = batches;
         }
@@ -1226,6 +1243,7 @@ impl Session {
                 part.high_watermark,
                 part.log_start_offset,
                 part.batch_count,
+                part.next_offset,
             )
         }));
         let data_len: usize = slot.parts.iter().map(|p| p.data.len()).sum();

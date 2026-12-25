@@ -190,6 +190,7 @@ Codes are grouped by range: 1-19 connection and request, 20-39 streams, partitio
 | 33 | `storage_full` | throttled | The disk reached its limit; produce is refused until retention frees space (#81) |
 | 34 | `storage_error` | retryable | The partition hit an I/O error and is recovering (5.18) |
 | 35 | `not_enough_replicas` | retryable | Fewer in-sync replicas than `acks=quorum` needs (M4) |
+| 36 | `data_damaged` | fatal | The disk damaged the records at this offset; read on from `next_offset` (ADR 0017) |
 | 40 | `out_of_order_sequence` | fatal | A sequence number gap; the producer must re-initialize |
 | 41 | `producer_fenced` | fatal | A newer instance with the same producer name took over |
 | 42 | `unknown_producer` | fatal | The producer ID expired or was never issued; call `InitProducerId` again |
@@ -213,7 +214,7 @@ All at version 0. Field lists name the fixed fields; anything optional is a tagg
 | 6 | `DeleteStream` | `stream_uid`, expected epoch, `request_token` | `error_code` only |
 | 7 | `DescribeStream` | `stream_uid` or name | name, `stream_uid`, epoch, subjects, config with the source of each value, partitions with start and end offsets |
 | 8 | `Produce` | `acks` (`none`, `leader`, `quorum`); per partition: `partition_uid`, batch count. Data: the batches, in that order | per partition: `error_code`, `base_offset`, `log_append_time`, `log_start_offset` |
-| 9 | `Fetch` | `max_bytes`, `max_wait_ms`, `min_bytes`, `filter`; per partition: `partition_uid`, position (offset, timestamp, `earliest`, or `latest`), `partition_max_bytes` | per partition: `error_code`, `high_watermark`, `log_start_offset`, batch count. Data: the batches |
+| 9 | `Fetch` | `max_bytes`, `max_wait_ms`, `min_bytes`, `filter`; per partition: `partition_uid`, position (offset, timestamp, `earliest`, or `latest`), `partition_max_bytes` | per partition: `error_code`, `high_watermark`, `log_start_offset`, batch count, `next_offset` (ADR 0017). Data: the batches |
 | 10 | `Subscribe` | `partition_uid`, position, `filter`, initial credits (records, bytes) | first response: the resolved start offset. Pushes: `partition_uid`, batch count, `high_watermark`; data: the batches. Final response: the reason it ended |
 | 11 | `Credit` | subscription `request_id`, records, bytes | none (`no_reply`) |
 | 12 | `InitProducerId` | `producer_name` (optional), current `producer_id` and `producer_epoch` (optional) | `producer_id`, `producer_epoch` |

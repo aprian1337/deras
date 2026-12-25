@@ -639,7 +639,7 @@ fn systemd_hears_ready_watchdog_pings_and_stopping() {
     };
     assert_eq!(
         stopping,
-        "STOPPING=1\nSTATUS=draining connections\nEXTEND_TIMEOUT_USEC=7000000"
+        "STOPPING=1\nSTATUS=draining connections\nEXTEND_TIMEOUT_USEC=37000000"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

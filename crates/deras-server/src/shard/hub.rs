@@ -24,6 +24,7 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use deras_io::{Fs, SeededRng};
+use deras_proto::error::ErrorCode;
 use deras_proto::{PartitionUid, ShardId};
 
 use super::Clock;
@@ -128,12 +129,27 @@ impl core::fmt::Debug for Hub {
     }
 }
 
+/// Whether the shard's partitions are being closed for good.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stopping {
+    /// They are served.
+    #[default]
+    No,
+    /// The storage task closes them next.
+    Asked,
+    /// They are closed, and this many could not be.
+    Done(usize),
+}
+
 /// The storage task's queues.
 #[derive(Default)]
 struct Storage {
     ops: RefCell<VecDeque<(DataOp, Reply)>>,
     controls: RefCell<VecDeque<(Control, AckTo)>>,
     waker: RefCell<Option<Waker>>,
+    stop: Cell<Stopping>,
+    /// Woken once the partitions are closed.
+    stopped: RefCell<Option<Waker>>,
 }
 
 impl Storage {
@@ -144,7 +160,9 @@ impl Storage {
     }
 
     fn is_empty(&self) -> bool {
-        self.ops.borrow().is_empty() && self.controls.borrow().is_empty()
+        self.ops.borrow().is_empty()
+            && self.controls.borrow().is_empty()
+            && self.stop.get() != Stopping::Asked
     }
 }
 
@@ -574,6 +592,22 @@ impl Hub {
         }
     }
 
+    /// Closes every partition of the shard, once what was asked of them
+    /// before is done, and returns how many could not be closed. What is
+    /// asked later is refused.
+    pub(crate) async fn stop(&self) -> usize {
+        self.storage.stop.set(Stopping::Asked);
+        self.storage.wake();
+        poll_fn(|cx| {
+            if let Stopping::Done(failed) = self.storage.stop.get() {
+                return Poll::Ready(failed);
+            }
+            *self.storage.stopped.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+
     /// Takes in what the other shards send, for as long as the shard runs.
     pub(crate) async fn receive(&self) {
         loop {
@@ -677,6 +711,15 @@ pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S,
             }
         }
         let now = hub.clock.now();
+        if hub.storage.stop.get() == Stopping::Asked {
+            // Boxed, so that the task is not as large as this one step.
+            let failure = shutting_down();
+            let failed = Box::pin(data.stop(&failure, now, super::wall_ms())).await;
+            hub.storage.stop.set(Stopping::Done(failed));
+            if let Some(waker) = hub.storage.stopped.borrow_mut().take() {
+                waker.wake();
+            }
+        }
         if data.has_work(now) {
             data.step(now, super::wall_ms()).await;
         }
@@ -709,10 +752,31 @@ pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S,
     }
 }
 
+/// What a request gets that comes to a partition closed for good.
+fn shutting_down() -> Failure {
+    Failure::new(
+        ErrorCode::SHUTTING_DOWN,
+        "the node is stopping; connect again once it runs",
+    )
+}
+
+/// Logs what was found on the disk: a warning where data is or may be lost,
+/// and a plain line where a crash was cleaned up after.
+pub(super) fn log_notices<S: Fs + Clone>(data: &mut Partitions<S, Reply>) {
+    for notice in data.take_notices() {
+        if notice.is_warning() {
+            log::warn(&notice.to_string());
+        } else {
+            log::line(&notice.to_string());
+        }
+    }
+}
+
 fn answer_all<S: Fs + Clone>(hub: &Hub, data: &mut Partitions<S, Reply>) {
     for (reply, done) in data.take_done() {
         hub.answer(reply, Completion::Data(done));
     }
+    log_notices(data);
     for event in data.take_space_events() {
         log_space(&event);
     }
@@ -742,6 +806,7 @@ async fn apply<S: Fs + Clone>(
 ) -> Option<Failure> {
     let now = hub.clock.now();
     match control {
+        Control::Open(_) if hub.storage.stop.get() != Stopping::No => Some(shutting_down()),
         Control::Open(partition) => {
             let uid = partition.uid;
             match data.open(partition, super::wall_ms(), now).await {
@@ -775,6 +840,7 @@ pub(crate) async fn open_partitions<S: Fs + Clone>(
         data.open(partition, super::wall_ms(), hub.clock.now())
             .await
             .map_err(|e| format!("cannot open partition {uid}: {e}"))?;
+        log_notices(data);
     }
     Ok(())
 }

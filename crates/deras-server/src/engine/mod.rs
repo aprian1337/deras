@@ -24,6 +24,7 @@ mod budget;
 mod cold;
 mod data;
 mod error;
+mod health;
 pub mod local;
 mod meta;
 mod pool;
@@ -36,6 +37,7 @@ pub use data::{
     ReadDone, ReadOp, Removed, SubscribeOp, SubscriptionId, busy,
 };
 pub use error::{partition_failure, storage_failure};
+pub use health::{Finding, Notice, StorageHealth};
 pub use meta::{Changed, Meta, MetaConfig, MetaError, Removal};
 pub use pool::Pool;
 pub use view::{Offsets, PartitionView, Route, StreamView, View};

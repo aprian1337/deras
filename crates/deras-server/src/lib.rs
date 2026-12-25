@@ -50,7 +50,7 @@ use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -65,8 +65,9 @@ use shard::Event;
 pub use shard::{Direct, Disk};
 use watchdog::{Heartbeats, Watchdog};
 
-/// Time asked of systemd for exiting after the drain deadline passed.
-const EXIT_MARGIN: Duration = Duration::from_secs(5);
+/// Time asked of systemd for closing the partitions and exiting after the
+/// drain deadline passed.
+const EXIT_MARGIN: Duration = Duration::from_secs(5).saturating_add(shard::CLOSE_TIMEOUT);
 
 /// Runs `deras-server` with the arguments and environment of this process.
 pub fn main() -> ExitCode {
@@ -338,6 +339,7 @@ fn start_shards(node: &Node, disk: &impl Disk, supervisor: &Supervisor) -> ExitC
     // One clock for every shard: work that moves between them keeps its
     // deadlines.
     let epoch = Instant::now();
+    let stops = shard::Stops::new(node.shards);
     let rings = ring::ports(node.shards, ring::capacity_for(node.shards));
     let wiring = bound
         .shards
@@ -359,6 +361,7 @@ fn start_shards(node: &Node, disk: &impl Disk, supervisor: &Supervisor) -> ExitC
                 epoch,
                 ring,
                 boot,
+                stops: Arc::clone(&stops),
             },
         );
         let ready = bound_tx.clone();
