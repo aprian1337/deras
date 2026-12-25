@@ -11,6 +11,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
+use deras::SubscriptionMode;
 use deras_term::{ColorChoice, Format};
 
 use crate::time::Place;
@@ -73,6 +74,12 @@ pub(crate) enum Command {
     /// Create, list, describe, change, and delete streams
     #[command(subcommand)]
     Stream(StreamCommand),
+    /// Create, watch, and work with queues, whose messages are done one by one
+    #[command(subcommand)]
+    Queue(QueueCommand),
+    /// Create, list, describe, change, and delete the subscriptions of a stream
+    #[command(subcommand)]
+    Subscription(SubscriptionCommand),
     /// Write records to a stream
     Produce(Produce),
     /// Read the records of a stream
@@ -216,6 +223,196 @@ pub(crate) struct Delete {
     pub(crate) connection: Connection,
 }
 
+#[derive(Debug, Subcommand)]
+pub(crate) enum QueueCommand {
+    /// Create a queue: a stream, and the subscription that hands out its messages
+    Create(QueueCreate),
+    /// Show how many messages wait, since when, and the queue's settings
+    Describe(QueueName),
+    /// Take messages, print them, and ack each
+    Consume(QueueConsume),
+    /// Drop the messages that are not done yet
+    Purge(QueuePurge),
+    /// Hand out no more messages for now
+    Pause(QueueName),
+    /// Hand out messages again
+    Resume(QueueName),
+    /// Print the messages the queue gave up on, and why
+    DeadLetters(QueueDead),
+    /// Publish the messages the queue gave up on again
+    Redrive(QueueRedrive),
+}
+
+/// Which queue.
+#[derive(Args, Debug)]
+pub(crate) struct QueueName {
+    /// Name of the queue
+    #[arg(value_name = "QUEUE")]
+    pub(crate) name: String,
+    /// Its subscription (default: the one with the queue's name)
+    #[arg(long, value_name = "NAME")]
+    pub(crate) subscription: Option<String>,
+    #[command(flatten)]
+    pub(crate) connection: Connection,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct QueueCreate {
+    #[command(flatten)]
+    pub(crate) queue: QueueName,
+    /// How many partitions it has (default 1)
+    #[arg(long, value_name = "N")]
+    pub(crate) partitions: Option<u32>,
+    /// Who may get which message: shared, key-shared, failover, or exclusive
+    #[arg(long, value_name = "MODE", default_value = "shared", value_parser = mode)]
+    pub(crate) mode: SubscriptionMode,
+    /// A setting of its subscription, such as `max_deliveries=5`; can be given more than once
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = pair)]
+    pub(crate) settings: Vec<(String, String)>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct QueueConsume {
+    #[command(flatten)]
+    pub(crate) queue: QueueName,
+    /// Wait for new messages instead of stopping when none is ready
+    #[arg(short, long)]
+    pub(crate) follow: bool,
+    /// Stop after this many messages
+    #[arg(short = 'n', long, value_name = "N")]
+    pub(crate) limit: Option<u64>,
+    /// Send them to the dead letters with this reason instead
+    #[arg(long, value_name = "REASON")]
+    pub(crate) reject: Option<String>,
+    /// Print partition, offset, time, subject, and key before each value
+    #[arg(short, long)]
+    pub(crate) verbose: bool,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct QueuePurge {
+    #[command(flatten)]
+    pub(crate) queue: QueueName,
+    #[command(flatten)]
+    pub(crate) purge: Purge,
+}
+
+/// What a purge drops.
+#[derive(Args, Debug)]
+pub(crate) struct Purge {
+    /// Only messages published before this time, such as `2026-01-31T09:00:00Z`, or this long ago,
+    /// such as 2h
+    #[arg(long, value_name = "WHEN", value_parser = when)]
+    pub(crate) before: Option<Place>,
+    /// Purge without asking; needed when nobody is at the terminal
+    #[arg(long)]
+    pub(crate) yes: bool,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct QueueDead {
+    #[command(flatten)]
+    pub(crate) queue: QueueName,
+    /// Print at most this many, the oldest first
+    #[arg(short = 'n', long, value_name = "N", default_value = "20")]
+    pub(crate) limit: usize,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct QueueRedrive {
+    #[command(flatten)]
+    pub(crate) queue: QueueName,
+    /// Publish at most this many, the oldest first
+    #[arg(short = 'n', long, value_name = "N")]
+    pub(crate) limit: Option<u64>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SubscriptionCommand {
+    /// Create a subscription, which keeps track of each message of the stream
+    Create(Subscribe),
+    /// List the subscriptions of a stream
+    List(Describe),
+    /// Show how many messages wait, since when, and its settings
+    Describe(SubscriptionName),
+    /// Change its settings or its filter
+    Alter(SubscriptionAlter),
+    /// Drop the messages that are not done yet; the stream keeps them
+    Purge(SubscriptionPurge),
+    /// Hand out no more messages for now
+    Pause(SubscriptionName),
+    /// Hand out messages again
+    Resume(SubscriptionName),
+    /// Delete a subscription and what it knows of its messages; the stream keeps them
+    Delete(SubscriptionDelete),
+}
+
+/// Which subscription.
+#[derive(Args, Debug)]
+pub(crate) struct SubscriptionName {
+    /// Name of the stream
+    #[arg(value_name = "STREAM")]
+    pub(crate) stream: String,
+    /// Name of the subscription
+    #[arg(value_name = "NAME")]
+    pub(crate) name: String,
+    #[command(flatten)]
+    pub(crate) connection: Connection,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct Subscribe {
+    #[command(flatten)]
+    pub(crate) subscription: SubscriptionName,
+    /// Who may get which message: shared, key-shared, failover, or exclusive
+    #[arg(long, value_name = "MODE", default_value = "shared", value_parser = mode)]
+    pub(crate) mode: SubscriptionMode,
+    /// Take only messages whose subject matches, such as `orders.eu.*`; separate patterns with
+    /// commas
+    #[arg(long, value_name = "PATTERNS")]
+    pub(crate) filter: Option<String>,
+    /// Where it starts: earliest, latest, a time such as `2026-01-31T09:00:00Z`, or how long ago,
+    /// such as 15m
+    #[arg(long, value_name = "WHERE", default_value = "earliest")]
+    pub(crate) from: Place,
+    /// A setting, such as `max_deliveries=5`; can be given more than once
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = pair)]
+    pub(crate) settings: Vec<(String, String)>,
+}
+
+#[derive(Args, Debug)]
+#[group(id = "change", required = true, multiple = true, args = ["filter", "settings", "reset"])]
+pub(crate) struct SubscriptionAlter {
+    #[command(flatten)]
+    pub(crate) subscription: SubscriptionName,
+    /// Take only messages whose subject matches from now on; `>` takes all
+    #[arg(long, value_name = "PATTERNS")]
+    pub(crate) filter: Option<String>,
+    /// A setting to change, such as `max_deliveries=5`; can be given more than once
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = pair)]
+    pub(crate) settings: Vec<(String, String)>,
+    /// A setting to put back to its default; can be given more than once
+    #[arg(long, value_name = "NAME")]
+    pub(crate) reset: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct SubscriptionPurge {
+    #[command(flatten)]
+    pub(crate) subscription: SubscriptionName,
+    #[command(flatten)]
+    pub(crate) purge: Purge,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct SubscriptionDelete {
+    #[command(flatten)]
+    pub(crate) subscription: SubscriptionName,
+    /// Delete without asking; needed when nobody is at the terminal
+    #[arg(long)]
+    pub(crate) yes: bool,
+}
+
 #[derive(Args, Debug)]
 pub(crate) struct Produce {
     /// Name of the stream
@@ -344,6 +541,26 @@ fn pair(text: &str) -> Result<(String, String), String> {
     }
 }
 
+fn mode(text: &str) -> Result<SubscriptionMode, String> {
+    [
+        SubscriptionMode::Shared,
+        SubscriptionMode::KeyShared,
+        SubscriptionMode::Failover,
+        SubscriptionMode::Exclusive,
+    ]
+    .into_iter()
+    .find(|mode| mode.to_string() == text)
+    .ok_or_else(|| "use shared, key-shared, failover, or exclusive".to_owned())
+}
+
+/// A time, and no other place.
+fn when(text: &str) -> Result<Place, String> {
+    match text.parse() {
+        Ok(place @ (Place::Time(_) | Place::Ago(_))) => Ok(place),
+        _ => Err("use a time such as 2026-01-31T09:00:00Z, or how long ago, such as 2h".to_owned()),
+    }
+}
+
 fn separator(text: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("give at least one character, such as `:`".to_owned());
@@ -353,7 +570,21 @@ fn separator(text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::pair;
+    use super::{mode, pair, when};
+
+    #[test]
+    fn a_mode_is_one_of_four() {
+        for name in ["shared", "key-shared", "failover", "exclusive"] {
+            assert_eq!(mode(name).unwrap().to_string(), name);
+        }
+        assert!(mode("Shared").is_err());
+    }
+
+    #[test]
+    fn a_purge_goes_up_to_a_time() {
+        assert!(when("2h").is_ok() && when("2026-01-31T09:00:00Z").is_ok());
+        assert!(when("latest").is_err() && when("12").is_err() && when("x").is_err());
+    }
 
     #[test]
     fn a_header_has_a_name() {

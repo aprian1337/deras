@@ -279,8 +279,8 @@ fn a_stream_is_deleted_only_by_its_name() {
         "deras://127.0.0.1:1",
     ]);
     let said = at_a_terminal(&mut command, "order\n");
-    assert!(said.contains("nothing was deleted"), "{said}");
+    assert!(said.contains("nothing was done"), "{said}");
     let said = at_a_terminal(&mut command, "orders\n");
-    assert!(!said.contains("nothing was deleted"), "{said}");
+    assert!(!said.contains("nothing was done"), "{said}");
     assert!(said.contains("127.0.0.1:1"), "{said}");
 }

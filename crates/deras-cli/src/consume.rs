@@ -45,7 +45,7 @@ pub(crate) async fn consume(args: Consume, out: Out) -> Outcome {
     } else {
         Some(ends(&client, &args.select).await?)
     };
-    let mut printer = Printer::new(out, &args.select);
+    let mut printer = Printer::new(out, &args.select.stream, args.select.verbose);
     let mut left = args.limit.unwrap_or(u64::MAX);
     while left > 0
         && !until
@@ -104,7 +104,7 @@ pub(crate) async fn tail(args: Tail, out: Out) -> Outcome {
             p.paint(Style::Literal, "Ctrl-C")
         )
     });
-    let mut printer = Printer::new(out, &args.select);
+    let mut printer = Printer::new(out, &args.select.stream, args.select.verbose);
     while let Some(record) = printer.next(&mut consumer).await? {
         printer.print(&record)?;
     }
@@ -164,7 +164,7 @@ fn matches(patterns: &[Pattern], subject: &str) -> bool {
 }
 
 /// Writes records to stdout.
-struct Printer {
+pub(crate) struct Printer {
     json: bool,
     verbose: bool,
     /// Whether a person reads it: then nothing in a record may control the
@@ -172,19 +172,19 @@ struct Printer {
     to_terminal: bool,
     painter: Painter,
     stream: String,
-    printed: u64,
+    pub(crate) printed: u64,
     /// Lines not written yet: they are, before the command waits.
     lines: Vec<u8>,
 }
 
 impl Printer {
-    fn new(out: Out, select: &Select) -> Self {
+    pub(crate) fn new(out: Out, stream: &str, verbose: bool) -> Self {
         Self {
             json: out.is_json(),
-            verbose: select.verbose,
+            verbose,
             to_terminal: std::io::stdout().is_terminal(),
             painter: out.painter(),
-            stream: select.stream.clone(),
+            stream: stream.to_owned(),
             printed: 0,
             lines: Vec::new(),
         }
@@ -204,9 +204,9 @@ impl Printer {
         }
     }
 
-    fn print(&mut self, record: &Record) -> Outcome {
+    pub(crate) fn print(&mut self, record: &Record) -> Outcome {
         if self.json {
-            let line = record_json(&self.stream, record);
+            let line = document("record", 1, |doc| fields(doc, &self.stream, record));
             self.lines.extend_from_slice(line.as_bytes());
         } else {
             self.line(record);
@@ -219,7 +219,7 @@ impl Printer {
         Ok(())
     }
 
-    fn flush(&mut self) -> Outcome {
+    pub(crate) fn flush(&mut self) -> Outcome {
         let mut stdout = std::io::stdout().lock();
         let written = stdout.write_all(&self.lines).and_then(|()| stdout.flush());
         self.lines.clear();
@@ -276,20 +276,19 @@ fn bytes(object: &mut Object<'_>, key: &str, value: Option<&[u8]>) {
     object.opt_str(&format!("{key}_base64"), encoded.as_deref());
 }
 
-fn record_json(stream: &str, record: &Record) -> String {
-    document("record", 1, |doc| {
-        doc.str("stream", stream);
-        doc.uint("partition", record.partition().into());
-        doc.uint("offset", record.offset().get());
-        doc.int("timestamp_ms", unix_ms(record.timestamp()));
-        doc.str("subject", record.subject());
-        bytes(doc, "key", record.key());
-        bytes(doc, "value", record.value_bytes().as_deref());
-        let mut headers = doc.array("headers");
-        for (name, value) in record.headers() {
-            let mut header = headers.object();
-            header.str("name", name);
-            bytes(&mut header, "value", Some(value));
-        }
-    })
+/// What a document says about a record.
+pub(crate) fn fields(doc: &mut Object<'_>, stream: &str, record: &Record) {
+    doc.str("stream", stream);
+    doc.uint("partition", record.partition().into());
+    doc.uint("offset", record.offset().get());
+    doc.int("timestamp_ms", unix_ms(record.timestamp()));
+    doc.str("subject", record.subject());
+    bytes(doc, "key", record.key());
+    bytes(doc, "value", record.value_bytes().as_deref());
+    let mut headers = doc.array("headers");
+    for (name, value) in record.headers() {
+        let mut header = headers.object();
+        header.str("name", name);
+        bytes(&mut header, "value", Some(value));
+    }
 }

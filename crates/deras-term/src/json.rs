@@ -79,6 +79,14 @@ impl<'a> Object<'a> {
         let _ = write!(self.out, "{value}");
     }
 
+    /// As [`int`](Self::int), or `null` for `None`.
+    pub fn opt_int(&mut self, key: &str, value: Option<i64>) {
+        match value {
+            Some(value) => self.int(key, value),
+            None => self.null(key),
+        }
+    }
+
     /// Adds a whole number field that may be below zero.
     pub fn int(&mut self, key: &str, value: i64) {
         self.key(key);

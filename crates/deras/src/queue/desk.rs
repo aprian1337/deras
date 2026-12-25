@@ -217,15 +217,14 @@ impl<W> Desk<W> {
             held.attempt = attempt;
             held.lock_until = lock_until;
             held.touched = true;
-            let again = match &held.settled {
+            let again = if let Some(settled) = &held.settled {
                 // It came again, as asked. One that was acked did not count
                 // under the attempt it had: the next try names this one.
-                Some(settled) => settled.verdict.returns(),
+                settled.verdict.returns()
+            } else {
                 // Whoever has it took longer than its lock is renewed.
-                None => {
-                    let longest = self.auto_touch;
-                    held.taken && longest.is_none_or(|longest| held.since + longest <= now)
-                }
+                let longest = self.auto_touch;
+                held.taken && longest.is_none_or(|longest| held.since + longest <= now)
             };
             if !again {
                 return Arrival::Known;

@@ -13,16 +13,18 @@ Examples:
   deras tail sample           watch records arrive
 
 Commands:
-  start    run a node
-  dev      run a node to try things on; its data is gone when it stops
-  stream   create, list, describe, change, and delete streams
-  produce  write records to a stream
-  consume  read the records of a stream
-  tail     print the records of a stream as they arrive
-  config   check and print the configuration of a node without starting it
-  tune     check this machine for what slows a node down, and fix it
-  version  print the version, and check for a newer one
-  upgrade  replace this program with the newest release
+  start         run a node
+  dev           run a node to try things on; its data is gone when it stops
+  stream        create, list, describe, change, and delete streams
+  queue         create, watch, and work with queues, whose messages are done one by one
+  subscription  create, list, describe, change, and delete the subscriptions of a stream
+  produce       write records to a stream
+  consume       read the records of a stream
+  tail          print the records of a stream as they arrive
+  config        check and print the configuration of a node without starting it
+  tune          check this machine for what slows a node down, and fix it
+  version       print the version, and check for a newer one
+  upgrade       replace this program with the newest release
 
 Every command:
   --output FORMAT  text, or json for scripts: one document per line

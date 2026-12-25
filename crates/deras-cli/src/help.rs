@@ -79,6 +79,66 @@ pub(crate) fn examples(path: &str) -> &'static [(&'static str, &'static str)] {
             ("deras upgrade --dry-run", "what would change"),
             ("deras upgrade", "install the newest release"),
         ],
+        _ => queue_examples(path),
+    }
+}
+
+fn queue_examples(path: &str) -> &'static [(&'static str, &'static str)] {
+    match path {
+        "deras queue" | "deras queue create" => &[
+            ("deras queue create emails", "a queue with one partition"),
+            (
+                "deras queue create emails --partitions 6 --set max_deliveries=5",
+                "six, and five tries for each message",
+            ),
+        ],
+        "deras queue describe" => &[(
+            "deras queue describe emails",
+            "how many wait, and since when",
+        )],
+        "deras queue consume" => &[
+            ("deras queue consume emails", "every message that is ready"),
+            (
+                "deras queue consume emails -n 1 -v",
+                "one, with its key and time",
+            ),
+            (
+                "deras queue consume emails -n 1 --reject 'no address'",
+                "one that can never succeed",
+            ),
+        ],
+        "deras queue purge" => &[
+            ("deras queue purge emails", "everything that is not done"),
+            ("deras queue purge emails --before 2h", "only what is older"),
+        ],
+        "deras queue dead-letters" => &[("deras queue dead-letters emails", "the oldest 20")],
+        "deras queue redrive" => &[
+            ("deras queue redrive emails", "all of them"),
+            (
+                "deras queue redrive emails -n 1",
+                "the oldest, to see how it goes",
+            ),
+        ],
+        "deras subscription" | "deras subscription create" => &[
+            (
+                "deras subscription create orders billing",
+                "every message there is",
+            ),
+            (
+                "deras subscription create orders eu --filter 'orders.eu.>' --from latest",
+                "new ones from Europe",
+            ),
+        ],
+        "deras subscription alter" => &[
+            (
+                "deras subscription alter orders billing --set max_deliveries=5",
+                "five tries for each message",
+            ),
+            (
+                "deras subscription alter orders billing --reset retry",
+                "back to the default",
+            ),
+        ],
         _ => &[],
     }
 }

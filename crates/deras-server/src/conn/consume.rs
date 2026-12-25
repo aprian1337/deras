@@ -224,13 +224,15 @@ impl Session {
 
 /// Answers a `PurgeSubscription`.
 pub(super) fn answer_purge(out: &mut Vec<u8>, header: &Header, done: &SettleDone) {
-    match &done.failure {
-        Some(failure) => send_failure(out, header, failure),
-        None => {
-            let response = PurgeSubscriptionResponse::new(Status::OK, done.purged);
-            send(out, header, &response);
-        }
+    if let Some(failure) = &done.failure {
+        send_failure(out, header, failure);
+        return;
     }
+    send(
+        out,
+        header,
+        &PurgeSubscriptionResponse::new(Status::OK, done.purged),
+    );
 }
 
 /// Answers a `Settle`.
