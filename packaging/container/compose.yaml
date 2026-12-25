@@ -6,7 +6,7 @@
 #   docker compose up --detach --wait
 #   docker compose exec deras deras stream create orders
 #
-# https://deras.aprian1337.dev/docs/get-started/self-hosting/
+# https://deras.aprian1337.dev/docs/guides/single-node/
 
 name: deras
 

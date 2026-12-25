@@ -4,7 +4,7 @@ description = "One log, many ways to read it."
 weight = 1
 +++
 
-> This page describes the design. None of it ships yet: milestone M1 builds the log, streams, and partitions on a single node, and later milestones add the rest.
+> This page describes the whole design. The log, streams, partitions, subjects and live tail work today on a single node. Consumer groups, share groups and queues arrive with M2, replication with M4, and namespaces with M5.
 
 Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
 

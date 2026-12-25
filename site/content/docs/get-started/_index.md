@@ -1,16 +1,9 @@
 +++
 title = "Start here"
 weight = 1
-description = "Running Deras: from source today, and from a release once 0.0.2 ships."
+description = "Install Deras, write and read your first messages, and build a small program on it."
 +++
 
-There is nothing to install yet. The first release, 0.0.2, ships at the end of milestone M1 with a single node you can run, and these tutorials arrive with it:
+Start with [Install](@/docs/get-started/install.md), then the [Quickstart](@/docs/get-started/quickstart.md), which writes and reads messages in five minutes. [Your first stream](@/docs/get-started/first-stream.md) goes on to partitions, keys and replay, and [Your first Rust program](@/docs/get-started/rust-program.md) builds two small programs that share a stream. The same flow over HTTP arrives with M3.
 
-- Install Deras as a binary, with the install script, or as a container.
-- A quickstart that publishes and reads messages in five minutes.
-- Your first stream: partitions, keys, and replay.
-- The same flow over HTTP. For Rust, [Use the Rust SDK](@/docs/guides/rust-sdk.md) is already there.
-
-[Self-hosting](@/docs/get-started/self-hosting.md) explains what running Deras on your own machines takes and which ways to deploy it arrive with which milestone.
-
-Until then, [Run from source](@/docs/get-started/try-it.md) runs the simulator and the test suite, [Concepts](@/docs/how-it-works/_index.md) explains the design, and [Contributing](@/docs/internals/_index.md) covers the code and its tests.
+To run a node for real, read [Self-hosting](@/docs/get-started/self-hosting.md), then follow [Deploy one node](@/docs/guides/single-node.md). To see how Deras is tested, or to contribute, [Run from source](@/docs/get-started/try-it.md).
