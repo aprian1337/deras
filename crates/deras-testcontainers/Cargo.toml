@@ -12,6 +12,9 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 readme = "README.md"
+# Until the image it runs is public, which a maintainer makes it after the
+# first release (docs/internals/releases on the site).
+publish = false
 
 [dependencies]
 testcontainers.workspace = true
