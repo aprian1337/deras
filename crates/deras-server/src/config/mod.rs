@@ -44,12 +44,13 @@ pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Environment variables with the `DERAS_` prefix that are not options: the
 /// node's own, and those of the program it is part of.
-const NOT_OPTIONS: [&str; 6] = [
+const NOT_OPTIONS: [&str; 7] = [
     "DERAS_CONFIG",
     "DERAS_CONTAINER",
     "DERAS_FAULT",
     "DERAS_NO_UPDATE_CHECK",
     "DERAS_SERVERS",
+    "DERAS_TEST_RELEASE_KEYS",
     "DERAS_UPDATE_URL",
 ];
 

@@ -36,9 +36,13 @@ const HOME: &str = "https://deras.aprian1337.dev/releases.json";
 /// The channel this program follows.
 const CHANNEL: &str = "stable";
 
-/// The keys this build trusts.
+/// The keys this build trusts. The tests bring their own, which a release
+/// does not listen to.
 fn trust() -> Trust {
-    Trust::from_lines(include_str!("../../release-keys.txt")).unwrap_or_default()
+    let keys = include_str!("../../release-keys.txt");
+    let test = std::env::var("DERAS_TEST_RELEASE_KEYS").ok();
+    let test = test.filter(|_| cfg!(debug_assertions));
+    Trust::from_lines(test.as_deref().unwrap_or(keys)).unwrap_or_default()
 }
 
 /// The version of this program.

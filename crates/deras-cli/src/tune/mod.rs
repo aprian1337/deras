@@ -272,6 +272,26 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_has_room_left() {
+        let free = free_bytes(&std::env::temp_dir()).unwrap();
+        assert!(free > 1 << 20, "{free}");
+        assert!(free_bytes(Path::new("/not/there")).is_err());
+    }
+
+    #[test]
+    fn what_could_not_be_done_comes_with_what_to_do() {
+        let fix = |kind: ErrorKind| {
+            let failed = stopped(Stopped::Io("/etc/x".into(), kind.into()), "written");
+            let Failed::Problem(problem, _) = failed else {
+                panic!("it says nothing");
+            };
+            problem.render(Painter::PLAIN)
+        };
+        assert!(fix(ErrorKind::PermissionDenied).contains("run it as root"));
+        assert!(fix(ErrorKind::StorageFull).contains("run it again"));
+    }
+
+    #[test]
     fn a_user_is_a_plain_name() {
         for name in ["deras", "_deras", "svc.deras-1"] {
             assert!(check_user(name).is_ok());

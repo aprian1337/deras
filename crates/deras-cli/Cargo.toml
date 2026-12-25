@@ -54,6 +54,10 @@ rustix.workspace = true
 [dev-dependencies]
 insta.workspace = true
 
+# A terminal to test what only people see.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+
 [lints]
 workspace = true
 

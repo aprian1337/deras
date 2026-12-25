@@ -242,3 +242,15 @@ fn stream_json(stream: &StreamInfo) -> String {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_says_who_set_it() {
+        assert_eq!(source(SettingSource::Node), "node");
+        assert_eq!(source(SettingSource::Stream), "stream");
+        assert_eq!(source(SettingSource::Default), "default");
+    }
+}

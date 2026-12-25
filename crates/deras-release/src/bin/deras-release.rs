@@ -524,6 +524,24 @@ Deras is in development.
     }
 
     #[test]
+    fn a_list_that_cannot_be_read_is_not_started_afresh() {
+        let directory = released();
+        let at = directory.path();
+        fs::create_dir(at.join("releases.json")).unwrap();
+        let error = on(at, &add("0.0.2", &[]), KEY).unwrap_err();
+        assert!(error.contains("releases.json: "), "{error}");
+    }
+
+    #[test]
+    fn a_day_is_written_one_way_and_other_commands_are_refused() {
+        assert_eq!(day("2027-06-30".into()).unwrap(), "2027-06-30");
+        assert!(day("20270630".into()).is_err());
+        for args in [&["keys"][..], &["remove", "DIR/releases.json"]] {
+            assert_eq!(on(Path::new("/tmp"), args, KEY).unwrap_err(), USAGE);
+        }
+    }
+
+    #[test]
     fn what_is_missing_is_named() {
         let directory = released();
         let at = directory.path();

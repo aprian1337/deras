@@ -158,3 +158,14 @@ fn get(url: &str, max: usize, time: Duration) -> Result<Vec<u8>, String> {
     let mut answer = agent.get(url).call().map_err(|e| e.to_string())?;
     bounded(answer.body_mut().as_reader(), max)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_too_long_is_not_kept() {
+        assert_eq!(bounded(&b"list"[..], 4).unwrap(), b"list");
+        assert_eq!(bounded(&b"lists"[..], 4).unwrap_err(), "it is over 4 bytes");
+    }
+}

@@ -126,6 +126,10 @@ exclude_re = [
   # A time lookup stops at a readable batch or at the visible end, and no damage starts at
   # either, so < reads the same as <=.
   'replace < with <= in Reader<F>::find_time',
+  # Which system `deras tune` runs on is known when it is built; the tests run on Linux.
+  'tune/mod\.rs:\d+:26: replace == with != in run',
+  # The stub for systems without statvfs, which CI does not test; the real one has a test.
+  'replace free_bytes -> std::io::Result<u64> with Ok\((0|1)\)',
   # A broker that is dropped stops the same way. The rest of `stop` is the error of a node that
   # had failed, which deras-server tests where a test can make a node fail.
   'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',

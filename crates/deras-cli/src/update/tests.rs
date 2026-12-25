@@ -266,6 +266,8 @@ fn whoever_installed_the_program_upgrades_it() {
     ));
     for exe in [
         "/opt/homebrew/Cellar/deras/0.0.1/bin/deras",
+        "/usr/local/Cellar/deras/0.0.1/bin/deras",
+        "/opt/homebrew/bin/deras",
         "/home/linuxbrew/.linuxbrew/bin/deras",
     ] {
         assert!(by(exe, &nothing).starts_with("brew upgrade"));

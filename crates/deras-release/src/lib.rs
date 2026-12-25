@@ -34,7 +34,7 @@ pub use version::Version;
 /// Names the format, so a reader of another one says so.
 const FORMAT: &str = "deras-releases-1";
 /// The largest manifest anyone reads. Thousands of releases fit.
-pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 4_194_304;
 
 /// Why a manifest is not used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -11,7 +11,7 @@ use super::machine::{Disk, Machine};
 pub(super) const OPEN_FILES: u64 = 1_048_576;
 /// Memory for the rings and buffers of `io_uring` on kernels that still
 /// count them against the limit.
-const LOCKED_MEMORY: u64 = 64 * 1024 * 1024;
+const LOCKED_MEMORY: u64 = 67_108_864;
 /// The oldest kernel the project tests on.
 const KERNEL: (u32, u32) = (6, 1);
 

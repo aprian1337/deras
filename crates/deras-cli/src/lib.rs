@@ -151,3 +151,23 @@ fn node_command(args: &[String]) -> Option<Vec<String>> {
     let (before, rest) = args.split_at(at);
     Some(rest.iter().chain(before).cloned().collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::node_command;
+
+    #[test]
+    fn the_node_gets_its_own_commands_only() {
+        let given = |line: &str| {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            node_command(&args).map(|args| args.join(" "))
+        };
+        let own = |line: &str, args: &str| assert_eq!(given(line).as_deref(), Some(args));
+        own("start --shards 2", "start --shards 2");
+        own("--output json config show", "config show --output json");
+        own("-q --color never start", "start -q --color never");
+        for other in ["", "stream list", "produce start", "--output start", "-q"] {
+            assert_eq!(given(other), None, "{other}");
+        }
+    }
+}

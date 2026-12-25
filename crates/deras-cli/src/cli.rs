@@ -350,3 +350,16 @@ fn separator(text: &str) -> Result<String, String> {
     }
     Ok(text.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::pair;
+
+    #[test]
+    fn a_header_has_a_name() {
+        let split = |name: &str, value: &str| Ok((name.to_owned(), value.to_owned()));
+        assert_eq!(pair("a=b=c"), split("a", "b=c"));
+        assert_eq!(pair("a="), split("a", ""));
+        assert!(pair("=b").is_err() && pair("a").is_err());
+    }
+}

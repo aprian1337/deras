@@ -221,6 +221,14 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_stops_it() {
+        let root = tempfile::tempdir().unwrap();
+        let place = root.path().join(UDEV);
+        fs::create_dir_all(&place).unwrap();
+        assert!(matches!(revert(root.path()), Err(Stopped::Io(path, _)) if path == place));
+    }
+
+    #[test]
     fn the_files_say_what_they_are_for() {
         let all = files(&machine(), "broker");
         let text: Vec<_> = all.iter().map(|(n, t)| format!("--- {n}\n{t}")).collect();
