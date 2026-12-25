@@ -1,7 +1,7 @@
 +++
 title = "Scaling and placement"
 description = "How Deras places partitions on nodes and cores, keeps them balanced, and splits them as they grow. Design for M4."
-weight = 3
+weight = 6
 +++
 
 Adding a node, giving a node more cores, or removing a node needs no manual reassignment. Deras places partitions, moves them, and keeps the load even by itself, and it shows what it plans to do before it does it. This is the design for milestone M4; until then a node runs alone.

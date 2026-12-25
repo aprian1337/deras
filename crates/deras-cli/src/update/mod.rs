@@ -85,7 +85,7 @@ fn check(
     let refuse = |error: &ManifestError| {
         let fix = match error {
             ManifestError::NoKeys => {
-                "install a release: https://deras.aprian1337.dev/docs/get-started/self-hosting/"
+                "install a release: https://deras.aprian1337.dev/docs/get-started/install/"
             }
             ManifestError::Rollback { .. } => {
                 "whoever serves the list may be holding releases back; try again later, or name \

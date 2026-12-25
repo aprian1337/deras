@@ -1,10 +1,10 @@
 +++
 title = "Run from source"
-description = "Clone the repository, write and read a stream, replay a cluster under faults, and pick a first issue."
-weight = 1
+description = "Clone the repository, run a node, replay a cluster under faults, and pick a first issue."
+weight = 6
 +++
 
-There is no release to install until 0.0.2. You can still build Deras, try a node on your own machine, and run its simulator and its tests today, which is also the setup for contributing.
+Build Deras yourself to run its simulator and its tests, or to try what has not been released yet. It is also the setup for contributing.
 
 ## What you need
 
@@ -19,39 +19,14 @@ cd deras
 cargo build
 ```
 
-## Write and read a stream
-
-`deras dev` runs a node to try things on. It listens on your own machine only, has no authentication, and forgets everything when it stops:
+## Run a node
 
 ```sh
 export PATH="$PWD/target/debug:$PATH"
 deras dev
 ```
 
-```text
-warning: this node is for development: anyone who can reach it can read and change everything
-  fix: use `deras start` for data you need
-ready on deras://127.0.0.1:7400; Ctrl-C stops it
-  read:   deras tail sample
-  write:  deras produce sample hello
-```
-
-In a second terminal, create a stream, write to it, and read it back:
-
-```sh
-deras stream create orders --partitions 3
-deras produce orders '{"id":7}' --key customer-1
-deras consume orders
-```
-
-```text
-created stream orders with 3 partitions
-wrote 1 record to orders
-{"id":7}
-read 1 record from orders
-```
-
-`deras tail orders -v` keeps printing what arrives, with the partition, offset, time, and key of each record. Every command takes `--output json` for scripts and explains itself with `--help`; [Commands](@/docs/reference/commands.md) lists them all.
+It runs until Ctrl-C. In a second terminal, with the same `PATH`, follow the [Quickstart](@/docs/get-started/quickstart.md) from "Create a stream" on.
 
 ## Replay a cluster under faults
 

@@ -844,22 +844,29 @@ impl State {
         Ok(())
     }
 
+    /// Runs retention until nothing is due.
+    async fn catch_up(&mut self) -> Result<(), Violation> {
+        if self.planted(RetentionPlant::StopEarly) {
+            return Ok(());
+        }
+        for _ in 0..MAX_ROUNDS {
+            self.now = self.now.max(self.retain_at);
+            if self.retain_step().await? == Step::Done {
+                return Ok(());
+            }
+        }
+        Err(self.violation(format!("retention did not catch up in {MAX_ROUNDS} steps")))
+    }
+
     /// With the load gone, retention catches up at the budget's pace, and
     /// then the oldest sealed segment is not due.
     async fn finish(&mut self) -> Result<(), Violation> {
-        let mut caught_up = self.planted(RetentionPlant::StopEarly);
-        for _ in 0..MAX_ROUNDS {
-            if caught_up {
-                break;
-            }
-            self.now = self.now.max(self.retain_at);
-            if self.retain_step().await? == Step::Done {
-                caught_up = true;
-                break;
-            }
-        }
-        if !caught_up {
-            return Err(self.violation(format!("retention did not catch up in {MAX_ROUNDS} steps")));
+        self.catch_up().await?;
+        // The file system may halt with retention's last change, which then
+        // still succeeds: the crash comes before anything else is done.
+        if self.fs.halted() {
+            self.recover().await?;
+            self.catch_up().await?;
         }
         let mut bases: Vec<u64> = self
             .fs

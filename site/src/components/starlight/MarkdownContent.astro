@@ -12,6 +12,7 @@
 // lands on "Concepts" sees what the section holds without opening the menu.
 import Default from '@astrojs/starlight/components/MarkdownContent.astro';
 import { getCollection } from 'astro:content';
+import { released } from '../../lib/release.mjs';
 
 const repository = 'https://github.com/aprian1337/deras';
 const route = Astro.locals.starlightRoute;
@@ -44,9 +45,9 @@ const sections = front
 const questions = [
   {
     q: 'Can I run Deras in production yet?',
-    a: 'Not yet. There is no release: the first, 0.0.2, ships with milestone M1 as a single node, and 0.1.0 is the first release that promises compatibility. Until then the simulator and the test suite run from source.',
-    href: '/docs/get-started/try-it/',
-    link: 'Run from source',
+    a: 'Not for data you cannot lose. A single node keeps the only copy, there is no authentication yet, and 0.1.0 is the first release that promises compatibility. The production checklist says what to settle if you go ahead.',
+    href: '/docs/guides/production-checklist/',
+    link: 'Production checklist',
   },
   {
     q: 'Does it speak the Kafka protocol?',
@@ -78,6 +79,19 @@ const questions = [
       </button>
       <p>Every setting, command and message is in the reference, generated from the code</p>
     </div>
+  )
+}
+{
+  !released && route.entry.data.needs_release && (
+    <aside class="starlight-aside starlight-aside--caution" aria-label="Not released yet">
+      <p class="starlight-aside__title" aria-hidden="true">Not released yet</p>
+      <div class="starlight-aside__content">
+        <p>
+          The first release, 0.0.2, is not out, so what this page downloads does not exist yet. Until
+          then, build <a href="/docs/get-started/install/#from-source">from source</a>.
+        </p>
+      </div>
+    </aside>
   )
 }
 <Default><slot /></Default>

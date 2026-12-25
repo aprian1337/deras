@@ -4,7 +4,7 @@ description = "How a release is cut, built, signed, and installed, and how to ch
 weight = 4
 +++
 
-Deras has no release yet. The first one, 0.0.2, ships with milestone M1. This page describes the pipeline it goes through, which runs on every change to it without publishing anything.
+How a Deras release is made, and how to check one. The first is 0.0.2, which ends milestone M1. The pipeline runs on every change to it without publishing anything.
 
 ## How a release is cut
 
@@ -37,25 +37,7 @@ Every file comes with a Sigstore signature bundle (`.sigstore.json`) and a build
 
 ## Install
 
-The install script downloads the archive for your machine, checks it against the release's SHA-256 checksum, and stops without installing anything if they differ. It installs to `~/.cargo/bin`:
-
-```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releases/download/v0.0.2/deras-cli-installer.sh | sh
-```
-
-With [Homebrew](https://brew.sh), on macOS or Linux:
-
-```sh
-brew install aprian1337/tap/deras
-```
-
-With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall). The program is not on crates.io, so binstall reads where to download it from the repository at the release tag:
-
-```sh
-cargo binstall --git https://github.com/aprian1337/deras --tag v0.0.2 deras-cli
-```
-
-On a server, use a package or the container image; [Self-hosting](@/docs/get-started/self-hosting.md) shows both.
+[Install](@/docs/get-started/install.md) lists every way. The install script checks the archive against the SHA-256 checksum in the release and installs nothing if they differ; apt and dnf check signatures.
 
 ## Upgrade
 

@@ -1753,16 +1753,25 @@ fn partitions_take_turns_at_reading_their_files() {
     assert_eq!(step(&mut shard, 2).len(), 0);
     assert_eq!(shard.file_reads(), 1, "one at a time");
     assert!(!shard.has_work(at(2)), "nobody has a turn yet");
+    // The read that ends was for a partition that is gone by then.
+    let gone = Failure::unknown(P);
+    assert!(block_on(shard.close(P, &gone, at(3))));
+    let failed = step(&mut shard, 3);
+    assert!(read_done(&failed[0].1).failure.is_some());
     fs.faults().hold_direct_reads(false);
+    block_on(shard.resumable());
+    assert!(shard.has_work(at(3)), "it is the other's turn");
     let mut answered = Vec::new();
-    while shard.reads_files() {
-        block_on(shard.resumable());
+    while shard.has_work(at(3)) || shard.reads_files() {
+        if shard.reads_files() {
+            block_on(shard.resumable());
+        }
         for (reply, done) in settle(&mut shard, 3) {
             assert_eq!(read_done(&done).batch_count, 1);
             answered.push(reply);
         }
     }
-    assert_eq!(answered, [1, 2, 3]);
+    assert_eq!(answered, [2, 3]);
     assert_eq!(shard.file_reads(), 2);
 }
 

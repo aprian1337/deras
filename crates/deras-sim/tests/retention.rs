@@ -125,6 +125,14 @@ fn planted_bugs_are_caught() {
     ");
 }
 
+/// The file system halts with the last change retention makes, which itself
+/// succeeds (#204).
+#[test]
+fn a_crash_right_after_the_last_change_is_recovered_from() {
+    let run = scenario::retention(24_974_400_284);
+    assert!(run.outcome.result.is_ok(), "{:?}", run.outcome.result);
+}
+
 #[test]
 fn a_seed_replays_identically() {
     for seed in [0, 1, 42, u64::MAX] {

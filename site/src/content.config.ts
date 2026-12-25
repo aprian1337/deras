@@ -20,6 +20,8 @@ export const collections = {
       extend: z.object({
         // Order within a section, as in the generators' front matter.
         weight: z.number().optional(),
+        // The page tells how to get a release, so it says so until there is one.
+        needs_release: z.boolean().optional(),
       }),
     }),
   }),

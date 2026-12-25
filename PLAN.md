@@ -1460,9 +1460,9 @@ Visual design for the site and the console is one design system, specified in [D
 | Milestone | Site deliverables |
 |---|---|
 | M0 | `site/` skeleton, build and link check in CI, landing page draft, docs layout, search; self-hosting overview and scaling design pages |
-| M1 | Install, single-node deploy with packages and systemd, production checklist, `deras tune`, quickstart, first stream, Rust SDK and HTTP tutorials; generated config and CLI reference; how it works: overview, subjects and streams, partitions, storage, node runtime |
+| M1 | Install, single-node deploy with packages and systemd, production checklist, `deras tune`, quickstart, first stream, Rust SDK tutorial; generated config and CLI reference; how it works: overview, subjects and streams, partitions, storage, node runtime |
 | M2 | First queue tutorial; how it works: subscriptions, queues, delivery semantics; error code reference; retry and dead-letter pattern guides |
-| M3 | Generated HTTP API reference; observe guides; metrics reference; troubleshooting pages linked from alerts |
+| M3 | HTTP tutorial; generated HTTP API reference; observe guides; metrics reference; troubleshooting pages linked from alerts |
 | M4 | How it works: replication, durability; deploy and operate guides for clusters (Helm chart, adding, removing, and replacing nodes, sizing); interactive simulator, first version |
 | M5 | Security model and secure guides; first benchmark report; protocol specification published |
 | M6 to M9 | Integrate guides per feature as it lands |

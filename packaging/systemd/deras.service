@@ -10,7 +10,7 @@
 
 [Unit]
 Description=Deras message broker
-Documentation=https://deras.aprian1337.dev/docs/get-started/self-hosting/
+Documentation=https://deras.aprian1337.dev/docs/guides/single-node/
 Wants=network-online.target
 After=network-online.target
 
