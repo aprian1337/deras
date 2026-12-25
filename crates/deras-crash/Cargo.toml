@@ -22,7 +22,7 @@ deras-storage.workspace = true
 # `O_NONBLOCK` for the LazyFS completion pipe; already in the tree through
 # compio.
 rustix = { workspace = true, features = ["process"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true
