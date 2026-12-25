@@ -8,5 +8,6 @@
 //! machine that drivers and the simulator are tested with. [`subject`] holds
 //! the subject index and filter that streams and reads use.
 
+pub mod share;
 pub mod subject;
 pub mod toy;
