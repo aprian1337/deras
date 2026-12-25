@@ -27,6 +27,7 @@ path = [
   "site/.node-version",
   "fuzz/corpus/**",
   "crates/*/proptest-regressions/**",
+  "crates/**/snapshots/**",
   "docs/**",
   ".github/**",
 ]

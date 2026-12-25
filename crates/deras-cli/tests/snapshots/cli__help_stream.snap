@@ -1,0 +1,25 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Create, list, describe, change, and delete streams.
+
+Usage:
+  deras stream COMMAND [options]
+
+Examples:
+  deras stream create orders                                             a stream with one partition
+  deras stream create orders --partitions 6 --set retention_ms=86400000  six, kept for a day
+
+Commands:
+  create    create a stream
+  list      list every stream
+  describe  show a stream's subjects, settings, and partitions
+  alter     change a stream's settings, or add partitions
+  delete    delete a stream and every record in it
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

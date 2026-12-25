@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-cli"
+description = "The `deras` command: runs a node, and creates, writes and reads its streams."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+# It holds the node, and deras-server is not on crates.io.
+publish = false
+
+[[bin]]
+name = "deras"
+path = "src/bin/deras.rs"
+# The SDK's documentation has the name `deras`.
+doc = false
+
+[dependencies]
+base64.workspace = true
+clap.workspace = true
+deras.workspace = true
+deras-embedded.workspace = true
+deras-proto.workspace = true
+deras-release.workspace = true
+deras-server.workspace = true
+deras-term.workspace = true
+fastrand.workspace = true
+jiff.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-std", "io-util", "macros", "rt-multi-thread", "signal", "time"] }
+toml.workspace = true
+ureq.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Already in the tree through compio: `O_DIRECT` and free space for
+# `deras tune --disk`.
+rustix.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true
+
+# The one program a release ships, though the crate is not on crates.io.
+[package.metadata.dist]
+dist = true
+formula = "deras"
+
+# `cargo binstall` downloads the release archive instead of building from source.
+# The crate is not on crates.io, so binstall reads this from the repository:
+# `cargo binstall --git https://github.com/aprian1337/deras deras-cli`.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+pkg-fmt = "txz"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+disabled-strategies = ["quick-install"]

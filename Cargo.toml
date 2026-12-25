@@ -23,12 +23,16 @@ deras-meta = { path = "crates/deras-meta" }
 deras-term = { path = "crates/deras-term" }
 deras-release = { path = "crates/deras-release" }
 deras-server = { path = "crates/deras-server" }
+deras-embedded = { path = "crates/deras-embedded" }
 deras = { path = "crates/deras", version = "0.0.1" }
-# TLS (ADR 0004's one exception to pure Rust), and the signature of the
-# release list.
+# TLS (ADR 0004's one exception to pure Rust), and the CLI's signature and
+# checksum checks.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.2"
+# Without its help and colors: the CLI writes both the way every Deras binary
+# does (docs/terminal-output.md).
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "error-context", "suggestions"] }
 crc32c = "0.6.9"
 # Lock-free bounded queues for the rings between shards; already in the tree
 # through compio.
@@ -47,6 +51,7 @@ lz4_flex = "0.14.2"
 # The API only: the SDK reads the current span to send its trace context.
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 ruzstd = "0.9.1"
 # Already in the tree through compio; deras-io uses it for `statvfs`,
 # `statx` and `O_DIRECT`.
@@ -65,6 +70,9 @@ tokio = { version = "1.55.0", default-features = false }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64", "xxhash32"] }
+# The CLI's one HTTPS client. The operating system decides which certificate
+# authorities to trust, so a mirror inside a company works.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 unicode-width = "0.2.3"
 
 [workspace.lints.rust]

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The public halves of the keys that sign https://deras.aprian1337.dev/releases.json, one a
+# line, compiled into every build. There are two, so one can be replaced (ADR 0015).
+# `cargo run -p deras-release -- key` makes a pair. Until the first release there is none, and
+# `deras version --check` says so.

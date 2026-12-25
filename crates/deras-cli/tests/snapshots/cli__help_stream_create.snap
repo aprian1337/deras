@@ -1,0 +1,30 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Create a stream.
+
+Usage:
+  deras stream create STREAM [options]
+
+Examples:
+  deras stream create orders                                             a stream with one partition
+  deras stream create orders --partitions 6 --set retention_ms=86400000  six, kept for a day
+
+Arguments:
+  STREAM  name of the new stream
+
+Options:
+  --subjects PATTERNS  subject patterns the stream captures, separated by commas (default: its name, and every subject below it)
+  --partitions N       how many partitions it has (default 1)
+  --set NAME=VALUE     a setting, such as `retention_ms=86400000`; can be given more than once
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

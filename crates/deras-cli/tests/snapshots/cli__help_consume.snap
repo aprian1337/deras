@@ -1,0 +1,34 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Read the records of a stream.
+
+Usage:
+  deras consume STREAM [options]
+
+Examples:
+  deras consume orders                               everything there is
+  deras consume orders --from 15m --follow           the last 15 minutes, and on
+  deras consume orders --filter 'orders.eu.*' -n 10  ten that match
+
+Arguments:
+  STREAM  name of the stream
+
+Options:
+  --filter PATTERNS  only records whose subject matches, such as `orders.eu.*`; separate patterns with commas
+  --partition N      only this partition; can be given more than once
+  -v, --verbose      print partition, offset, time, subject, and key before each value
+  --from WHERE       where to start: earliest, latest, an offset, a time such as `2026-01-31T09:00:00Z`, or how long ago, such as 15m (default earliest)
+  -f, --follow       wait for new records after the last one instead of stopping there
+  -n, --limit N      stop after this many records
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text
