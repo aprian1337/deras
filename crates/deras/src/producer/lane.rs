@@ -108,21 +108,8 @@ impl Lane {
             pile: Mutex::default(),
             changed: Notify::new(),
         });
-        let settings = &context.settings;
         let runtime = context.runtime.clone();
-        let task = Task {
-            lane: Arc::clone(&lane),
-            stream: stream.1,
-            window: Window::new(settings.max_in_flight_batches, settings.idempotence),
-            backoff: Backoff::new(settings.retry_backoff),
-            context,
-            work: None,
-            answers: Vec::new(),
-            fresh: true,
-            not_before: None,
-            stale: 0,
-            encoder: BatchEncoder::new(),
-        };
+        let task = Task::new(Arc::clone(&lane), stream.1, context);
         runtime.spawn(task.run());
         lane
     }
@@ -311,6 +298,23 @@ struct Task {
 }
 
 impl Task {
+    fn new(lane: Arc<Lane>, stream: String, context: Arc<LaneContext>) -> Self {
+        let settings = &context.settings;
+        Self {
+            lane,
+            stream,
+            window: Window::new(settings.max_in_flight_batches, settings.idempotence),
+            backoff: Backoff::new(settings.retry_backoff),
+            context,
+            work: None,
+            answers: Vec::new(),
+            fresh: true,
+            not_before: None,
+            stale: 0,
+            encoder: BatchEncoder::new(),
+        }
+    }
+
     async fn run(mut self) {
         loop {
             if self.context.cluster.is_closed() {
