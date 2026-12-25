@@ -881,6 +881,7 @@ fn a_hole_before_a_later_flush_is_damage_and_not_the_end() {
             let recovered = recovery.active.unwrap();
             assert_eq!(log.next_offset(), Offset::new(7), "{hit:?}: {recovered:?}");
             assert_eq!(recovered.torn, None, "{hit:?}");
+            assert!(!recovered.index_rebuilt, "no point, so nothing to rebuild");
             let found: Vec<_> = log
                 .damages()
                 .iter()

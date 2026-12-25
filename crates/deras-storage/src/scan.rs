@@ -24,6 +24,8 @@ use crate::segment_cache::{SegmentCache, SegmentTag};
 /// Bytes read at a time by a scan of a whole segment.
 pub(crate) const SEQUENTIAL_CHUNK: usize = 64 * 1024;
 
+static ZEROS: [u8; 4096] = [0; 4096];
+
 /// Bytes read at a time by a scan from an index entry: the batches up to the
 /// next entry, `interval` bytes, and most often the one batch that ends past it.
 pub(crate) fn lookup_chunk(interval: u32) -> usize {
@@ -335,11 +337,9 @@ pub(crate) async fn last_synced_before<F: File>(
             .read_exact_at(bounds.end, scratch, u64::from(from), want)
             .await
             .map_err(StorageError::io("read segment"))?;
-        let mut at = 0;
         // Space that was never written is long, and quick to pass over.
-        if scratch.iter().fold(0, |any, &byte| any | byte) == 0 {
-            at = scratch.len();
-        }
+        let unwritten = scratch.chunks(ZEROS.len()).all(|c| c == &ZEROS[..c.len()]);
+        let mut at = if unwritten { scratch.len() } else { 0 };
         while let Some(found) = memchr_magic(&scratch[at..]) {
             let start = at + found;
             let position = from
@@ -632,6 +632,44 @@ mod tests {
         let file = file_with(&fs, usize::try_from(end).unwrap(), 0, &[]);
         let (found, reads) = resync_after(&fs, &file, after, end);
         assert_eq!((found, reads), (None, 1));
+    }
+
+    /// Only a header after the first offset is proof of what came before it,
+    /// and only in the space searched.
+    #[test]
+    fn the_last_synced_header_is_past_the_first_offset_and_before_the_end() {
+        let fs = MemFs::new();
+        let mut batch = batch(7, 10);
+        let header = batch.first_chunk_mut().unwrap();
+        deras_proto::batch::set_synced_before(header, true);
+        deras_proto::batch::set_position(header, Offset::new(7), Term::new(1), Link::new(3));
+        // Its body is gone, and the header lies across two chunks.
+        batch.truncate(HEADER_LEN);
+        let at = 3 * SEQUENTIAL_CHUNK - 20;
+        let len = 4 * SEQUENTIAL_CHUNK;
+        let file = file_with(&fs, len, at, &batch);
+        let find = |from: u32, until: u32, first: u64, fits: bool| {
+            let bounds = Bounds {
+                source: Source::File(&file),
+                partition: PARTITION,
+                limits: Limits::DEFAULT,
+                end: u32::try_from(len).unwrap(),
+                chunk: SEQUENTIAL_CHUNK,
+            };
+            let first = Offset::new(first);
+            let mut scratch = Vec::new();
+            let search = last_synced_before(bounds, from, until, first, |_| fits, &mut scratch);
+            let found = block_on(search).unwrap();
+            found.map(|(position, info)| (position, info.base_offset.get(), info.prev_link.get()))
+        };
+        let at = u32::try_from(at).unwrap();
+        for from in [0, 1, at] {
+            assert_eq!(find(from, at + 1, 6, true), Some((at, 7, 3)), "{from}");
+        }
+        assert_eq!(find(0, at + 1, 7, true), None, "nothing lies before it");
+        assert_eq!(find(0, at + 1, 6, false), None);
+        assert_eq!(find(0, at, 6, true), None);
+        assert_eq!(find(at + 1, u32::MAX, 6, true), None);
     }
 
     #[test]

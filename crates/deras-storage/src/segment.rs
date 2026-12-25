@@ -3007,6 +3007,113 @@ mod tests {
         }
     }
 
+    /// A reader of a segment that begins at offset `base`, whose log holds
+    /// `bytes`.
+    fn reader(base: u64, bytes: Vec<u8>) -> Reader<deras_io::mem::MemFile> {
+        let log = deras_io::mem::block_on(async {
+            let fs = deras_io::mem::MemFs::new();
+            let log = fs.open(Path::new("log"), OpenMode::Create).await.unwrap();
+            log.write_at(bytes, 0).await.0.unwrap();
+            log
+        });
+        let header = SegmentHeader::new(P, Offset::new(base), Link::new(1), 0);
+        Reader::new(log, header, SegmentConfig::DEFAULT, Vec::new())
+    }
+
+    const P: PartitionUid = PartitionUid::new(5);
+
+    #[test]
+    fn a_torn_write_is_as_long_as_its_last_byte_says() {
+        const CHUNK: usize = scan::SEQUENTIAL_CHUNK;
+        let end = 100;
+        let written = |until: usize, bytes: &[usize]| {
+            let mut log = vec![0; 4 * CHUNK];
+            for &at in bytes {
+                log[at] = 1;
+            }
+            let len = log.len() as u64;
+            let until = u32::try_from(until).unwrap();
+            let mut reader = reader(0, log);
+            let written = reader.written_after(end, until, len);
+            deras_io::mem::block_on(written).unwrap()
+        };
+        assert_eq!(written(100, &[]), 0);
+        assert_eq!(written(100, &[99]), 0, "before the end");
+        assert_eq!(written(100, &[100]), 1);
+        assert_eq!(written(100, &[100, 350]), 251);
+        let next = 100 + CHUNK;
+        assert_eq!(written(100, &[350, next + 9]), CHUNK as u64 + 10);
+        // Past a chunk of zeros it looks only as far as a write can lie.
+        assert_eq!(written(100, &[next + 9]), 0);
+        assert_eq!(written(next, &[next + 9]), CHUNK as u64 + 10);
+        assert_eq!(written(next, &[next + CHUNK + 9]), 0);
+        assert_eq!(
+            written(next + 1, &[next + CHUNK + 9]),
+            2 * CHUNK as u64 + 10
+        );
+    }
+
+    /// Offsets are far past 32 bits in a partition that lived long; those of
+    /// one segment are within 32 bits of its first.
+    #[test]
+    fn what_was_synced_is_found_whatever_the_offsets() {
+        let base = 5 << 32;
+        let batch = |offset: u64| {
+            let info = deras_proto::batch::BatchInfo {
+                base_offset: Offset::new(offset),
+                term: deras_proto::Term::new(1),
+                prev_link: Link::new(9),
+                partition_uid: P,
+                attributes: deras_proto::batch::Attributes::default(),
+                last_offset_delta: 0,
+                base_timestamp: 0,
+                max_timestamp: 0,
+                producer_id: -1,
+                producer_epoch: -1,
+                base_sequence: -1,
+            };
+            let record = deras_proto::batch::Record {
+                attributes: 0,
+                timestamp_delta: 0,
+                offset_delta: 0,
+                key: None,
+                value: None,
+                headers: &[],
+            };
+            let mut out = Vec::new();
+            deras_proto::batch::BatchEncoder::new()
+                .encode(&info, &[record], &mut out)
+                .unwrap();
+            let header = out.first_chunk_mut().unwrap();
+            deras_proto::batch::set_synced_before(header, true);
+            deras_proto::batch::set_position(
+                header,
+                Offset::new(offset),
+                info.term,
+                info.prev_link,
+            );
+            out
+        };
+        let find = |offset: u64| {
+            let mut log = vec![0; 8192];
+            let batch = batch(offset);
+            log[5000..5000 + batch.len()].copy_from_slice(&batch);
+            let tail = Tail {
+                next_offset: Offset::new(base + 3),
+                last_link: Link::new(2),
+                last_term: None,
+                end: DATA_START,
+            };
+            let mut reader = reader(base, log);
+            let found = deras_io::mem::block_on(reader.synced_past(tail, 8192, 8192)).unwrap();
+            found.map(|tail| (tail.next_offset.get(), tail.end))
+        };
+        assert_eq!(find(base + 8), Some((base + 8, 5000)));
+        let last = base + u64::from(u32::MAX);
+        assert_eq!(find(last), Some((last, 5000)));
+        assert_eq!(find(last + 1), None, "not an offset of the segment");
+    }
+
     #[test]
     fn a_point_fits_only_when_its_end_offsets_and_entries_agree() {
         assert!(point().fits());
