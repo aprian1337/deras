@@ -16,7 +16,7 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 | End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | No produce path yet | #94 |
 | Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery reads only the active segment past its last recovery point: at most 455 KiB measured, bound 576 KiB, plus index files (ADR 0010). End-to-end time waits on the server (#160) | #80, #160 |
 | Restart after a clean stop, same data | Serving within 2 s | | No batch read: 7.4 KiB to 27.7 KiB of headers and trailers (ADR 0010). The server writes the marker in #160 | #80, #160 |
-| Acknowledged writes lost in crash and power-loss runs | None | None | None in the simulator (torn writes and failed fsync; lost or misdirected writes after the last recovery point are cut as a torn tail, #161) or in kill and LazyFS power-loss runs of the partition log on ext4 and XFS, both drivers (`deras-crash`, #183); server-level runs wait for the SDK (#184) | #79, #80, #121, #161, #183, #184 |
+| Acknowledged writes lost in crash and power-loss runs | None | None | None in the simulator (torn writes and failed fsync; lost or misdirected writes after the last recovery point are cut as a torn tail, #161) in kill and LazyFS power-loss runs of the partition log on ext4 and XFS, both drivers (`deras-crash`, #183), nor in those of a whole node with clients of the SDK, which now also take back directory changes that were not synced (#184) | #79, #80, #121, #161, #183, #184 |
 | Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.0 to 3.3 MiB with 4 shards, no storage loaded; checked on every pull request by Resource budgets | #123 |
 | Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #134 |
 | Time to ready, empty data directory | At most 200 ms from exec | | About 3 ms; checked on every pull request by Resource budgets | #123 |
@@ -70,7 +70,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Every batch carries a checksum and its own partition, offset, and term, so misdirected and stale writes are detected | TigerBeetle stores checksums apart from data and hash-chains them; protocol-aware recovery (FAST '18) | Done: ADR 0006, #77 |
 | A sealed segment records where it ends | A cut at a batch boundary is otherwise invisible | #112 (PR #113, ADR 0008) |
 | Recovery validates only what can be torn, so start time does not grow with data | Kafka KIP-831: recovery can take hours or days | Done: ADR 0010, #80 |
-| A new or renamed file is followed by a sync of its directory | ALICE (OSDI '14) found 60 crash vulnerabilities in 11 applications, many in exactly these steps | In ADR 0006; checked by the simulator. LazyFS keeps file data only, so the real-file-system runs (#183) do not see a missing directory sync |
+| A new or renamed file is followed by a sync of its directory | ALICE (OSDI '14) found 60 crash vulnerabilities in 11 applications, many in exactly these steps | Done: ADR 0006; checked by the simulator, and on real file systems by the power-loss runs, which take back every directory change no sync covered. A run with the directory syncs removed must fail (#184) |
 | Corruption is never read as the end of the log | Jepsen NATS 2.12.1: corrupted files made nodes delete a stream | Done: ADR 0010, #80. Damaged ranges are reported and refused; the scrubber finds them early |
 
 ### Durability and fsync
@@ -81,7 +81,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Group commit without an added wait | Redpanda debounces writes for a couple of milliseconds; BookKeeper waits up to 2 ms | Done: batches that arrive during a flush share the next one (#79) |
 | A failed fsync is fatal for the replica | PLAN 5.18 item 1 | Done: the log is poisoned until reopened (#79) |
 | A full disk refuses writes and keeps serving reads | PLAN 5.18 item 5. etcd raises a `NOSPACE` alarm and accepts only reads and deletes until space is freed; Kafka marks a log directory offline on an `IOException` and the broker stops when every directory is offline | Done in storage (#81): writes stop under a 5% reserve, or when the file system refuses one, with a retryable error naming the disk; the unflushed batch is discarded and the segment stays whole. Server wiring, metrics and the `storage_full` code: #155, after #85 and #88 |
-| Tested against power loss on a real file system | LazyFS (VLDB '24) found lost and torn writes in etcd, ZooKeeper, LevelDB, and Redis | Met for the partition log: `deras-crash` under LazyFS, lost and torn writes, ext4 and XFS, on every storage pull request and nightly (#183); a run with the data syncs removed must fail |
+| Tested against power loss on a real file system | LazyFS (VLDB '24) found lost and torn writes in etcd, ZooKeeper, LevelDB, and Redis | Met for the partition log: `deras-crash` under LazyFS, lost and torn writes, ext4 and XFS, on every storage pull request and nightly (#183); a run with the data syncs removed must fail. The same for a whole node (#184) |
 
 ### Subject matching
 
@@ -94,7 +94,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Producers batch with a short linger by default | Kafka 4.0 changed `linger.ms` from 0 to 5 ms (KIP-1030), because a zero linger sends one message per batch under load | SDK defaults match: 5 ms, 1 MiB (PLAN 5.17), in #90 |
+| Producers batch with a short linger by default | Kafka 4.0 changed `linger.ms` from 0 to 5 ms (KIP-1030), because a zero linger sends one message per batch under load | Done: the SDK's defaults are 5 ms and 1 MiB (#184) |
 | Compress on the producer, store as sent, never recompress on the broker | Kafka record batch v2 | Done: #77; LZ4 by default, Zstd opt-in |
 | Bound decompression before doing it | Decompression bombs | Done: ratio limit in #77 |
 
@@ -104,7 +104,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 |---|---|---|
 | Requests reach the core that owns the partition, with no hop between threads | Redpanda and ScyllaDB shard-per-core | #88 |
 | Version negotiation at the handshake, a version table per API, fuzzed decoders | Kafka ApiVersions | #87: `Hello` negotiates versions, the [protocol reference](../../site/content/docs/reference/protocol.md) lists each API's versions, and the `decode` and `message` fuzz targets cover frames and every message |
-| Credit-based flow control, a deadline on every request, overload refused with a retryable error | PLAN 16.3 | #88, #91 |
+| Credit-based flow control, a deadline on every request, overload refused with a retryable error | PLAN 16.3 | Done: #88, and in the SDK #184: a slow consumer holds no more than its budget |
 | Stored batches sent without decoding, zero-copy where the kernel allows | Kafka sendfile | #88 |
 
 ### Command line and terminal output
@@ -147,7 +147,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Done: 256 seeds per pull request, and 4 million new seeds every night (`nightly.yml`) |
 | Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; 30 minutes per target every night, with a corpus that grows between nights; applying to OSS-Fuzz is a maintainer step |
 | Mutation testing | | Done on each diff, and every mutant of the storage, core, and protocol crates weekly |
-| Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Storage-level runs met (#183); server-level runs through the SDK in #184 |
+| Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Done: runs of the partition log (#183) and of a whole node through the SDK (#184), on every pull request that can change them and nightly |
 | The no-allocation rule is checked by a test | TigerBeetle static allocation | Gap: #125 |
 | Memory and start-up budgets are checked | | Done for an empty node: `docs/quality/budgets.toml`, Resource budgets in CI; memory per partition and under W1 load in #134 |
 
@@ -156,7 +156,6 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Gap | Why it matters | Where |
 |---|---|---|
 | A sealed segment does not record its end | A cut log reads as whole | #112 |
-| No crash or power-loss test of the whole server on a real file system | The storage-level runs (#183) cover the partition log; the server adds the metadata store and its own files | #184 |
 | Memory per partition and under load are not checked | Growth with partition count or load goes unnoticed until the benchmark report | #134 |
 | The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
 | A lost or misdirected write after the last recovery point is cut as a torn tail | An acknowledged batch can go missing without a report on one node | #161 |
@@ -168,24 +167,18 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 ## Order of the remaining M1 work
 
-Issues in the same step can run in parallel. The longest chain is #79 → #85 → #86 → #88 → #90 → #91 → #92 → #101 → #102, and #87 has to be ready before #88, so it should start now.
+On 2026-12-24 the open issues were combined into six, each done in one pull request before the next starts:
 
-| Step | Issues | Waiting on |
+| Issue | Holds | State |
 |---|---|---|
-| 1, in progress | #112 (PR #113), then #79 (PR #110) and #95 (PR #111) | #112 before both merges |
-| 2, can start now | #87, #122, #126, #127 | #76 and #77 for #87, both closed |
-| 3 | #80, #81, #82, #83, #85, #121 (storage-level runs), #125 (storage paths) | #79 |
-| 4 | #86 | #85 |
-| 4 | #96, #97 | #95; #98 for #96, closed |
-| 5 | #88 | #85, #86, #87 |
-| 6 | #90, #93 | #88 |
-| 7 | #91, #121 (server-level runs), #125 (server paths) | #90, #88 |
-| 8 | #92, #94 | #91, #127; #89 for #92, closed |
-| 8 | #100 | #95, #127 |
-| 9 | #99, #101 | #92, #127 for #99; #92 and #95 for #101 |
-| 10 | #102 | Everything above |
+| #183 | Storage on a running node (#121 storage half, #125, #155, #168) | Done |
+| #184 | Rust SDK, embedded broker, crash tests of a node (#90, #91, #93, #121 server half) | Done |
+| #185 | `deras` command line (#92, #99, #100) | Next |
+| #186 | Linux packages and container image (#96, #97) | |
+| #187 | Benchmarks and memory (#94, #134, #157) | |
+| #188 | M1 documentation, exit criteria, release 0.0.2 (#101, #102) | Last |
 
-#128 is in M5 and follows #95.
+Reproducible archives (#128) are in M5.
 
 ## Sources
 

@@ -120,7 +120,7 @@ impl Layers {
     }
 }
 
-fn preset_options(preset: Preset) -> ProducerConfig {
+pub(super) fn preset_options(preset: Preset) -> ProducerConfig {
     match preset {
         Preset::Default => ProducerConfig::default(),
         Preset::LowLatency => ProducerConfig {

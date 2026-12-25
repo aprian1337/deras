@@ -602,20 +602,20 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 
 **Rust SDK first.** Until the stability track ends there is one official SDK: the `deras` crate in this repository. It shares `deras-proto` with the server, so protocol, server, and SDK change together in one pull request, and CI tests every SDK change against the server from the same commit. Until other SDKs exist, any language can use the HTTP API (clients generated from the OpenAPI document) or, from M6, the Kafka gateway.
 
-**What the SDK does**
+**What the SDK does** (ADR 0014 records how; a stream's records, admin and tests come with M1, queues with M2)
 - Shard-aware routing with metadata refresh when partitions move
 - Producer batching with linger, compression, idempotent sequences, and retries with backoff
 - Credit-based flow control for consumers, with ack, nack, touch, and reject helpers for share groups
 - Typed messages through serde, wired to the schema registry
 - OpenTelemetry tracing and W3C trace context, CloudEvents helpers
 - Graceful shutdown that flushes producers and returns in-flight messages
-- Test helpers that start an embedded broker
+- Test helpers that start an embedded broker (`deras-embedded`)
 - Configuration through builders, presets, TOML files, and `DERAS_*` environment variables, validated when the client is built (below)
 
 **API shape**
 
 ```rust
-let client = deras::Client::connect("deras://localhost:7070").await?;
+let client = deras::Client::connect("deras://localhost:7400").await?;
 
 client.stream("orders").publish(&order).await?;
 
@@ -630,7 +630,7 @@ client
 The same consumer, tuned for a large worker, with the producer set for throughput:
 
 ```rust
-let client = deras::Client::builder("deras://broker-1:7070,broker-2:7070")
+let client = deras::Client::builder("deras://broker-1:7400,broker-2:7400")
     .app_name("billing-worker")
     .max_in_flight_total(ByteSize::mib(256))
     .connect()
@@ -640,8 +640,9 @@ let orders = client
     .stream("orders")
     .producer(Preset::HighThroughput)
     .linger(Duration::from_millis(20))
-    .compression(Compression::Zstd(3))
-    .build()?;
+    .compression(Compression::Zstd)
+    .build()
+    .await?;
 
 client
     .queue("jobs")
@@ -689,7 +690,7 @@ The defaults below are starting points; M1 and M2 benchmarks (section 9) confirm
 | `idempotence` | on | Exactly-once writes per producer session through sequence numbers |
 | `linger` | 5 ms | How long a batch waits to fill before it is sent; `0` sends at once |
 | `batch_max_bytes`, `batch_max_records` | 1 MiB, 10,000 | When a batch is sent without waiting for `linger` |
-| `compression` | `lz4` | `none`, `lz4`, or `zstd` with a level |
+| `compression` | `lz4` | `none`, `lz4`, or `zstd`, at the one level the pure-Rust encoder has |
 | `buffer_max_bytes` | 32 MiB | Memory for records not yet acknowledged |
 | `on_buffer_full` | `block` up to `max_block`, 30 s, then error | Backpressure: block the caller or fail at once (`error`) |
 | `max_in_flight_batches` | 5 per partition | Pipelined batches; order is kept because idempotence is on |

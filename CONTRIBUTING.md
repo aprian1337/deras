@@ -61,7 +61,7 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Instruction counts | | A benchmark needs more than 2% more instructions than the base branch | The same with `Accepted regression:` in the description; any rise from 0.5% |
 | Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
 | Miri | Undefined behavior, or a test that fails under Miri | | |
-| Crash tests | An acknowledged batch lost or a batch read back wrong after a crash; a run with the data syncs removed that loses nothing | The runs could not go on (LazyFS did not build or mount) | |
+| Crash tests | An acknowledged batch or record lost, written twice, or read back wrong after a crash; a run with one kind of sync removed that loses nothing | The runs could not go on (LazyFS did not build or mount) | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
 | Documentation site, systemd unit, Release build | | The check fails; a Release build finding names the failed step | |
 | Resource budgets | The node does not start and report ready | The median time to ready or idle memory is over its budget in `docs/quality/budgets.toml` | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
@@ -124,15 +124,32 @@ MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8 cargo +nightly miri test -p 
 
 ### Crash tests
 
-`crates/deras-crash` checks the partition log on a real file system, where the simulator cannot see a wrong system call. Each cycle starts a writer that appends with `per-batch` fsync and prints every acknowledged batch, kills it with `SIGKILL` at a seeded point, recovers the log as a restart would, and checks that every acknowledged batch is there and every batch read back is the one written at its offset. Under [LazyFS](https://github.com/dsrhaslab/lazyfs) every kill is also a power loss: writes that were not synced are dropped, and some cycles tear a write in the middle. A last run removes the data syncs and must lose data, which shows the checks can see that bug. LazyFS keeps file data only, so directory syncs are left to the simulator.
+`crates/deras-crash` crashes Deras on a real file system, where the simulator cannot see a wrong system call. It has two kinds of run:
 
-On every pull request that touches `deras-storage`, `deras-io`, `deras-proto`, `deras-server`, or the tester, CI runs 300 kill cycles and 200 power-loss cycles on ext4 and on XFS, with each compio driver. A failed cycle prints its seed, its kill point, and a command that runs the same cycles again; the logs are kept as the `crash-logs-<file system>-<driver>` artifact. To run them locally on Linux (`crash-setup.sh` needs sudo and mounts a fresh file system):
+- `run` crashes the partition log. Each cycle starts a writer that appends with `per-batch` fsync and prints every acknowledged batch, kills it with `SIGKILL` at a seeded point, recovers the log as a restart would, and checks that every acknowledged batch is there and every batch read back is the one written at its offset.
+- `server` crashes a whole node while clients of the Rust SDK use it. The clients live through every crash and send again what was not confirmed. After each restart every partition is read back: what was acknowledged must be at its offset, and nothing may be there twice, out of order, or changed. At the end, every record ever published must be there.
+
+With `--lazyfs` every kill is also a power loss. [LazyFS](https://github.com/dsrhaslab/lazyfs) drops file data that was not synced, and some cycles tear a write in the middle. The tester itself keeps a journal of changes to directories and takes back those no sync covered, since LazyFS does not. The last runs leave out the syncs of segments, or of directories, and must lose data, which shows the checks can see those bugs.
+
+On every pull request that touches the SDK, `deras-storage`, `deras-io`, `deras-meta`, `deras-proto`, `deras-server`, or the tester, CI runs 300 kill cycles and 200 power-loss cycles of the log, and 200 and 100 of a node, on ext4 and on XFS, with each compio driver. A failed cycle prints its seed, its kill point, and a command that runs the same cycles again; the logs are kept as the `crash-logs-<file system>-<driver>` artifact. To run them locally on Linux (`crash-setup.sh` needs sudo and mounts a fresh file system):
 
 ```sh
-cargo build --release -p deras-crash
+cargo build --release -p deras-crash -p deras-server
 target/release/deras-crash run --work /tmp/crash-kill --cycles 300              # kill runs, any file system
+target/release/deras-crash server --work /tmp/crash-node --cycles 200 --server target/release/deras-server
 .github/scripts/crash-setup.sh ext4 /mnt/crash /tmp/lazyfs                      # LazyFS and a fresh ext4
 target/release/deras-crash run --work /mnt/crash/power-loss --cycles 200 --lazyfs /tmp/lazyfs/lazyfs/build/lazyfs
+target/release/deras-crash server --work /mnt/crash/node --cycles 100 --lazyfs /tmp/lazyfs/lazyfs/build/lazyfs
+```
+
+### Tests of the SDK
+
+The tests of `crates/deras`, and every example in its documentation and in the site's [SDK guide](site/content/docs/guides/rust-sdk.md), run against a node from the same commit, started inside the test by `deras-embedded`. `tests/support` has a network between the two that cuts connections, loses answers, and hides the shards' own ports.
+
+`deras-testcontainers` starts the container image instead. Its test needs Docker and an image:
+
+```sh
+DERAS_TEST_IMAGE=deras:dev cargo nextest run -p deras-testcontainers --run-ignored all
 ```
 
 ### The systemd unit

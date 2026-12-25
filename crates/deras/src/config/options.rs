@@ -16,6 +16,12 @@ use super::{Acks, Compression, OnBufferFull, Partitioner, Preset, Source};
 pub(super) struct Spec {
     /// Its name, such as `producer.linger_ms`.
     pub(super) name: &'static str,
+    /// The lines of its documentation, for the reference.
+    #[cfg(test)]
+    pub(super) doc: &'static [&'static str],
+    /// Its type, for the reference.
+    #[cfg(test)]
+    pub(super) kind: &'static str,
     /// Reads it from text, as an environment variable holds it.
     pub(super) set: fn(&mut Config, &str) -> Result<(), String>,
     /// Its value in a config that sets it, as shown to people.
@@ -83,16 +89,28 @@ macro_rules! options {
         pub(super) const OPTIONS: &[Spec] = &[
             $( Spec {
                 name: stringify!($cname),
+                #[cfg(test)]
+                doc: &[$($cdoc),*],
+                #[cfg(test)]
+                kind: stringify!($cty),
                 set: |config, text| parse(text).map(|value| config.$cname = Some(value)),
                 get: |config| config.$cname.as_ref().map(show),
             }, )*
             $( Spec {
                 name: concat!("producer.", stringify!($pname)),
+                #[cfg(test)]
+                doc: &[$($pdoc),*],
+                #[cfg(test)]
+                kind: stringify!($pty),
                 set: |config, text| parse(text).map(|value| config.producer.$pname = Some(value)),
                 get: |config| config.producer.$pname.as_ref().map(show),
             }, )*
             $( Spec {
                 name: concat!("consumer.", stringify!($sname)),
+                #[cfg(test)]
+                doc: &[$($sdoc),*],
+                #[cfg(test)]
+                kind: stringify!($sty),
                 set: |config, text| parse(text).map(|value| config.consumer.$sname = Some(value)),
                 get: |config| config.consumer.$sname.as_ref().map(show),
             }, )*
@@ -176,6 +194,12 @@ options! {
         /// The same limit in bytes of batches as they travel, compressed.
         max_in_flight_bytes: u64 = Some(16 * 1024 * 1024);
     }
+}
+
+/// The environment variable that sets the option called `name`.
+#[cfg(test)]
+pub(super) fn env_name(name: &str) -> String {
+    format!("DERAS_{}", name.replace('.', "_").to_uppercase())
 }
 
 /// The option an environment variable sets.

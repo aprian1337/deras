@@ -59,6 +59,11 @@ mod retry;
 mod trace;
 mod wire;
 
+/// The examples of the site's guide, which must compile.
+#[cfg(doctest)]
+#[doc = include_str!("../../../site/content/docs/guides/rust-sdk.md")]
+struct Guide;
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use address::DEFAULT_PORT;

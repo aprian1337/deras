@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::options::OPTIONS;
+use super::options::{OPTIONS, env_name};
 use super::*;
 
 /// The layers of `code` alone, over the defaults and a server to talk to.
@@ -134,7 +134,7 @@ fn every_option_reads_from_a_file_and_from_the_environment_alike() {
             None => format!("{} = {value}", option.name),
         };
         let from_file = Config::from_toml(&toml).unwrap();
-        let var = format!("DERAS_{}", option.name.replace('.', "_").to_uppercase());
+        let var = env_name(option.name);
         let text = value.trim_matches(['[', ']']).trim_matches('"');
         let from_env = Config::from_vars([(var, text)]).unwrap();
         assert_eq!(from_file, from_env, "{}", option.name);

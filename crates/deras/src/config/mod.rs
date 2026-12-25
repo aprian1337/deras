@@ -33,6 +33,8 @@
 //! ```
 
 mod options;
+#[cfg(test)]
+mod reference;
 mod resolve;
 #[cfg(test)]
 mod tests;

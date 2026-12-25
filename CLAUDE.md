@@ -145,10 +145,11 @@ cargo xtask budgets       # release node's time to ready and idle memory against
 cargo nextest run         # tests
 cargo insta review        # accept or reject changed snapshots
 cargo mutants --in-diff pr.diff  # mutation testing on a diff, as CI runs it (CONTRIBUTING.md)
-cargo +nightly fuzz run decode -- -max_total_time=60  # fuzz the frame decoder (`message`: every API's messages)
+cargo +nightly fuzz run decode -- -max_total_time=60  # fuzz the frame decoder (`message`: every API's messages, `client`: what the SDK reads)
 cargo +nightly miri test -p deras-proto -p deras-io   # Miri (MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8)
 cargo xtask sim --seeds 10000   # deterministic simulation; a failure prints its seed
 cargo run --release -p deras-crash -- run --work /tmp/crash --cycles 300  # kill-and-recover runs of the partition log (Linux)
+cargo run --release -p deras-crash -- server --work /tmp/crash-node --cycles 200  # the same for a whole node with SDK clients
 .github/scripts/crash-setup.sh ext4 /mnt/crash /tmp/lazyfs  # LazyFS and a fresh file system for power-loss runs (sudo)
 cargo xtask sim --seed 42       # replay one seed
 cargo bench -p deras-core --bench counter  # Gungraun instruction counts (needs valgrind and gungraun-runner)
