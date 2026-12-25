@@ -879,14 +879,26 @@ mod tests {
         for _ in 0..2 {
             orders.publish(Message::new("x")).await.unwrap();
         }
-        let lookup = async {
-            while looked_up() == before {
+        let looked_up_since = async |before| {
+            let lookup = async {
+                while looked_up() == before {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), lookup)
+                .await
+                .unwrap();
+        };
+        looked_up_since(before).await;
+        // Without a word from anyone else, and again after it is done.
+        for _ in 0..2 {
+            let before = looked_up();
+            while orders.inner.background.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
-        };
-        tokio::time::timeout(Duration::from_secs(20), lookup)
-            .await
-            .unwrap();
+            orders.inner.refresh_in_background();
+            looked_up_since(before).await;
+        }
     }
 
     /// Records without a key fill one partition's batch and then the next.
