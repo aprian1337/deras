@@ -25,6 +25,16 @@ reason = "PLAN 8.1: a node with defaults idles in at most 100 MiB. Caches and bu
 notable_percent = 10
 notable_min_kib = 1024
 
+[partition_memory]
+# Resident memory that each empty partition adds to an idle node, measured once per driver
+# by creating this many. Where the system allows too few open files for that, fewer are
+# created. (Memory with them) - (memory without) is divided by their number.
+partitions = 10_000
+limit_bytes = 8192
+reason = "A node with 10,000 empty partitions stays under 100 MiB. What a partition needs to write or read, it takes from its shard while it does, so partitions that do nothing cost only their bookkeeping."
+notable_percent = 10
+notable_min_bytes = 512
+
 [time_to_ready]
 # From exec to the node telling the service manager READY=1, as systemd and orchestrators see it.
 limit_ms = 200

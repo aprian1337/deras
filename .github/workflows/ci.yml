@@ -887,18 +887,18 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "${BASE_SHA}"
           git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
-          if cargo build --release --locked -p deras-server \
+          if cargo build --release --locked -p deras-cli \
               --manifest-path "${RUNNER_TEMP}/base/Cargo.toml" --target-dir target; then
-            cp target/release/deras-server "${RUNNER_TEMP}/base-server"
+            cp target/release/deras "${RUNNER_TEMP}/base-server"
           else
             echo "::notice::The base branch does not build; comparing with the budgets only."
           fi
           git diff -z --name-only --diff-filter=d "${BASE_SHA}" HEAD | xargs -0 -r touch --
       # Both nodes start in turns on this runner, five times per I/O driver, so they see the
-      # same noise; medians are held against docs/quality/budgets.toml. Over a budget is Must
+      # same noise, and once more to get 10,000 empty partitions; medians are held against docs/quality/budgets.toml. Over a budget is Must
       # fix, a node that does not start is Critical, and a clear rise from the base branch is
       # a Suggestion. The numbers are in the job summary on every run.
-      - name: Time to ready and idle memory
+      - name: Time to ready and memory
         run: |
           baseline=()
           if [ -x "${RUNNER_TEMP}/base-server" ]; then

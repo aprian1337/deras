@@ -13,6 +13,13 @@
       "notable_percent": 25,
       "reason": "docs/quality/m1-targets.md: an empty node is ready within 200 ms, so restarts and rolling upgrades are bound by recovery, not by start-up.",
       "unit": "us"
+    },
+    "partition_memory": {
+      "limit": 8192,
+      "unit": "bytes",
+      "reason": "many streams",
+      "notable_percent": 10,
+      "notable_min": 512
     }
   },
   "budgets_file": "docs/quality/budgets.toml",
@@ -55,6 +62,16 @@
         "max": 3820,
         "median": 3270,
         "min": 2218
+      },
+      "partitions": {
+        "count": 10000,
+        "before_kib": 8000,
+        "after_kib": 48000
+      },
+      "partition_memory_bytes": {
+        "min": 4096,
+        "median": 4096,
+        "max": 4096
       }
     },
     {
@@ -93,6 +110,16 @@
         "max": 3327,
         "median": 3014,
         "min": 2603
+      },
+      "partitions": {
+        "count": 10000,
+        "before_kib": 8000,
+        "after_kib": 48000
+      },
+      "partition_memory_bytes": {
+        "min": 4096,
+        "median": 4096,
+        "max": 4096
       }
     },
     {
@@ -131,6 +158,16 @@
         "max": 3878,
         "median": 2988,
         "min": 2853
+      },
+      "partitions": {
+        "count": 10000,
+        "before_kib": 8000,
+        "after_kib": 48000
+      },
+      "partition_memory_bytes": {
+        "min": 4096,
+        "median": 4096,
+        "max": 4096
       }
     },
     {
@@ -169,6 +206,16 @@
         "max": 5419,
         "median": 3329,
         "min": 2749
+      },
+      "partitions": {
+        "count": 10000,
+        "before_kib": 8000,
+        "after_kib": 48000
+      },
+      "partition_memory_bytes": {
+        "min": 4096,
+        "median": 4096,
+        "max": 4096
       }
     }
   ],
