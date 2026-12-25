@@ -54,16 +54,27 @@ fn shard_on(
     settings: StreamSettings,
     log: LogConfig,
 ) -> Partitions<MemFs, u32> {
-    let fs = fs.clone();
     let mut shard = Partitions::new(fs.clone(), config).unwrap();
+    open_another(&mut shard, fs, (P, "p"), stream(settings), log);
+    shard
+}
+
+/// Has `shard` serve one more partition, new and in a directory of its own.
+fn open_another(
+    shard: &mut Partitions<MemFs, u32>,
+    fs: &MemFs,
+    (uid, dir): (PartitionUid, &str),
+    stream: Arc<StreamView>,
+    log: LogConfig,
+) {
+    let dir = Path::new(dir);
     block_on(async {
-        let dir = Path::new("p");
         fs.create_dir(dir).await.unwrap();
         let mut cache = TailCache::new(0);
         let partition = Partition::create(
             fs.clone(),
             dir,
-            P,
+            uid,
             PartitionConfig::new(log, ProducerConfig::DEFAULT),
             WALL,
             &mut cache,
@@ -72,15 +83,14 @@ fn shard_on(
         .unwrap();
         partition.close(at(0), &mut cache).await.unwrap();
         let open = OpenPartition {
-            uid: P,
+            uid,
             dir: dir.into(),
             log,
-            stream: stream(settings),
+            stream,
             offsets: Arc::new(Offsets::new()),
         };
         shard.open(open, WALL, at(0)).await.unwrap();
     });
-    shard
 }
 
 fn shard(config: DataConfig, settings: StreamSettings) -> Partitions<MemFs, u32> {
@@ -173,6 +183,39 @@ fn produces_in_one_step_share_one_commit_and_are_answered_with_their_offsets() {
     assert!(!shard.has_work(at(1)));
     assert_eq!(shard.len(), 1);
     assert!(shard.serves(P));
+}
+
+/// More partitions than are committed side by side.
+#[test]
+fn a_step_commits_every_partition_it_wrote_to() {
+    let fs = MemFs::new();
+    let log = small_log();
+    let settings = StreamSettings::default();
+    let mut shard = shard_on(&fs, DataConfig::small(), settings.clone(), log);
+    let mut uids = vec![P];
+    for n in 1..40 {
+        let uid = PartitionUid::new(P.get() + n);
+        let dir = format!("p{n}");
+        open_another(&mut shard, &fs, (uid, &dir), stream(settings.clone()), log);
+        uids.push(uid);
+    }
+    for (reply, uid) in (0..).zip(&uids) {
+        let batch = sample::batch(*uid, &["orders.eu.created"], b"value", WALL, None).unwrap();
+        let DataOp::Produce(op) = produce(&[batch]) else {
+            unreachable!()
+        };
+        let op = ProduceOp {
+            partition: *uid,
+            ..op
+        };
+        shard.submit(DataOp::Produce(op), reply).unwrap();
+    }
+    let done = step(&mut shard, 1);
+    assert_eq!(done.len(), uids.len(), "each is answered in the same step");
+    assert!(done.iter().all(|(_, d)| produced(d).failure.is_none()));
+    for uid in uids {
+        assert_eq!(shard.committed(uid), Some(Offset::new(1)));
+    }
 }
 
 #[test]
