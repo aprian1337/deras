@@ -471,12 +471,16 @@ async fn serve_connections(
         stops.all_drained().await;
     })
     .await;
-    if drained.is_err() && active.get() > 0 {
-        log::line(&format!(
-            "drain deadline passed, closing {} connections",
-            active.get()
-        ));
+    if let Some(line) = cut_off(drained.is_err(), active.get()) {
+        log::line(&line);
     }
+}
+
+/// What to say of connections the drain deadline cuts off. A shard with none
+/// left may still have waited for the others, which say it of theirs.
+fn cut_off(past_deadline: bool, open: usize) -> Option<String> {
+    (past_deadline && open > 0)
+        .then(|| format!("drain deadline passed, closing {open} connections"))
 }
 
 /// Learns what the shard serves, opens its partitions, and starts its

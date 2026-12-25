@@ -118,6 +118,9 @@ pub const FLAG_QUEUE_FIELDS: u8 = 0b1;
 /// clears it, whatever the producer sent.
 pub const FLAG_SYNCED_BEFORE: u8 = 0b10;
 
+/// Every flag this build knows.
+const KNOWN_FLAGS: u8 = FLAG_QUEUE_FIELDS | FLAG_SYNCED_BEFORE;
+
 /// Default limit on `batch_len`: 64 MiB of messages, the largest
 /// `max_message_bytes`, plus 1 MiB for headers and record framing.
 pub const MAX_BATCH_LEN: u32 = 65 * 1024 * 1024;

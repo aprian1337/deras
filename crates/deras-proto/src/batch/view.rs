@@ -5,8 +5,8 @@
 
 use super::{
     Attributes, BODY_FIXED_LEN, BatchError, Compression, FLAG_QUEUE_FIELDS, FLAG_SYNCED_BEFORE,
-    HEADER_LEN, HEADER_VERSION, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at, compression,
-    field, header_crc, reserved::Reserved,
+    HEADER_LEN, HEADER_VERSION, KNOWN_FLAGS, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at,
+    compression, field, header_crc, reserved::Reserved,
 };
 use crate::{Offset, PartitionUid, Term};
 
@@ -134,7 +134,7 @@ fn check_header(
         return Err(BatchError::HeaderLen { found: header_len });
     }
     let flags = header[at::FLAGS];
-    if flags & !(FLAG_QUEUE_FIELDS | FLAG_SYNCED_BEFORE) != 0 {
+    if flags & !KNOWN_FLAGS != 0 {
         return Err(BatchError::UnknownFlags { flags });
     }
     if field::<4, HEADER_LEN>(header, at::RESERVED) != [0; 4] {
