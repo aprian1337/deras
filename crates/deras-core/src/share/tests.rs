@@ -410,6 +410,57 @@ fn without_a_dead_letter_stream_the_message_is_dropped_and_counted() {
 }
 
 #[test]
+fn a_restart_at_the_last_delivery_drops_what_no_stream_takes() {
+    let mut world = World::plain(2);
+    world.config.dead_letter = false;
+    world.config.max_deliveries = 1;
+    world.group.set_config(world.config.clone());
+    world.attach(1, 1);
+    world.fill();
+    world.restart();
+    assert_eq!(world.group.next_burial(), None);
+    assert_eq!(world.group.counts().dropped, [0, 1, 0, 0]);
+    world.attach(1, 1);
+    assert_eq!(runs(&world.fill()), [(1, 1, 1, 1)], "the next goes out");
+    assert_eq!(world.group.oldest(), 1);
+}
+
+#[test]
+fn a_group_says_who_has_room_and_what_is_out() {
+    let mut world = World::plain(1000);
+    world.attach(1, 2);
+    world.attach(2, 600);
+    assert_eq!(world.group.consumer(2), Some(consumer(2, 600)));
+    assert_eq!(world.group.consumer(3), None);
+    assert_eq!(world.group.appetite(), 602, "as much as fits");
+    assert!(world.group.takes_more(602), "it has nothing yet");
+    world.fill();
+    assert!(world.group.is_full(1) && world.group.is_full(2));
+    assert!(!world.group.is_full(3), "nobody has no room to fill");
+    assert_eq!(world.group.appetite(), 256, "some more than what fits");
+    assert!(world.group.takes_more(256));
+    assert!(!world.group.takes_more(0), "enough is at hand");
+    assert!(world.group.is_out(0, 1));
+    assert!(!world.group.is_out(0, 2) && !world.group.is_out(999, 1));
+    world.settle(0, 0, 1, How::Ack);
+    assert!(!world.group.is_out(0, 1));
+
+    let config = GroupConfig {
+        mode: Mode::Failover,
+        max_in_flight: 100,
+        ..GroupConfig::DEFAULT
+    };
+    let mut world = World::new(config, vec![Some(Meta::default()); 1000]);
+    world.attach(1, 40);
+    world.attach(2, 0);
+    assert_eq!(world.group.appetite(), 100, "never more than may be out");
+    world.fill();
+    assert!(world.group.is_full(1));
+    assert!(!world.group.is_full(2), "it stands by");
+    assert_eq!(world.group.appetite(), 60);
+}
+
+#[test]
 fn delayed_and_expired_messages_do_not_hold_back_others() {
     let at = |deliver, expires| {
         Some(Meta {

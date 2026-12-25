@@ -153,6 +153,17 @@ pub enum FilterError {
     Encode(#[from] EncodeError),
 }
 
+/// The patterns, separated by commas, as [`SubjectFilter::parse`] reads them.
+impl core::fmt::Display for SubjectFilter {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (at, pattern) in self.patterns.iter().enumerate() {
+            let comma = if at == 0 { "" } else { "," };
+            write!(f, "{comma}{pattern}")?;
+        }
+        Ok(())
+    }
+}
+
 impl SubjectFilter {
     /// A filter that matches any of `patterns`.
     ///

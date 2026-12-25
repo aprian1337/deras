@@ -324,7 +324,8 @@ impl Group {
             ..Slot::DONE
         };
         let ordered = self.config.mode.is_ordered();
-        let mut reason = entry.reason;
+        let entry_reason = entry.reason;
+        let mut reason = entry_reason;
         if slot.record.state == State::Acquired {
             // Only the front of a lane can still be settled.
             if ordered && behind.contains(&slot.key) {
@@ -333,6 +334,8 @@ impl Group {
                 reason = Some(Reason::MaxDeliveries);
             }
         }
+        // Out of deliveries only as the node stopped: nobody wrote it down.
+        let drops = reason != entry_reason && !self.config.dead_letter;
         let (key, state) = (slot.key, slot.record.state);
         let due = now.saturating_add(until(entry.due_ms, wall_ms));
         self.strays.insert(
@@ -345,6 +348,10 @@ impl Group {
                 text: entry.text,
             },
         );
+        if drops {
+            self.bury(offset, Reason::MaxDeliveries, None);
+            return;
+        }
         if state == State::Dying {
             self.dying += 1;
             self.unburied.insert(offset);
@@ -425,7 +432,29 @@ impl Group {
             .map_or(0, |seat| self.seats[seat as usize].out)
     }
 
+    /// Whether a message is out with somebody for the `attempt`th time.
+    #[must_use]
+    pub fn is_out(&self, offset: u64, attempt: u32) -> bool {
+        self.slot(offset).is_some_and(|slot| {
+            slot.record.state == State::Acquired && slot.record.attempt == attempt
+        })
+    }
+
     // ---- consumers ----
+
+    /// An attached consumer.
+    #[must_use]
+    pub fn consumer(&self, id: u64) -> Option<Consumer> {
+        self.seat_of(id).map(|at| self.seats[at as usize].consumer)
+    }
+
+    /// Whether the consumer would get messages now if it could hold more: it
+    /// does not stand by while another gets them.
+    #[must_use]
+    pub fn is_full(&self, consumer: u64) -> bool {
+        self.seat_of(consumer)
+            .is_some_and(|at| self.is_active(at) && self.room(at) == 0)
+    }
 
     /// Adds a consumer.
     ///
@@ -563,6 +592,33 @@ impl Group {
             self.available == 0
         };
         (idle && useful).then(|| self.end())
+    }
+
+    /// How many messages the group should know that are ready to go out: as
+    /// many as its consumers have room for, and some more, so that the log
+    /// is not read again for each.
+    #[must_use]
+    pub fn appetite(&self) -> usize {
+        const AHEAD: usize = 256;
+        let most = self.config.max_in_flight.saturating_sub(self.in_flight) as usize;
+        let mut room = 0;
+        for &at in &self.hungry {
+            if room >= most {
+                break;
+            }
+            if self.is_active(at) {
+                room += self.room(at) as usize;
+            }
+        }
+        room.clamp(AHEAD.min(most), most)
+    }
+
+    /// Whether to tell the group about one more message that is at hand,
+    /// with the [`appetite`](Self::appetite) it had.
+    #[must_use]
+    pub fn takes_more(&self, appetite: usize) -> bool {
+        self.available < appetite && self.window.len() < self.config.max_window()
+            || self.wants().is_some()
     }
 
     /// Tells the group what the log holds at `offset`: a message, or `None`
