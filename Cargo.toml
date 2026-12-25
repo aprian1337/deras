@@ -32,7 +32,12 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.2"
 # Without its help and colors: the CLI writes both the way every Deras binary
 # does (docs/terminal-output.md).
-clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "error-context", "suggestions"] }
+clap = { version = "4.6.10", default-features = false, features = [
+  "std",
+  "derive",
+  "error-context",
+  "suggestions",
+] }
 crc32c = "0.6.9"
 # Lock-free bounded queues for the rings between shards; already in the tree
 # through compio.
@@ -72,7 +77,10 @@ tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64", "xxhash32"] }
 # The CLI's one HTTPS client. The operating system decides which certificate
 # authorities to trust, so a mirror inside a company works.
-ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+ureq = { version = "3.6.0", default-features = false, features = [
+  "rustls-no-provider",
+  "platform-verifier",
+] }
 unicode-width = "0.2.3"
 
 [workspace.lints.rust]
