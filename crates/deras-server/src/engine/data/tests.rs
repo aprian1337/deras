@@ -1332,7 +1332,7 @@ fn segments_roll_as_often_as_the_streams_retention_needs() {
     let mut settings = StreamSettings::default();
     settings.retention_ms = core::num::NonZeroU64::new(8 * 60_000);
     let mut shard = shard_with(DataConfig::small(), settings, LogConfig::DEFAULT);
-    let mut segments_after = |shard: &mut Partitions<MemFs, u32>, ms| {
+    let segments_after = |shard: &mut Partitions<MemFs, u32>, ms| {
         shard.submit(produce(&[orders(1)]), 1).unwrap();
         step(shard, ms);
         shard.served[&P].partition.log().segment_count()
