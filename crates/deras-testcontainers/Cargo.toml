@@ -12,8 +12,6 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 readme = "README.md"
-# Until the image it runs is published (#186).
-publish = false
 
 [dependencies]
 testcontainers.workspace = true

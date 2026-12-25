@@ -30,6 +30,17 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The base of the container image.
+  - package-ecosystem: docker
+    directory: /packaging/container
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels: [area/dependencies, kind/maintenance]
+    commit-message:
+      prefix: build
+      include: scope
   # The website's build (ADR 0013). One grouped pull request a week.
   - package-ecosystem: npm
     directory: /site
