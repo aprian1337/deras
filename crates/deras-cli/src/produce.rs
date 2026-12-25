@@ -23,9 +23,9 @@ use crate::stream::count;
 /// Records sent and not confirmed yet, at most: the buffer of the producer
 /// bounds their bytes.
 const UNCONFIRMED: usize = 10_000;
-/// The longest line, or the largest input with `--whole`. More than any
-/// stream takes, so the node's own limit is the one people meet.
-const LONGEST: u64 = 128 * 1024 * 1024;
+/// The longest line, or the largest input with `--whole`: 128 MiB, more than
+/// any stream takes, so the node's own limit is the one people meet.
+const LONGEST: u64 = 134_217_728;
 
 pub(crate) async fn run(args: Produce, out: Out) -> Outcome {
     let client = connect(&args.connection).await?;

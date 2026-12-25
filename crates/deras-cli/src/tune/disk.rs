@@ -312,6 +312,7 @@ mod tests {
         for rate in [profile.read, profile.write] {
             assert!(rate.bytes_per_second > 0 && rate.iops > 0, "{profile:?}");
         }
+        assert!(profile.sync_us > 0);
         assert_eq!(profile.depths.len(), DEPTHS.len());
         let most = profile.depths.iter().map(|depth| depth.1).max();
         assert_eq!(most, Some(profile.read.iops));

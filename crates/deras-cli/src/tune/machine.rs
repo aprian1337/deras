@@ -126,15 +126,18 @@ fn governors(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether something keeps the clock right: systemd-timesyncd, or chrony
-/// and ntpd by the files they keep while they run.
+/// The files that systemd-timesyncd, chrony and ntpd keep while they run.
+const CLOCKS: [&str; 4] = [
+    "run/systemd/timesync/synchronized",
+    "run/chrony/chronyd.pid",
+    "run/chronyd.pid",
+    "run/ntpd.pid",
+];
+
+/// Whether something keeps the clock right.
 fn clock(root: &Path) -> Option<bool> {
     let exists = |path: &str| root.join(path).exists();
-    if exists("run/systemd/timesync/synchronized")
-        || exists("run/chrony/chronyd.pid")
-        || exists("run/chronyd.pid")
-        || exists("run/ntpd.pid")
-    {
+    if CLOCKS.into_iter().any(exists) {
         return Some(true);
     }
     // Only a machine that runs systemd is expected to say.
@@ -254,6 +257,83 @@ nonsense";
         assert_eq!(limit(limits, "Max pending signals"), None);
         assert!(is_numbered("cpu12", "cpu") && !is_numbered("cpufreq", "cpu"));
         assert!(!is_numbered("cpu", "cpu"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_machine_is_read_from_its_files() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let read = || Machine::read(root.path(), Path::new("/var/lib/deras"));
+        assert_eq!(read().disk, None);
+        let cpus = "sys/devices/system/cpu";
+        for (name, governor) in [("cpu0", "powersave\n"), ("cpu1", "performance\n")] {
+            write(&format!("{cpus}/{name}/cpufreq/scaling_governor"), governor);
+        }
+        write(&format!("{cpus}/cpufreq/cpufreq/scaling_governor"), "other");
+        for node in ["node0", "node1", "power"] {
+            write(&format!("sys/devices/system/node/{node}/cpulist"), "0");
+        }
+        write("proc/swaps", "Filename Type Size Used Priority\n");
+        write(
+            "proc/self/mountinfo",
+            "41 22 259:5 / /var/lib rw shared:9 - xfs /dev/nvme1n1p1 rw\n",
+        );
+        // A partition, whose disk is the directory above it.
+        let disk = "sys/devices/nvme1n1";
+        write(&format!("{disk}/nvme1n1p1/partition"), "1");
+        write(&format!("{disk}/device/model"), "Fast One  \n");
+        write(&format!("{disk}/queue/scheduler"), "[none] mq-deadline\n");
+        write(&format!("{disk}/queue/rotational"), "0\n");
+        fs::create_dir_all(root.path().join("sys/dev/block")).unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join(disk).join("nvme1n1p1"),
+            root.path().join("sys/dev/block/259:5"),
+        )
+        .unwrap();
+        let fast = Disk {
+            name: "nvme1n1".into(),
+            model: Some("Fast One".into()),
+            scheduler: Some("none".into()),
+            rotational: false,
+        };
+        let expected = Machine {
+            filesystem: Some("xfs".into()),
+            disk: Some(fast.clone()),
+            governors: ["performance".into(), "powersave".into()].into(),
+            swap: Some(false),
+            numa_nodes: 2,
+            ..Machine::default()
+        };
+        assert_eq!(read(), expected);
+
+        write(&format!("{disk}/device/model"), " \n");
+        write(&format!("{disk}/queue/rotational"), "1\n");
+        write("proc/swaps", "Filename\n/dev/sda2 partition 8 0 -2\n");
+        let disk = Disk {
+            model: None,
+            rotational: true,
+            ..fast
+        };
+        assert_eq!((read().disk, read().swap), (Some(disk), Some(true)));
+    }
+
+    #[test]
+    fn a_clock_is_kept_by_any_of_the_usual_services() {
+        for service in CLOCKS {
+            let root = tempfile::tempdir().unwrap();
+            assert_eq!(clock(root.path()), None);
+            fs::create_dir_all(root.path().join("run/systemd/system")).unwrap();
+            assert_eq!(clock(root.path()), Some(false));
+            let file = root.path().join(service);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+            assert_eq!(clock(root.path()), Some(true), "{service}");
+        }
     }
 
     /// The machine this runs on: nothing fails, whatever it is.

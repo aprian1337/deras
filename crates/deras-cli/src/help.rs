@@ -237,10 +237,11 @@ pub(crate) fn usage(command: &clap::Command, path: &str) -> String {
         let name = form(arg);
         if arg.is_required_set() {
             let _ = write!(line, " {name}");
-        } else if matches!(arg.get_action(), ArgAction::Append) && name != "options" {
-            let _ = write!(line, " [{name}...]");
+        } else if name == "options" {
+            line.push_str(" [options]");
         } else {
-            let _ = write!(line, " [{name}]");
+            // Every argument that can be left out takes several values.
+            let _ = write!(line, " [{name}...]");
         }
     }
     if !line.ends_with("[options]") {
@@ -268,8 +269,6 @@ pub(crate) fn explain(error: &clap::Error, command: &clap::Command, path: &str) 
     let text = |kind| match error.get(kind) {
         Some(ContextValue::String(text)) => Some(text.clone()),
         Some(ContextValue::Strings(all)) => all.first().cloned(),
-        Some(ContextValue::StyledStr(text)) => Some(text.to_string()),
-        Some(ContextValue::StyledStrs(all)) => all.first().map(ToString::to_string),
         _ => None,
     };
     let see = format!("run `{path} --help` to see what it takes");
@@ -307,22 +306,17 @@ pub(crate) fn explain(error: &clap::Error, command: &clap::Command, path: &str) 
             )
         }
         ErrorKind::MissingRequiredArgument => {
-            let missing: Vec<_> = match error.get(ContextKind::InvalidArg) {
-                Some(ContextValue::Strings(all)) => all.iter().map(|arg| bare(arg)).collect(),
-                _ => vec![arg.to_owned()],
-            };
             // A group, of which one is needed, comes as `a|b`.
-            let what = match missing.as_slice() {
-                [group] if group.contains('|') => {
-                    format!("one of {} is missing", group.replace('|', ", "))
-                }
-                all => format!("{} is missing", all.join(" and ")),
+            let what = if arg.contains('|') {
+                format!("one of {} is missing", arg.replace('|', ", "))
+            } else {
+                format!("{arg} is missing")
             };
             Diagnostic::error(what, format!("write `{}`", usage(command, path)))
         }
         ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
             let given = text(ContextKind::InvalidValue).unwrap_or_default();
-            if given.is_empty() && error.kind() == ErrorKind::InvalidValue {
+            if given.is_empty() {
                 let flag = arg.split(' ').next().unwrap_or(arg);
                 return Diagnostic::error(
                     format!("{flag} needs a value"),

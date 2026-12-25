@@ -36,7 +36,7 @@ pub(crate) fn run(args: &Tune, out: Out) -> Outcome {
     check_user(&args.user)?;
     if args.revert {
         let removed = apply::revert(&args.root).map_err(|e| stopped(e, "removed"))?;
-        return changed(&args.root, &removed, "removed", out);
+        return changed(&args.root, &removed, ["removed"; 2], out);
     }
     let machine = Machine::read(&args.root, &args.data_dir);
     if args.disk {
@@ -45,7 +45,7 @@ pub(crate) fn run(args: &Tune, out: Out) -> Outcome {
     if args.apply {
         let files = apply::files(&machine, &args.user);
         let written = apply::apply(&args.root, &files).map_err(|e| stopped(e, "written"))?;
-        return changed(&args.root, &written, "wrote", out);
+        return changed(&args.root, &written, ["wrote", "written"], out);
     }
     let found = findings(&machine);
     out.result(&if out.is_json() {
@@ -90,16 +90,16 @@ fn stopped(why: Stopped, done: &str) -> Failed {
     }
 }
 
-/// Reports the files that were written or removed, and how to make the
-/// system read them now.
-fn changed(root: &Path, files: &[PathBuf], what: &str, out: Out) -> Outcome {
+/// Reports the files that were changed, and how to make the system read them
+/// now. What was done to them comes as the text says it and as JSON does.
+fn changed(root: &Path, files: &[PathBuf], [did, action]: [&str; 2], out: Out) -> Outcome {
     let named = |path: &PathBuf| match path.strip_prefix(root) {
         Ok(name) => format!("/{}", name.display()),
         Err(_) => path.display().to_string(),
     };
     if out.is_json() {
         return out.result(&document("tune_files", 1, |doc| {
-            doc.str("action", if what == "wrote" { "written" } else { what });
+            doc.str("action", action);
             let mut list = doc.array("files");
             for path in files {
                 list.str(&named(path));
@@ -107,7 +107,7 @@ fn changed(root: &Path, files: &[PathBuf], what: &str, out: Out) -> Outcome {
         }));
     }
     for path in files {
-        out.result(&format!("{what} {}\n", out.painter().plain(&named(path))))?;
+        out.result(&format!("{did} {}\n", out.painter().plain(&named(path))))?;
     }
     out.note(|p| {
         if files.is_empty() {

@@ -130,6 +130,14 @@ exclude_re = [
   'tune/mod\.rs:\d+:26: replace == with != in run',
   # The stub for systems without statvfs, which CI does not test; the real one has a test.
   'replace free_bytes -> std::io::Result<u64> with Ok\((0|1)\)',
+  # `deras tune --disk` measures a real disk: where in the file a request lands changes the
+  # numbers it finds, which no test can expect.
+  'tune/disk\.rs:\d+:\d+: replace \* with [+/] in measure',
+  # One sync more or less at the very end of the time to measure.
+  'tune/disk\.rs:\d+:\d+: replace < with <= in measure',
+  # The stub for systems without positioned reads, which CI does not test; the real one has a
+  # test.
+  'tune/disk\.rs:\d+:\d+: replace read_at -> io::Result<\(\)> with Ok\(\(\)\)',
   # When `deras consume` writes what it holds decides how many writes it takes, not what they say.
   'consume\.rs:\d+:\d+: replace >= with < in Printer::print',
   # A node that has just started creates the sample stream or has it: no test can make it fail
