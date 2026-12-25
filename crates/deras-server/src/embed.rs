@@ -220,7 +220,15 @@ impl Embedded {
 impl Drop for Embedded {
     fn drop(&mut self) {
         // `stop` returns the error to whoever wants it.
-        let _ = self.end();
+        if thread::panicking() {
+            // A test that failed with its node still running. The shards'
+            // runtime aborts the process when it is woken from a thread that
+            // unwinds, and the other tests with it, so another thread stops
+            // them.
+            let _ = thread::scope(|scope| scope.spawn(|| self.end()).join());
+        } else {
+            let _ = self.end();
+        }
     }
 }
 
@@ -262,6 +270,19 @@ mod tests {
         let lines = lines.lock().unwrap();
         assert!(lines[0].starts_with("listening on 127.0.0.1:"), "{lines:?}");
         assert!(lines[0].ends_with(", 0 partitions"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_test_that_fails_stops_its_node_and_nothing_else() {
+        let (tell, told) = mpsc::channel();
+        let failed = thread::spawn(move || {
+            let node = Embedded::start(&Options::default()).unwrap();
+            tell.send(node.address()).unwrap();
+            // Without the panic hook, which would print it.
+            std::panic::resume_unwind(Box::new("an assertion"));
+        });
+        assert!(failed.join().is_err());
+        wait_until_gone(told.recv().unwrap());
     }
 
     #[test]
