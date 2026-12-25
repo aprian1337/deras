@@ -262,6 +262,7 @@ fn a_wrong_command_line_gets_one_problem_and_its_fix() {
     error: --color WHEN: `sometimes` is not accepted
       fix: set it to `auto`, `always`, or `never`
     ");
+    #[cfg(target_os = "linux")] // Elsewhere it says that it is for Linux.
     insta::assert_snapshot!(wrong(&["tune", "--user", "a b"]), @"
     error: --user is not the name of a user
       fix: use the name the node runs as, such as deras
@@ -288,10 +289,16 @@ fn a_node_that_is_not_there_is_named_with_what_to_do() {
     drop(gone);
     let ran = run(&["stream", "list", "--server", &address]);
     assert_eq!((ran.stdout.as_str(), ran.status), ("", 1));
-    insta::assert_snapshot!(ran.stderr.replace(&address, "ADDRESS"), @"
-    error: cannot connect to ADDRESS: Connection refused (os error 111)
-      fix: check that a node runs there, or start one to try with `deras dev`; --server names another address
-    ");
+    let said = ran.stderr.replace(&address, "ADDRESS");
+    // Each system has its own number for it.
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    assert!(said.to_lowercase().contains(&refused.to_string()), "{said}");
+    let (_, fix) = said.split_once('\n').unwrap();
+    assert_eq!(
+        fix,
+        "  fix: check that a node runs there, or start one to try with `deras dev`; \
+         --server names another address\n"
+    );
     // Without a server it is the one on this machine, whether or not one runs.
     let ran = run(&["stream", "list"]);
     assert_ne!(ran.status, 78, "{}", ran.stderr);
@@ -496,11 +503,13 @@ fn scripts_get_one_document_a_line() {
     insta::assert_snapshot!(json(&["stream", "list"]), @r#"{"kind":"stream_list","schema":1,"streams":[{"name":"a","id":"ID","partitions":2,"subjects":["a","a.>"]}]}"#);
     insta::assert_snapshot!(json(&["consume", "a", "-n", "1"]), @r#"{"kind":"record","schema":1,"stream":"a","partition":1,"offset":0,"timestamp_ms":0,"subject":"a","key":null,"key_base64":null,"value":"x","value_base64":null,"headers":[]}"#);
     insta::assert_snapshot!(json(&["stream", "delete", "a", "--yes"]), @r#"{"kind":"stream_deleted","schema":1,"name":"a"}"#);
-    let tuned = run(&["tune", "--output", "json"]).stdout;
-    assert!(
-        tuned.starts_with("{\"kind\":\"tune\",\"schema\":1,\"improve\":"),
-        "{tuned}"
-    );
+    if cfg!(target_os = "linux") {
+        let tuned = run(&["tune", "--output", "json"]).stdout;
+        assert!(
+            tuned.starts_with("{\"kind\":\"tune\",\"schema\":1,\"improve\":"),
+            "{tuned}"
+        );
+    }
 }
 
 #[test]
