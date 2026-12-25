@@ -318,8 +318,11 @@ pub struct FsStats {
     pub bytes_read: u64,
     /// Files opened with [`Fs::open_direct`].
     pub direct_opens: u64,
-    /// Calls of [`File::write_at`].
+    /// Calls of [`File::write_at`] and [`File::write_direct`].
     pub writes: u64,
+    /// Calls of [`File::write_direct`] on a file opened with
+    /// [`Fs::open_direct`].
+    pub direct_writes: u64,
     /// Calls of [`File::sync_data`] that succeeded.
     pub syncs: u64,
     /// Calls of [`Fs::sync_dir`] that succeeded.
@@ -736,8 +739,9 @@ impl Fs for MemFs {
         })
     }
 
-    /// Opens the file read-only, with direct reads: [`File::read_direct`]
-    /// checks alignment as the kernel would, and writes fail.
+    /// Opens the file for direct I/O, whose alignment
+    /// [`File::read_direct`] and [`File::write_direct`] check as the kernel
+    /// would; ordinary writes fail.
     async fn open_direct(&self, path: &Path) -> io::Result<MemFile> {
         let mut inner = self.inner.borrow_mut();
         inner.faults.look()?;
@@ -924,7 +928,7 @@ impl MemFs {
 pub struct MemFile {
     inner: Rc<RefCell<Inner>>,
     ino: Ino,
-    /// Opened by [`Fs::open_direct`]: read-only, with direct reads.
+    /// Opened by [`Fs::open_direct`], for direct I/O.
     direct: bool,
 }
 
@@ -946,39 +950,13 @@ impl MemFile {
             Some(Node::File(_) | Node::Dir(_)) | None => Err(io::ErrorKind::NotFound.into()),
         }
     }
-}
 
-fn index(pos: u64) -> io::Result<usize> {
-    usize::try_from(pos).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-}
-
-impl File for MemFile {
-    async fn read_at(&self, mut buf: Vec<u8>, pos: u64) -> BufResult<usize> {
-        let result = self.with(|contents, faults, stats| {
-            let start = index(pos)?;
-            let available = contents.current.len().saturating_sub(start);
-            let mut n = available.min(buf.capacity() - buf.len());
-            if let Some(max) = faults.short_next_read.take() {
-                n = n.min(max);
-            }
-            if n > 0 {
-                buf.extend_from_slice(&contents.current[start..start + n]);
-            }
-            stats.reads += 1;
-            stats.bytes_read += n as u64;
-            Ok(n)
-        });
-        (result, buf)
-    }
-
-    async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
-        if self.direct {
-            return (Err(read_only()), buf);
-        }
+    fn write(&self, buf: &[u8], pos: u64) -> io::Result<usize> {
         let room = self.inner.borrow().room();
-        let result = self.with(|contents, faults, stats| {
+        self.with(|contents, faults, stats| {
             faults.change()?;
             stats.writes += 1;
+            stats.direct_writes += u64::from(self.direct);
             if let Some(kind) = faults.fail_next_write.take() {
                 return Err(kind.into());
             }
@@ -1034,7 +1012,40 @@ impl File for MemFile {
             contents.current[start..end].copy_from_slice(&buf[..n]);
             contents.wrote(start, end);
             Ok(n)
+        })
+    }
+}
+
+fn index(pos: u64) -> io::Result<usize> {
+    usize::try_from(pos).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+impl File for MemFile {
+    async fn read_at(&self, mut buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        let result = self.with(|contents, faults, stats| {
+            let start = index(pos)?;
+            let available = contents.current.len().saturating_sub(start);
+            let mut n = available.min(buf.capacity() - buf.len());
+            if let Some(max) = faults.short_next_read.take() {
+                n = n.min(max);
+            }
+            if n > 0 {
+                buf.extend_from_slice(&contents.current[start..start + n]);
+            }
+            stats.reads += 1;
+            stats.bytes_read += n as u64;
+            Ok(n)
         });
+        (result, buf)
+    }
+
+    async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        // Nothing aligns this buffer, so the kernel would refuse it.
+        let result = if self.direct {
+            Err(io::ErrorKind::InvalidInput.into())
+        } else {
+            self.write(&buf, pos)
+        };
         (result, buf)
     }
 
@@ -1056,9 +1067,6 @@ impl File for MemFile {
     }
 
     async fn set_len(&self, len: u64) -> io::Result<()> {
-        if self.direct {
-            return Err(read_only());
-        }
         self.with(|contents, faults, _| {
             let len = index(len)?;
             faults.change()?;
@@ -1093,7 +1101,7 @@ impl File for MemFile {
                 n = n.min(max);
             }
             if n > 0 {
-                buf.extend(&contents.current[start..start + n]);
+                buf.push(&contents.current[start..start + n]);
             }
             stats.reads += 1;
             stats.bytes_read += n as u64;
@@ -1102,17 +1110,25 @@ impl File for MemFile {
         (result, buf)
     }
 
+    async fn write_direct(
+        &self,
+        buf: DirectBuf,
+        from: usize,
+        pos: u64,
+    ) -> (io::Result<usize>, DirectBuf) {
+        let bytes = &buf.filled()[from..];
+        let aligned = direct::is_aligned(pos, bytes.len()) && direct::is_aligned(0, from);
+        let result = if self.direct && !aligned {
+            Err(io::ErrorKind::InvalidInput.into())
+        } else {
+            self.write(bytes, pos)
+        };
+        (result, buf)
+    }
+
     fn is_direct(&self) -> bool {
         self.direct
     }
-}
-
-/// The error of a write through a file opened read-only, as Linux gives it.
-fn read_only() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "the file was opened read-only for direct reads",
-    )
 }
 
 #[cfg(test)]
@@ -1461,6 +1477,7 @@ mod tests {
                     bytes_read: 3,
                     direct_opens: 0,
                     writes: 1,
+                    direct_writes: 0,
                     syncs: 1,
                     dir_syncs: 0,
                 }

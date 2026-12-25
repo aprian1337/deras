@@ -290,10 +290,10 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
     });
 }
 
-/// A segment opens its file for direct reads the first time a read needs
-/// it, and keeps the handle.
+/// A segment opens its file for direct I/O with its first append, or its
+/// first read if it is an old one, and keeps the handle.
 #[test]
-fn each_segment_opens_for_direct_reads_once() {
+fn each_segment_opens_for_direct_io_once() {
     let fs = partition_fs();
     let mut tail = TailCache::new(0);
     block_on(async {
@@ -301,7 +301,11 @@ fn each_segment_opens_for_direct_reads_once() {
         let batches = fill(&mut log, 60, &mut tail).await;
         let bases = segment_bases(&fs).await;
         assert!(bases.len() >= 3, "{bases:?}");
-        assert_eq!(fs.stats().direct_opens, 0, "no read has needed one yet");
+        let opened = bases.len() as u64;
+        assert_eq!(fs.stats().direct_opens, opened, "by their appends");
+        log.close(&mut tail).await.unwrap();
+        let (mut log, _) = open(&fs, small(), &mut tail).await.unwrap();
+        assert_eq!(fs.stats().direct_opens, opened, "nothing has needed one");
         let mut segments = segment_cache(8);
         let mut out = Vec::new();
         for _ in 0..2 {
@@ -309,21 +313,17 @@ fn each_segment_opens_for_direct_reads_once() {
                 .await
                 .unwrap();
         }
-        assert_eq!(fs.stats().direct_opens, 1, "the oldest segment, once");
+        assert_eq!(fs.stats().direct_opens, opened + 1, "the oldest, once");
         let last = Offset::new(log.committed_offset().get() - 1);
         for _ in 0..2 {
             log.read(last, 1, &mut out, &mut tail, &mut segments)
                 .await
                 .unwrap();
         }
-        assert_eq!(fs.stats().direct_opens, 2, "the active segment, once");
+        assert_eq!(fs.stats().direct_opens, opened + 2, "the active, once");
         let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
         assert_eq!(all, batches.concat());
-        assert_eq!(
-            fs.stats().direct_opens,
-            bases.len() as u64,
-            "every segment, once"
-        );
+        assert_eq!(fs.stats().direct_opens, 2 * opened, "every segment, once");
     });
 }
 

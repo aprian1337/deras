@@ -112,22 +112,59 @@ async fn direct_reads<F: Fs>(fs: &F, file: &F::File) {
     }
     drop(buf);
 
-    let (n, _) = direct.write_at(b"x".to_vec(), 0).await;
-    assert!(
-        n.is_err(),
-        "a handle opened for direct reads does not write"
-    );
-    assert_eq!(
-        read_all_at(file, 0, 1).await,
-        &data[..1],
-        "a refused write changes nothing"
-    );
+    direct_writes(file, &direct).await;
+    direct_writes(file, file).await;
     drop(direct);
     file.set_len(7).await.unwrap();
     write_all_at(file, b"hello\0\0".to_vec(), 0)
         .await
         .0
         .unwrap();
+}
+
+/// Writes through `direct` what `file`, another handle, then reads.
+async fn direct_writes<T: File>(file: &T, direct: &T) {
+    let block = DIRECT_ALIGN as u64;
+    file.set_len(3 * block).await.unwrap();
+    // Read first, so that a page cache there is holds the old bytes.
+    read_all_at(file, 0, 3 * DIRECT_ALIGN).await;
+    let mut buf = DirectBuf::new(4 * DIRECT_ALIGN);
+    buf.push(&[1; DIRECT_ALIGN]);
+    buf.push(&[2; DIRECT_ALIGN + 1]);
+    buf.pad_to(3 * DIRECT_ALIGN);
+    // The second block on.
+    let (mut from, mut pos) = (DIRECT_ALIGN, block);
+    while from < buf.filled().len() {
+        let (n, back) = direct.write_direct(buf, from, pos).await;
+        let n = n.unwrap();
+        assert!(n > 0, "an aligned write makes progress");
+        buf = back;
+        from += n;
+        pos += n as u64;
+    }
+    assert_eq!(buf.filled().len(), 3 * DIRECT_ALIGN, "the buffer is whole");
+    let read = read_all_at(file, block, 2 * DIRECT_ALIGN).await;
+    assert!(
+        read == buf.filled()[DIRECT_ALIGN..],
+        "other handles read it"
+    );
+    if !direct.is_direct() {
+        return;
+    }
+    for (from, pos, what) in [
+        (0, 1, "a position off the block size"),
+        (1, 0, "a start off the block size"),
+    ] {
+        let (n, back) = direct.write_direct(buf, from, pos).await;
+        assert_eq!(n.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{what}");
+        buf = back;
+    }
+    buf.keep(0..1);
+    let (n, _) = direct.write_direct(buf, 0, 0).await;
+    let kind = n.unwrap_err().kind();
+    assert_eq!(kind, io::ErrorKind::InvalidInput, "a part of a block");
+    let same = read_all_at(file, block, 2 * DIRECT_ALIGN).await;
+    assert!(same == read, "a refused write changes nothing");
 }
 
 /// Creates, fills, renames, syncs and removes directories, then reads the

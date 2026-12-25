@@ -242,6 +242,15 @@ impl<T: File> File for ChangedFile<T> {
         self.file.read_direct(buf, pos, len).await
     }
 
+    async fn write_direct(
+        &self,
+        buf: DirectBuf,
+        from: usize,
+        pos: u64,
+    ) -> (io::Result<usize>, DirectBuf) {
+        self.file.write_direct(buf, from, pos).await
+    }
+
     fn is_direct(&self) -> bool {
         self.file.is_direct()
     }

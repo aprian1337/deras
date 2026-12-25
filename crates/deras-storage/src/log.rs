@@ -706,6 +706,16 @@ impl<S: Fs> PartitionLog<S> {
         self.sealed.len() + usize::from(self.active.is_some())
     }
 
+    /// Whether appends bypass the kernel's page cache, so that no memory
+    /// holds what was written but the caches with a limit. That needs a file
+    /// system with direct I/O and blocks of 4 KiB, and starts with the first
+    /// append to a segment.
+    #[must_use]
+    pub fn writes_directly(&self) -> bool {
+        let active = self.active.as_ref();
+        active.is_some_and(ActiveSegment::writes_directly)
+    }
+
     /// When the next commit must run to sync on time under the `interval`
     /// policy: some batch counts as written but is not on disk yet.
     #[must_use]
@@ -916,7 +926,7 @@ impl<S: Fs> PartitionLog<S> {
             let rolled = self.roll(wall_ms).await;
             rolled.map_err(|e| self.discarded(e, Some(cache)))?;
         }
-        let appended = self.active_mut()?.append(batch).await;
+        let appended = self.append_to_active(batch).await;
         let appended = match appended {
             // The batch would take the segment past `segment_bytes`, or its
             // offsets would not fit in 32 bits after the segment's base: a
@@ -930,7 +940,7 @@ impl<S: Fs> PartitionLog<S> {
                 }
                 let rolled = self.roll(wall_ms).await;
                 rolled.map_err(|e| self.discarded(e, Some(cache)))?;
-                let appended = self.active_mut()?.append(batch).await;
+                let appended = self.append_to_active(batch).await;
                 appended.map_err(|e| self.discarded(e, Some(cache)))?
             }
             other => other.map_err(|e| self.discarded(e, Some(cache)))?,
@@ -943,6 +953,21 @@ impl<S: Fs> PartitionLog<S> {
         self.stats.appended_bytes += len;
         cache.insert(self.slot, appended.base_offset, appended.last_offset, batch);
         Ok(appended)
+    }
+
+    /// Appends `batch` to the active segment, whose first append opens the
+    /// file that its writes go to past the page cache.
+    async fn append_to_active(&mut self, batch: &[u8]) -> Result<Appended, StorageError> {
+        let active = self.active.as_mut().ok_or(StorageError::Poisoned)?;
+        if active.wants_direct() {
+            let base = active.header().base_offset;
+            // Without it, say with no file handle left, writes go through the
+            // page cache, and the next append tries again.
+            if let Ok(file) = open_direct(&self.fs, &self.dir, base).await {
+                active.set_direct(file);
+            }
+        }
+        active.append(batch).await
     }
 
     /// Seals the active segment and starts the next. Sealing syncs every
@@ -1550,12 +1575,12 @@ fn batch_bytes(end: Position) -> u64 {
     u64::from(end.get().saturating_sub(DATA_START))
 }
 
-/// Opens the log of the segment at `base` in `dir` for direct reads.
+/// Opens the log of the segment at `base` in `dir` for direct I/O.
 async fn open_direct<S: Fs>(fs: &S, dir: &Path, base: Offset) -> Result<S::File, StorageError> {
     let path = dir.join(file_name(base, FileKind::Log));
     fs.open_direct(&path)
         .await
-        .map_err(StorageError::io("open segment for direct reads"))
+        .map_err(StorageError::io("open segment for direct I/O"))
 }
 
 /// The offset after `last`, which a stored batch never makes the largest.

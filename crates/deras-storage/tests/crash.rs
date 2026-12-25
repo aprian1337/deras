@@ -46,6 +46,17 @@ fn small(fsync: FsyncPolicy) -> LogConfig {
     config
 }
 
+/// [`small`] with blocks as large as direct writes need. Most of its commits
+/// rewrite the block that the batches acknowledged before them end in.
+fn direct(fsync: FsyncPolicy) -> LogConfig {
+    let mut config = small(fsync);
+    config.segment.block_bytes = 4096;
+    config.segment.write_buffer_bytes = 4096;
+    config.segment.preallocate_bytes = 4096;
+    config.segment.max_segment_bytes = 16 * 1024;
+    config
+}
+
 fn path(base: u64, kind: FileKind) -> std::path::PathBuf {
     Path::new(DIR).join(file_name(Offset::new(base), kind))
 }
@@ -196,8 +207,8 @@ async fn check_recovered(
 /// Crashes the workload of `seed` after every number of file changes until
 /// it completes, tearing unsynced writes as `torn` says, and checks each
 /// recovery. Some recoveries crash too, and are recovered again.
-fn crash_everywhere(seed: u64, fsync: FsyncPolicy, torn: bool) {
-    let config = small(fsync);
+fn crash_everywhere(seed: u64, config: LogConfig, torn: bool) {
+    let fsync = config.fsync;
     let mut rng = SeededRng::new(seed ^ 0x5eed);
     for halt in 0..10_000 {
         let fs = partition_fs();
@@ -253,6 +264,8 @@ fn crash_everywhere(seed: u64, fsync: FsyncPolicy, torn: bool) {
             });
         }
         if run.completed {
+            let writes = fs.stats().direct_writes;
+            assert_eq!(writes > 0, config.segment.block_bytes == 4096);
             assert!(halt > 50, "the workload changes files many times");
             return;
         }
@@ -263,8 +276,45 @@ fn crash_everywhere(seed: u64, fsync: FsyncPolicy, torn: bool) {
 #[test]
 fn per_batch_keeps_every_acknowledged_batch_through_any_crash() {
     for seed in 0..6 {
-        crash_everywhere(seed, FsyncPolicy::PerBatch, false);
-        crash_everywhere(seed, FsyncPolicy::PerBatch, true);
+        crash_everywhere(seed, small(FsyncPolicy::PerBatch), false);
+        crash_everywhere(seed, small(FsyncPolicy::PerBatch), true);
+        crash_everywhere(seed, direct(FsyncPolicy::PerBatch), true);
+    }
+}
+
+/// A direct write rewrites the block the last acknowledged batch ends in. A
+/// write that tears leaves that batch whole, wherever in the block it tears.
+#[test]
+fn acknowledged_bytes_survive_a_torn_rewrite_of_their_block() {
+    let config = direct(FsyncPolicy::PerBatch);
+    for (seed, tear) in (0..).zip([1, 7, 64, 512].repeat(8)) {
+        let fs = partition_fs();
+        let mut rng = SeededRng::new(seed);
+        block_on(async {
+            let mut cache = TailCache::new(4096);
+            let create = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache);
+            let mut log = create.await.unwrap();
+            let mut first = produced(1, 300, 0, 1);
+            let term = Term::new(1);
+            log.append(&mut first, term, 0, &mut cache).await.unwrap();
+            log.commit(Instant::ZERO).await.unwrap();
+            assert!(log.writes_directly());
+            let written = fs.stats().direct_writes;
+            let mut second = produced(1, 900, 0, 1);
+            log.append(&mut second, term, 0, &mut cache).await.unwrap();
+            // The write is done, and the power goes before its sync.
+            fs.faults().halt_after(1);
+            log.commit(Instant::ZERO).await.unwrap_err();
+            assert_eq!(fs.stats().direct_writes, written + 1);
+            fs.crash_with(tear, || rng.chance(1, 2));
+
+            let mut cache = TailCache::new(4096);
+            let open = PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache);
+            let (mut log, _) = open.await.unwrap();
+            let kept = read_all(&mut log, &mut cache).await;
+            let both = [first.as_slice(), &second].concat();
+            assert!(kept == first || kept == both, "seed {seed}, tear {tear}");
+        });
     }
 }
 
@@ -274,8 +324,9 @@ fn other_policies_recover_a_prefix_of_the_appends() {
         interval_ms: NonZeroU32::new(30).unwrap(),
     };
     for seed in 0..3 {
-        crash_everywhere(seed, interval, true);
-        crash_everywhere(seed, FsyncPolicy::None, true);
+        crash_everywhere(seed, small(interval), true);
+        crash_everywhere(seed, direct(interval), true);
+        crash_everywhere(seed, small(FsyncPolicy::None), true);
     }
 }
 

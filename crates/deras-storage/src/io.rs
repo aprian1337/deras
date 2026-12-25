@@ -5,7 +5,7 @@
 
 use std::{io, mem};
 
-use deras_io::File;
+use deras_io::{DirectBuf, File};
 
 /// Appends `len` bytes read at `pos` to `buf`.
 ///
@@ -80,7 +80,40 @@ pub(crate) async fn write_all_at<F: File>(
     block: usize,
 ) -> (io::Result<()>, Vec<u8>) {
     let total = buf.len();
-    let (result, mut buf) = file.write_at(buf, pos).await;
+    let write = async |mut buf: Vec<u8>, from: usize| {
+        if from == 0 {
+            return file.write_at(buf, pos).await;
+        }
+        let rest = buf.split_off(from);
+        let (result, rest) = file.write_at(rest, pos + from as u64).await;
+        buf.extend_from_slice(&rest);
+        (result, buf)
+    };
+    write_all(buf, total, block, write).await
+}
+
+/// Writes the window of `buf` at `pos` like [`write_all_at`], straight to
+/// the device if the file was opened for direct I/O.
+pub(crate) async fn write_window_at<F: File>(
+    file: &F,
+    buf: DirectBuf,
+    pos: u64,
+    block: usize,
+) -> (io::Result<()>, DirectBuf) {
+    let total = buf.filled().len();
+    let write = async |buf, from: usize| file.write_direct(buf, from, pos + from as u64).await;
+    write_all(buf, total, block, write).await
+}
+
+/// Calls `write` with `buf` and where to go on in it until all of its
+/// `total` bytes are written.
+async fn write_all<B>(
+    buf: B,
+    total: usize,
+    block: usize,
+    write: impl AsyncFn(B, usize) -> (io::Result<usize>, B),
+) -> (io::Result<()>, B) {
+    let (result, mut buf) = write(buf, 0).await;
     let mut done = match result {
         Ok(n) if n >= total => return (Ok(()), buf),
         Ok(n) => n / block * block,
@@ -94,9 +127,8 @@ pub(crate) async fn write_all_at<F: File>(
     // log treats as such (issue #81) rather than as a broken disk.
     let mut stalls = 0;
     loop {
-        let rest = buf.split_off(done);
-        let (result, rest) = file.write_at(rest, pos + done as u64).await;
-        buf.extend_from_slice(&rest);
+        let (result, back) = write(buf, done).await;
+        buf = back;
         let n = match result {
             Ok(n) => n,
             Err(e) => return (Err(e), buf),
