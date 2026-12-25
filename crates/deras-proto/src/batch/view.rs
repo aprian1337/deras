@@ -260,19 +260,22 @@ impl<'a> BatchView<'a> {
     where
         'a: 's,
     {
-        let count =
-            u32::try_from(self.record_count()).map_err(|_| BatchError::NegativeRecordCount {
-                count: self.record_count(),
-            })?;
-        let records: &'s [u8] = match self.attributes().compression()? {
-            Compression::None => self.records,
-            codec @ (Compression::Lz4 | Compression::Zstd) => {
-                let max = limits.inflated_limit(self.records.len());
-                compression::decompress(codec, self.records, scratch, max)?;
-                scratch
-            }
-        };
-        Ok(Records::new(records, count))
+        let packed = self.packed();
+        if !packed.is_compressed() {
+            return packed.records(self.records);
+        }
+        packed.decompress(self.records, scratch, limits)?;
+        packed.records(scratch)
+    }
+
+    /// How the bytes of [`raw_records`](Self::raw_records) are to be read,
+    /// for a reader that keeps them and reads the records later.
+    #[must_use]
+    pub fn packed(&self) -> PackedRecords {
+        PackedRecords {
+            attributes: self.attributes(),
+            count: self.record_count(),
+        }
     }
 
     /// Reads every record and its reserved headers, and checks flag bit 0
@@ -292,5 +295,60 @@ impl<'a> BatchView<'a> {
             return Err(BatchError::QueueFlag { flag, present });
         }
         Ok(())
+    }
+}
+
+/// How the records of a checked batch are packed, apart from their bytes.
+///
+/// A reader that queues batches keeps this beside the bytes, so it checks
+/// each batch once and still decompresses it only when its turn comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedRecords {
+    attributes: Attributes,
+    count: i32,
+}
+
+impl PackedRecords {
+    /// Whether the records must be decompressed before they are read.
+    #[must_use]
+    pub fn is_compressed(&self) -> bool {
+        !matches!(self.attributes.compression(), Ok(Compression::None))
+    }
+
+    /// Decompresses `raw`, the batch's
+    /// [`raw_records`](BatchView::raw_records), into `out`, replacing what it
+    /// held.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if `raw` cannot be decompressed within `limits`.
+    pub fn decompress(
+        &self,
+        raw: &[u8],
+        out: &mut Vec<u8>,
+        limits: &Limits,
+    ) -> Result<(), BatchError> {
+        match self.attributes.compression()? {
+            Compression::None => {
+                out.clear();
+                out.extend_from_slice(raw);
+                Ok(())
+            }
+            codec @ (Compression::Lz4 | Compression::Zstd) => {
+                compression::decompress(codec, raw, out, limits.inflated_limit(raw.len()))
+            }
+        }
+    }
+
+    /// The records in `plain`, the batch's records once decompressed.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if the batch counts fewer than no records. Errors in a
+    /// record come from the iterator.
+    pub fn records<'a>(&self, plain: &'a [u8]) -> Result<Records<'a>, BatchError> {
+        let count = u32::try_from(self.count)
+            .map_err(|_| BatchError::NegativeRecordCount { count: self.count })?;
+        Ok(Records::new(plain, count))
     }
 }
