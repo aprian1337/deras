@@ -88,8 +88,8 @@ impl Retry {
                 let full = min.saturating_mul(1 << before.min(31)).min(*max);
                 let half = full / 2;
                 // 2^16 steps between the half and the whole.
-                let part =
-                    u32::from(random.to_le_bytes()[0]) << 8 | u32::from(random.to_le_bytes()[1]);
+                let [high, low, ..] = random.to_le_bytes();
+                let part = u32::from(u16::from_be_bytes([high, low]));
                 half + full.saturating_sub(half) * part / 0xffff
             }
             Self::Schedule(waits) => {
@@ -189,6 +189,14 @@ mod tests {
             let some = retry.delay(deliveries, 0x80);
             assert!(some > full / 2 && some < full, "{deliveries}: {some:?}");
         }
+    }
+
+    #[test]
+    fn a_window_is_twice_what_is_out_and_a_little_more() {
+        let mut config = GroupConfig::DEFAULT;
+        config.max_in_flight = 4;
+        assert_eq!(config.max_window(), 10);
+        assert_eq!(MAX_DELAY, Duration::from_secs(90 * 86_400));
     }
 
     #[test]

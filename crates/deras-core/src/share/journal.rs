@@ -749,15 +749,8 @@ impl Image {
     }
 
     fn done(&mut self, range: Range) -> Result<(), &'static str> {
-        self.each(range, |entry| {
-            *entry = Entry {
-                record: Record {
-                    state: State::Done,
-                    ..entry.record
-                },
-                ..Entry::default()
-            };
-        })?;
+        // An entry begins as one that is done.
+        self.each(range, |entry| *entry = Entry::default())?;
         for offset in range.base..self.start.min(range.last + 1) {
             self.entries.remove(&offset);
         }

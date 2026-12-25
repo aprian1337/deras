@@ -675,10 +675,10 @@ impl Group {
     /// Says that the log holds nothing below `offset` that the group was not
     /// told about.
     pub fn skip_to(&mut self, offset: u64) {
-        if self.window.is_empty() && offset > self.start {
-            self.start = offset;
-            self.fresh = self.fresh.max(offset);
-            self.hint = offset;
+        if self.window.is_empty() {
+            self.start = self.start.max(offset);
+            self.fresh = self.fresh.max(self.start);
+            self.hint = self.start;
         }
         while self.end() < offset {
             self.window.push_back(Slot::DONE);
@@ -1335,9 +1335,7 @@ impl Group {
     /// The message is about to stop being available.
     fn leave_available(&mut self, offset: u64) {
         self.available -= 1;
-        if !self.config.mode.is_ordered() && !self.ready.is_empty() {
-            self.ready.remove(&offset);
-        }
+        self.ready.remove(&offset);
     }
 
     /// Lists again what a lane gives next.
@@ -1574,6 +1572,17 @@ impl Group {
             .is_some_and(|slot| slot.record.state != State::Dying)
     }
 
+    /// The first and last message of each lock, the first to end first.
+    pub(super) fn locks_for_tests(&self) -> Vec<(u64, u64)> {
+        let mut locks: Vec<_> = self.locks.iter().map(|&Reverse(lock)| lock).collect();
+        locks.sort_unstable();
+        locks.iter().map(|lock| (lock.base, lock.last)).collect()
+    }
+
+    pub(super) const fn draw_for_tests(&mut self) -> u64 {
+        self.draw()
+    }
+
     /// Counts everything again and compares.
     pub(super) fn check(&self) {
         let mut slots = BTreeMap::new();
@@ -1602,6 +1611,14 @@ impl Group {
             assert_eq!(seat.out as usize, mine.len(), "out with seat {at}");
             let bytes: u64 = mine.iter().map(|slot| u64::from(slot.size)).sum();
             assert_eq!(seat.out_bytes, bytes, "bytes with seat {at}");
+            let at = u32::try_from(at).unwrap();
+            let times = |list: &VecDeque<u32>| list.iter().filter(|&&one| one == at).count();
+            assert_eq!(times(&self.attached), usize::from(!seat.gone), "seat {at}");
+            assert_eq!(times(&self.hungry), usize::from(seat.queued), "seat {at}");
+            let unused = seat.gone && seat.out == 0 && !seat.queued;
+            assert_eq!(seat.free, unused, "seat {at}");
+            let free = self.free_seats.iter().filter(|&&one| one == at).count();
+            assert_eq!(free, usize::from(seat.free), "seat {at}");
         }
         assert!(self.locks.len() <= 64 + 2 * self.config.max_in_flight as usize);
         if self.config.mode.is_ordered() {

@@ -15,6 +15,9 @@ use super::journal::{Change, Entry, Images, Range, Reason, Writer};
 use super::record::{Record, State};
 use super::*;
 
+/// Each decision at its limit.
+mod edges;
+
 const GROUP: SubscriptionUid = SubscriptionUid::new(3);
 const SECOND: Duration = Duration::from_secs(1);
 /// The wall clock at [`Instant::ZERO`].
