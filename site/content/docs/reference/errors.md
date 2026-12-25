@@ -8,7 +8,7 @@ weight = 7
 
 When a node refuses a request it says why in a sentence, and gives the reason a name and a number that never change. The sentence names what is wrong and how to fix it; this page is for looking up the name, and for programs that decide by it.
 
-In the Rust SDK an error of this kind is `Error::Server`, and `error.code()` returns the code to compare with. The commands print the name in brackets after the sentence, and as `error.code` with `--output json`.
+In the Rust SDK an error of this kind is `Error::Server`, and `error.code()` returns the code to compare with. The commands print the name and the number in brackets after the sentence.
 
 ```rust
 use deras::{Client, Error, ErrorCode};

@@ -124,9 +124,11 @@ fn later_sources_win_and_every_value_names_its_own() {
 fn every_option_reads_from_a_file_and_from_the_environment_alike() {
     for option in OPTIONS {
         let defaults = Config::defaults();
-        // The options without a default hold text, or a list of it.
+        // The options without a default hold text, or a list of it, or
+        // follow from another.
         let value = (option.get)(&defaults).unwrap_or_else(|| match option.name {
             "servers" => "[\"a\"]".into(),
+            "queue.max_in_flight" => "7".into(),
             _ => "\"a\"".into(),
         });
         let toml = match option.name.split_once('.') {
@@ -289,7 +291,7 @@ fn a_configuration_written_out_reads_back_the_same() {
     let json = serde_json::to_string(&config).unwrap();
     assert_eq!(
         json,
-        r#"{"servers":["a"],"producer":{},"consumer":{"max_in_flight":5}}"#
+        r#"{"servers":["a"],"producer":{},"consumer":{"max_in_flight":5},"queue":{}}"#
     );
     assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), config);
 }
@@ -380,4 +382,67 @@ fn a_client_is_named_after_its_machine_and_program() {
         assert_eq!(settings.client_id, name.trim());
         assert_ne!(settings.client_id, "");
     }
+}
+
+#[test]
+fn the_options_of_a_queues_consumer_are_checked() {
+    let queue = |code: fn(&mut Config)| layers(code).queue();
+    let defaults = queue(|_| {}).unwrap();
+    assert_eq!((defaults.concurrency, defaults.max_in_flight), (8, 16));
+    assert_eq!(defaults.lock, Duration::from_secs(30));
+    assert_eq!(defaults.auto_touch, Some(Duration::from_mins(15)));
+    assert_eq!(defaults.shutdown_grace, Duration::from_secs(30));
+    let settings = queue(|c| {
+        c.queue.concurrency = Some(100_000);
+        c.queue.auto_touch = Some(false);
+        c.queue.shutdown_grace_ms = Some(0);
+    });
+    let settings = settings.unwrap();
+    assert_eq!(settings.max_in_flight, 200_000, "twice as many");
+    assert_eq!(settings.auto_touch, None);
+    assert_eq!(settings.shutdown_grace, Duration::ZERO);
+    let equal = queue(|c| {
+        c.queue.concurrency = Some(3);
+        c.queue.max_in_flight = Some(3);
+        c.queue.auto_touch_max_ms = Some(30 * 86_400_000);
+    });
+    assert_eq!(equal.unwrap().max_in_flight, 3);
+
+    let problems = |code| {
+        let error = queue(code).unwrap_err();
+        let shown = error.problems.into_iter();
+        shown
+            .map(|p| format!("{} {}", p.option, p.message))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        problems(|c| {
+            c.queue.concurrency = Some(3);
+            c.queue.max_in_flight = Some(2);
+        }),
+        [
+            "queue.max_in_flight is 2, under `queue.concurrency`, which is 3, so some handlers \
+             would never have work: raise the first or lower the second"
+        ]
+    );
+    let found = problems(|c| {
+        c.queue.concurrency = Some(0);
+        c.queue.max_in_flight = Some(200_001);
+        c.queue.max_in_flight_bytes = Some(0);
+        c.queue.lock_ms = Some(0);
+        c.queue.auto_touch_max_ms = Some(30 * 86_400_000 + 1);
+        c.queue.shutdown_grace_ms = Some(86_400_001);
+    });
+    let named: Vec<&str> = found.iter().filter_map(|p| p.split(' ').next()).collect();
+    assert_eq!(
+        named,
+        [
+            "queue.concurrency",
+            "queue.max_in_flight",
+            "queue.max_in_flight_bytes",
+            "queue.lock_ms",
+            "queue.auto_touch_max_ms",
+            "queue.shutdown_grace_ms",
+        ]
+    );
 }
