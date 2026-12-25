@@ -33,7 +33,8 @@ use crate::client::Client;
 use crate::cluster::StreamRoute;
 use crate::config::{ByteSize, ConfigError, ConsumerConfig, EffectiveConfig, Layers};
 use crate::message::{Record, to_ms};
-use budget::{Amount, Share};
+use budget::Amount;
+pub(crate) use budget::Share;
 use follow::{Chunk, Event, Follower, Metrics, Shared, Track};
 
 /// Where a consumer starts reading a partition.
@@ -436,12 +437,7 @@ impl ConsumerBuilder {
     pub async fn build(self) -> Result<Consumer, Error> {
         let settings = self.layers.consumer()?;
         if let Some(filter) = &self.filter {
-            for pattern in filter.split(',') {
-                Pattern::new(pattern).map_err(|source| Error::InvalidSubject {
-                    subject: pattern.to_owned(),
-                    source,
-                })?;
-            }
+            check_filter(filter)?;
         }
         let cluster = Arc::clone(self.client.cluster());
         if cluster.is_closed() {
@@ -507,6 +503,17 @@ impl ConsumerBuilder {
             effective: self.layers.effective(),
         })
     }
+}
+
+/// Checks the patterns of a filter, separated by commas.
+pub(crate) fn check_filter(filter: &str) -> Result<(), Error> {
+    for pattern in filter.split(',') {
+        Pattern::new(pattern.trim()).map_err(|source| Error::InvalidSubject {
+            subject: pattern.to_owned(),
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 /// The partitions to read: all, or those asked for.

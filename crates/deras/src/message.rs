@@ -45,6 +45,9 @@ pub struct Message {
     pub(crate) headers: Vec<(String, Option<Bytes>)>,
     pub(crate) timestamp_ms: Option<i64>,
     pub(crate) partition: Option<u32>,
+    /// When queues may deliver it, and until when, as their headers hold it.
+    deliver_at: Option<[u8; 8]>,
+    expires_at: Option<[u8; 8]>,
 }
 
 impl Message {
@@ -103,6 +106,40 @@ impl Message {
         self
     }
 
+    /// Has queues hold the message back until this time, at most 90 days
+    /// ahead. A consumer of the stream itself sees it at once.
+    #[must_use]
+    pub fn deliver_at(mut self, at: SystemTime) -> Self {
+        self.deliver_at = Some(reserved::timestamp_value(to_ms(at)));
+        self
+    }
+
+    /// Has queues hold the message back for this long from now on.
+    #[must_use]
+    pub fn delay(self, delay: Duration) -> Self {
+        let now = SystemTime::now();
+        self.deliver_at(now.checked_add(delay).unwrap_or(now))
+    }
+
+    /// Has queues drop the message at this time if nobody has handled it by
+    /// then.
+    #[must_use]
+    pub fn expires_at(mut self, at: SystemTime) -> Self {
+        self.expires_at = Some(reserved::timestamp_value(to_ms(at)));
+        self
+    }
+
+    /// Has queues drop the message if nobody has handled it this long from
+    /// now on.
+    #[must_use]
+    pub fn ttl(self, ttl: Duration) -> Self {
+        let now = SystemTime::now();
+        match now.checked_add(ttl) {
+            Some(at) => self.expires_at(at),
+            None => self,
+        }
+    }
+
     /// Sends the message to this partition, whatever its key.
     #[must_use]
     pub const fn partition(mut self, partition: u32) -> Self {
@@ -140,11 +177,13 @@ impl<T: Serialize + ?Sized> IntoMessage for &T {
     }
 }
 
-/// The headers of a message on their way into a batch: its subject, then
-/// its trace context, then its own.
+/// The headers of a message on their way into a batch: its subject, what
+/// queues go by, its trace context, then its own.
 #[derive(Clone)]
 pub(crate) struct Outbound<'a> {
     subject: Option<&'a str>,
+    deliver_at: Option<&'a [u8; 8]>,
+    expires_at: Option<&'a [u8; 8]>,
     trace: std::slice::Iter<'a, (&'static str, String)>,
     own: std::slice::Iter<'a, (String, Option<Bytes>)>,
 }
@@ -153,12 +192,14 @@ impl<'a> Outbound<'a> {
     pub(crate) fn new(
         subject: &'a str,
         trace: &'a [(&'static str, String)],
-        own: &'a [(String, Option<Bytes>)],
+        message: &'a Message,
     ) -> Self {
         Self {
             subject: Some(subject),
+            deliver_at: message.deliver_at.as_ref(),
+            expires_at: message.expires_at.as_ref(),
             trace: trace.iter(),
-            own: own.iter(),
+            own: message.headers.iter(),
         }
     }
 }
@@ -173,6 +214,16 @@ impl<'a> Iterator for Outbound<'a> {
                 value: Some(subject.as_bytes()),
             });
         }
+        let time = |key, at: &'a [u8; 8]| Header {
+            key,
+            value: Some(&at[..]),
+        };
+        if let Some(at) = self.deliver_at.take() {
+            return Some(time(reserved::DELIVER_AT, at));
+        }
+        if let Some(at) = self.expires_at.take() {
+            return Some(time(reserved::EXPIRES_AT, at));
+        }
         if let Some((name, value)) = self.trace.next() {
             return Some(Header {
                 key: name.as_bytes(),
@@ -186,7 +237,11 @@ impl<'a> Iterator for Outbound<'a> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = usize::from(self.subject.is_some()) + self.trace.len() + self.own.len();
+        let left = usize::from(self.subject.is_some())
+            + usize::from(self.deliver_at.is_some())
+            + usize::from(self.expires_at.is_some())
+            + self.trace.len()
+            + self.own.len();
         (left, Some(left))
     }
 }
@@ -348,7 +403,7 @@ pub(crate) fn to_ms(at: SystemTime) -> i64 {
 }
 
 /// The time `ms` stands for, or the epoch if the platform cannot hold it.
-fn from_ms(ms: i64) -> SystemTime {
+pub(crate) fn from_ms(ms: i64) -> SystemTime {
     let distance = Duration::from_millis(ms.unsigned_abs());
     if ms >= 0 {
         UNIX_EPOCH.checked_add(distance)
@@ -375,7 +430,7 @@ mod tests {
             key: message.key.as_deref(),
             value: message.value.as_deref(),
         };
-        let headers = Outbound::new("orders.eu", trace, &message.headers);
+        let headers = Outbound::new("orders.eu", trace, message);
         builder.push(&record, headers).unwrap();
         let uid = PartitionUid::new(1);
         let seal = Seal {
@@ -464,12 +519,37 @@ mod tests {
     #[test]
     fn outbound_headers_know_how_many_are_left() {
         let trace = [("traceparent", String::from("t"))];
-        let own = [(String::from("a"), None)];
-        let mut headers = Outbound::new("s", &trace, &own);
-        for left in (0..3).rev() {
+        let message = Message::default()
+            .header("a", "1")
+            .deliver_at(UNIX_EPOCH + Duration::from_millis(258))
+            .expires_at(UNIX_EPOCH + Duration::from_millis(259));
+        let mut headers = Outbound::new("s", &trace, &message);
+        assert_eq!(headers.len(), 5);
+        let fields = reserved::Reserved::parse(headers.clone()).unwrap();
+        assert_eq!(
+            (fields.subject, fields.deliver_at_ms, fields.expires_at_ms),
+            (Some("s"), Some(258), Some(259))
+        );
+        for left in (0..5).rev() {
             assert!(headers.next().is_some());
             assert_eq!(headers.len(), left);
         }
         assert_eq!(headers.next(), None);
+    }
+
+    #[test]
+    fn a_delay_and_a_time_to_live_count_from_now() {
+        let before = to_ms(SystemTime::now());
+        let message = Message::default()
+            .delay(Duration::from_secs(5))
+            .ttl(Duration::from_secs(9));
+        let after = to_ms(SystemTime::now());
+        let at = |value: Option<[u8; 8]>| i64::from_be_bytes(value.unwrap());
+        assert!((before + 5000..=after + 5000).contains(&at(message.deliver_at)));
+        assert!((before + 9000..=after + 9000).contains(&at(message.expires_at)));
+        // Longer than the clock reaches: at once, and for ever.
+        let message = Message::default().delay(Duration::MAX).ttl(Duration::MAX);
+        assert!(at(message.deliver_at) <= to_ms(SystemTime::now()));
+        assert_eq!(message.expires_at, None);
     }
 }

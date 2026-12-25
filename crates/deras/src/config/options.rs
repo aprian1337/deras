@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{Acks, Compression, OnBufferFull, Partitioner, Preset, Source};
+use super::{AckMode, Acks, Compression, OnBufferFull, OnDecodeError, Partitioner, Preset, Source};
 
 /// One option as the table lists it.
 pub(super) struct Spec {
@@ -34,6 +34,7 @@ macro_rules! options {
         client { $( $(#[doc = $cdoc:literal])* $cname:ident: $cty:ty = $cdefault:expr; )* }
         producer { $( $(#[doc = $pdoc:literal])* $pname:ident: $pty:ty = $pdefault:expr; )* }
         consumer { $( $(#[doc = $sdoc:literal])* $sname:ident: $sty:ty = $sdefault:expr; )* }
+        queue { $( $(#[doc = $qdoc:literal])* $qname:ident: $qty:ty = $qdefault:expr; )* }
     ) => {
         /// Options for the client, its producers and its consumers. An
         /// option left at `None` takes its value from somewhere else, in the
@@ -52,6 +53,8 @@ macro_rules! options {
             pub producer: ProducerConfig,
             /// The consumers' options.
             pub consumer: ConsumerConfig,
+            /// The queue consumers' options.
+            pub queue: QueueConfig,
         }
 
         /// Options for producers: the `producer` table.
@@ -74,6 +77,16 @@ macro_rules! options {
                pub $sname: Option<$sty>, )*
         }
 
+        /// Options for consumers of a queue: the `queue` table.
+        #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields, default)]
+        #[non_exhaustive]
+        pub struct QueueConfig {
+            $( $(#[doc = $qdoc])*
+               #[serde(skip_serializing_if = "Option::is_none")]
+               pub $qname: Option<$qty>, )*
+        }
+
         impl Config {
             /// Every option at its default.
             pub(super) fn defaults() -> Self {
@@ -81,6 +94,7 @@ macro_rules! options {
                     $( $cname: $cdefault, )*
                     producer: ProducerConfig { $( $pname: $pdefault, )* },
                     consumer: ConsumerConfig { $( $sname: $sdefault, )* },
+                    queue: QueueConfig { $( $qname: $qdefault, )* },
                 }
             }
         }
@@ -113,6 +127,15 @@ macro_rules! options {
                 kind: stringify!($sty),
                 set: |config, text| parse(text).map(|value| config.consumer.$sname = Some(value)),
                 get: |config| config.consumer.$sname.as_ref().map(show),
+            }, )*
+            $( Spec {
+                name: concat!("queue.", stringify!($qname)),
+                #[cfg(test)]
+                doc: &[$($qdoc),*],
+                #[cfg(test)]
+                kind: stringify!($qty),
+                set: |config, text| parse(text).map(|value| config.queue.$qname = Some(value)),
+                get: |config| config.queue.$qname.as_ref().map(show),
             }, )*
         ];
     };
@@ -193,6 +216,35 @@ options! {
         max_in_flight: u32 = Some(100_000);
         /// The same limit in bytes of batches as they travel, compressed.
         max_in_flight_bytes: u64 = Some(16 * 1024 * 1024);
+    }
+    queue {
+        /// Handlers that run at the same time in one consumer.
+        concurrency: u32 = Some(8);
+        /// Messages the consumer holds at once: those being handled and those
+        /// that wait for a free handler, so that it never waits for the
+        /// network. Twice `queue.concurrency` if not set.
+        max_in_flight: u32 = None;
+        /// The same limit in bytes. The message that passes it still comes.
+        max_in_flight_bytes: u64 = Some(16 * 1024 * 1024);
+        /// How long a message stays locked for the consumer, in milliseconds.
+        /// The subscription's `lock_min_ms` and `lock_max_ms` bound it.
+        lock_ms: u64 = Some(30_000);
+        /// Whether the consumer renews the locks of the messages it holds, so
+        /// that slow work is not handed out twice.
+        auto_touch: bool = Some(true);
+        /// How long it does so for one message, in milliseconds, counted from
+        /// when a handler got it. After that the lock runs out, and somebody
+        /// else gets the message. One that waits this long for a handler goes
+        /// back to the queue.
+        auto_touch_max_ms: u64 = Some(900_000);
+        /// Who settles a message.
+        ack: AckMode = Some(AckMode::Auto);
+        /// What happens to a message whose value is not what the handler
+        /// takes.
+        on_decode_error: OnDecodeError = Some(OnDecodeError::Reject);
+        /// How long handlers may still run once the consumer stops, in
+        /// milliseconds. What is not handled by then goes back to the queue.
+        shutdown_grace_ms: u64 = Some(30_000);
     }
 }
 

@@ -46,8 +46,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use options::millis;
-pub use options::{Config, ConsumerConfig, EffectiveConfig, EffectiveOption, ProducerConfig};
-pub(crate) use resolve::{ClientSettings, Layers, ProducerSettings};
+pub use options::{
+    Config, ConsumerConfig, EffectiveConfig, EffectiveOption, ProducerConfig, QueueConfig,
+};
+pub(crate) use resolve::{ClientSettings, Layers, ProducerSettings, QueueSettings};
 
 /// When a produced record counts as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -122,6 +124,31 @@ pub enum Partitioner {
     /// Every record goes to the next partition in turn, whatever its key:
     /// records of one key are spread, so their order is not kept.
     RoundRobin,
+}
+
+/// Who settles the messages of a queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AckMode {
+    /// The consumer, by what the handler returns: `Ok` acks the message, and
+    /// `Err` gives it back to be tried again after a wait. A handler that
+    /// settles the message itself has the last word.
+    Auto,
+    /// The handler. A message it lets go of without a word counts as failed.
+    Manual,
+}
+
+/// What happens to a message whose value a handler cannot take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OnDecodeError {
+    /// It goes to the dead-letter stream, with what is wrong as the reason.
+    Reject,
+    /// It is tried again after a wait, as after a handler that failed: for
+    /// when a newer version of the consumer may understand it.
+    Retry,
 }
 
 /// A number of bytes.
@@ -300,8 +327,8 @@ impl Config {
     /// # Errors
     ///
     /// [`ConfigError`] if a variable holds a value its option does not take,
-    /// or starts with `DERAS_PRODUCER_` or `DERAS_CONSUMER_` and names no
-    /// option.
+    /// or starts with `DERAS_PRODUCER_`, `DERAS_CONSUMER_` or `DERAS_QUEUE_`
+    /// and names no option.
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_os_vars(std::env::vars_os())
     }
@@ -351,7 +378,8 @@ impl Config {
         for (name, value) in vars {
             let (name, value) = (name.as_ref(), value.as_ref());
             let Some(option) = options::by_env(name) else {
-                if name.starts_with("DERAS_PRODUCER_") || name.starts_with("DERAS_CONSUMER_") {
+                let ours = ["DERAS_PRODUCER_", "DERAS_CONSUMER_", "DERAS_QUEUE_"];
+                if ours.iter().any(|table| name.starts_with(table)) {
                     problems.push(ConfigProblem {
                         option: name.to_owned(),
                         message: "names no option; check its spelling".to_owned(),

@@ -55,7 +55,9 @@ mod error;
 pub mod fuzzing;
 mod message;
 mod producer;
+mod queue;
 mod retry;
+mod subscription;
 mod trace;
 mod wire;
 
@@ -72,13 +74,23 @@ pub use admin::{
     StreamSummary,
 };
 pub use client::{Client, ClientBuilder, Stream};
-pub use config::{Acks, ByteSize, Compression, OnBufferFull, Partitioner, Preset};
+pub use config::{
+    AckMode, Acks, ByteSize, Compression, OnBufferFull, OnDecodeError, Partitioner, Preset,
+};
 pub use consumer::{Consumer, ConsumerBuilder, ConsumerMetrics, Positions, Start};
 pub use deras_proto::Offset;
 pub use deras_proto::error::ErrorCode;
 pub use error::Error;
 pub use message::{IntoMessage, Message, Record};
 pub use producer::{Delivery, LostRecords, Producer, ProducerBuilder, ProducerMetrics, Receipt};
+pub use queue::{
+    FromMessage, IntoOutcome, Outcome, Queue, QueueConsumer, QueueConsumerBuilder, QueueMessage,
+    QueueMetrics, Settling, StopHandle,
+};
+pub use subscription::{
+    AlterSubscription, CreateSubscription, Retry, SubscriptionInfo, SubscriptionMode,
+    SubscriptionPartition, SubscriptionSummary,
+};
 
 /// Locks a mutex. Its state is whole after a panic elsewhere: nothing here
 /// panics between two steps of one change.
