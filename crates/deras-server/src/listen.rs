@@ -257,7 +257,8 @@ mod tests {
             thread::sleep(Duration::from_millis(30));
             drop(taken);
         });
-        assert_eq!(bind(addr, 1).unwrap().shared, addr);
+        // The port after it may be another test's, so the shard's is any.
+        assert_eq!(bind_free(addr, 1).unwrap().shared, addr);
         holder.join().unwrap();
     }
 
