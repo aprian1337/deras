@@ -29,6 +29,9 @@ allow = [
   "Unicode-3.0",
   "Zlib",
 ]
+# Mozilla's root certificates, a data set. Only deras-testcontainers has them, through the
+# Docker client that Testcontainers uses; no binary of ours holds them.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" }]
 
 [bans]
 multiple-versions = "warn"
