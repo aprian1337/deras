@@ -20,17 +20,16 @@ async fn an_email_that_has_to_wait_is_sent_later() -> Result<(), Box<dyn std::er
     let consumer = emails.consumer().build().await?;
     let handle = consumer.stop_handle();
     let work = tokio::spawn(consumer.consume(mailer::handle));
-    while handle.metrics().nacked + handle.metrics().rejected < 2 {
+    while emails.describe().await?.waiting() < 1 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(emails.describe().await?.waiting(), 1);
 
     // No need to wait for the second try: the time moves on instead.
     broker.advance(Duration::from_secs(5)).await;
-    while handle.metrics().acked < 1 {
+    while emails.describe().await?.backlog() > 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(emails.describe().await?.backlog(), 0);
+    assert_eq!(handle.metrics().acked, 1);
 
     handle.stop();
     work.await??;
