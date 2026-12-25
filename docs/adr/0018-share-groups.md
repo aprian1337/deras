@@ -1,4 +1,4 @@
-# 0017. Share groups: a journal of settlements beside each partition
+# 0018. Share groups: a journal of settlements beside each partition
 
 - Status: Accepted
 - Date: 2026-12-25

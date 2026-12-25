@@ -46,7 +46,7 @@ pub use producers::{
 };
 pub use settings::{Explicit, OfStream, Source, StreamSettings, TimestampType};
 pub use shards::ShardMap;
-pub use store::{NodeStore, Outcome, Recovery, StoreError, StoreOptions};
+pub use store::{NodeStore, Outcome, Recovery, StoreError, StoreOptions, Subscribed};
 pub use subscription::{
     DEAD_LETTER_SUFFIX, OfSubscription, SUBSCRIPTION_SETTINGS, Start, SubscriptionMeta,
     SubscriptionName,

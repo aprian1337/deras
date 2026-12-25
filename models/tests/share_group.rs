@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Visits every state of the share-group model (ADR 0017), and shows that
+//! Visits every state of the share-group model (ADR 0018), and shows that
 //! each planted flaw is seen.
 
 use deras_models::share_group::{Flaw, ShareGroup};

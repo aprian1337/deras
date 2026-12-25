@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The share-group protocol of ADR 0017, on the records of the engine.
+//! The share-group protocol of ADR 0018, on the records of the engine.
 //!
 //! A few messages of one partition go to a few consumers. Consumers settle
 //! what they got in any way and as late as they like; settlements are lost,

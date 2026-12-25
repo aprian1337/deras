@@ -168,6 +168,6 @@ mod tests {
         let page = page();
         assert!(page.contains("`retention_ms` cannot be `1d`: expected"));
         assert!(page.contains("did you mean `retention_ms`?"));
-        assert!(page.contains("byte 6 of the stream name is 0x20"));
+        assert!(page.contains("byte 6 of the name is 0x20"));
     }
 }

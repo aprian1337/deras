@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The order of the ordered modes: messages of one key form a lane, and a
-//! lane goes out from its front, to one consumer at a time (ADR 0017).
+//! lane goes out from its front, to one consumer at a time (ADR 0018).
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 

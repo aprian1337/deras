@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a partition's journal says about its share groups (ADR 0017): the
+//! What a partition's journal says about its share groups (ADR 0018): the
 //! changes, how they are written, and what they add up to.
 //!
 //! ```

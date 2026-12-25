@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Subscriptions as the catalog holds them (ADR 0017): their names, modes,
+//! Subscriptions as the catalog holds them (ADR 0018): their names, modes,
 //! filters and settings, and the [`GroupConfig`] those add up to.
 
 use core::fmt;

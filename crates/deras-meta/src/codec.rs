@@ -926,7 +926,10 @@ mod tests {
         let mut body = Vec::new();
         put_settings(&all, &mut body);
         let (bytes, _) = reader(&body);
-        assert_eq!(Reader::new(&bytes).unwrap().settings(), Ok(all));
+        assert_eq!(
+            Reader::new(&bytes).unwrap().settings::<crate::OfStream>(),
+            Ok(all)
+        );
 
         // A value as a client may send it, but not as it is stored.
         let mut body = vec![1];
@@ -952,7 +955,7 @@ mod tests {
             }
             let (bytes, at) = reader(&body);
             assert_eq!(
-                Reader::new(&bytes).unwrap().settings(),
+                Reader::new(&bytes).unwrap().settings::<crate::OfStream>(),
                 Err(DecodeError::Invalid {
                     what: "setting",
                     at: at + 1 + 2 + pairs[0].len() + 2 + pairs[1].len()

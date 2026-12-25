@@ -609,8 +609,7 @@ mod tests {
 
     #[test]
     fn a_value_is_checked_up_to_its_length_limit() {
-        let fsync = &SETTINGS[0];
-        assert_eq!(fsync.name, "fsync");
+        let fsync = SETTINGS.iter().find(|s| s.name == "fsync").unwrap();
         // Leading zeros are a valid interval, so only the limit refuses these.
         let at_limit = format!("interval:{:0>width$}", 250, width = MAX_VALUE_LEN - 9);
         assert_eq!(at_limit.len(), MAX_VALUE_LEN);

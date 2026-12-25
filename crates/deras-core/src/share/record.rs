@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The life of one message in a share group: ADR 0017's table of states,
+//! The life of one message in a share group: ADR 0018's table of states,
 //! apart from everything around it, so that the model checker runs the same
 //! code as the engine.
 

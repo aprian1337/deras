@@ -29,7 +29,9 @@ A stream that sets nothing has every default. A request to change settings names
 
 | Setting | Default | Accepted values | What it does |
 |---|---|---|---|
+| `delete_acked` | `false` | `true` or `false` | Remove a segment as soon as every subscription is done with its messages, as a queue does. |
 | `fsync` | `per-batch` | `per-batch`, `interval:<ms>` with 1 to 4294967295 milliseconds, or `none` | When a written batch counts as durable: synced before every acknowledgement, at most this often, or never (benchmarks and caches only). |
+| `keep_unread` | `true` | `true` or `false` | Keep a segment past the retention limits while a subscription still needs its messages. |
 | `max_message_bytes` | `1048576` | A whole number of bytes from 1024 to 68157440 | The largest batch of messages a producer may send to the stream. |
 | `retention_bytes` | `-1` | A whole number of bytes from 1 to 9223372036854775807, or -1 for no limit | How much data each partition keeps before its oldest segments are removed. |
 | `retention_ms` | `604800000` | A whole number of milliseconds from 1 to 9223372036854775807, or -1 to keep messages forever | How long messages are kept before their segment is removed. |
@@ -40,7 +42,7 @@ A request that gets a setting wrong is refused as a whole, with a message that n
 ```text
 `retention_ms` cannot be `1d`: expected a whole number of milliseconds from 1 to 9223372036854775807, or -1 to keep messages forever
 there is no stream setting `retention_mss`; did you mean `retention_ms`?
-byte 6 of the stream name is 0x20, which names do not allow; use ASCII letters, digits, and . _ -
+byte 6 of the name is 0x20, which names do not allow; use ASCII letters, digits, and . _ -
 ```
 
 ## Keys and partitions

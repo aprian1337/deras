@@ -566,7 +566,7 @@ pub enum CatalogError {
         max: usize,
     },
     /// The filter does not parse.
-    #[error("the filter is not valid: {0}")]
+    #[error(transparent)]
     Filter(#[from] SubjectFilterError),
     /// The dead-letter stream's name would be too long.
     #[error(
@@ -1101,6 +1101,25 @@ impl Catalog {
                 self.subjects.remove(&uid);
                 self.remember(*token, Op::Delete, uid);
             }
+            Change::Subscribe { .. }
+            | Change::AlterSubscription { .. }
+            | Change::Unsubscribe { .. } => self.apply_subscription(change)?,
+            Change::Purge { .. } => {
+                let stream = self.streams.get(&uid).ok_or_else(|| bad("no stream"))?;
+                if !stream.deleting {
+                    return Err(bad("the stream is not deleted"));
+                }
+                self.forget(uid);
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a change to a stream's subscriptions; any other does nothing.
+    fn apply_subscription(&mut self, change: &Change) -> Result<(), ApplyError> {
+        let uid = change.stream();
+        let bad = |why| ApplyError { stream: uid, why };
+        match change {
             Change::Subscribe {
                 subscription,
                 token,
@@ -1151,13 +1170,7 @@ impl Catalog {
                 subscriptions.remove(at);
                 self.remember(*token, Op::Unsubscribe, uid);
             }
-            Change::Purge { .. } => {
-                let stream = self.streams.get(&uid).ok_or_else(|| bad("no stream"))?;
-                if !stream.deleting {
-                    return Err(bad("the stream is not deleted"));
-                }
-                self.forget(uid);
-            }
+            _ => {}
         }
         Ok(())
     }
