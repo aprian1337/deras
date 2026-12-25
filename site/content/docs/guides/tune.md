@@ -1,7 +1,7 @@
 +++
 title = "Tune the machine"
 description = "What deras tune checks on a machine, what it changes, and how to measure the disk."
-weight = 3
+weight = 5
 +++
 
 `deras tune` checks a Linux machine for what slows a node down and prints each finding with its fix. It needs no root and changes nothing:

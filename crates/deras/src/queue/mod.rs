@@ -95,7 +95,9 @@ impl Queue {
     /// subscription is done with them, and its subscription. What is there
     /// already stays as it is.
     ///
-    /// For other settings, create them with
+    /// A consumer does this too, with the settings it was built with, so a
+    /// program needs it only to publish before there is a consumer. For more
+    /// partitions or other settings of the stream, create them with
     /// [`Admin::create_stream`](crate::Admin::create_stream) and
     /// [`Admin::create_subscription`](crate::Admin::create_subscription).
     ///
@@ -104,19 +106,14 @@ impl Queue {
     /// [`Error::Server`] with what is wrong and how to fix it, such as a name
     /// that breaks the rules.
     pub async fn create(&self) -> Result<SubscriptionInfo, Error> {
-        let admin = self.stream.client().admin();
-        let created = admin
-            .create_stream(self.stream.name())
-            .setting("delete_acked", "true")
-            .create()
-            .await;
-        match created {
-            Err(error) if error.code() != Some(ErrorCode::STREAM_EXISTS) => return Err(error),
-            Ok(_) | Err(_) => {}
-        }
-        Spec::default()
-            .ensure(admin.cluster(), self.stream.name(), &self.subscription)
-            .await
+        let client = self.stream.client();
+        ensure(
+            client,
+            self.stream.name(),
+            &self.subscription,
+            &Spec::default(),
+        )
+        .await
     }
 
     /// Looks up the subscription: its settings, and how many messages wait.
@@ -176,4 +173,31 @@ impl Queue {
             self.subscription.clone(),
         )
     }
+}
+
+/// The queue of `stream` and `subscription`, with what is missing of the two
+/// created.
+async fn ensure(
+    client: &Client,
+    stream: &str,
+    subscription: &str,
+    spec: &Spec,
+) -> Result<SubscriptionInfo, Error> {
+    let cluster = client.cluster();
+    match spec.ensure(cluster, stream, subscription).await {
+        Err(error) if error.code() == Some(ErrorCode::UNKNOWN_STREAM) => {}
+        found => return found,
+    }
+    let admin = client.admin();
+    let created = admin
+        .create_stream(stream)
+        .setting("delete_acked", "true")
+        .create()
+        .await;
+    match created {
+        // Another program was faster.
+        Err(error) if error.code() != Some(ErrorCode::STREAM_EXISTS) => return Err(error),
+        Ok(_) | Err(_) => {}
+    }
+    spec.ensure(cluster, stream, subscription).await
 }

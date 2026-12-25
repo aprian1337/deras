@@ -170,7 +170,7 @@ pub(crate) async fn purge(
     }
     out.note(|p| {
         format!(
-            "dropped {} of {}\n",
+            "dropped {} from {}\n",
             count(purged, "message"),
             p.plain(name)
         )

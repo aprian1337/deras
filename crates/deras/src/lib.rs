@@ -61,10 +61,21 @@ mod subscription;
 mod trace;
 mod wire;
 
-/// The examples of the site's guide, which must compile.
+/// The examples of the site's guides, which must compile.
 #[cfg(doctest)]
-#[doc = include_str!("../../../site/content/docs/guides/rust-sdk.md")]
-struct Guide;
+mod guides {
+    #[doc = include_str!("../../../site/content/docs/guides/rust-sdk.md")]
+    struct Sdk;
+
+    #[doc = include_str!("../../../site/content/docs/guides/retries.md")]
+    struct Retries;
+
+    #[doc = include_str!("../../../site/content/docs/guides/dead-letters.md")]
+    struct DeadLetters;
+
+    #[doc = include_str!("../../../site/content/docs/reference/errors.md")]
+    struct Errors;
+}
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

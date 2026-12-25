@@ -310,3 +310,95 @@ The same limit in bytes of batches as they travel, compressed.
 | Accepts | a whole number |
 | Default | `16777216` (16 MiB) |
 | Environment | `DERAS_CONSUMER_MAX_IN_FLIGHT_BYTES` |
+
+## Queue consumer
+
+### `queue.concurrency`
+
+Handlers that run at the same time in one consumer.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `8` |
+| Environment | `DERAS_QUEUE_CONCURRENCY` |
+
+### `queue.max_in_flight`
+
+Messages the consumer holds at once: those being handled and those that wait for a free handler, so that it never waits for the network. Twice `queue.concurrency` if not set.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | none |
+| Environment | `DERAS_QUEUE_MAX_IN_FLIGHT` |
+
+### `queue.max_in_flight_bytes`
+
+The same limit in bytes. The message that passes it still comes.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `16777216` (16 MiB) |
+| Environment | `DERAS_QUEUE_MAX_IN_FLIGHT_BYTES` |
+
+### `queue.lock_ms`
+
+How long a message stays locked for the consumer, in milliseconds. The subscription's `lock_min_ms` and `lock_max_ms` bound it.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `30000` (30 s) |
+| Environment | `DERAS_QUEUE_LOCK_MS` |
+
+### `queue.auto_touch`
+
+Whether the consumer renews the locks of the messages it holds, so that slow work is not handed out twice.
+
+| | |
+|---|---|
+| Accepts | `true` or `false` |
+| Default | `true` |
+| Environment | `DERAS_QUEUE_AUTO_TOUCH` |
+
+### `queue.auto_touch_max_ms`
+
+How long it does so for one message, in milliseconds, counted from when a handler got it. After that the lock runs out, and somebody else gets the message. One that waits this long for a handler goes back to the queue.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `900000` (900 s) |
+| Environment | `DERAS_QUEUE_AUTO_TOUCH_MAX_MS` |
+
+### `queue.ack`
+
+Who settles a message.
+
+| | |
+|---|---|
+| Accepts | `auto` (by what the handler returns) or `manual` (the handler settles it) |
+| Default | `"auto"` |
+| Environment | `DERAS_QUEUE_ACK` |
+
+### `queue.on_decode_error`
+
+What happens to a message whose value is not what the handler takes.
+
+| | |
+|---|---|
+| Accepts | `reject` (to the dead-letter stream) or `retry` (again after a wait) |
+| Default | `"reject"` |
+| Environment | `DERAS_QUEUE_ON_DECODE_ERROR` |
+
+### `queue.shutdown_grace_ms`
+
+How long handlers may still run once the consumer stops, in milliseconds. What is not handled by then goes back to the queue.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `30000` (30 s) |
+| Environment | `DERAS_QUEUE_SHUTDOWN_GRACE_MS` |

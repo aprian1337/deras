@@ -331,8 +331,9 @@ impl QueueConsumerBuilder {
         self
     }
 
-    /// Whether to create the subscription if there is none, which it does if
-    /// not told otherwise.
+    /// Whether to create the queue if there is none, as
+    /// [`Queue::create`](super::Queue::create) does. It does if not told
+    /// otherwise.
     pub const fn create(mut self, on: bool) -> Self {
         self.create = on;
         self
@@ -401,9 +402,9 @@ impl QueueConsumerBuilder {
     /// # Errors
     ///
     /// [`Error::Config`] for options that make no sense, and why the queue
-    /// cannot be consumed: `unknown_stream`, `subscription_in_use` if the
-    /// subscription is exclusive and has its consumer, or
-    /// `unknown_subscription` if it is not to be created.
+    /// cannot be consumed: `subscription_in_use` if the subscription is
+    /// exclusive and has its consumer, or `unknown_stream` or
+    /// `unknown_subscription` if they are not to be created.
     pub async fn build(mut self) -> Result<QueueConsumer, Error> {
         let settings = self.layers.queue()?;
         let cluster = Arc::clone(self.client.cluster());
@@ -412,7 +413,7 @@ impl QueueConsumerBuilder {
         }
         let (stream, name) = (self.stream, self.subscription);
         let subscription = if self.create {
-            self.spec.ensure(&cluster, &stream, &name).await?
+            super::ensure(&self.client, &stream, &name, &self.spec).await?
         } else {
             crate::subscription::describe(&cluster, &stream, &name).await?
         };

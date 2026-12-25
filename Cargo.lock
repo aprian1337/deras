@@ -2137,6 +2137,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailer"
+version = "0.0.1"
+dependencies = [
+ "deras",
+ "deras-embedded",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

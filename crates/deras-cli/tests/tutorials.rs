@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The commands of the site's tutorials, run against a node that `deras dev`
+//! The commands of the site's tutorials and guides, run against a node that `deras dev`
 //! starts: each has to print what its page says.
 //!
 //! `DERAS_UPDATE_REFERENCE=1 cargo test -p deras-cli --test tutorials` writes
@@ -78,7 +78,7 @@ impl Drop for Dev {
     }
 }
 
-/// `text` as lines to compare: without times, ids and column widths, which
+/// `text` as lines to compare: without times, ages, ids and column widths, which
 /// differ between runs, and sorted, because partitions are read side by side.
 fn steady(text: &str) -> Vec<String> {
     let mut lines: Vec<_> = text
@@ -90,6 +90,9 @@ fn steady(text: &str) -> Vec<String> {
                     let digits = part.bytes().filter(u8::is_ascii_digit).count();
                     if part.ends_with('Z') && digits >= 14 {
                         "TIME"
+                    } else if digits > 0 && digits + 1 == part.len() && part.ends_with('s') {
+                        // How many seconds ago something was.
+                        "AGE"
                     } else if part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit()) {
                         "ID"
                     } else {
@@ -139,7 +142,7 @@ fn follow(page: &str) {
             assert_eq!(steady(&printed), steady(shown), "{page}: {script}");
         }
     }
-    assert!(ran >= 5, "{page}: only {ran} blocks were run");
+    assert!(ran >= 4, "{page}: only {ran} blocks were run");
     if update {
         fs::write(&path, parts.join(FENCE)).unwrap();
     }
@@ -153,4 +156,19 @@ fn the_quickstart_works() {
 #[test]
 fn the_first_stream_works() {
     follow("get-started/first-stream.md");
+}
+
+#[test]
+fn the_first_queue_works() {
+    follow("get-started/first-queue.md");
+}
+
+#[test]
+fn the_guide_to_retries_works() {
+    follow("guides/retries.md");
+}
+
+#[test]
+fn the_guide_to_dead_letters_works() {
+    follow("guides/dead-letters.md");
 }

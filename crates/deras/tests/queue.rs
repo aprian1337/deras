@@ -845,3 +845,21 @@ async fn dead_letters_are_listed_and_given_back() {
         .unwrap_err();
     assert_eq!(none.code(), Some(ErrorCode::UNKNOWN_STREAM));
 }
+
+#[tokio::test]
+async fn a_consumer_creates_its_queue() {
+    let broker = Broker::start().await.unwrap();
+    let client = quick(broker.address()).await;
+    let queue = client.queue("jobs");
+    let refused = queue.consumer().create(false).build().await.unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::UNKNOWN_STREAM));
+    // Two at once, and one of them creates it.
+    let build = || queue.consumer().max_deliveries(3).build();
+    let (first, second) = tokio::join!(build(), build());
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.subscription().id, second.subscription().id);
+    assert_eq!(first.subscription().setting("max_deliveries"), Some("3"));
+    let stream = client.admin().describe_stream("jobs").await.unwrap();
+    let setting = |s: &&deras::Setting| s.name == "delete_acked";
+    assert_eq!(stream.settings.iter().find(setting).unwrap().value, "true");
+}

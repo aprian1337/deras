@@ -1,7 +1,7 @@
 +++
 title = "Run from source"
 description = "Clone the repository, run a node, replay a cluster under faults, and pick a first issue."
-weight = 6
+weight = 8
 +++
 
 Build Deras yourself to run its simulator and its tests, or to try what has not been released yet. It is also the setup for contributing.

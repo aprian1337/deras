@@ -270,7 +270,7 @@ const fn kind_name(kind: Kind) -> &'static str {
 }
 
 /// A doc comment as one line of prose.
-fn prose(doc: &str) -> String {
+pub(super) fn prose(doc: &str) -> String {
     doc.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

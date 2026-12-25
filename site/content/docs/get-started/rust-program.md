@@ -1,7 +1,7 @@
 +++
 title = "Your first Rust program"
 description = "Two small programs: one places orders, one ships them and carries on where it stopped after a restart. Then a test for both."
-weight = 4
+weight = 6
 needs_release = true
 +++
 

@@ -744,9 +744,9 @@ fn a_session_with_a_queue() {
     let kept = dev
         .run(&["queue", "purge", "jobs", "--yes", "--before", "1h"])
         .1;
-    assert_eq!(kept, "dropped 0 messages of jobs\n");
+    assert_eq!(kept, "dropped 0 messages from jobs\n");
     let purged = dev.run(&["queue", "purge", "jobs", "--yes"]).1;
-    assert_eq!(purged, "dropped 1 message of jobs\n");
+    assert_eq!(purged, "dropped 1 message from jobs\n");
     assert_eq!(
         dev.run(&["queue", "dead-letters", "jobs"]).1,
         "jobs gave up on no message\n"
@@ -855,7 +855,7 @@ fn a_session_with_subscriptions() {
     let purged = dev
         .run(&["subscription", "purge", "orders", "all", "--yes"])
         .1;
-    assert_eq!(purged, "dropped 1 message of all\n");
+    assert_eq!(purged, "dropped 1 message from all\n");
     let deleted = dev
         .run(&["subscription", "delete", "orders", "all", "--yes"])
         .1;

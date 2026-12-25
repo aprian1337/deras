@@ -44,7 +44,7 @@ deras-io = { path = "../deras-io" }
 opentelemetry.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "test-util"] }
 
 [features]
 default = ["opentelemetry"]

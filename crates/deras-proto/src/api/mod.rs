@@ -42,6 +42,8 @@ use crate::wire::{self, EnumShape, Field, FieldShape, Reader, Shape, VariantShap
 
 pub use crate::wire::{Iter, List};
 
+#[cfg(test)]
+mod errors_page;
 mod fetch;
 mod handshake;
 mod metadata;
