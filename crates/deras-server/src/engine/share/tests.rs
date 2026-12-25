@@ -982,6 +982,30 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
 }
 
 #[test]
+fn what_going_back_drops_is_counted_once() {
+    let mut world = World::new(vec![with(|config| {
+        config.max_deliveries = 1;
+        config.dead_letter = false;
+    })]);
+    world.publish(&["a"]);
+    world.consume(1, 1).unwrap();
+    let full = |world: &World| {
+        let faults = world.fs.faults();
+        faults.fail_next_write(std::io::ErrorKind::StorageFull);
+    };
+    // Its only delivery is written and its ack is not, so the group goes
+    // back and drops it. The snapshot after that finds no room either.
+    full(&world);
+    let refused = world.try_settle(0, 1, 1, How::Ack).failure.unwrap();
+    assert_eq!(refused.code, ErrorCode::STORAGE_FULL);
+    full(&world);
+    world.wait(10_000);
+    let counts = world.shard.shared().next().unwrap().counts;
+    let index = Reason::ALL.iter().position(|r| *r == Reason::MaxDeliveries);
+    assert_eq!((counts.dropped[index.unwrap()], counts.acked), (1, 0));
+}
+
+#[test]
 fn a_journal_with_no_room_is_made_once_there_is_some() {
     let mut world = World::new(Vec::new());
     world.publish(&["a", "b"]);

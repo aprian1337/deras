@@ -20,7 +20,7 @@ use deras_io::mem::{MemFs, block_on};
 use deras_io::{Fs, SeededRng};
 use deras_meta::{
     AlterSubscription, Catalog, Change, CreateStream, Limits, NodeStore, Outcome, Start,
-    StoreError, StoreOptions, Subscribe, SubscriptionMeta,
+    StoreError, StoreOptions, Subscribe, SubscriptionMeta, SubscriptionName,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::{RequestToken, StreamUid, SubscriptionUid};
@@ -363,6 +363,28 @@ fn changes_that_do_not_fit_are_refused_and_change_nothing() {
         assert_eq!(catalog.snapshot(), before);
     }
     catalog.apply(&alter(with(|_| {}))).unwrap();
+}
+
+#[test]
+fn a_snapshot_with_a_subscription_twice_is_refused() {
+    let mut node = node();
+    node.subscribe(&Subscribe::new(node.orders, "billing"))
+        .unwrap();
+    let whole = node.store.catalog().snapshot();
+    let with = |uid: Option<u128>, name: &str| {
+        let mut snapshot = whole.clone();
+        let mut streams = snapshot.streams.iter_mut();
+        let has = streams.find(|s| !s.subscriptions.is_empty()).unwrap();
+        let subscriptions = &mut has.subscriptions;
+        let mut second = subscriptions[0].clone();
+        second.uid = uid.map_or(second.uid, SubscriptionUid::new);
+        second.name = SubscriptionName::new(name).unwrap();
+        subscriptions.push(second);
+        Catalog::restore(Limits::default(), snapshot)
+    };
+    assert!(with(Some(77), "shipping").is_ok());
+    assert!(with(Some(77), "billing").is_err(), "the same name");
+    assert!(with(None, "shipping").is_err(), "the same ID");
 }
 
 /// Wherever a crash comes, the subscription is there with its dead-letter

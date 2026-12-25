@@ -240,10 +240,12 @@ impl Ledger {
     }
 
     /// The disk is full, and the groups may have gone back to what they had
-    /// written: every lock ends there, whoever holds it.
+    /// written: every lock ends there, whoever holds it, and a delivery that
+    /// was written and not yet sent never is.
     pub(super) fn lapse(&mut self) {
         for story in self.stories.values_mut() {
-            story.lapsed |= story.out.take().is_some();
+            story.out = None;
+            story.lapsed |= story.fate == Fate::Open;
         }
     }
 
@@ -325,6 +327,7 @@ impl Ledger {
             && story.attempt > 0
             && story.crashes == 0
             && !story.lapsed
+            && !story.unsure
             && handed.deliveries != counted
         {
             return fail(format!(

@@ -664,7 +664,11 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         let end = home.log.committed_offset().get();
         for member in self.groups.values_mut() {
-            member.written = *member.group.counts();
+            // Going back can count something itself, which is not written
+            // before the next snapshot.
+            if !self.needs_snapshot && !member.group.has_changes() {
+                member.written = *member.group.counts();
+            }
             let delivered = member.deliver(home.log, end, shard).await;
             self.deliver |= delivered.more;
             self.held_back |= delivered.held_back;

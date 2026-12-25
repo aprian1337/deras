@@ -492,6 +492,7 @@ fn a_filter_reads_patterns_separated_by_commas() {
     let filter = SubjectFilter::parse(" orders.*.created ,orders.eu.>").unwrap();
     let names: Vec<&str> = filter.patterns().iter().map(Pattern::as_str).collect();
     assert_eq!(names, ["orders.*.created", "orders.eu.>"]);
+    assert_eq!(filter.to_string(), "orders.*.created,orders.eu.>");
     assert!(matches!(
         SubjectFilter::parse(""),
         Err(SubjectFilterError::Pattern { position: 1, .. })
