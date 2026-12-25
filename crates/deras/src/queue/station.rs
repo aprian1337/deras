@@ -289,6 +289,18 @@ impl Shared {
         }
     }
 
+    /// Notes that the server believes in no more room than `room`, if that
+    /// is news.
+    fn confirm(&self, station: &Station, room: u32) {
+        let is_news = lock(&self.rooms)
+            .iter()
+            .any(|other| other.station.uid == station.uid && other.part.room != room);
+        if is_news {
+            let held = station.desk().len();
+            self.note(station, held, None, Some(room));
+        }
+    }
+
     /// When the handlers have to be done, if the consumer stops.
     pub(super) fn stopping(&self) -> Option<Instant> {
         *self.stop.borrow()
@@ -794,6 +806,11 @@ async fn report(
             (lines, capacity, room)
         };
         station.tell(shared, heard);
+        if seat.is_some() && capacity.is_none() {
+            // An attachment that began with this room says as much as an
+            // answer to a change of it.
+            shared.confirm(station, room);
+        }
         if lines.is_empty() && capacity.is_none() {
             let next = station.desk().next_touch();
             tokio::select! {

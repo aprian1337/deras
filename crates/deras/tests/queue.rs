@@ -905,3 +905,33 @@ async fn a_client_that_closes_ends_consumers_that_are_starting() {
         assert!(matches!(ended, Ok(()) | Err(Error::Closed)), "{ended:?}");
     }
 }
+
+/// Room that is on its way from one partition to another when the connection
+/// breaks is not lost.
+#[tokio::test]
+async fn room_survives_connections_that_break() {
+    let broker = Broker::start().await.unwrap();
+    let steady = quick(broker.address()).await;
+    queue_of(&steady, 4).await;
+    let queue = short_locks(&steady).await;
+    numbers(&queue, 0..300, 300).await;
+    let network = Network::new(broker.address()).await;
+    let client = quick(network.address()).await;
+    let consumer = client.queue("jobs").subscription("short").consumer();
+    let consumer = consumer.concurrency(1).max_in_flight(2).lock(100 * MS);
+    let consumer = consumer.build().await.unwrap();
+    let handle = consumer.stop_handle();
+    let work = tokio::spawn(consumer.consume(|_: u32| async {}));
+    for _ in 0..30 {
+        sleep(5 * MS).await;
+        network.cut();
+    }
+    let all = async {
+        while backlog(&queue).await > 0 {
+            sleep(5 * MS).await;
+        }
+    };
+    timeout(PATIENCE, all).await.unwrap();
+    handle.stop();
+    timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
+}
