@@ -40,7 +40,7 @@ fn a_replay_larger_than_the_cache_leaves_recent_reads_in_memory() {
     }
     assert!(total.hot_reads > 5_000, "{total:?}");
     assert!(total.replay_reads > 5_000, "{total:?}");
-    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @r"
+    insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ReplayTally {
         log_bytes: 101452038,
         cache_bytes: 12677120,
@@ -49,7 +49,7 @@ fn a_replay_larger_than_the_cache_leaves_recent_reads_in_memory() {
         hot_file_reads: 0,
         evictions: 14825,
     }
-    digest a865e0919d1349d4
+    digest 727220922b2d058c
     ");
 }
 

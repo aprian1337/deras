@@ -858,11 +858,9 @@ async fn read_whole<F: File>(
     }
     let mut bytes = Vec::new();
     let len = usize::try_from(len).map_err(|_| MetaCorruption::TooLong { file: name, len })?;
-    if len > 0 {
-        read_exact_at(file, &mut bytes, 0, len)
-            .await
-            .map_err(MetaError::io("read metadata log"))?;
-    }
+    read_exact_at(file, &mut bytes, 0, len)
+        .await
+        .map_err(MetaError::io("read metadata log"))?;
     Ok(bytes)
 }
 
