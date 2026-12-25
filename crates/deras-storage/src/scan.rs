@@ -13,7 +13,9 @@ use core::ops::ControlFlow;
 use std::io;
 
 use deras_io::File;
-use deras_proto::batch::{Decoded, Limits, Link, MAGIC, MIN_BATCH_LEN, decode};
+use deras_proto::batch::{
+    Decoded, HEADER_LEN, HeaderInfo, Limits, Link, MAGIC, MIN_BATCH_LEN, decode, decode_header,
+};
 use deras_proto::{Offset, PartitionUid, Term};
 
 use crate::error::{Corruption, Position, StorageError};
@@ -303,6 +305,65 @@ pub(crate) async fn resync<F: File>(
             .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
     }
     Ok(None)
+}
+
+/// The batch with the highest offset past `first`, of those that start at
+/// `from` or later and before `until`, whose header says that every batch before it was
+/// durable when it was written, and where it was found.
+///
+/// The header is enough: it passes its checks only if it was written whole,
+/// and what it says of the batches before it holds whatever became of its own
+/// body. Offsets that `fits` refuses are none of the segment's.
+pub(crate) async fn last_synced_before<F: File>(
+    mut bounds: Bounds<'_, F>,
+    mut from: u32,
+    until: u32,
+    first: Offset,
+    fits: impl Fn(Offset) -> bool,
+    scratch: &mut Vec<u8>,
+) -> Result<Option<(u32, HeaderInfo)>, StorageError> {
+    let mut last: Option<(u32, HeaderInfo)> = None;
+    let overlap = HEADER_LEN - 1;
+    // Each round moves `from` forward by at least one byte of the file.
+    while from < until && u64::from(from) + HEADER_LEN as u64 <= u64::from(bounds.end) {
+        let want = usize::try_from(bounds.end - from)
+            .unwrap_or(usize::MAX)
+            .min(SEQUENTIAL_CHUNK);
+        scratch.clear();
+        bounds
+            .source
+            .read_exact_at(bounds.end, scratch, u64::from(from), want)
+            .await
+            .map_err(StorageError::io("read segment"))?;
+        let mut at = 0;
+        // Space that was never written is long, and quick to pass over.
+        if scratch.iter().fold(0, |any, &byte| any | byte) == 0 {
+            at = scratch.len();
+        }
+        while let Some(found) = memchr_magic(&scratch[at..]) {
+            let start = at + found;
+            let position = from
+                + u32::try_from(start)
+                    .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
+            if position >= until {
+                break;
+            }
+            if let Some(header) = scratch[start..].first_chunk::<HEADER_LEN>()
+                && let Ok(info) = decode_header(header, bounds.partition, &bounds.limits)
+                && info.synced_before
+                && info.base_offset > first
+                && fits(info.base_offset)
+                && last.is_none_or(|(_, best)| best.base_offset <= info.base_offset)
+            {
+                last = Some((position, info));
+            }
+            at = start + 1;
+        }
+        let consumed = scratch.len().saturating_sub(overlap).max(1);
+        from += u32::try_from(consumed)
+            .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
+    }
+    Ok(last)
 }
 
 /// Where the batch magic first starts in `bytes`.

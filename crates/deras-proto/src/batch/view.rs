@@ -4,9 +4,9 @@
 //! Reading batches in place.
 
 use super::{
-    Attributes, BODY_FIXED_LEN, BatchError, Compression, FLAG_QUEUE_FIELDS, HEADER_LEN,
-    HEADER_VERSION, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at, compression, field,
-    header_crc, reserved::Reserved,
+    Attributes, BODY_FIXED_LEN, BatchError, Compression, FLAG_QUEUE_FIELDS, FLAG_SYNCED_BEFORE,
+    HEADER_LEN, HEADER_VERSION, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at, compression,
+    field, header_crc, reserved::Reserved,
 };
 use crate::{Offset, PartitionUid, Term};
 
@@ -73,6 +73,41 @@ pub fn decode<'a>(
     Ok(Decoded::Batch(view, batch_len))
 }
 
+/// What a batch's header says of its place in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeaderInfo {
+    /// Offset of the batch's first record.
+    pub base_offset: Offset,
+    /// Raft term the batch was written in.
+    pub term: Term,
+    /// Link of the previous batch in the partition.
+    pub prev_link: Link,
+    /// Whether every batch before this one was durable when it was written
+    /// (ADR 0017).
+    pub synced_before: bool,
+}
+
+/// Decodes the header of a batch of `partition` alone. The body may be
+/// damaged, or not there: a header that passes its checks was written whole.
+///
+/// # Errors
+///
+/// As for [`decode`], for the checks that need no body.
+pub fn decode_header(
+    header: &[u8; HEADER_LEN],
+    partition: PartitionUid,
+    limits: &Limits,
+) -> Result<HeaderInfo, BatchError> {
+    check_header(header, partition, limits)?;
+    Ok(HeaderInfo {
+        base_offset: Offset::new(u64::from_le_bytes(field(header, at::BASE_OFFSET))),
+        term: Term::new(u64::from_le_bytes(field(header, at::TERM))),
+        prev_link: Link::new(u64::from_le_bytes(field(header, at::PREV_LINK))),
+        synced_before: header[at::FLAGS] & FLAG_SYNCED_BEFORE != 0,
+    })
+}
+
 /// Checks the header alone and returns `batch_len`.
 fn check_header(
     header: &[u8; HEADER_LEN],
@@ -99,7 +134,7 @@ fn check_header(
         return Err(BatchError::HeaderLen { found: header_len });
     }
     let flags = header[at::FLAGS];
-    if flags & !FLAG_QUEUE_FIELDS != 0 {
+    if flags & !(FLAG_QUEUE_FIELDS | FLAG_SYNCED_BEFORE) != 0 {
         return Err(BatchError::UnknownFlags { flags });
     }
     if field::<4, HEADER_LEN>(header, at::RESERVED) != [0; 4] {
@@ -183,6 +218,13 @@ impl<'a> BatchView<'a> {
     #[must_use]
     pub fn term(&self) -> Term {
         Term::new(u64::from_le_bytes(field(self.header, at::TERM)))
+    }
+
+    /// Whether every batch of the partition before this one was durable when
+    /// this one was written, as its log said (ADR 0017).
+    #[must_use]
+    pub const fn synced_before(&self) -> bool {
+        self.header[at::FLAGS] & FLAG_SYNCED_BEFORE != 0
     }
 
     /// Link of the previous batch in the partition.

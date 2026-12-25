@@ -1617,6 +1617,7 @@ fn recovery_cuts_a_log_where_it_passes_the_offsets_a_segment_can_hold() {
             base,
             Some(genesis),
             None,
+            u32::MAX,
             small(),
         )
         .await
@@ -1680,6 +1681,7 @@ fn recovery_reads_the_log_in_large_chunks() {
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
             None,
+            u32::MAX,
             config,
         )
         .await
@@ -2210,6 +2212,7 @@ fn preallocation_never_grows_a_log_past_the_largest_end() {
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
             None,
+            u32::MAX,
             config,
         )
         .await
@@ -2245,6 +2248,7 @@ fn recovery_reports_a_sealed_segment_whose_batches_fill_it() {
             Offset::ZERO,
             Some(Link::genesis(PARTITION)),
             None,
+            u32::MAX,
             config,
         )
         .await

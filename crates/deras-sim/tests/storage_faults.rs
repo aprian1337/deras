@@ -75,10 +75,10 @@ fn every_fault_holds_every_invariant() {
     insta::assert_snapshot!(lines.join("\n"), @"
     bit flip: acked 13587, kept 13532, damaged 55, cut 0, damages 35, detected in 91 runs, scrubbed 30158454 bytes
     torn write: acked 12315, kept 12315, damaged 0, cut 0, damages 0, detected in 128 runs, scrubbed 28252134 bytes
-    misdirected write: acked 13587, kept 13080, damaged 397, cut 110, damages 103, detected in 108 runs, scrubbed 29530774 bytes
-    lost write: acked 13587, kept 13354, damaged 129, cut 104, damages 71, detected in 91 runs, scrubbed 29871560 bytes
+    misdirected write: acked 13587, kept 13149, damaged 435, cut 3, damages 120, detected in 108 runs, scrubbed 29733229 bytes
+    lost write: acked 13587, kept 13438, damaged 147, cut 2, damages 89, detected in 91 runs, scrubbed 30041816 bytes
     failed fsync: acked 12315, kept 12315, damaged 0, cut 0, damages 0, detected in 123 runs, scrubbed 27384734 bytes
-    digest 0f4caf3a5298bec8
+    digest 8ffc3078af026899
     ");
 }
 

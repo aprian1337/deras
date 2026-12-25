@@ -352,8 +352,8 @@ fn rejects_damaged_headers() {
     ));
     assert_eq!(damaged(6, 63, true), BatchError::HeaderLen { found: 63 });
     assert_eq!(
-        damaged(5, 0b10, true),
-        BatchError::UnknownFlags { flags: 0b10 }
+        damaged(5, 0b100, true),
+        BatchError::UnknownFlags { flags: 0b100 }
     );
     assert_eq!(damaged(23, 1, true), BatchError::ReservedNotZero);
     assert!(matches!(

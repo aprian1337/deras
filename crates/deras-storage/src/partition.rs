@@ -360,14 +360,22 @@ impl<S: Fs + Clone> Partition<S> {
     /// As for [`PartitionLog::close`], and [`StorageError::Io`] if the
     /// snapshot cannot be written; the partition is closed either way, and
     /// the next open rebuilds the state from the log.
-    pub async fn close(self, now: Instant, cache: &mut TailCache) -> Result<(), PartitionError> {
+    pub fn close(
+        self,
+        now: Instant,
+        cache: &mut TailCache,
+    ) -> impl Future<Output = Result<(), PartitionError>> + use<S> {
         let next = self.log.next_offset();
         let bytes = self.encode_snapshot(next, now);
-        self.log.close(cache).await?;
-        snapshot::write(&self.fs, &self.dir, next, bytes)
-            .await
-            .map_err(io_error("write snapshot"))?;
-        Ok(())
+        let Self { fs, dir, log, .. } = self;
+        let closing = log.close(cache);
+        async move {
+            closing.await?;
+            snapshot::write(&fs, &dir, next, bytes)
+                .await
+                .map_err(io_error("write snapshot"))?;
+            Ok(())
+        }
     }
 
     fn encode_snapshot(&self, offset: Offset, now: Instant) -> Vec<u8> {

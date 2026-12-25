@@ -18,7 +18,9 @@ use std::path::Path;
 use deras_io::mem::{MemFs, block_on};
 use deras_io::{File, Fs, Instant, OpenMode};
 use deras_proto::{Offset, Term};
-use deras_storage::{FileKind, LogConfig, PartitionLog, StorageError, TailCache, file_name};
+use deras_storage::{
+    FileKind, LogConfig, PartitionLog, STATE_FILE_NAMES, StorageError, TailCache, file_name,
+};
 use support::{PARTITION, partition_fs, produced, segment_cache};
 
 const DIR: &str = "p";
@@ -100,9 +102,13 @@ fn a_restart_after_a_crash_reads_the_tail_past_the_last_point() {
         drop(log);
         fs.crash();
         let read = bytes_read_by_open(&fs, config) - index_bytes(&fs);
-        // The tail past the point, the batch that crossed it, the header
-        // and raft.state: well inside the 1 MiB that m1-targets allows.
-        let most = u64::from(config.checkpoint_bytes) + 64 * 1024;
+        // The bytes between two points, whether batches fill them or not,
+        // since a torn write may start in any of them, the batch that
+        // crosses the end, the header and raft.state. The chunk the last
+        // batch ends in is read twice. Well inside the 1 MiB that
+        // m1-targets allows.
+        let most = u64::from(config.checkpoint_bytes) + 3 * 64 * 1024;
+        eprintln!("{size}: {read}");
         assert!(
             read <= most,
             "{size} bytes logged: {read} read, most {most}"
@@ -278,42 +284,76 @@ fn recovery_points_are_taken_every_checkpoint_bytes() {
     );
 }
 
-#[test]
-fn lowering_max_segment_bytes_below_synced_batches_is_refused_not_cut() {
-    let config = config();
-    let (fs, log) = written(config, 3 << 20);
-    let committed = log.committed_offset();
-    drop(log);
-    fs.crash();
-    let mut lowered = config;
-    lowered.segment.max_segment_bytes = 3 << 19;
+/// Every byte the log serves, from its start to its committed offset.
+fn read_everything(log: &mut PartitionLog<MemFs>) -> Vec<u8> {
     let mut cache = TailCache::new(1 << 20);
-    let err = block_on(PartitionLog::open(
-        fs.clone(),
-        DIR,
-        PARTITION,
-        lowered,
-        0,
-        &mut cache,
-    ))
-    .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            StorageError::Config(deras_storage::ConfigError::BelowSynced { found, .. })
-                if found == 3 << 19
-        ),
-        "{err}"
-    );
-    // Nothing was cut: the old setting opens every batch.
-    let (log, _) = block_on(PartitionLog::open(
-        fs.clone(),
-        DIR,
-        PARTITION,
-        config,
-        0,
-        &mut cache,
-    ))
-    .unwrap();
-    assert_eq!(log.committed_offset(), committed);
+    let mut segments = segment_cache(4);
+    let mut out = Vec::new();
+    let mut from = log.start_offset();
+    while from < log.committed_offset() {
+        let read = block_on(log.read(from, 1 << 20, &mut out, &mut cache, &mut segments)).unwrap();
+        from = read.next_offset;
+    }
+    out
+}
+
+/// The setting bounds the segments a log writes from here on, never what it
+/// reads of those it has: sealed ones and the active one keep every batch,
+/// with a recovery point past the new setting and with none.
+#[test]
+fn lowering_max_segment_bytes_keeps_every_batch() {
+    let config = config();
+    // One active segment, and two sealed ones before it.
+    for size in [3 << 20, 20 << 20] {
+        for point in [true, false] {
+            let (fs, mut log) = written(config, size);
+            let committed = log.committed_offset();
+            let segments = log.segment_count();
+            assert_eq!(segments > 1, size > 8 << 20);
+            let everything = read_everything(&mut log);
+            drop(log);
+            fs.crash();
+            if !point {
+                for name in STATE_FILE_NAMES {
+                    block_on(fs.remove(&Path::new(DIR).join(name))).unwrap();
+                }
+            }
+            let mut lowered = config;
+            lowered.segment.max_segment_bytes = 3 << 19;
+            let mut cache = TailCache::new(1 << 20);
+            let open = |cache: &mut TailCache| {
+                block_on(PartitionLog::open(
+                    fs.clone(),
+                    DIR,
+                    PARTITION,
+                    lowered,
+                    0,
+                    cache,
+                ))
+                .unwrap()
+            };
+            let (mut log, recovery) = open(&mut cache);
+            let what = format!("{size} bytes, recovery point: {point}, {recovery:?}");
+            assert_eq!(recovery.raft_state.record.is_some(), point, "{what}");
+            assert_eq!(log.committed_offset(), committed, "{what}");
+            assert_eq!(log.segment_count(), segments, "{what}");
+            assert!(read_everything(&mut log) == everything, "{what}");
+            assert_eq!(log.damages(), [], "{what}");
+
+            // The active segment is past the setting: the next append rolls.
+            let mut batch = produced(4, 4000, 0, 1);
+            block_on(log.append(&mut batch, Term::new(1), 0, &mut cache)).unwrap();
+            block_on(log.commit(Instant::ZERO)).unwrap();
+            assert_eq!(log.segment_count(), segments + 1, "{what}");
+            assert_eq!(log.stats().rolls, 1, "{what}");
+            let everything = [everything, batch].concat();
+            assert!(read_everything(&mut log) == everything, "{what}");
+
+            // And the segment sealed past the setting opens again.
+            block_on(log.close(&mut cache)).unwrap();
+            let (mut log, _) = open(&mut cache);
+            assert!(read_everything(&mut log) == everything, "{what}");
+            assert_eq!(log.damages(), [], "{what}");
+        }
+    }
 }
