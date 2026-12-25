@@ -61,7 +61,7 @@ It then moves toward the target one partition at a time:
 
 While A gives a partition up, it finishes the records it is at work on, commits, and calls its `on_revoke`. B begins where A committed. The members whose partitions stay are not told anything.
 
-After a restart of the node the coordinator knows no members. Members join again and say what they hold, with the epochs. For the first 10 seconds, or until everything is claimed, it gives each its own partitions back and nobody else anything. So a restart of the node moves nothing either.
+After a restart of the node the coordinator knows no members. Members join again and say what they hold, with the epochs. For the first 10 seconds, or until everything is claimed, it gives each its own partitions back and nobody else anything. So a restart of the node moves nothing either. A member may claim a partition that it had lost before the restart without knowing it. The partition refuses its epoch, and it joins again without that claim.
 
 ### Committed offsets
 
