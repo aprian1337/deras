@@ -28,7 +28,7 @@ use crate::index::DATA_START;
 use crate::policy::{FsyncPolicy, LogConfig};
 use crate::raft_state::{self, RaftState, StateFiles, StateLoad};
 use crate::retention::{
-    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, Roll, SEGMENT_DELETE_OPS,
 };
 use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment};
 use crate::segment_cache::{ColdRead, SegmentCache};
@@ -282,6 +282,7 @@ pub struct PartitionLog<S: Fs> {
     dir: PathBuf,
     partition: PartitionUid,
     config: LogConfig,
+    roll: Roll,
     sealed: Vec<Sealed<S::File>>,
     /// `None` after a roll failed, which poisons the log, or while the next
     /// segment waits to be created.
@@ -543,6 +544,7 @@ impl<S: Fs> PartitionLog<S> {
             dir,
             partition,
             config,
+            roll: Roll::of(&config),
             sealed,
             committed_end: end,
             // No point is written for this segment yet.
@@ -879,9 +881,10 @@ impl<S: Fs> PartitionLog<S> {
     /// The log stamps the batch in place with the next offset, `term` and
     /// the link of the last batch, recomputing its header checksum (ADR
     /// 0007), then checks it in full and stages it; a refused batch is not
-    /// written and leaves the offsets as they were. Before the batch, the active segment is rolled if
-    /// the batch would take it past `segment_bytes`, or `wall_ms` is
-    /// `segment_ms` or more after the segment was created.
+    /// written and leaves the offsets as they were. Before the batch, the active segment is
+    /// rolled if the batch would take it past `segment_bytes`, or `wall_ms`
+    /// is `segment_ms` or more after the segment was created, or sooner if
+    /// [`roll_at`](Self::roll_at) says so.
     ///
     /// The batch counts as written only after a [`commit`](Self::commit).
     /// The tail cache keeps a copy for reads.
@@ -900,7 +903,7 @@ impl<S: Fs> PartitionLog<S> {
         cache: &mut TailCache,
     ) -> Result<Appended, StorageError> {
         let next_offset = self.next_offset;
-        let config = self.config;
+        let (config, roll_at) = (self.config, self.roll);
         if self.state_failed {
             return Err(StorageError::Poisoned);
         }
@@ -932,8 +935,9 @@ impl<S: Fs> PartitionLog<S> {
         let too_old = wall_ms
             .checked_sub(created)
             .and_then(|age| u64::try_from(age).ok())
-            .is_some_and(|age| age >= config.segment_ms);
-        if !empty && too_old {
+            .is_some_and(|age| age >= roll_at.ms);
+        let too_big = u64::from(active.end().get()) + len > u64::from(roll_at.bytes);
+        if !empty && (too_old || too_big) {
             let rolled = self.roll(wall_ms).await;
             rolled.map_err(|e| self.discarded(e, Some(cache)))?;
         }
@@ -964,6 +968,16 @@ impl<S: Fs> PartitionLog<S> {
         self.stats.appended_bytes += len;
         cache.insert(self.slot, appended.base_offset, appended.last_offset, batch);
         Ok(appended)
+    }
+
+    /// Rolls segments at `roll` from the next append on, never later than the
+    /// log's settings say.
+    pub fn roll_at(&mut self, roll: Roll) {
+        let most = Roll::of(&self.config);
+        self.roll = Roll {
+            bytes: roll.bytes.min(most.bytes),
+            ms: roll.ms.min(most.ms),
+        };
     }
 
     /// Appends `batch` to the active segment, whose first append opens the

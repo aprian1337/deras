@@ -1325,6 +1325,27 @@ fn retention_by_time_follows_the_streams_newest_settings() {
     assert_eq!(removed[0].segments, segments as u64 - 1);
 }
 
+/// A stream that keeps little starts segments sooner, from when its
+/// partition opens and from when its settings change.
+#[test]
+fn segments_roll_as_often_as_the_streams_retention_needs() {
+    let mut settings = StreamSettings::default();
+    settings.retention_ms = core::num::NonZeroU64::new(8 * 60_000);
+    let mut shard = shard_with(DataConfig::small(), settings, LogConfig::DEFAULT);
+    let mut segments_after = |shard: &mut Partitions<MemFs, u32>, ms| {
+        shard.submit(produce(&[orders(1)]), 1).unwrap();
+        step(shard, ms);
+        shard.served[&P].partition.log().segment_count()
+    };
+    assert_eq!(segments_after(&mut shard, 1), 1);
+    assert_eq!(segments_after(&mut shard, 60_001), 2, "an eighth of it");
+    settings.retention_ms = core::num::NonZeroU64::new(80 * 60_000);
+    let changed = stream(settings);
+    shard.update_streams(|_| Some(&changed));
+    assert_eq!(segments_after(&mut shard, 120_002), 2);
+    assert_eq!(segments_after(&mut shard, 660_002), 3);
+}
+
 /// One budget per shard: removing a backlog of segments spends it at its
 /// rate, however many are due.
 #[test]

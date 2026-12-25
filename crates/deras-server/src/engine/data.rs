@@ -932,7 +932,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             &mut self.segments,
         )
         .await?;
-        let served = Served {
+        let mut served = Served {
             partition,
             stream: open.stream,
             offsets: open.offsets,
@@ -948,6 +948,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             failed: None,
             rolls: 0,
         };
+        roll_for_retention(&mut served);
         served.publish();
         self.served.insert(open.uid, served);
         Ok(())
@@ -980,6 +981,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         for (uid, served) in &mut self.served {
             if let Some(stream) = streams(*uid) {
                 served.stream = Arc::clone(stream);
+                roll_for_retention(served);
             }
         }
     }
@@ -1854,6 +1856,12 @@ async fn append_batches<S: Fs + Clone, R>(
 fn retention_of<S: Fs + Clone, R>(served: &Served<S, R>) -> Retention {
     let settings = &served.stream.settings;
     Retention::new(settings.retention_ms, settings.retention_bytes)
+}
+
+/// Has the partition's log roll often enough for its stream's retention.
+fn roll_for_retention<S: Fs + Clone, R>(served: &mut Served<S, R>) {
+    let roll = retention_of(served).roll(served.partition.log().config());
+    served.partition.log_mut().roll_at(roll);
 }
 
 /// Whether a storage error stops the partition until the node restarts:

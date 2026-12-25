@@ -22,7 +22,7 @@ use deras_io::{Fs, Instant};
 use deras_proto::{Offset, Term};
 use deras_storage::{
     FileKind, IoBudget, LogConfig, PartitionLog, RemovedSegment, Retained, Retention,
-    RetentionReason, SEGMENT_DELETE_OPS, STATE_FILE_NAMES, SegmentCache, SegmentCacheConfig,
+    RetentionReason, Roll, SEGMENT_DELETE_OPS, STATE_FILE_NAMES, SegmentCache, SegmentCacheConfig,
     StorageError, TailCache, parse_file_name,
 };
 use proptest::prelude::*;
@@ -305,6 +305,62 @@ fn the_active_segment_is_never_deleted() {
         f.append(1, 10, 0, 0).await;
         assert_eq!(f.retain_all(&retention, i64::MAX).await, NOTHING);
     });
+}
+
+/// A log that keeps little starts segments sooner, so that one segment does
+/// not hold more than the limit; no retention makes them larger or older
+/// than the log's settings.
+#[test]
+fn a_log_rolls_as_often_as_its_retention_needs() {
+    block_on(async {
+        let mut f = Fixture::create(partition_fs(), LogConfig::default()).await;
+        let mut roll = Roll::of(&LogConfig::default());
+        (roll.bytes, roll.ms) = (4096 + 3400, 1000);
+        f.log.roll_at(roll);
+        for _ in 0..3 {
+            f.append(1, 900, 0, 0).await;
+        }
+        assert_eq!(f.log.segment_count(), 1, "less than 3,400 bytes");
+        f.append(1, 900, 0, 0).await;
+        assert_eq!(f.log.segment_count(), 2);
+
+        // By age, counted from the segment's creation.
+        let mut at = async |wall_ms| {
+            let mut batch = produced(1, 10, 0, 0);
+            let appended = f.log.append(&mut batch, T1, wall_ms, &mut f.cache).await;
+            appended.unwrap();
+            f.log.commit(Instant::ZERO).await.unwrap();
+            f.log.segment_count()
+        };
+        assert_eq!(at(999).await, 2);
+        assert_eq!(at(1000).await, 3);
+        assert_eq!(at(1999).await, 3);
+
+        let mut f = Fixture::create(partition_fs(), small()).await;
+        (roll.bytes, roll.ms) = (u32::MAX, u64::MAX);
+        f.log.roll_at(roll);
+        for _ in 0..20 {
+            f.append(1, 900, 0, 0).await;
+        }
+        assert!(f.log.segment_count() > 2, "the settings still hold");
+    });
+}
+
+/// The bounds of the share of the limits that one segment holds.
+#[test]
+fn a_segment_holds_an_eighth_of_what_is_kept_within_bounds() {
+    let config = LogConfig::default();
+    let roll = |time, bytes| {
+        let roll = Retention::new(ms(time), ms(bytes)).roll(&config);
+        (roll.ms, roll.bytes)
+    };
+    let (minute, mib) = (60_000, 1 << 20);
+    assert_eq!(roll(8 * minute - 1, 128 * mib - 1), (minute, 16 << 20));
+    assert_eq!(
+        roll(8 * minute + 8, 128 * mib + 8),
+        (minute + 1, (16 << 20) + 1)
+    );
+    assert_eq!(roll(u64::MAX, u64::MAX), (config.segment_ms, 1 << 30));
 }
 
 #[test]

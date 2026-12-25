@@ -149,7 +149,7 @@ pub use raft_state::{
     STATE_VERSION, StateError, StateLoad, StateRecord,
 };
 pub use retention::{
-    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, Roll, SEGMENT_DELETE_OPS,
 };
 pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
