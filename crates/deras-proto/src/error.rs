@@ -170,8 +170,16 @@ codes! {
     UNKNOWN_PRODUCER = 42, "unknown_producer", Some(ErrorClass::Fatal);
     /// The partition, or the node's list of named producers, holds as many producers as it may, none idle long enough to drop; retry later.
     TOO_MANY_PRODUCERS = 43, "too_many_producers", Some(ErrorClass::Throttled);
-    /// `Credit` or `Cancel` named no live subscription.
+    /// The stream has no such subscription, or `Credit` or `Cancel` named none that is open.
     UNKNOWN_SUBSCRIPTION = 60, "unknown_subscription", Some(ErrorClass::Fatal);
+    /// The stream has a subscription with this name.
+    SUBSCRIPTION_EXISTS = 61, "subscription_exists", Some(ErrorClass::Fatal);
+    /// The subscription is exclusive and has its consumer; retry when that one has left.
+    SUBSCRIPTION_IN_USE = 62, "subscription_in_use", Some(ErrorClass::Retryable);
+    /// The subscription has as many consumers as its `max_consumers` allows; retry later.
+    TOO_MANY_CONSUMERS = 63, "too_many_consumers", Some(ErrorClass::Throttled);
+    /// The message was settled already, or somebody else got it since: this delivery no longer counts.
+    LOCK_LOST = 64, "lock_lost", Some(ErrorClass::Fatal);
 }
 
 impl ErrorCode {

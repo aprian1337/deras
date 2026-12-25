@@ -284,6 +284,12 @@ macro_rules! uid {
 }
 
 uid! {
+    /// A subscription's identity, chosen at random when it is created and never
+    /// used again, so that one created under an old name is a new one.
+    SubscriptionUid, "0x5b"
+}
+
+uid! {
     /// The random 128-bit identity of one stream.
     ///
     /// Requests name a stream by this id, so a request meant for a stream

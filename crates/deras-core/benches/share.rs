@@ -12,10 +12,9 @@ use core::time::Duration;
 use std::hint::black_box;
 
 use deras_core::share::journal::Writer;
-use deras_core::share::{
-    Consumer, Group, GroupConfig, GroupId, Handed, How, Meta, Mode, Settlement,
-};
+use deras_core::share::{Consumer, Group, GroupConfig, Handed, How, Meta, Mode, Settlement};
 use deras_io::Instant;
+use deras_proto::SubscriptionUid;
 use gungraun::{
     Dhat, DhatMetric, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
@@ -67,7 +66,7 @@ impl Run {
         }
         self.journal.clear();
         let mut writer = Writer::new(&mut self.journal);
-        writer.group(GroupId(1));
+        writer.group(SubscriptionUid::new(1));
         self.group.write_changes(&mut writer);
     }
 }

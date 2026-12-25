@@ -5,25 +5,28 @@
 //! changes, how they are written, and what they add up to.
 //!
 //! ```
-//! use deras_core::share::GroupId;
 //! use deras_core::share::journal::{Change, Images, Range, Writer};
 //!
+//! use deras_proto::SubscriptionUid;
+//!
+//! let group = SubscriptionUid::new(7);
 //! let mut record = Vec::new();
 //! let mut writer = Writer::new(&mut record);
-//! writer.group(GroupId(7));
+//! writer.group(group);
 //! writer.change(&Change::Create { start: 100 });
 //! writer.change(&Change::Acquire(Range { base: 100, last: 104 }));
 //! writer.change(&Change::Start(105));
 //!
 //! let mut images = Images::default();
 //! images.replay(&record)?;
-//! assert_eq!(images.get(GroupId(7)).unwrap().entries().count(), 5);
+//! assert_eq!(images.get(group).unwrap().entries().count(), 5);
 //! # Ok::<(), deras_core::share::journal::JournalError>(())
 //! ```
 
 use std::collections::BTreeMap;
 
-use super::GroupId;
+use deras_proto::SubscriptionUid;
+
 use super::record::{Record, State};
 
 /// The longest text a consumer gives for a rejected message, in bytes.
@@ -282,7 +285,7 @@ pub struct JournalError {
 #[derive(Debug)]
 pub struct Writer<'a> {
     out: &'a mut Vec<u8>,
-    group: Option<GroupId>,
+    group: Option<SubscriptionUid>,
     /// The end of the range before, which the next is written against.
     near: u64,
 }
@@ -303,10 +306,10 @@ impl<'a> Writer<'a> {
     }
 
     /// Names the group that the next changes are of.
-    pub fn group(&mut self, group: GroupId) {
+    pub fn group(&mut self, group: SubscriptionUid) {
         if self.group != Some(group) {
             self.put(tag::GROUP);
-            self.put(group.0);
+            self.out.extend_from_slice(&group.to_le_bytes());
             self.group = Some(group);
             self.near = 0;
         }
@@ -441,6 +444,16 @@ impl Reader<'_> {
             .ok_or_else(|| self.error("it ends too soon"))?;
         self.at += 1;
         Ok(byte)
+    }
+
+    fn uid(&mut self) -> Result<SubscriptionUid, JournalError> {
+        let bytes = self
+            .bytes
+            .get(self.at..)
+            .and_then(<[u8]>::first_chunk)
+            .ok_or_else(|| self.error("it ends too soon"))?;
+        self.at += bytes.len();
+        Ok(SubscriptionUid::from_le_bytes(*bytes))
     }
 
     fn take(&mut self) -> Result<u64, JournalError> {
@@ -747,23 +760,23 @@ impl Image {
 /// Every group of a partition, as its journal has them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Images {
-    groups: BTreeMap<GroupId, Image>,
+    groups: BTreeMap<SubscriptionUid, Image>,
 }
 
 impl Images {
     /// The group, if the journal knows it.
     #[must_use]
-    pub fn get(&self, group: GroupId) -> Option<&Image> {
+    pub fn get(&self, group: SubscriptionUid) -> Option<&Image> {
         self.groups.get(&group)
     }
 
     /// Takes the group out.
-    pub fn remove(&mut self, group: GroupId) -> Option<Image> {
+    pub fn remove(&mut self, group: SubscriptionUid) -> Option<Image> {
         self.groups.remove(&group)
     }
 
     /// The groups known.
-    pub fn groups(&self) -> impl Iterator<Item = GroupId> {
+    pub fn groups(&self) -> impl Iterator<Item = SubscriptionUid> {
         self.groups.keys().copied()
     }
 
@@ -792,7 +805,7 @@ impl Images {
                 tag::SNAPSHOT if reader.at == 1 => self.groups.clear(),
                 tag::SNAPSHOT => return Err(reader.error("a snapshot starts in the middle")),
                 tag::GROUP => {
-                    group = Some(GroupId(reader.take()?));
+                    group = Some(reader.uid()?);
                     reader.near = 0;
                 }
                 tag => {
@@ -810,7 +823,7 @@ impl Images {
     /// # Errors
     ///
     /// What is wrong, if it cannot follow what came before.
-    pub fn apply(&mut self, group: GroupId, change: &Change) -> Result<(), &'static str> {
+    pub fn apply(&mut self, group: SubscriptionUid, change: &Change) -> Result<(), &'static str> {
         match change {
             Change::Create { start } => {
                 if self.groups.insert(group, Image::at(*start)).is_some() {
@@ -843,7 +856,7 @@ pub(super) fn read_for_tests(record: &[u8]) -> Result<Vec<Change>, JournalError>
     while reader.at < record.len() {
         match reader.take()? {
             tag::GROUP => {
-                reader.take()?;
+                reader.uid()?;
             }
             tag => changes.push(reader.change(tag)?),
         }

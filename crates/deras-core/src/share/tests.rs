@@ -8,13 +8,14 @@ use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 
 use deras_io::Instant;
+use deras_proto::SubscriptionUid;
 use proptest::prelude::*;
 
 use super::journal::{Change, Entry, Images, Range, Reason, Writer};
 use super::record::{Record, State};
 use super::*;
 
-const GROUP: GroupId = GroupId(3);
+const GROUP: SubscriptionUid = SubscriptionUid::new(3);
 const SECOND: Duration = Duration::from_secs(1);
 /// The wall clock at [`Instant::ZERO`].
 const WALL: i64 = 1_700_000_000_000;

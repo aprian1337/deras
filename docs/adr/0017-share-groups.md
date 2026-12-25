@@ -90,10 +90,11 @@ The journal is an ordinary partition log with 8 MiB segments and the stream's fs
 ```
 Change: a tag (varint), then its fields. A range is the distance of its first
 offset from the end of the range before (zigzag varint) and its length less one
-(varint).
+(varint). A reason is 0 for none or its code plus 1, a text its length plus 1
+and its bytes, or 0.
 
 tag  name      fields                              effect
-  1  group     id                                  the changes after it are this group's
+  1  group     subscription UID, 16 bytes          the changes after it are this group's
   2  create    start offset                        the group begins there
   3  delete                                        the group is gone
   4  acquire   range                               attempt + 1; Acquired
@@ -104,7 +105,9 @@ tag  name      fields                              effect
   9  start     offset                              everything below is Done but the messages listed
  10  snapshot                                      everything before it is replaced by what follows
  11  message   range, state, attempt, returned,    one message or a run of equal ones
-               due, reason, text
+               due, key, expires, reason, text
+ 12  about     range of one, key, expires          what a restart has to know of a message,
+                                                   before anything else happens to it
 ```
 
 - Locks are not written: a restart ends them all.

@@ -47,7 +47,3 @@ mod tests;
 
 pub use config::{GroupConfig, MAX_DELAY, Mode, Retry};
 pub use group::{AttachError, Consumer, Counts, Group, GroupStats, Handed, How, Meta, Settlement};
-
-/// A subscription, by the number the metadata log gave it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GroupId(pub u64);

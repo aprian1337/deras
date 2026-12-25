@@ -11,14 +11,15 @@
     reason = "test helpers fail loudly, as clippy.toml lets tests do"
 )]
 
+use deras_core::share::Mode;
 use deras_io::{Rng, SeededRng};
 use deras_meta::codec::{
     DecodeError, Record, decode_change, decode_record, decode_snapshot, encode_change,
     encode_producer_change, encode_snapshot,
 };
 use deras_meta::{
-    AlterStream, Catalog, Change, CreateStream, Limits, Plan, ProducerChange, ProducerIdLimits,
-    ProducerIdSnapshot, ProducerIds,
+    AlterStream, AlterSubscription, Catalog, Change, CreateStream, Limits, Plan, ProducerChange,
+    ProducerIdLimits, ProducerIdSnapshot, ProducerIds, Start, Subscribe,
 };
 use deras_proto::RequestToken;
 use deras_proto::api::ProducerId;
@@ -52,7 +53,7 @@ fn changes(seed: u64) -> (Vec<Change>, Catalog) {
             .filter(|s| s.is_live())
             .map(|s| (s.uid, s.epoch, s.partitions.len()))
             .collect();
-        let plan = match (rng.below(3), live.is_empty()) {
+        let plan = match (rng.below(6), live.is_empty()) {
             (0, _) | (_, true) => {
                 let name = NAMES[index(&mut rng, NAMES.len())];
                 let subject = SUBJECTS[index(&mut rng, SUBJECTS.len())];
@@ -73,9 +74,40 @@ fn changes(seed: u64) -> (Vec<Change>, Catalog) {
                 request.token = token;
                 catalog.plan_alter(&request, &mut rng)
             }
-            _ => {
+            (2, false) => {
                 let (uid, epoch, _) = live[index(&mut rng, live.len())];
                 catalog.plan_delete(uid, epoch, token)
+            }
+            (kind, false) => {
+                let (uid, ..) = live[index(&mut rng, live.len())];
+                let name = NAMES[index(&mut rng, 2)];
+                let (setting, value) = [
+                    ("retry", "schedule:1,2"),
+                    ("max_deliveries", "-1"),
+                    ("paused", "true"),
+                ][index(&mut rng, 3)];
+                let filter = ["", "a.b", "a.>, x"][index(&mut rng, 3)];
+                let current = catalog.stream(uid).and_then(|s| s.subscription(name));
+                match (kind, current.map(|s| s.epoch)) {
+                    (3, _) | (_, None) => {
+                        let mut request = Subscribe::new(uid, name);
+                        request.mode = Mode::ALL[index(&mut rng, 4)];
+                        request.start = [Start::Earliest, Start::Latest, Start::Timestamp(-5)]
+                            [index(&mut rng, 3)];
+                        request.filter = filter;
+                        request.settings = vec![(setting, value)];
+                        request.token = token;
+                        catalog.plan_subscribe(&request, &mut rng)
+                    }
+                    (4, Some(epoch)) => {
+                        let mut request = AlterSubscription::new(uid, name, epoch);
+                        request.filter = rng.chance(1, 2).then_some(filter);
+                        request.settings = vec![(setting, rng.chance(3, 4).then_some(value))];
+                        request.token = token;
+                        catalog.plan_alter_subscription(&request)
+                    }
+                    _ => catalog.plan_unsubscribe(uid, name, token),
+                }
             }
         };
         let Ok(Plan::Write(change)) = plan else {
@@ -106,7 +138,9 @@ fn index(rng: &mut SeededRng, len: usize) -> usize {
 
 #[test]
 fn every_kind_of_change_reads_back_and_replays_to_the_same_catalog() {
-    let mut kinds = [false; 7];
+    // Tags 8 and 9 are of the producer IDs.
+    let mut kinds = [false; 12];
+    kinds[7..9].fill(true);
     for seed in 0..64 {
         let (written, catalog) = changes(seed);
         let mut replayed = Catalog::new(Limits::default());
@@ -124,7 +158,7 @@ fn every_kind_of_change_reads_back_and_replays_to_the_same_catalog() {
         let restored = Catalog::restore(Limits::default(), decode_snapshot(&bytes).unwrap());
         assert_eq!(restored.unwrap(), catalog, "seed {seed}");
     }
-    assert_eq!(kinds, [true; 7], "the runs write every kind of change");
+    assert_eq!(kinds, [true; 12], "the runs write every kind of change");
 }
 
 #[test]

@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use crate::settings::SETTINGS;
+use crate::settings::{OfStream, SETTINGS};
 use crate::{Explicit, Limits, MAX_NAME_LEN, StreamName};
 
 /// The site's streams reference in Markdown.
@@ -80,7 +80,7 @@ and what it takes:\n\n```text\n{}\n{}\n{}\n```\n",
 }
 
 fn refusal(settings: &[(&str, &str)]) -> String {
-    Explicit::parse(settings.iter().copied())
+    Explicit::<OfStream>::parse(settings.iter().copied())
         .err()
         .map_or_else(String::new, |e| e.to_string())
 }

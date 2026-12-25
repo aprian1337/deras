@@ -12,17 +12,19 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroU32;
 
-use deras_core::subject::SubjectIndex;
+use deras_core::share::Mode;
+use deras_core::subject::{SubjectFilter, SubjectFilterError, SubjectIndex};
 use deras_io::Rng;
 use deras_proto::error::ErrorCode;
 use deras_proto::route::HashVersion;
 use deras_proto::subject::{Pattern, SubjectError};
-use deras_proto::{PartitionUid, RequestToken, StreamUid};
+use deras_proto::{PartitionUid, RequestToken, StreamUid, SubscriptionUid};
 
 use crate::codec::Snapshot;
 use crate::name::{NameError, StreamName};
 use crate::producers::ProducerIdSnapshot;
 use crate::settings::{Explicit, SettingError};
+use crate::subscription::{DEAD_LETTER_SUFFIX, Start, SubscriptionMeta, SubscriptionName};
 
 /// Request tokens remembered for retries, most recent first out.
 pub const REMEMBERED_TOKENS: usize = 1024;
@@ -39,16 +41,19 @@ pub struct Limits {
     pub max_streams: usize,
     /// The most subject patterns one stream may capture.
     pub max_subjects: usize,
+    /// The most subscriptions one stream may have.
+    pub max_subscriptions: usize,
 }
 
 impl Limits {
     /// One partition unless asked, up to 4096 partitions a stream, 10 000
-    /// streams, and 64 subject patterns a stream.
+    /// streams, and 64 subject patterns and 64 subscriptions a stream.
     pub const DEFAULT: Self = Self {
         default_partitions: NonZeroU32::MIN,
         max_partitions: NonZeroU32::new(4096).unwrap(),
         max_streams: 10_000,
         max_subjects: 64,
+        max_subscriptions: 64,
     };
 }
 
@@ -104,7 +109,8 @@ pub struct StreamMeta {
     /// 1 at creation, one more for every change, so a client can tell it
     /// changes what it last described.
     pub epoch: u64,
-    /// The subject patterns it captures.
+    /// The subject patterns it captures. A dead-letter stream captures none:
+    /// only the node writes to it.
     pub subjects: Vec<Pattern>,
     /// How keys are hashed to partitions.
     pub hash_version: HashVersion,
@@ -112,6 +118,8 @@ pub struct StreamMeta {
     pub partitions: Vec<PartitionMeta>,
     /// The settings it sets itself.
     pub settings: Explicit,
+    /// Its subscriptions, the oldest first.
+    pub subscriptions: Vec<SubscriptionMeta>,
     /// A change written but not finished.
     pub pending: Option<Pending>,
     /// Whether it is being deleted: its deletion is decided and its files
@@ -124,6 +132,14 @@ impl StreamMeta {
     #[must_use]
     pub fn is_live(&self) -> bool {
         !self.deleting && !matches!(self.pending, Some(Pending::Create { .. }))
+    }
+
+    /// The subscription with this name.
+    #[must_use]
+    pub fn subscription(&self, name: &str) -> Option<&SubscriptionMeta> {
+        self.subscriptions
+            .iter()
+            .find(|subscription| subscription.name.as_str() == name)
     }
 
     /// The partition count, which is never 0.
@@ -149,6 +165,12 @@ pub enum Op {
     Alter,
     /// `DeleteStream`.
     Delete,
+    /// `CreateSubscription`.
+    Subscribe,
+    /// `AlterSubscription`.
+    AlterSubscription,
+    /// `DeleteSubscription`.
+    Unsubscribe,
 }
 
 /// A request token the catalog remembers, and what it did.
@@ -220,6 +242,33 @@ pub enum Change {
         /// The stream.
         uid: StreamUid,
     },
+    /// The stream gets a subscription.
+    Subscribe {
+        /// The stream.
+        uid: StreamUid,
+        /// The subscription.
+        subscription: SubscriptionMeta,
+        /// The request's token.
+        token: Option<RequestToken>,
+    },
+    /// A subscription's filter or settings change.
+    AlterSubscription {
+        /// The stream.
+        uid: StreamUid,
+        /// The subscription as it is from here on.
+        subscription: SubscriptionMeta,
+        /// The request's token.
+        token: Option<RequestToken>,
+    },
+    /// A subscription is deleted, with what its journals hold.
+    Unsubscribe {
+        /// The stream.
+        uid: StreamUid,
+        /// The subscription.
+        subscription: SubscriptionUid,
+        /// The request's token.
+        token: Option<RequestToken>,
+    },
 }
 
 impl Change {
@@ -233,7 +282,10 @@ impl Change {
             | Self::Abort { uid }
             | Self::Alter { uid, .. }
             | Self::Delete { uid, .. }
-            | Self::Purge { uid } => *uid,
+            | Self::Purge { uid }
+            | Self::Subscribe { uid, .. }
+            | Self::AlterSubscription { uid, .. }
+            | Self::Unsubscribe { uid, .. } => *uid,
         }
     }
 }
@@ -293,6 +345,75 @@ impl AlterStream<'_> {
             expected_epoch,
             settings: Vec::new(),
             partitions: None,
+            token: RequestToken::new(0),
+        }
+    }
+}
+
+/// A request to create a subscription.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Subscribe<'a> {
+    /// The stream.
+    pub stream: StreamUid,
+    /// Its name.
+    pub name: &'a str,
+    /// Who may get which message.
+    pub mode: Mode,
+    /// The subject patterns to pass on, separated by commas; empty for all.
+    pub filter: &'a str,
+    /// Where it begins.
+    pub start: Start,
+    /// Settings it sets, by name.
+    pub settings: Vec<(&'a str, &'a str)>,
+    /// Makes a retry safe; 0 means none.
+    pub token: RequestToken,
+}
+
+impl<'a> Subscribe<'a> {
+    /// A request for a shared subscription with the defaults.
+    #[must_use]
+    pub fn new(stream: StreamUid, name: &'a str) -> Self {
+        Self {
+            stream,
+            name,
+            mode: Mode::default(),
+            filter: "",
+            start: Start::default(),
+            settings: Vec::new(),
+            token: RequestToken::new(0),
+        }
+    }
+}
+
+/// A request to change a subscription.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct AlterSubscription<'a> {
+    /// The stream.
+    pub stream: StreamUid,
+    /// The subscription's name.
+    pub name: &'a str,
+    /// The epoch the client last saw; a different one refuses the change.
+    pub expected_epoch: u64,
+    /// The new filter, empty for none; `None` keeps the old one.
+    pub filter: Option<&'a str>,
+    /// Settings to change: a value sets one, `None` returns it to default.
+    pub settings: Vec<(&'a str, Option<&'a str>)>,
+    /// Makes a retry safe; 0 means none.
+    pub token: RequestToken,
+}
+
+impl<'a> AlterSubscription<'a> {
+    /// A request that changes nothing yet.
+    #[must_use]
+    pub const fn new(stream: StreamUid, name: &'a str, expected_epoch: u64) -> Self {
+        Self {
+            stream,
+            name,
+            expected_epoch,
+            filter: None,
+            settings: Vec::new(),
             token: RequestToken::new(0),
         }
     }
@@ -408,6 +529,53 @@ pub enum CatalogError {
         /// The limit.
         max: usize,
     },
+    /// The stream has a subscription with this name.
+    #[error("stream {stream} has a subscription named {name}; pick another name")]
+    SubscriptionExists {
+        /// The stream's name.
+        stream: String,
+        /// The subscription's name.
+        name: String,
+    },
+    /// The stream has no subscription with this name.
+    #[error("stream {stream} has no subscription named {name}; list them to see their names")]
+    UnknownSubscription {
+        /// The stream's name.
+        stream: String,
+        /// The name given.
+        name: String,
+    },
+    /// The subscription changed since the client described it.
+    #[error(
+        "subscription {name} is at epoch {current}, not {expected}; describe it again and retry with the new epoch"
+    )]
+    SubscriptionEpoch {
+        /// The subscription's name.
+        name: String,
+        /// The epoch the request gave.
+        expected: u64,
+        /// The subscription's epoch.
+        current: u64,
+    },
+    /// The stream has [`Limits::max_subscriptions`].
+    #[error("stream {stream} has {max} subscriptions, its limit; delete one first")]
+    TooManySubscriptions {
+        /// The stream's name.
+        stream: String,
+        /// The limit.
+        max: usize,
+    },
+    /// The filter does not parse.
+    #[error("the filter is not valid: {0}")]
+    Filter(#[from] SubjectFilterError),
+    /// The dead-letter stream's name would be too long.
+    #[error(
+        "the dead-letter stream {name} would have too long a name; set dead_letter to false, or use a stream with a shorter name"
+    )]
+    DeadLetterName {
+        /// The name.
+        name: String,
+    },
     /// A request token used before for another request.
     #[error(
         "request token {token} was used for another change; send a new token with each new change"
@@ -426,10 +594,16 @@ impl CatalogError {
             Self::Name(_)
             | Self::Epoch { .. }
             | Self::TooManyStreams { .. }
+            | Self::SubscriptionEpoch { .. }
+            | Self::TooManySubscriptions { .. }
+            | Self::DeadLetterName { .. }
             | Self::TokenReused { .. } => ErrorCode::INVALID_REQUEST,
-            Self::Subject { .. } | Self::NoSubjects | Self::TooManySubjects { .. } => {
-                ErrorCode::INVALID_SUBJECT
-            }
+            Self::Subject { .. }
+            | Self::NoSubjects
+            | Self::TooManySubjects { .. }
+            | Self::Filter(_) => ErrorCode::INVALID_SUBJECT,
+            Self::SubscriptionExists { .. } => ErrorCode::SUBSCRIPTION_EXISTS,
+            Self::UnknownSubscription { .. } => ErrorCode::UNKNOWN_SUBSCRIPTION,
             Self::Overlap { .. } => ErrorCode::SUBJECT_OVERLAP,
             Self::Setting(_) | Self::Shrink { .. } | Self::TooManyPartitions { .. } => {
                 ErrorCode::INVALID_CONFIG
@@ -572,28 +746,212 @@ impl Catalog {
                 max: self.limits.max_streams,
             });
         }
+        Ok(Plan::Write(self.new_stream(
+            name,
+            subjects,
+            count.get(),
+            settings,
+            token(request.token),
+            rng,
+        )))
+    }
+
+    fn new_stream(
+        &self,
+        name: StreamName,
+        subjects: Vec<Pattern>,
+        partitions: u32,
+        settings: Explicit,
+        token: Option<RequestToken>,
+        rng: &mut impl Rng,
+    ) -> Change {
         let uid = loop {
             let uid = StreamUid::new(random_u128(rng));
             if !self.streams.contains_key(&uid) {
                 break uid;
             }
         };
-        let partitions = self.new_partitions(0, count.get(), rng);
-        Ok(Plan::Write(Change::Create {
+        Change::Create {
             stream: StreamMeta {
                 uid,
                 name,
                 epoch: 1,
                 subjects,
                 hash_version: HashVersion::Xxh3,
-                partitions,
+                partitions: self.new_partitions(0, partitions, rng),
                 settings,
-                pending: Some(Pending::Create {
-                    token: token(request.token),
-                }),
+                subscriptions: Vec::new(),
+                pending: Some(Pending::Create { token }),
                 deleting: false,
             },
+        }
+    }
+
+    /// The change that creates the dead-letter stream of `stream`, or `None`
+    /// if there is one. It has one partition and captures no subject.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be created.
+    pub fn plan_dead_letter(
+        &self,
+        stream: StreamUid,
+        rng: &mut impl Rng,
+    ) -> Result<Option<Change>, CatalogError> {
+        let stream = self.live(stream).ok_or_else(|| CatalogError::Unknown {
+            stream: stream.to_string(),
+        })?;
+        let name = format!("{}{DEAD_LETTER_SUFFIX}", stream.name);
+        let Ok(name) = StreamName::new(&name) else {
+            return Err(CatalogError::DeadLetterName { name });
+        };
+        if self.names.contains_key(&name) {
+            return Ok(None);
+        }
+        if self.streams.len() >= self.limits.max_streams {
+            return Err(CatalogError::TooManyStreams {
+                max: self.limits.max_streams,
+            });
+        }
+        // Dead letters wait for somebody to look at them.
+        let settings = Explicit::parse([("retention_ms", "-1")])?;
+        Ok(Some(self.new_stream(
+            name,
+            Vec::new(),
+            1,
+            settings,
+            None,
+            rng,
+        )))
+    }
+
+    /// Checks a request to create a subscription. A retry is answered with
+    /// the stream; the subscription is the one with the request's name.
+    ///
+    /// # Errors
+    ///
+    /// Why the subscription cannot be created.
+    pub fn plan_subscribe(
+        &self,
+        request: &Subscribe<'_>,
+        rng: &mut impl Rng,
+    ) -> Result<Plan, CatalogError> {
+        if let Some(retry) = self.retry(request.token, Op::Subscribe, Some(request.stream))? {
+            self.named_subscription(request.stream, request.name)?;
+            return Ok(retry);
+        }
+        let stream = self
+            .live(request.stream)
+            .ok_or_else(|| CatalogError::Unknown {
+                stream: request.stream.to_string(),
+            })?;
+        let name = SubscriptionName::new(request.name)?;
+        if stream.subscription(name.as_str()).is_some() {
+            return Err(CatalogError::SubscriptionExists {
+                stream: stream.name.to_string(),
+                name: name.to_string(),
+            });
+        }
+        let filter = filter(request.filter)?;
+        let settings = Explicit::parse(request.settings.iter().copied())?;
+        if stream.subscriptions.len() >= self.limits.max_subscriptions {
+            return Err(CatalogError::TooManySubscriptions {
+                stream: stream.name.to_string(),
+                max: self.limits.max_subscriptions,
+            });
+        }
+        let uid = SubscriptionUid::new(random_u128(rng));
+        Ok(Plan::Write(Change::Subscribe {
+            uid: stream.uid,
+            subscription: SubscriptionMeta {
+                uid,
+                name,
+                epoch: 1,
+                mode: request.mode,
+                filter,
+                start: request.start,
+                settings,
+            },
+            token: token(request.token),
         }))
+    }
+
+    /// Checks a request to change a subscription's filter or settings.
+    ///
+    /// # Errors
+    ///
+    /// Why the subscription cannot change so.
+    pub fn plan_alter_subscription(
+        &self,
+        request: &AlterSubscription<'_>,
+    ) -> Result<Plan, CatalogError> {
+        let op = Op::AlterSubscription;
+        if let Some(retry) = self.retry(request.token, op, Some(request.stream))? {
+            self.named_subscription(request.stream, request.name)?;
+            return Ok(retry);
+        }
+        let current = self.named_subscription(request.stream, request.name)?;
+        if current.epoch != request.expected_epoch {
+            return Err(CatalogError::SubscriptionEpoch {
+                name: current.name.to_string(),
+                expected: request.expected_epoch,
+                current: current.epoch,
+            });
+        }
+        let mut subscription = current.clone();
+        if let Some(text) = request.filter {
+            subscription.filter = filter(text)?;
+        }
+        subscription
+            .settings
+            .change(request.settings.iter().copied())?;
+        if subscription == *current {
+            return Ok(Plan::Unchanged(request.stream));
+        }
+        subscription.epoch = current.epoch.saturating_add(1);
+        Ok(Plan::Write(Change::AlterSubscription {
+            uid: request.stream,
+            subscription,
+            token: token(request.token),
+        }))
+    }
+
+    /// Checks a request to delete a subscription.
+    ///
+    /// # Errors
+    ///
+    /// Why the subscription cannot be deleted.
+    pub fn plan_unsubscribe(
+        &self,
+        stream: StreamUid,
+        name: &str,
+        request_token: RequestToken,
+    ) -> Result<Plan, CatalogError> {
+        if let Some(retry) = self.retry(request_token, Op::Unsubscribe, Some(stream))? {
+            return Ok(retry);
+        }
+        let subscription = self.named_subscription(stream, name)?.uid;
+        Ok(Plan::Write(Change::Unsubscribe {
+            uid: stream,
+            subscription,
+            token: token(request_token),
+        }))
+    }
+
+    fn named_subscription(
+        &self,
+        stream: StreamUid,
+        name: &str,
+    ) -> Result<&SubscriptionMeta, CatalogError> {
+        let stream = self.live(stream).ok_or_else(|| CatalogError::Unknown {
+            stream: stream.to_string(),
+        })?;
+        stream
+            .subscription(name)
+            .ok_or_else(|| CatalogError::UnknownSubscription {
+                stream: stream.name.to_string(),
+                name: name.chars().take(64).collect(),
+            })
     }
 
     /// Checks a request to change a stream's settings or partition count.
@@ -743,6 +1101,56 @@ impl Catalog {
                 self.subjects.remove(&uid);
                 self.remember(*token, Op::Delete, uid);
             }
+            Change::Subscribe {
+                subscription,
+                token,
+                ..
+            } => {
+                let stream = self.live_mut(uid)?;
+                if subscription.epoch != 1
+                    || stream
+                        .subscriptions
+                        .iter()
+                        .any(|s| s.uid == subscription.uid || s.name == subscription.name)
+                {
+                    return Err(bad("the subscription is not a new one"));
+                }
+                stream.subscriptions.push(subscription.clone());
+                self.remember(*token, Op::Subscribe, uid);
+            }
+            Change::AlterSubscription {
+                subscription,
+                token,
+                ..
+            } => {
+                let current = self
+                    .live_mut(uid)?
+                    .subscriptions
+                    .iter_mut()
+                    .find(|s| s.uid == subscription.uid)
+                    .ok_or_else(|| bad("no such subscription"))?;
+                if current.epoch.checked_add(1) != Some(subscription.epoch)
+                    || (&current.name, current.mode, current.start)
+                        != (&subscription.name, subscription.mode, subscription.start)
+                {
+                    return Err(bad("the subscription does not follow the old one"));
+                }
+                current.clone_from(subscription);
+                self.remember(*token, Op::AlterSubscription, uid);
+            }
+            Change::Unsubscribe {
+                subscription,
+                token,
+                ..
+            } => {
+                let subscriptions = &mut self.live_mut(uid)?.subscriptions;
+                let at = subscriptions
+                    .iter()
+                    .position(|s| s.uid == *subscription)
+                    .ok_or_else(|| bad("no such subscription"))?;
+                subscriptions.remove(at);
+                self.remember(*token, Op::Unsubscribe, uid);
+            }
             Change::Purge { .. } => {
                 let stream = self.streams.get(&uid).ok_or_else(|| bad("no stream"))?;
                 if !stream.deleting {
@@ -771,7 +1179,10 @@ impl Catalog {
         if stream.partitions.is_empty() || !indexed(&stream.partitions, 0) {
             return Err(bad("its partitions are not numbered from 0"));
         }
-        if stream.subjects.is_empty() {
+        if !stream.subscriptions.is_empty() {
+            return Err(bad("a new stream has subscriptions"));
+        }
+        if !captures(stream) {
             return Err(bad("it captures no subject"));
         }
         self.subjects
@@ -795,6 +1206,16 @@ impl Catalog {
             return Err(bad("the epoch does not follow"));
         }
         Ok(stream)
+    }
+
+    fn live_mut(&mut self, uid: StreamUid) -> Result<&mut StreamMeta, ApplyError> {
+        self.streams
+            .get_mut(&uid)
+            .filter(|stream| stream.is_live())
+            .ok_or(ApplyError {
+                stream: uid,
+                why: "no live stream",
+            })
     }
 
     /// Everything the catalog holds, for a snapshot.
@@ -836,8 +1257,14 @@ impl Catalog {
             {
                 return Err(bad("the new partitions do not follow the old"));
             }
-            if stream.subjects.is_empty() {
+            if !captures(&stream) {
                 return Err(bad("it captures no subject"));
+            }
+            for (at, one) in stream.subscriptions.iter().enumerate() {
+                let same = |s: &SubscriptionMeta| s.uid == one.uid || s.name == one.name;
+                if stream.subscriptions[..at].iter().any(same) {
+                    return Err(bad("two of its subscriptions are the same"));
+                }
             }
             if stream.deleting && stream.pending.is_some() {
                 return Err(bad("a deleted stream has a pending change"));
@@ -987,6 +1414,20 @@ impl Catalog {
                 || matches!(&s.pending, Some(Pending::Grow { added, .. }) if added.iter().any(|p| p.uid == uid))
         })
     }
+}
+
+/// Whether the stream captures a subject, as every one does but those for
+/// dead letters.
+fn captures(stream: &StreamMeta) -> bool {
+    !stream.subjects.is_empty() || stream.name.as_str().ends_with(DEAD_LETTER_SUFFIX)
+}
+
+/// The filter a request gives, none if it is empty.
+fn filter(text: &str) -> Result<Option<SubjectFilter>, SubjectFilterError> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    SubjectFilter::parse(text).map(Some)
 }
 
 /// Whether `partitions` are numbered `first`, `first + 1`, and so on.
