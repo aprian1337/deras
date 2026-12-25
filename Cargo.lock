@@ -810,7 +810,6 @@ dependencies = [
 name = "deras-bench"
 version = "0.0.1"
 dependencies = [
- "bytes",
  "clap",
  "deras",
  "fastrand",

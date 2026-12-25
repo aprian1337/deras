@@ -12,7 +12,7 @@ use std::rc::Rc;
 ///
 /// They come in sizes, each twice the one before, so that a small batch does
 /// not hold the memory of a large one. The pool keeps free buffers up to a
-/// number of bytes in all, and none larger than [`LARGEST`], so neither a
+/// number of bytes in all, and none larger than 4 MiB, so neither a
 /// burst nor one large batch pins its memory for good.
 ///
 /// A clone is a handle to the same buffers: a shard's sessions and its
