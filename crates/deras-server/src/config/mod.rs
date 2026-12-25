@@ -42,8 +42,16 @@ use options::SHARED_CORES_UP_TO;
 /// bytes; anything near this is a mistake, such as pointing at a data file.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Environment variables with the `DERAS_` prefix that are not options.
-const NOT_OPTIONS: [&str; 2] = ["DERAS_CONFIG", "DERAS_FAULT"];
+/// Environment variables with the `DERAS_` prefix that are not options: the
+/// node's own, and those of the program it is part of.
+const NOT_OPTIONS: [&str; 6] = [
+    "DERAS_CONFIG",
+    "DERAS_CONTAINER",
+    "DERAS_FAULT",
+    "DERAS_NO_UPDATE_CHECK",
+    "DERAS_SERVERS",
+    "DERAS_UPDATE_URL",
+];
 
 /// Longest piece of a rejected value or an unknown name quoted back in a
 /// message.
