@@ -461,6 +461,8 @@ impl QueueConsumerBuilder {
         while let Some(result) = starting.join_next().await {
             started.push(result.map_err(|_| Error::Closed)??);
         }
+        // A client closed meanwhile ends them as well.
+        self.client.adopt_queue(&shared)?;
         for (attendant, open) in started {
             tokio::spawn(attendant.run(Some(open)));
         }
@@ -474,7 +476,6 @@ impl QueueConsumerBuilder {
                 }
             });
         }
-        self.client.adopt_queue(&shared);
         Ok(QueueConsumer {
             shared,
             events,

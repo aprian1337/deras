@@ -57,8 +57,8 @@ struct Inner {
     defaults: Mutex<HashMap<String, Arc<OnceCell<Producer>>>>,
     /// Every producer there is, to flush on close.
     producers: Mutex<Vec<Weak<ProducerInner>>>,
-    /// The consumers of queues, to stop on close.
-    queues: Mutex<Vec<Weak<QueueShared>>>,
+    /// The consumers of queues, to stop on close; `None` from then on.
+    queues: Mutex<Option<Vec<Weak<QueueShared>>>>,
 }
 
 impl fmt::Debug for Client {
@@ -140,7 +140,9 @@ impl Client {
     /// for [`Producer::flush`]. The client is closed all the same.
     pub async fn close(&self) -> Result<(), Error> {
         let queues: Vec<_> = lock(&self.inner.queues)
-            .drain(..)
+            .take()
+            .unwrap_or_default()
+            .into_iter()
             .filter_map(|queue| queue.upgrade())
             .collect();
         for queue in &queues {
@@ -162,11 +164,14 @@ impl Client {
         result
     }
 
-    /// Remembers a consumer of a queue, to stop it on close.
-    pub(crate) fn adopt_queue(&self, queue: &Arc<QueueShared>) {
+    /// Remembers a consumer of a queue, to stop it on close. One that comes
+    /// after that is refused.
+    pub(crate) fn adopt_queue(&self, queue: &Arc<QueueShared>) -> Result<(), Error> {
         let mut queues = lock(&self.inner.queues);
+        let queues = queues.as_mut().ok_or(Error::Closed)?;
         queues.retain(|other| other.strong_count() > 0);
         queues.push(Arc::downgrade(queue));
+        Ok(())
     }
 
     pub(crate) fn cluster(&self) -> &Arc<Cluster> {
@@ -405,7 +410,7 @@ impl ClientBuilder {
                 budget,
                 defaults: Mutex::default(),
                 producers: Mutex::default(),
-                queues: Mutex::default(),
+                queues: Mutex::new(Some(Vec::new())),
             }),
         })
     }

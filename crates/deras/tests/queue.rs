@@ -418,13 +418,9 @@ async fn a_handler_that_outlasts_the_grace_period_is_ended() {
     let handle = consumer.stop_handle();
     let work = tokio::spawn(consumer.consume(|_: u32| std::future::pending::<()>()));
     eventually("it is at work", || handle.metrics().running == 1).await;
-    // Another, which finds nothing to do and ends as well.
-    let idle = client.queue("idle");
-    let idle = tokio::spawn(async move { idle.consume(|_: u32| async {}).await });
     // Closing the client stops its consumers in order.
     timeout(PATIENCE, client.close()).await.unwrap().unwrap();
     timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
-    let _ = timeout(PATIENCE, idle).await.unwrap().unwrap();
     let client = quick(broker.address()).await;
     let mut other = client.queue("jobs").consumer().build().await.unwrap();
     let again = next(&mut other).await;
@@ -866,4 +862,18 @@ async fn a_consumer_creates_its_queue() {
     let stream = client.admin().describe_stream("jobs").await.unwrap();
     let setting = |s: &&deras::Setting| s.name == "delete_acked";
     assert_eq!(stream.settings.iter().find(setting).unwrap().value, "true");
+}
+
+#[tokio::test]
+async fn a_client_that_closes_ends_consumers_that_are_starting() {
+    let broker = Broker::start().await.unwrap();
+    for after in 0..30 {
+        let client = quick(broker.address()).await;
+        let queue = client.queue("jobs");
+        let work = tokio::spawn(async move { queue.consume(|_: u32| async {}).await });
+        tokio::time::sleep(Duration::from_micros(after * 100)).await;
+        timeout(PATIENCE, client.close()).await.unwrap().unwrap();
+        let ended = timeout(PATIENCE, work).await.unwrap().unwrap();
+        assert!(matches!(ended, Ok(()) | Err(Error::Closed)), "{ended:?}");
+    }
 }

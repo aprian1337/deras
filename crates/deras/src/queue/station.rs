@@ -538,7 +538,10 @@ impl Attendant {
                 error = %ended.error,
                 "could not attach to a queue; trying again"
             );
-            sleep(delay).await;
+            tokio::select! {
+                () = sleep(delay) => {}
+                () = self.shared.cluster.closed() => return Err(Error::Closed),
+            }
         }
     }
 
