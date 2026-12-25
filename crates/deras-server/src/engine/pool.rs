@@ -100,7 +100,7 @@ impl Pool {
     pub fn give(&self, mut buf: Vec<u8>) {
         let room = buf.capacity();
         let mut buffers = self.0.borrow_mut();
-        if !(SMALLEST..=LARGEST).contains(&room) || room > buffers.max_bytes {
+        if !(SMALLEST..=LARGEST).contains(&room) {
             return;
         }
         let size = (room / SMALLEST).ilog2() as usize;
@@ -216,6 +216,12 @@ mod tests {
         assert_eq!(pool.0.borrow().bytes, 76 * KIB);
         let _ = pool.take(32 * KIB);
         assert_eq!(pool.0.borrow().bytes, 36 * KIB);
+        let full = Pool::new(80 * KIB);
+        for _ in 0..3 {
+            full.give(Vec::with_capacity(40 * KIB));
+        }
+        full.give(Vec::with_capacity(81 * KIB));
+        assert_eq!(free(&full), 2, "as many as fit");
         let large = Pool::new(8 << 20);
         large.give(Vec::with_capacity(LARGEST));
         assert_eq!(free(&large), 1);
