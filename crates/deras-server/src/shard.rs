@@ -29,6 +29,7 @@ use deras_storage::LogConfig;
 
 use crate::config::Node;
 use crate::conn::{self, Limits, Session, Step};
+use crate::cpus;
 use crate::engine::{DataConfig, Meta, MetaConfig, OpenPartition, Partitions, Pool, View};
 use crate::listen::Listeners;
 use crate::log;
@@ -187,7 +188,7 @@ impl Config {
         data.space = node.space;
         Self {
             index,
-            core: Some(index % node.cores),
+            core: Some(cpus::of_shard(index, node.cores.get())),
             listeners: wiring.listeners,
             port: wiring.port,
             ports: wiring.ports,

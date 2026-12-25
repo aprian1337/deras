@@ -25,6 +25,7 @@ mod args;
 mod config;
 #[doc(hidden)]
 pub mod conn;
+mod cpus;
 mod crash;
 #[doc(hidden)]
 pub mod embed;

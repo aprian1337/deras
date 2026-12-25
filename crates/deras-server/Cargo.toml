@@ -35,7 +35,7 @@ serde_json = { workspace = true, optional = true }
 toml = { workspace = true, features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "thread"] }
 
 [dev-dependencies]
 gungraun.workspace = true
