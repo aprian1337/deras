@@ -601,6 +601,53 @@ fn what_retention_removes_is_counted() {
 }
 
 #[test]
+fn messages_the_log_lost_are_counted_and_passed() {
+    let mut world = World::plain(20);
+    world.attach(1, 5);
+    world.fill();
+    world.settle(0, 0, 1, How::Nack(None));
+    world.settle(1, 1, 1, How::Ack);
+    let removed = world.group.remove(Range { base: 1, last: 12 });
+    world.commit();
+    // 2, 3 and 4 were out, 5 to 12 were still to come, and 1 was done.
+    assert_eq!((removed, world.group.oldest()), (11, 0));
+    assert_eq!(world.group.counts().dropped, [0, 0, 0, 11]);
+    assert_eq!(world.group.remove(Range { base: 1, last: 12 }), 0);
+    assert_eq!(world.group.stats().waiting, 1, "0 is before the damage");
+    assert_eq!(runs(&world.fill()), [(1, 13, 17, 1)]);
+}
+
+/// Without a sync for each write, a power loss can take messages the journal
+/// had settled already. New ones get their offsets.
+#[test]
+fn what_the_journal_knows_past_the_end_of_the_log_is_forgotten() {
+    for (end, acked) in [(3, false), (6, false), (6, true)] {
+        let mut world = World::plain(8);
+        world.attach(1, 8);
+        world.fill();
+        if acked {
+            world.settle(0, 7, 1, How::Ack);
+        } else {
+            world.settle(6, 7, 1, How::Ack);
+        }
+        let mut image = world.journal.remove(GROUP).unwrap();
+        image.cut(end);
+        assert!(image.start() <= end && image.entries().all(|(at, _)| at < end));
+        let config = GroupConfig::DEFAULT;
+        let mut group = Group::restore(config, image, 2, world.now, world.wall());
+        assert!(group.oldest() <= end);
+        group.attach(consumer(2, 20)).unwrap();
+        for offset in end..8 {
+            group.load(offset, Some(&Meta::default()), world.now, WALL);
+        }
+        let mut handed = Vec::new();
+        group.fill(world.now, WALL, &mut handed);
+        let new: Vec<_> = runs(&handed);
+        assert_eq!(new.last(), Some(&(2, end, 7, 1)), "{end}: {new:?}");
+    }
+}
+
+#[test]
 fn a_settlement_of_what_was_never_given_is_lost() {
     let mut world = World::plain(3);
     world.attach(1, 1);

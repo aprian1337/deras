@@ -634,6 +634,14 @@ impl Image {
         self.entries.iter().map(|(offset, entry)| (*offset, entry))
     }
 
+    /// Forgets the messages from offset `end` on, which the log no longer
+    /// has: after a power loss it may end before what the journal saw, where
+    /// neither is synced with each write. Others will take those offsets.
+    pub fn cut(&mut self, end: u64) {
+        self.start = self.start.min(end);
+        self.entries.split_off(&end);
+    }
+
     pub(super) fn into_entries(self) -> BTreeMap<u64, Entry> {
         self.entries
     }

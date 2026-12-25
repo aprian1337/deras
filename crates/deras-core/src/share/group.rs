@@ -646,6 +646,31 @@ impl Group {
         gone.len() as u64 + unseen
     }
 
+    /// The log cannot give these messages back: they are lost to the group,
+    /// whether it knew them or not, unless they are done. Returns how many.
+    pub fn remove(&mut self, range: Range) -> u64 {
+        let mut gone: Vec<u64> = self
+            .strays
+            .range(range.base..=range.last)
+            .map(|(&at, _)| at)
+            .collect();
+        let end = self.end().min(range.last.saturating_add(1));
+        gone.extend((range.base.max(self.start)..end).filter(|&at| {
+            self.window_slot(at)
+                .is_some_and(|slot| slot.record.state != State::Done)
+        }));
+        for &at in &gone {
+            self.drop_one(at, Reason::Removed);
+        }
+        let unseen = range
+            .last
+            .saturating_add(1)
+            .saturating_sub(self.end().max(range.base));
+        self.skip_to(range.last.saturating_add(1));
+        self.counts.dropped[Reason::Removed as usize] += unseen;
+        gone.len() as u64 + unseen
+    }
+
     // ---- handing out ----
 
     /// Hands out what it can, at most `max` messages, and says what went to
