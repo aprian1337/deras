@@ -74,3 +74,47 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-
 pkg-fmt = "txz"
 bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
 disabled-strategies = ["quick-install"]
+
+# The .deb and .rpm packages, which packaging/packages.sh builds from the
+# binary of a release archive; neither tool compiles anything (ADR 0016).
+[package.metadata.deb]
+name = "deras"
+maintainer = "The Deras Authors <noreply@deras.aprian1337.dev>"
+section = "net"
+priority = "optional"
+extended-description = """\
+Deras is a message broker in one program: streams, consumer groups and
+queues read the same durable, partitioned log.
+
+This package runs it as the hardened systemd service deras.service, as a
+user of its own, with its data in /var/lib/deras. It listens on this machine
+only until /etc/deras/deras.toml says otherwise."""
+depends = "$auto, systemd | systemd-standalone-sysusers | systemd-sysusers"
+license-file = ["../../LICENSE", "0"]
+conf-files = ["/etc/deras/deras.toml"]
+maintainer-scripts = "../../packaging/deb"
+systemd-units = { unit-name = "deras", unit-scripts = "../../packaging/systemd" }
+assets = [
+  ["target/release/deras", "usr/bin/", "755"],
+  ["../../packaging/deras.toml", "etc/deras/deras.toml", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "deras"
+summary = "Message broker: streams, consumer groups and queues on one log"
+license = "Apache-2.0"
+url = "https://deras.aprian1337.dev"
+assets = [
+  { source = "target/release/deras", dest = "/usr/bin/deras", mode = "755" },
+  { source = "../../packaging/deras.toml", dest = "/etc/deras/deras.toml", mode = "644", config = "noreplace" },
+  { source = "../../packaging/systemd/deras.service", dest = "/usr/lib/systemd/system/deras.service", mode = "644" },
+  { source = "../../packaging/systemd/deras.sysusers", dest = "/usr/lib/sysusers.d/deras.conf", mode = "644" },
+  { source = "../../LICENSE", dest = "/usr/share/licenses/deras/LICENSE", mode = "644", doc = true },
+]
+post_install_script = "../../packaging/rpm/post.sh"
+pre_uninstall_script = "../../packaging/rpm/preun.sh"
+post_uninstall_script = "../../packaging/rpm/postun.sh"
+
+[package.metadata.generate-rpm.requires]
+# From systemd or, in a container, systemd-standalone-sysusers.
+"/usr/bin/systemd-sysusers" = "*"

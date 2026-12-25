@@ -10,6 +10,8 @@
 # publishes it, adds it to the signed release list (release-manifest.yml), and pushes the formula
 # to the Homebrew tap. Until every step up to the publication has passed, users see no release at
 # all.
+# The container image and the apt and dnf repositories (release-packages.yml) follow the
+# publication, as they need nothing but its files.
 #
 # On a branch: the same build, signatures, and attestations, verified and kept as workflow
 # artifacts for seven days, with no release. Run it by hand to prove the pipeline.
@@ -72,9 +74,58 @@ jobs:
     with:
       tag: ${{ needs.preflight.outputs.tag }}
 
+  # dnf checks a signature of each package besides that of the repository, so the .rpm files are
+  # signed before they are attached to the release.
+  packages:
+    name: Sign the packages
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only a release has the key; a dry run goes on with what was built.
+    environment:
+      name: ${{ needs.preflight.outputs.tag != '' && 'packages' || '' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: packages
+          merge-multiple: true
+      - name: Sign the .rpm files
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+        run: |
+          if [ -n "$PACKAGE_SIGNING_KEY" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq rpm
+            packaging/sign-rpm.sh packages/*.rpm
+          else
+            echo "::warning::PACKAGE_SIGNING_KEY is not set, so the .rpm files are not signed; see docs/internals/releases on the site"
+          fi
+          cd packages
+          for file in *; do
+            sha256sum "$file" > "$file.sha256"
+          done
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-packages
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
   sign:
     name: Sign and attest
-    needs: build
+    needs: packages
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -90,7 +141,7 @@ jobs:
           egress-policy: audit
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cosign@3.1.6
+          tool: cosign@3.1.6,syft@1.57.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
@@ -103,6 +154,17 @@ jobs:
           rm -f ./*-dist-manifest.json
           sha256sum -c sha256.sum
           sha256sum -c ./*.sha256
+      # Read from the note that cargo-auditable left in the program: the crates it was built from.
+      - name: List what the programs are made of
+        working-directory: release
+        run: |
+          for archive in ./deras-cli-*.tar.xz; do
+            name="${archive%.tar.xz}"
+            mkdir "$RUNNER_TEMP/$name"
+            tar -xf "$archive" -C "$RUNNER_TEMP/$name" --strip-components 1
+            syft scan --quiet "file:$RUNNER_TEMP/$name/deras" -o "cyclonedx-json=$name.cdx.json"
+            jq -e '[.components[] | select(.purl // "" | startswith("pkg:cargo/"))] | length > 50' "$name.cdx.json"
+          done
       - name: Sign with Sigstore
         working-directory: release
         run: |
@@ -115,6 +177,9 @@ jobs:
         with:
           subject-path: |
             release/*.tar.xz
+            release/*.deb
+            release/*.rpm
+            release/*.cdx.json
             release/source.tar.gz
             release/sha256.sum
             release/deras-cli-installer.sh
@@ -184,6 +249,90 @@ jobs:
           gh release edit "$TAG" --draft=false
           gh release view "$TAG" --json isDraft,assets \
             --jq '"published: \(.isDraft | not), \(.assets | length) files"'
+
+  # A release goes to the GitHub registry, after it is published; a dry run to a registry inside
+  # the job, so that the image is built, signed, and verified all the same.
+  image:
+    name: Container image
+    needs: [preflight, sign, publish]
+    if: ${{ !cancelled() && needs.sign.result == 'success' && (needs.preflight.outputs.tag == '' || needs.publish.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push the image to ghcr.io
+      id-token: write # Sigstore signs with the workflow's OIDC identity
+    services:
+      registry:
+        image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        ports:
+          - 5000:5000
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cosign@3.1.6,syft@1.57.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Build and push the image
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          for arch in x86_64 aarch64; do
+            mkdir "$RUNNER_TEMP/$arch"
+            tar -xf "release/deras-cli-$arch-unknown-linux-gnu.tar.xz" -C "$RUNNER_TEMP/$arch" --strip-components 1
+          done
+          if [ -n "$TAG" ]; then
+            image=ghcr.io/aprian1337/deras
+            tags=(--tag "$image:${TAG#v}" --tag "$image:latest")
+            docker login ghcr.io --username "$ACTOR" --password-stdin <<< "$GH_TOKEN"
+            cosign login ghcr.io --username "$ACTOR" --password-stdin <<< "$GH_TOKEN"
+          else
+            image=localhost:5000/deras
+            tags=(--tag "$image:dry-run")
+          fi
+          # The builder shares the runner's network, where the registry of a dry run is.
+          docker buildx create --use --driver-opt network=host
+          packaging/container/build.sh \
+            --amd64 "$RUNNER_TEMP/x86_64/deras" --arm64 "$RUNNER_TEMP/aarch64/deras" -- \
+            --push --provenance=false --metadata-file "$RUNNER_TEMP/pushed.json" "${tags[@]}"
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/pushed.json")"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign the image and attach its SBOM
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          packaging/container/sign-image.sh "$IMAGE@$DIGEST" \
+            "https://github.com/$WORKFLOW_REF" https://token.actions.githubusercontent.com
+      - name: Test what was pushed
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: packaging/container/test-image.sh "$IMAGE@$DIGEST"
+
+  # apt and dnf learn about the release from these.
+  repositories:
+    name: Update the package repositories
+    needs: [preflight, publish]
+    if: needs.preflight.outputs.tag != ''
+    permissions:
+      contents: write # push the branch packages
+    uses: $/.github/workflows/release-packages.yml
 
   # `deras version --check` and `deras upgrade` learn about the release from this list.
   manifest:

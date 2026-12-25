@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# One Deras node. Put seccomp.json, from the same place, next to this file:
+#
+#   docker compose up --detach --wait
+#   docker compose exec deras deras stream create orders
+#
+# https://deras.aprian1337.dev/docs/get-started/self-hosting/
+
+name: deras
+
+services:
+  deras:
+    image: ${DERAS_IMAGE:-ghcr.io/aprian1337/deras:latest}
+    restart: unless-stopped
+    # There is no authentication yet: only programs on this machine reach the
+    # node. Services in this file reach it as deras://deras:7400.
+    ports:
+      - "127.0.0.1:7400:7400"
+    volumes:
+      - data:/var/lib/deras
+    # The volume is all the node writes to, and it needs no privileges.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default profile and io_uring. Without this line the node runs
+      # on its slower polling driver, and logs that it does.
+      - seccomp=./seccomp.json
+    # Longer than the node takes to finish what is under way (runtime.drain_timeout_ms).
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "/usr/bin/deras", "stream", "list", "--quiet"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+
+volumes:
+  data:

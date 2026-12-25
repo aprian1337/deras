@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Writes the signed apt and dnf repositories (PLAN.md 5.16, ADR 0016) from the packages of the
+# newest published releases. Only the indexes are kept, on the branch `packages`; the site
+# redirects to them, and to the packages in the GitHub Releases.
+#
+# release-binaries.yml calls this for a release it has just published. Run it by hand after the
+# signing key changed, or a release was taken back.
+#
+# The private key is the secret PACKAGE_SIGNING_KEY of the environment `packages`, which only
+# `main` and `v*` tags can use. Until it is set there is nothing to do.
+name: Release packages
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-packages
+  cancel-in-progress: false
+
+jobs:
+  repositories:
+    name: Write the repositories
+    if: github.repository == 'aprian1337/deras'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: packages
+    permissions:
+      contents: write # push the branch packages
+    env:
+      # What the repositories offer: enough to go back from a release that does not work out.
+      RELEASES: "10"
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - name: The key must be set up
+        id: key
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+        run: |
+          if [ -n "$PACKAGE_SIGNING_KEY" ]; then
+            echo "there=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::PACKAGE_SIGNING_KEY is not set, so the package repositories were not written; see docs/internals/releases on the site"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key.outputs.there == 'true'
+        with:
+          persist-credentials: false
+      - name: Get the packages of the newest releases
+        if: steps.key.outputs.there == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir "$RUNNER_TEMP/releases"
+          gh release list --exclude-drafts --exclude-pre-releases --limit "$RELEASES" \
+            --json tagName --jq '.[].tagName' | while read -r tag; do
+            gh release download "$tag" --dir "$RUNNER_TEMP/releases/$tag" \
+              --pattern '*.deb' --pattern '*.rpm' || echo "$tag has no packages"
+          done
+          ls -l "$RUNNER_TEMP"/releases/*
+      - name: Get the repositories as they are
+        if: steps.key.outputs.there == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          git init -q -b packages "$RUNNER_TEMP/repositories"
+          cd "$RUNNER_TEMP/repositories"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git"
+          if git ls-remote --exit-code "$remote" refs/heads/packages > /dev/null; then
+            git fetch -q --depth 1 "$remote" refs/heads/packages
+            git reset -q --hard FETCH_HEAD
+          fi
+      - name: Write and sign them
+        if: steps.key.outputs.there == 'true'
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apt-utils createrepo-c
+          packaging/repositories.sh "$RUNNER_TEMP/releases" "$RUNNER_TEMP/repositories"
+      - name: Push them
+        if: steps.key.outputs.there == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          cd "$RUNNER_TEMP/repositories"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all
+          newest="$(cd "$RUNNER_TEMP/releases" && printf '%s\n' v* | sort -V | tail -n 1)"
+          git commit -q -m "packages up to $newest"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git" HEAD:refs/heads/packages

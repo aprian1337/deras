@@ -904,6 +904,7 @@ dependencies = [
  "gungraun",
  "insta",
  "proptest",
+ "rustix",
  "serde_json",
  "thiserror",
  "toml",

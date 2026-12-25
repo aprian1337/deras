@@ -810,8 +810,8 @@ jobs:
         with:
           name: site
 
-  systemd:
-    name: systemd unit
+  packaging:
+    name: Packaging
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -825,26 +825,40 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the server
         run: >-
-          python3 .github/scripts/collect.py --check "systemd unit" --parser cargo --
+          python3 .github/scripts/collect.py --check "Packaging" --parser cargo --
           cargo build -p deras-cli --locked --message-format=json-diagnostic-rendered-ansi
       # The runner is a disposable VM with systemd as PID 1, so the unit runs under the real
       # service manager with every sandbox directive in force. A container would need to be
       # privileged to create the namespaces those directives ask for, which tests less.
       - name: Score the unit, then run the node under it
         run: >-
-          python3 .github/scripts/collect.py --check "systemd unit" --parser generic
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic
           --fix "Run sudo packaging/systemd/test-unit.sh target/debug/deras on a Linux machine with systemd." --
           sudo packaging/systemd/test-unit.sh target/debug/deras
       - name: Tune a machine and take it back
         run: >-
-          python3 .github/scripts/collect.py --check "systemd unit" --parser generic
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic
           --fix "Run packaging/test-tune.sh target/debug/deras on a machine with Docker." --
           packaging/test-tune.sh target/debug/deras
+      - name: Run the container image with the compose file
+        run: |
+          strip -o "${RUNNER_TEMP}/deras" target/debug/deras
+          packaging/container/build.sh --amd64 "${RUNNER_TEMP}/deras" -- --load --tag deras:ci
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic \
+            --fix "Build the image with packaging/container/build.sh and run packaging/container/test-image.sh on it." -- \
+            packaging/container/test-image.sh deras:ci
+      - name: Run the image from a Rust test
+        env:
+          DERAS_TEST_IMAGE: deras:ci
+        run: >-
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic
+          --fix "Run DERAS_TEST_IMAGE=deras:ci cargo test -p deras-testcontainers -- --ignored with an image of that name." --
+          cargo test -p deras-testcontainers --locked -- --ignored
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings
         with:
-          name: systemd
+          name: packaging
 
   budgets:
     name: Resource budgets
@@ -930,7 +944,7 @@ jobs:
           esac
           # The release build reports through collect.py on ubuntu-22.04, whose system Python
           # is 3.10, so a change to that script or the findings action builds the release too.
-          release_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|dist-workspace\.toml|release-plz\.toml|crates/deras-cli/Cargo\.toml|\.github/workflows/release-[a-z-]+\.yml|\.github/scripts/(collect|findings)\.py|\.github/actions/findings/.+)$'
+          release_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|dist-workspace\.toml|packaging/(deb|rpm)/.+|packaging/[a-z-]+\.(sh|py)|packaging/deras\.toml|site/public/(_redirects|deras\..+)|release-plz\.toml|crates/deras-cli/Cargo\.toml|\.github/workflows/release-[a-z-]+\.yml|\.github/scripts/(collect|findings)\.py|\.github/actions/findings/.+)$'
           if git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | grep -Eq "${release_paths}"; then
             echo "changed=true" >> "${GITHUB_OUTPUT}"
           else
@@ -953,7 +967,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [mode, fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, systemd, budgets, release-paths, release]
+    needs: [mode, fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, packaging, budgets, release-paths, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

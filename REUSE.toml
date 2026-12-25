@@ -72,3 +72,11 @@ path = "CODE_OF_CONDUCT.md"
 precedence = "override"
 SPDX-FileCopyrightText = "2014-2025 Organization for Ethical Source and contributors; 2026 The Deras Authors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+# Docker's default seccomp profile, from github.com/moby/profiles (seccomp/v0.3.0), with the
+# io_uring system calls allowed.
+[[annotations]]
+path = "packaging/container/seccomp.json"
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2014 The Moby Authors", "2026 The Deras Authors"]
+SPDX-License-Identifier = "Apache-2.0"

@@ -127,8 +127,8 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Signed archives with provenance, an SBOM, checksums checked by the installer | SLSA, Sigstore | #95, #97 |
-| Signed package repositories, never `trusted=yes` | | #96 |
+| Signed archives with provenance, an SBOM, checksums checked by the installer | SLSA, Sigstore | Done: #95; an SBOM for each archive and for the image (#186) |
+| Signed package repositories, never `trusted=yes` | | Done: ADR 0016 (#186) |
 | Updates announced from one signed list that cannot be rolled back; nothing upgrades by itself | The Update Framework, rustup | Done: ADR 0015 (#185) |
 | A hardened service unit with its exposure score checked | `systemd-analyze security` | Done: #98 |
 | Reproducible release builds | PLAN 12.3 | Gap: #128 (M5) |
@@ -175,8 +175,8 @@ On 2026-12-24 the open issues were combined into six, each done in one pull requ
 | #183 | Storage on a running node (#121 storage half, #125, #155, #168) | Done |
 | #184 | Rust SDK, embedded broker, crash tests of a node (#90, #91, #93, #121 server half) | Done |
 | #185 | `deras` command line (#92, #99, #100) | Done |
-| #186 | Linux packages and container image (#96, #97) | Next |
-| #187 | Benchmarks and memory (#94, #134, #157) | |
+| #186 | Linux packages and container image (#96, #97) | Done |
+| #187 | Benchmarks and memory (#94, #134, #157) | Next |
 | #188 | M1 documentation, exit criteria, release 0.0.2 (#101, #102) | Last |
 
 Reproducible archives (#128) are in M5.

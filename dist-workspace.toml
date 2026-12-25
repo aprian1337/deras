@@ -25,3 +25,5 @@ installers = ["shell", "homebrew"]
 tap = "aprian1337/homebrew-tap"
 # `deras upgrade` does this itself, after checking the signed release list (ADR 0015).
 install-updater = false
+# The program names the crates it was built from, which `cargo audit bin` and the SBOMs read.
+cargo-auditable = true

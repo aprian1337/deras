@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds everything a release ships with `dist` and installs it the three ways users will:
-# the shell installer, `cargo binstall`, and Homebrew, from a local web server laid out like
-# GitHub Releases. A tampered archive must be rejected by the installer. Nothing here signs,
-# publishes, or holds a credential beyond reading the repository.
+# Builds everything a release ships with `dist` and installs it the ways users will: the shell
+# installer, `cargo binstall`, and Homebrew, from a local web server laid out like GitHub
+# Releases, and the .deb and .rpm from signed repositories in clean containers. A tampered archive
+# must be rejected by the installer. Nothing here signs, publishes, or holds a credential beyond
+# reading the repository.
 #
 # Called by release-binaries.yml, which signs, attests, and publishes what this builds, and by
 # ci.yml on pull requests that touch the release, so a broken release fails before it merges.
@@ -58,7 +59,8 @@ jobs:
       # No build cache: a release build starts clean so nothing from an earlier run ends up in it.
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-dist@0.34.0
+          # dist has cargo-auditable note in the binary what it was built from, for the SBOM.
+          tool: cargo-dist@0.34.0,cargo-auditable@0.7.8
       - name: Build the archive
         env:
           TAG: ${{ inputs.tag }}
@@ -73,11 +75,42 @@ jobs:
           cd target/distrib
           # macOS has shasum but not always sha256sum.
           shasum -a 256 -c ./*.tar.xz.sha256
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-deb@3.8.0
+      - name: Build the .deb and the .rpm
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Build the .deb and the .rpm" --fix "Run packaging/packages.sh with the binary of the archive. What the packages hold is in crates/deras-cli/Cargo.toml." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          cargo install --quiet --locked cargo-generate-rpm@0.21.1
+          mkdir "$RUNNER_TEMP/archive"
+          tar -xf "target/distrib/deras-cli-${TARGET}.tar.xz" -C "$RUNNER_TEMP/archive" --strip-components 1
+          packaging/packages.sh "$RUNNER_TEMP/archive/deras" "$RUNNER_TEMP/packages"
+          # The same program as a version to come, which the test upgrades to.
+          packaging/packages.sh "$RUNNER_TEMP/archive/deras" "$RUNNER_TEMP/next" 99.0.0
       - name: Report findings
         if: ${{ !cancelled() && inputs.tag == '' }}
         uses: $/.github/actions/findings
         with:
           name: release-build-${{ matrix.target }}
+      # Apart from the archives: a release signs the .rpm files first, which changes them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: packages-${{ matrix.target }}
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: next-${{ matrix.target }}
+          path: ${{ runner.temp }}/next/
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-local-${{ matrix.target }}
@@ -267,3 +300,47 @@ jobs:
         uses: $/.github/actions/findings
         with:
           name: release-install-${{ matrix.runner }}
+
+  packages:
+    name: Install packages (${{ matrix.runner }})
+    needs: local
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - name: Harden the runner (audit outbound traffic)
+        if: ${{ !github.event.repository.private }}
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-${{ matrix.target }}
+          path: ${{ runner.temp }}/packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: next-${{ matrix.target }}
+          path: ${{ runner.temp }}/next
+      - name: Install, upgrade, and remove the packages in clean containers
+        shell: 'python3 .github/scripts/collect.py --check "Release build" --parser generic --step "Install, upgrade, and remove the packages in clean containers" --fix "Run packaging/test-packages.sh on a machine with Docker; the output of the containers that failed is in the log." -- bash --noprofile --norc -eo pipefail {0}'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apt-utils createrepo-c rpm
+          packaging/test-packages.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/next"
+      - name: Report findings
+        if: ${{ !cancelled() && inputs.tag == '' }}
+        uses: $/.github/actions/findings
+        with:
+          name: release-packages-${{ matrix.target }}
