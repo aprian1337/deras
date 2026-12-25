@@ -403,6 +403,7 @@ The result for one partition. Its batches follow the message in the frame's `dat
 | `high_watermark` | `u64` | The offset after the last committed record. |
 | `log_start_offset` | `u64` | The first offset the partition still keeps. |
 | `batch_count` | `u32` | How many batches in `data` are for it. |
+| `next_offset` | `u64` | Where to read on. Past the last batch returned when `filter` left out what follows it, and past the damage with `data_damaged`. |
 
 ### Credits
 
@@ -529,6 +530,7 @@ Every response carries a code, and `Produce` and `Metadata` one per partition or
 | 33 | `storage_full` | `throttled` | The disk reached its limit; produce is refused until retention frees space. |
 | 34 | `storage_error` | `retryable` | The partition hit an I/O error and is recovering. |
 | 35 | `not_enough_replicas` | `retryable` | Fewer in-sync replicas than `acks=quorum` needs (M4). |
+| 36 | `data_damaged` | `fatal` | The disk damaged the records at this offset and nothing can read them; read on from the `next_offset` of the response. Every other offset is served. |
 | 40 | `out_of_order_sequence` | `fatal` | A sequence number gap; the producer must re-initialize. |
 | 41 | `producer_fenced` | `fatal` | A newer instance with the same producer name took over. |
 | 42 | `unknown_producer` | `fatal` | The producer ID expired or was never issued; call `InitProducerId` again. |

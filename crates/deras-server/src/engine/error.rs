@@ -27,6 +27,10 @@ pub fn storage_failure(error: &StorageError) -> Failure {
         StorageError::OffsetOutOfRange { .. } => {
             Failure::new(ErrorCode::OFFSET_OUT_OF_RANGE, error.to_string())
         }
+        StorageError::Damaged(damage) => Failure::new(
+            ErrorCode::DATA_DAMAGED,
+            format!("{damage}; read on from offset {}", damage.resume),
+        ),
         StorageError::DiskFull { .. } => Failure::new(
             ErrorCode::STORAGE_FULL,
             format!("{error}; retry once retention frees space"),

@@ -69,7 +69,7 @@ fn retries_never_write_a_batch_twice_or_leave_a_gap() {
         restarts: 573,
         replayed: 49754,
     }
-    digest 59d6576fe85c5163
+    digest 67efa44e3a6b5eb8
     ");
 }
 

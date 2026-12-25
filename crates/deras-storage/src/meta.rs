@@ -858,11 +858,9 @@ async fn read_whole<F: File>(
     }
     let mut bytes = Vec::new();
     let len = usize::try_from(len).map_err(|_| MetaCorruption::TooLong { file: name, len })?;
-    if len > 0 {
-        read_exact_at(file, &mut bytes, 0, len)
-            .await
-            .map_err(MetaError::io("read metadata log"))?;
-    }
+    read_exact_at(file, &mut bytes, 0, len)
+        .await
+        .map_err(MetaError::io("read metadata log"))?;
     Ok(bytes)
 }
 
@@ -977,6 +975,33 @@ mod tests {
     use super::*;
 
     const DIR: &str = "meta";
+
+    #[test]
+    fn a_record_past_a_break_needs_the_other_copy_to_say_the_same_or_nothing() {
+        let entry = |bytes: &'static [u8]| (Kind::Entry, bytes);
+        let one = entry(b"one");
+        assert!(agrees(one, [].into_iter()));
+        assert!(agrees(one, [entry(b"two"), one].into_iter()));
+        assert!(!agrees(one, [entry(b"two")].into_iter()));
+    }
+
+    #[test]
+    fn a_copy_is_read_up_to_the_longest_there_may_be() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(vec![1; 8], 0).await.0.unwrap();
+            assert_eq!(read_whole(&file, "a", 8).await.unwrap(), [1; 8]);
+            let error = read_whole(&file, "a", 7).await.unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    MetaError::Corrupt(MetaCorruption::TooLong { file: "a", len: 8 })
+                ),
+                "{error}"
+            );
+        });
+    }
 
     fn fs() -> MemFs {
         let fs = MemFs::new();

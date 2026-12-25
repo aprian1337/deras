@@ -90,10 +90,10 @@ mod varint;
 mod view;
 
 pub use builder::{BatchBuilder, NewRecord, Seal};
-pub use encode::{BatchEncoder, set_log_append_time, set_position};
+pub use encode::{BatchEncoder, set_log_append_time, set_position, set_synced_before};
 pub use producer::{ProducerBatch, producer_of, set_producer};
 pub use record::{Header, Headers, Record, RecordView, Records};
-pub use view::{BatchView, Decoded, PackedRecords, decode};
+pub use view::{BatchView, Decoded, HeaderInfo, PackedRecords, decode, decode_header};
 
 /// The magic every batch starts with.
 pub const MAGIC: [u8; 4] = *b"DRSB";
@@ -112,6 +112,14 @@ pub const MIN_BATCH_LEN: usize = HEADER_LEN + BODY_FIXED_LEN;
 
 /// Flag bit 0: some record carries a queue field (see [`reserved`]).
 pub const FLAG_QUEUE_FIELDS: u8 = 0b1;
+
+/// Flag bit 1: every batch of the partition before this one was durable when
+/// this one was written (ADR 0017). The log that stores the batch sets it, or
+/// clears it, whatever the producer sent.
+pub const FLAG_SYNCED_BEFORE: u8 = 0b10;
+
+/// Every flag this build knows.
+const KNOWN_FLAGS: u8 = FLAG_QUEUE_FIELDS | FLAG_SYNCED_BEFORE;
 
 /// Default limit on `batch_len`: 64 MiB of messages, the largest
 /// `max_message_bytes`, plus 1 MiB for headers and record framing.

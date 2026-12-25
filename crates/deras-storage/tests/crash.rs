@@ -458,10 +458,9 @@ fn a_crash_after_a_roll_keeps_the_new_segment() {
     });
 }
 
-/// A newest log that is all zeros, of any length a segment may have, never
-/// held a batch and is created again; one with a byte set past the header,
-/// or longer than a full segment and its seal trailer rounded up to a
-/// block, is corruption. Once a recovery point names the segment, its header
+/// A newest log that is all zeros, of any length, never held a batch and is
+/// created again, also when `max_segment_bytes` was lowered since; one with a
+/// byte set past the header is corruption. Once a recovery point names the segment, its header
 /// was synced before the point: the header is written again, and the batch
 /// the point vouches for reads as damage, unless the log is too short to
 /// hold it.
@@ -475,15 +474,14 @@ fn an_unborn_log_of_any_length_is_created_again() {
 fn unborn_logs(pointed: bool) {
     let config = small(FsyncPolicy::PerBatch);
     let mut cache = TailCache::new(1 << 16);
-    // 8 KiB of batches and the 64-byte trailer, rounded up to 512 bytes.
-    let longest = 8704;
+    // More than a segment of 8 KiB and its seal trailer take.
+    let longest = 65_537;
     for (len, set) in [
         (3584, None),
         (4096, None),
         (4608, None),
         (8192, None),
         (longest, None),
-        (longest + 1, None),
         (8192, Some(8191)),
         (4608, Some(4096)),
     ] {
@@ -541,7 +539,7 @@ fn unborn_logs(pointed: bool) {
                 matches!(&err, StorageError::Damaged(damage) if damage.first == next),
                 "length {len}: {err}"
             );
-        } else if !pointed && set.is_none() && len <= longest {
+        } else if !pointed && set.is_none() {
             let (log, recovery) = opened.unwrap();
             assert_eq!(recovery.active, None, "length {len}");
             assert_eq!(log.next_offset(), next, "length {len}");

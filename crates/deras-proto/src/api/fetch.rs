@@ -113,6 +113,9 @@ wire_struct! {
         pub log_start_offset: Offset,
         /// How many batches in `data` are for it.
         pub batch_count: u32,
+        /// Where to read on. Past the last batch returned when `filter` left
+        /// out what follows it, and past the damage with `data_damaged`.
+        pub next_offset: Offset,
     }
 }
 

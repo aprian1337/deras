@@ -160,6 +160,8 @@ codes! {
     STORAGE_ERROR = 34, "storage_error", Some(ErrorClass::Retryable);
     /// Fewer in-sync replicas than `acks=quorum` needs (M4).
     NOT_ENOUGH_REPLICAS = 35, "not_enough_replicas", Some(ErrorClass::Retryable);
+    /// The disk damaged the records at this offset and nothing can read them; read on from the `next_offset` of the response. Every other offset is served.
+    DATA_DAMAGED = 36, "data_damaged", Some(ErrorClass::Fatal);
     /// A sequence number gap; the producer must re-initialize.
     OUT_OF_ORDER_SEQUENCE = 40, "out_of_order_sequence", Some(ErrorClass::Fatal);
     /// A newer instance with the same producer name took over.
@@ -300,6 +302,7 @@ mod tests {
             (33, "storage_full", Some(Throttled)),
             (34, "storage_error", Some(Retryable)),
             (35, "not_enough_replicas", Some(Retryable)),
+            (36, "data_damaged", Some(Fatal)),
             (40, "out_of_order_sequence", Some(Fatal)),
             (41, "producer_fenced", Some(Fatal)),
             (42, "unknown_producer", Some(Fatal)),
@@ -318,7 +321,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_are_fatal_and_keep_their_number() {
-        for number in [17, 19, 36, 44, 61, 999, u16::MAX] {
+        for number in [17, 19, 37, 44, 61, 999, u16::MAX] {
             let code = ErrorCode::from(number);
             assert_eq!(code.name(), None);
             assert_eq!(code.meaning(), None);

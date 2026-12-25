@@ -125,6 +125,7 @@ fn fetch_results(partitions: usize) -> EncodeFetch {
                 Offset::new(1_000_000),
                 Offset::new(0),
                 4,
+                Offset::new(500_000),
             )
         })
         .collect();

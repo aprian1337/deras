@@ -223,6 +223,23 @@ fn a_damaged_batch_is_never_taken_for_a_retry() {
             ),
             "{result:?}"
         );
+        let mut retry = produced_by(3, 200, (7, 0, 0));
+        let len = retry.len();
+        retry.push(0);
+        let result = partition
+            .append(&mut retry, T1, 0, at_ms(0), &mut cache)
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(PartitionError::Storage(StorageError::Append(
+                    AppendError::NotOneBatch { len: got, batch_len }
+                ))) if (got, batch_len) == (len + 1, len)
+            ),
+            "{result:?}"
+        );
+        let shown = format!("{partition:?}");
+        assert!(shown.starts_with("Partition { dir: \"p\""), "{shown}");
         let mut fenced = produced_by(1, 200, (7, 0, 9));
         fenced.truncate(fenced.len() - 1);
         let result = partition
@@ -332,6 +349,55 @@ fn after_a_crash_the_state_comes_from_the_last_roll_and_the_batches_after_it() {
             }
         }
     });
+}
+
+/// The disk damaged a batch that the state would be rebuilt from: the
+/// partition opens with what the others say, wherever the damage is.
+#[test]
+fn a_damaged_batch_does_not_keep_a_partition_from_opening() {
+    // With the first batch in a snapshot or not.
+    for (stopped, hit) in [(false, 0), (false, 1), (false, 2), (true, 1), (true, 2)] {
+        let fs = partition_fs();
+        let mut cache = TailCache::new(1 << 16);
+        block_on(async {
+            let mut partition = create(&fs, &mut cache).await;
+            let mut len = 0;
+            for id in 0..4 {
+                if stopped && id == 1 {
+                    partition.close(at_ms(0), &mut cache).await.unwrap();
+                    partition = open(&fs, &mut cache).await.0;
+                }
+                let before = partition.log().size_bytes();
+                send(&mut partition, &mut cache, (id, 0, 0), 1)
+                    .await
+                    .unwrap();
+                partition.log_mut().commit(at_ms(0)).await.unwrap();
+                len = partition.log().size_bytes() - before;
+            }
+            drop(partition);
+            fs.crash();
+            let log = Path::new(DIR).join("00000000000000000000.log");
+            assert!(fs.faults().flip_bit(&log, 4096 + hit * len + len / 2, 1));
+
+            let mut cache = TailCache::new(1 << 16);
+            let (mut partition, recovery) = open(&fs, &mut cache).await;
+            assert_eq!(partition.log().damages().len(), 1, "{stopped} {hit}");
+            let known: Vec<u64> = remembered(&partition)
+                .iter()
+                .map(|(producer, _)| producer.id.get())
+                .collect();
+            let others: Vec<u64> = (0..4).filter(|&id| id != hit).collect();
+            assert_eq!(known, others, "{stopped} {hit}");
+            assert_eq!(recovery.batches_replayed, 3 - u64::from(stopped));
+            assert_eq!(recovery.snapshot.is_some(), stopped);
+            // A retry of one that is known is still one, and a new batch is
+            // appended after all of them.
+            let retry = send(&mut partition, &mut cache, (3, 0, 0), 1).await;
+            assert!(matches!(retry, Ok(Produced::Duplicate(_))), "{retry:?}");
+            let next = send(&mut partition, &mut cache, (3, 0, 1), 1).await;
+            assert_eq!(appended(next.unwrap()), (4, 4));
+        });
+    }
 }
 
 #[test]
@@ -563,5 +629,6 @@ fn a_full_partition_refuses_a_new_producer_until_one_is_idle_long_enough() {
         assert_eq!(appended(produced.unwrap()), (1, 1));
         assert_eq!(partition.producers().stats().evicted, 1);
         assert_eq!(partition.expire(at_ms(61_000)), 1);
+        assert_eq!(partition.expire(at_ms(61_000)), 0, "it is forgotten");
     });
 }

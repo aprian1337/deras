@@ -56,7 +56,7 @@ fn fixed_seeds_hold_every_invariant_and_fill_the_disk() {
         reads: 59694,
         crashes: 265,
     }
-    digest 251af1956303baec
+    digest 980b87c2855cec7b
     ");
 }
 

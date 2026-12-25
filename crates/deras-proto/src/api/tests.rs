@@ -1190,7 +1190,7 @@ proptest! {
         filter in option::of(text()),
         partitions in vec((any::<u128>(), position(), any::<u32>()), 0..4),
         status_spec in status_spec(),
-        results in vec((any::<u128>(), any::<u16>(), any::<u64>(), any::<u64>(), any::<u32>()), 0..4),
+        results in vec((any::<u128>(), any::<u16>(), any::<u64>(), any::<u64>(), any::<u32>(), any::<u64>()), 0..4),
     ) {
         let partitions: Vec<_> = partitions
             .iter()
@@ -1203,13 +1203,14 @@ proptest! {
         );
         let results: Vec<_> = results
             .iter()
-            .map(|(uid, code, high, start, count)| {
+            .map(|(uid, code, high, start, count, next)| {
                 FetchPartitionResponse::new(
                     PartitionUid::new(*uid),
                     ErrorCode::new(*code),
                     Offset::new(*high),
                     Offset::new(*start),
                     *count,
+                    Offset::new(*next),
                 )
             })
             .collect();

@@ -239,6 +239,36 @@ fn set_position_rewrites_only_the_header() {
 }
 
 #[test]
+fn a_header_says_whether_the_batches_before_it_were_durable() {
+    for sent in [0, FLAG_QUEUE_FIELDS] {
+        let mut wire = encoded(&info(Compression::None), &RECORDS);
+        wire[5] = sent;
+        for synced in [true, true, false, false, true] {
+            let header: &mut [u8; 64] = wire.first_chunk_mut().unwrap();
+            set_synced_before(header, synced);
+            set_position(header, Offset::new(9), Term::new(4), Link::new(5));
+            let flag = if synced { FLAG_SYNCED_BEFORE } else { 0 };
+            assert_eq!(header[5], sent | flag, "the other flag stays as it was");
+            let info = decode_header(
+                header,
+                info(Compression::None).partition_uid,
+                &Limits::DEFAULT,
+            );
+            assert_eq!(
+                info,
+                Ok(HeaderInfo {
+                    base_offset: Offset::new(9),
+                    term: Term::new(4),
+                    prev_link: Link::new(5),
+                    synced_before: synced,
+                })
+            );
+            assert_eq!(decoded(&wire).synced_before(), synced);
+        }
+    }
+}
+
+#[test]
 fn log_append_time_stamps_the_batch_and_keeps_it_valid() {
     let mut wire = encoded(&info(Compression::Zstd), &RECORDS);
     let before = decoded(&wire).raw_records().to_vec();
@@ -352,8 +382,8 @@ fn rejects_damaged_headers() {
     ));
     assert_eq!(damaged(6, 63, true), BatchError::HeaderLen { found: 63 });
     assert_eq!(
-        damaged(5, 0b10, true),
-        BatchError::UnknownFlags { flags: 0b10 }
+        damaged(5, 0b100, true),
+        BatchError::UnknownFlags { flags: 0b100 }
     );
     assert_eq!(damaged(23, 1, true), BatchError::ReservedNotZero);
     assert!(matches!(

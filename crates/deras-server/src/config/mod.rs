@@ -23,6 +23,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::engine::DataConfig;
 use deras_io::compio::Driver;
 use deras_storage::SpaceConfig;
 use deras_term::Diagnostic;
@@ -122,6 +123,7 @@ pub(crate) struct Config {
     pub(crate) drain_timeout: Setting<Duration>,
     pub(crate) disk_reserve_percent: Setting<u8>,
     pub(crate) disk_check_interval: Setting<Duration>,
+    pub(crate) scrub_bytes_per_sec: Setting<u64>,
 }
 
 impl Default for Config {
@@ -135,6 +137,7 @@ impl Default for Config {
             drain_timeout: Setting::default(Duration::from_millis(5000)),
             disk_reserve_percent: Setting::default(SpaceConfig::DEFAULT.reserve_percent),
             disk_check_interval: Setting::default(SpaceConfig::DEFAULT.check_interval),
+            scrub_bytes_per_sec: Setting::default(DataConfig::DEFAULT.scrub_bytes_per_sec),
         }
     }
 }
@@ -165,6 +168,8 @@ pub(crate) struct Node {
     pub(crate) drain_timeout: Duration,
     /// Free space kept on the data disk, and how often it is read.
     pub(crate) space: SpaceConfig,
+    /// Bytes a second all shards together read to check the data at rest.
+    pub(crate) scrub_bytes_per_sec: u64,
 }
 
 /// A configuration file read from disk.
@@ -331,6 +336,7 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<Loaded, Invalid> {
         driver: config.driver.value,
         drain_timeout: config.drain_timeout.value,
         space,
+        scrub_bytes_per_sec: config.scrub_bytes_per_sec.value,
     };
     Ok(Loaded {
         config,

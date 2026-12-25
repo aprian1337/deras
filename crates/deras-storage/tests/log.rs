@@ -19,7 +19,7 @@ use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
 use deras_io::{DirectBuf, File, Fs, Instant, OpenMode};
-use deras_proto::batch::{Attributes, Link};
+use deras_proto::batch::{self, Attributes, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog,
@@ -803,6 +803,160 @@ fn recovery_cuts_a_torn_tail_and_keeps_every_committed_batch() {
             "recovery syncs once"
         );
         assert_eq!(fs.stats().syncs, fs.stats().syncs);
+    });
+}
+
+/// Appends a batch for each size, all in one commit.
+async fn flush(
+    log: &mut PartitionLog<MemFs>,
+    sizes: &[usize],
+    cache: &mut TailCache,
+) -> Vec<(u64, Vec<u8>)> {
+    let mut batches = Vec::new();
+    for &size in sizes {
+        let mut batch = produced(1, size, 0, 0);
+        let at = log.append(&mut batch, T1, 0, cache).await.unwrap();
+        batches.push((u64::from(at.position.get()), batch));
+    }
+    log.commit(Instant::ZERO).await.unwrap();
+    batches
+}
+
+/// Flushes the batches of `flushes` one flush at a time, crashes, flips a
+/// bit in each of the batches `damaged`, and opens the log again. Returns
+/// the log, what recovery found, and the batches as they were.
+async fn damaged_past_the_point(
+    flushes: &[&[usize]],
+    damaged: &[usize],
+    cache: &mut TailCache,
+) -> (PartitionLog<MemFs>, Recovery, Vec<(u64, Vec<u8>)>) {
+    let fs = partition_fs();
+    let mut log = create(&fs, small(), cache).await;
+    let mut batches = Vec::new();
+    for sizes in flushes {
+        batches.extend(flush(&mut log, sizes, cache).await);
+    }
+    assert_eq!(
+        log.recovery_offset(),
+        Offset::ZERO,
+        "no point past the start"
+    );
+    assert_eq!(log.segment_count(), 1);
+    drop(log);
+    fs.crash();
+    for &i in damaged {
+        let (at, batch) = &batches[i];
+        let middle = at + batch.len() as u64 / 2;
+        assert!(fs.faults().flip_bit(&log_path(0, FileKind::Log), middle, 3));
+    }
+    let (log, recovery) = open(&fs, small(), cache).await.unwrap();
+    (log, recovery, batches)
+}
+
+/// A batch says in its header that all before it was synced, so a hole
+/// before it is damage: nothing after the hole is cut, and the hole is
+/// reported (ADR 0017).
+#[test]
+fn a_hole_before_a_later_flush_is_damage_and_not_the_end() {
+    // Batches of several blocks, and a flush with more than one batch.
+    let flushes: [&[usize]; 5] = [&[700], &[900], &[600, 800], &[1200], &[500, 400]];
+    // The batches hit, and the range of offsets reported.
+    let cases: [(&[usize], (u64, u64)); 7] = [
+        (&[0], (0, 1)),
+        (&[1], (1, 2)),
+        // The first of a flush, the second, and both.
+        (&[2], (2, 3)),
+        (&[3], (3, 4)),
+        (&[2, 3], (2, 4)),
+        // No index says where the batch between two holes belongs: one range
+        // holds it too.
+        (&[1, 3], (1, 4)),
+        (&[0, 1, 2, 3, 4], (0, 5)),
+    ];
+    let mut cache = TailCache::new(1 << 16);
+    for (hit, range) in cases {
+        block_on(async {
+            let (mut log, recovery, batches) =
+                damaged_past_the_point(&flushes, hit, &mut cache).await;
+            let recovered = recovery.active.unwrap();
+            assert_eq!(log.next_offset(), Offset::new(7), "{hit:?}: {recovered:?}");
+            assert_eq!(recovered.torn, None, "{hit:?}");
+            assert!(!recovered.index_rebuilt, "no point, so nothing to rebuild");
+            let found: Vec<_> = log
+                .damages()
+                .iter()
+                .map(|d| (d.first.get(), d.resume.get()))
+                .collect();
+            assert_eq!(found, [range], "{hit:?}");
+            for (i, (_, batch)) in batches.iter().enumerate() {
+                let mut out = Vec::new();
+                let read = log
+                    .read(
+                        Offset::new(i as u64),
+                        1,
+                        &mut out,
+                        &mut cache,
+                        &mut segment_cache(4),
+                    )
+                    .await;
+                if (range.0..range.1).contains(&(i as u64)) {
+                    assert!(
+                        matches!(read, Err(StorageError::Damaged(_))),
+                        "{hit:?}: {i}"
+                    );
+                } else {
+                    read.unwrap();
+                    assert_eq!(&out, batch, "{hit:?}: {i}");
+                }
+            }
+            // The log goes on after them.
+            flush(&mut log, &[300], &mut cache).await;
+            assert_eq!(log.committed_offset(), Offset::new(8));
+        });
+    }
+}
+
+/// What the last flush wrote has no later batch to speak for it: a hole in
+/// it may be the write the crash tore, and the log ends there.
+#[test]
+fn a_hole_in_the_last_flush_is_a_torn_write() {
+    let flushes: [&[usize]; 3] = [&[700], &[900], &[600, 800, 500]];
+    let mut cache = TailCache::new(1 << 16);
+    for (hit, kept) in [(2, 2), (3, 3), (4, 4)] {
+        block_on(async {
+            let (log, recovery, _) = damaged_past_the_point(&flushes, &[hit], &mut cache).await;
+            let recovered = recovery.active.unwrap();
+            assert_eq!(log.next_offset(), Offset::new(kept), "{hit}");
+            assert!(recovered.torn.is_some(), "{hit}: {recovered:?}");
+            assert_eq!(log.damages(), [], "{hit}");
+        });
+    }
+}
+
+fn says_synced_before(batch: &[u8]) -> bool {
+    match batch::decode(batch, PARTITION, &batch::Limits::default()).unwrap() {
+        batch::Decoded::Batch(view, _) => view.synced_before(),
+        batch::Decoded::Incomplete { .. } => panic!("a whole batch"),
+    }
+}
+
+/// The log says what it synced, whatever the producer's bytes say.
+#[test]
+fn only_the_first_batch_of_a_flush_vouches_for_those_before_it() {
+    let fs = partition_fs();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        for (sent, synced) in [(false, true), (true, false), (false, false)] {
+            let mut batch = produced(1, 100, 0, 0);
+            batch::set_synced_before(batch.first_chunk_mut().unwrap(), sent);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            assert_eq!(says_synced_before(&batch), synced);
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        let mut batch = produced(1, 100, 0, 0);
+        log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+        assert!(says_synced_before(&batch));
     });
 }
 

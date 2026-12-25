@@ -1965,3 +1965,260 @@ fn a_produce_is_counted_until_its_answer_is_taken() {
     drop(done);
     assert_eq!(unwritten.used(), 0);
 }
+
+/// Flips a bit in the middle of the batch that holds `offset`, which `shard`
+/// wrote alone in one segment with the batches before it, each `len` bytes.
+fn damage_batch(fs: &MemFs, index: u64, len: usize) {
+    let log = Path::new("p").join("00000000000000000000.log");
+    let middle = 4096 + index * len as u64 + len as u64 / 2;
+    assert!(fs.faults().flip_bit(&log, middle, 1));
+}
+
+/// A shard over partition `P`, with ten batches of one record on its disk
+/// and none in its caches, and how long each batch is.
+fn ten_batches_on_disk(config: DataConfig) -> (MemFs, Partitions<MemFs, u32>, usize) {
+    let fs = MemFs::new();
+    let settings = StreamSettings::default;
+    let mut shard = shard_on(&fs, config, settings(), LogConfig::DEFAULT);
+    let batch = orders(1);
+    for _ in 0..10 {
+        shard
+            .submit(produce(core::slice::from_ref(&batch)), 1)
+            .unwrap();
+        step(&mut shard, 1);
+    }
+    assert_eq!(block_on(shard.stop(&stopping(), at(1), WALL)), 0);
+    assert!(shard.is_empty());
+    let mut shard = Partitions::new(fs.clone(), config).unwrap();
+    let open = OpenPartition {
+        uid: P,
+        dir: "p".into(),
+        log: LogConfig::DEFAULT,
+        stream: stream(settings()),
+        offsets: Arc::new(Offsets::new()),
+    };
+    block_on(shard.open(open, WALL, at(0))).unwrap();
+    (fs, shard, batch.len())
+}
+
+fn stopping() -> Failure {
+    Failure::new(ErrorCode::SHUTTING_DOWN, "stopping")
+}
+
+#[test]
+fn damaged_records_are_refused_reported_once_and_served_around() {
+    let (fs, mut shard, len) = ten_batches_on_disk(DataConfig::small());
+    assert_eq!(shard.take_notices().count(), 0, "a clean stop has no news");
+    assert_eq!(shard.health(), StorageHealth::default());
+    damage_batch(&fs, 4, len);
+    for _ in 0..2 {
+        shard
+            .submit(read(Position::Offset(Offset::new(4))), 1)
+            .unwrap();
+        let done = settle(&mut shard, 1);
+        let answer = read_done(&done[0].1);
+        let failure = answer.failure.as_ref().unwrap();
+        assert_eq!(failure.code, ErrorCode::DATA_DAMAGED, "{failure:?}");
+        assert!(
+            failure.message.ends_with("read on from offset 5") && answer.next_offset.get() == 5,
+            "{failure:?}"
+        );
+        assert_eq!(answer.data, [0_u8; 0]);
+    }
+    let notices: Vec<_> = shard.take_notices().collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].is_warning());
+    let text = notices[0].to_string();
+    assert!(text.starts_with("stream orders, partition "), "{text}");
+    assert!(
+        text.contains("offsets 4 up to 5 are damaged on disk"),
+        "{text}"
+    );
+    assert_eq!(shard.health().damaged_ranges, 1);
+    for offset in (0..10).filter(|&offset| offset != 4) {
+        assert_eq!(value_at(&mut shard, Offset::new(offset)), b"value");
+    }
+}
+
+#[test]
+fn a_subscription_reads_on_after_damage_and_the_log_says_so() {
+    let (fs, mut shard, len) = ten_batches_on_disk(DataConfig::small());
+    damage_batch(&fs, 4, len);
+    shard
+        .submit(
+            DataOp::Subscribe(SubscribeOp {
+                partition: P,
+                id: SubscriptionId(1),
+                position: Position::Earliest,
+                filter: None,
+                records: 100,
+                bytes: 1 << 20,
+            }),
+            1,
+        )
+        .unwrap();
+    let mut batches = 0;
+    for ms in 1..20 {
+        for (_, done) in settle(&mut shard, ms) {
+            if let Done::Pushed(push) = done {
+                batches += push.batch_count;
+            }
+        }
+    }
+    assert_eq!(batches, 9);
+    assert_eq!(shard.take_notices().count(), 1);
+}
+
+#[test]
+fn a_crash_that_tore_a_write_is_said_at_the_next_start() {
+    let (fs, shard, len) = ten_batches_on_disk(DataConfig::small());
+    drop(shard);
+    // Nothing follows the point of the clean stop, so what is there now was
+    // being written when the machine stopped.
+    let log = Path::new("p").join("00000000000000000000.log");
+    block_on(async {
+        let file = fs.open(&log, OpenMode::Existing).await.unwrap();
+        let end = 4096 + 10 * len as u64;
+        file.write_at(vec![7; 100], end).await.0.unwrap();
+        file.sync_data().await.unwrap();
+    });
+    let mut shard = Partitions::<_, u32>::new(fs, DataConfig::small()).unwrap();
+    let open = OpenPartition {
+        uid: P,
+        dir: "p".into(),
+        log: LogConfig::DEFAULT,
+        stream: stream(StreamSettings::default()),
+        offsets: Arc::new(Offsets::new()),
+    };
+    block_on(shard.open(open, WALL, at(0))).unwrap();
+    let notices: Vec<_> = shard.take_notices().collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(!notices[0].is_warning(), "nothing was lost");
+    let text = notices[0].to_string();
+    assert!(
+        text.contains("recovery cut an incomplete write of 100 bytes after offset 10"),
+        "{text}"
+    );
+    assert_eq!(shard.health().torn_bytes, 100);
+}
+
+/// Steps `shard` at each of its deadlines until `until`, in milliseconds.
+fn run_until(shard: &mut Partitions<MemFs, u32>, until: u64) {
+    while let Some(next) = shard.next_deadline().filter(|&next| next <= at(until)) {
+        block_on(shard.step(next, WALL));
+    }
+}
+
+#[test]
+fn the_scrubber_finds_damage_nobody_read_within_its_budget() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1000;
+    let (fs, mut shard, len) = ten_batches_on_disk(config);
+    // A second partition, so that a pass has more than one turn.
+    let q = PartitionUid::new(P.get() + 1);
+    let other = stream(StreamSettings::default());
+    open_another(&mut shard, &fs, (q, "q"), other, LogConfig::DEFAULT);
+    damage_batch(&fs, 4, len);
+    // It starts a minute after the shard does.
+    run_until(&mut shard, 59_999);
+    assert_eq!(shard.health(), StorageHealth::default());
+    run_until(&mut shard, 60_000);
+    let total = 10 * len as u64;
+    assert_eq!(shard.health().scrubbed_bytes, total);
+    assert_eq!(shard.health().damaged_ranges, 1);
+    assert_eq!(shard.take_notices().count(), 1);
+    // What it read it pays for in time, before the other partition's turn.
+    assert_eq!(shard.health().scrub_passes, 0);
+    let paid = 60_000 + total;
+    assert_eq!(shard.next_deadline(), Some(at(paid)));
+    run_until(&mut shard, paid);
+    assert_eq!(shard.health().scrub_passes, 1);
+    // The next pass begins a day after this one, and says nothing new.
+    let day = 24 * 60 * 60 * 1000;
+    assert_eq!(shard.next_deadline(), Some(at(60_000 + day)));
+    run_until(&mut shard, 60_000 + day);
+    assert_eq!(shard.health().scrubbed_bytes, 2 * total);
+    assert_eq!(shard.take_notices().count(), 0);
+}
+
+#[test]
+fn the_scrubber_waits_for_requests_but_not_for_ever() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1000;
+    // Reads of blocks from the files, which `hold_direct_reads` keeps under
+    // way, make the disk busy.
+    config.tail_cache_bytes = 0;
+    let (fs, mut shard, _) = ten_batches_on_disk(config);
+    fs.faults().hold_direct_reads(true);
+    shard.submit(read(Position::Earliest), 1).unwrap();
+    assert_eq!(step(&mut shard, 1), []);
+    assert!(shard.reads_files());
+    run_until(&mut shard, 64_999);
+    assert_eq!(shard.health().scrubbed_bytes, 0);
+    run_until(&mut shard, 65_100);
+    assert!(shard.health().scrubbed_bytes > 0, "it is late enough");
+}
+
+#[test]
+fn the_scrubber_stops_while_the_disk_is_full_or_it_is_off() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1 << 20;
+    let (_, mut shard, _) = ten_batches_on_disk(config);
+    shard.space.no_space();
+    run_until(&mut shard, 90_000);
+    assert_eq!(shard.health().scrubbed_bytes, 0);
+
+    config.scrub_bytes_per_sec = 0;
+    let (_, shard, _) = ten_batches_on_disk(config);
+    assert_eq!(shard.next_deadline(), None, "it is off");
+}
+
+#[test]
+fn a_partition_the_scrubber_cannot_read_is_said_and_passed() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1 << 30;
+    let (fs, mut shard, _) = ten_batches_on_disk(config);
+    fs.faults().fail_next_read(std::io::ErrorKind::Other);
+    run_until(&mut shard, 61_000);
+    assert_eq!(shard.health().scrub_errors, 1);
+    assert_eq!(shard.health().scrub_passes, 1);
+    let notices: Vec<_> = shard.take_notices().collect();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0]
+            .to_string()
+            .contains("the scrubber cannot read it"),
+        "{}",
+        notices[0]
+    );
+}
+
+#[test]
+fn stopping_does_the_queued_work_and_ends_what_waits() {
+    let mut shard = default_shard();
+    shard.submit(watch(0, 60_000, 7), 1).unwrap();
+    step(&mut shard, 1);
+    shard.submit(watch(9, 60_000, 8), 2).unwrap();
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    assert_eq!(block_on(shard.stop(&stopping(), at(2), WALL)), 0);
+    let done: Vec<_> = shard.take_done().collect();
+    let answered: Vec<_> = done.iter().map(|(reply, _)| *reply).collect();
+    assert_eq!(answered, [3, 1, 2], "{done:?}");
+    assert_eq!(code(&done[0].1), None, "{done:?}");
+    // What comes later finds no partition.
+    shard.submit(read(Position::Earliest), 4).unwrap();
+    let done = step(&mut shard, 3);
+    let failure = read_done(&done[0].1).failure.as_ref().unwrap();
+    assert_eq!(failure.code, ErrorCode::UNKNOWN_PARTITION);
+    assert_eq!(shard.next_deadline(), None);
+}
+
+#[test]
+fn a_partition_that_cannot_be_closed_is_counted() {
+    let fs = MemFs::new();
+    let settings = StreamSettings::default();
+    let mut shard = shard_on(&fs, DataConfig::small(), settings, LogConfig::DEFAULT);
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    assert_eq!(block_on(shard.stop(&stopping(), at(1), WALL)), 1);
+}

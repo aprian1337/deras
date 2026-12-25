@@ -114,6 +114,7 @@ impl Embedded {
         let (ready_tx, ready) = mpsc::channel();
         let (events, _) = mpsc::channel::<Event>();
         let epoch = Instant::now();
+        let stops = shard::Stops::new(shards);
         let rings = ring::ports(shards, ring::capacity_for(shards));
         let wiring = bound
             .shards
@@ -142,6 +143,7 @@ impl Embedded {
                 epoch,
                 ring,
                 boot,
+                stops: Arc::clone(&stops),
             };
             let (ready, events) = (ready_tx.clone(), events.clone());
             let sink: Sink = options.log.clone().unwrap_or_else(|| Arc::new(|_| {}));

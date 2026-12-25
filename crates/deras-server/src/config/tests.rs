@@ -70,6 +70,7 @@ fn defaults_need_no_input() {
             driver: Driver::Auto,
             drain_timeout: Duration::from_secs(5),
             space: deras_storage::SpaceConfig::DEFAULT,
+            scrub_bytes_per_sec: 8 << 20,
         }
     );
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
@@ -643,10 +644,12 @@ fn the_disk_reserve_is_checked_by_the_storage_layer() {
         &[
             ("DERAS_STORAGE_DISK_RESERVE_PERCENT", "10"),
             ("DERAS_STORAGE_DISK_CHECK_INTERVAL_MS", "250"),
+            ("DERAS_STORAGE_SCRUB_BYTES_PER_SEC", "1048576"),
         ],
         &[],
     )
     .unwrap();
     assert_eq!(loaded.node.space.reserve_percent, 10);
     assert_eq!(loaded.node.space.check_interval, Duration::from_millis(250));
+    assert_eq!(loaded.node.scrub_bytes_per_sec, 1 << 20);
 }

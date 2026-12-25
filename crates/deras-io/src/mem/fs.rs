@@ -272,6 +272,7 @@ struct Faults {
     fail_next_write: Option<io::ErrorKind>,
     fail_next_sync: Option<io::ErrorKind>,
     fail_next_remove: Option<io::ErrorKind>,
+    fail_next_read: Option<io::ErrorKind>,
     short_next_read: Option<usize>,
     short_next_write: Option<usize>,
     /// The next write lands this many bytes away from where it was aimed.
@@ -639,6 +640,12 @@ impl FsFaults {
     /// Makes the next removal of a file fail with `kind`, removing nothing.
     pub fn fail_next_remove(&self, kind: io::ErrorKind) {
         self.inner.borrow_mut().faults.fail_next_remove = Some(kind);
+    }
+
+    /// Makes the next read fail with `kind`, as a disk does that cannot read
+    /// a sector.
+    pub fn fail_next_read(&self, kind: io::ErrorKind) {
+        self.inner.borrow_mut().faults.fail_next_read = Some(kind);
     }
 
     /// Limits the next read to at most `max` bytes.
@@ -1040,6 +1047,9 @@ fn index(pos: u64) -> io::Result<usize> {
 impl File for MemFile {
     async fn read_at(&self, mut buf: Vec<u8>, pos: u64) -> BufResult<usize> {
         let result = self.with(|contents, faults, stats| {
+            if let Some(kind) = faults.fail_next_read.take() {
+                return Err(kind.into());
+            }
             let start = index(pos)?;
             let available = contents.current.len().saturating_sub(start);
             let mut n = available.min(buf.capacity() - buf.len());
@@ -1127,6 +1137,9 @@ impl File for MemFile {
             return (Err(e), buf);
         }
         let result = self.with(|contents, faults, stats| {
+            if let Some(kind) = faults.fail_next_read.take() {
+                return Err(kind.into());
+            }
             let start = index(pos)?;
             let available = contents.current.len().saturating_sub(start);
             let mut n = available.min(len);
@@ -1470,6 +1483,20 @@ mod tests {
             assert!(file.sync_data().await.is_err());
             fs.crash();
             assert_eq!(file.size().await.unwrap(), 0);
+        });
+    }
+
+    #[test]
+    fn a_failed_read_fires_once() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("a"), OpenMode::Create).await.unwrap();
+            file.write_at(vec![1, 2, 3], 0).await.0.unwrap();
+            fs.faults().fail_next_read(io::ErrorKind::Other);
+            let (read, buf) = file.read_at(Vec::with_capacity(3), 0).await;
+            assert_eq!(read.unwrap_err().kind(), io::ErrorKind::Other);
+            let (read, buf) = file.read_at(buf, 0).await;
+            assert_eq!((read.unwrap(), buf), (3, vec![1, 2, 3]));
         });
     }
 

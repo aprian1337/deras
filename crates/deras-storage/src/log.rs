@@ -30,7 +30,7 @@ use crate::raft_state::{self, RaftState, StateFiles, StateLoad};
 use crate::retention::{
     IoBudget, RemovedSegment, Retained, Retention, RetentionReason, Roll, SEGMENT_DELETE_OPS,
 };
-use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment};
+use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment, Synced};
 use crate::segment_cache::{ColdRead, SegmentCache};
 use crate::space::{DiskFull, FullCause};
 use crate::state::Appended;
@@ -431,7 +431,10 @@ impl<S: Fs> PartitionLog<S> {
             partition,
             newest,
             expected,
-            point,
+            Synced {
+                point,
+                unpointed: config.checkpoint_bytes,
+            },
             config.segment,
         )
         .await;
@@ -445,7 +448,7 @@ impl<S: Fs> PartitionLog<S> {
                 corruption: corruption @ (Corruption::Header(_) | Corruption::FileSize { .. }),
             }) if position.get() == 0
                 && !pointed
-                && segment::is_unborn(&fs, &dir, newest, config.segment).await? =>
+                && segment::is_unborn(&fs, &dir, newest).await? =>
             {
                 // A segment's header is synced before its first batch is
                 // written, so a segment without one never held a batch.
@@ -904,6 +907,8 @@ impl<S: Fs> PartitionLog<S> {
     ) -> Result<Appended, StorageError> {
         let next_offset = self.next_offset;
         let (config, roll_at) = (self.config, self.roll);
+        // What the last commit synced is on disk before this batch is.
+        let synced_before = self.durable == next_offset;
         if self.state_failed {
             return Err(StorageError::Poisoned);
         }
@@ -928,6 +933,7 @@ impl<S: Fs> PartitionLog<S> {
             }
             .into());
         };
+        batch::set_synced_before(header, synced_before);
         batch::set_position(header, next_offset, term, active.last_link());
         let len = u64::try_from(batch.len()).unwrap_or(u64::MAX);
         let created = active.header().created_at_ms;
@@ -1554,13 +1560,20 @@ impl<S: Fs> PartitionLog<S> {
 
     /// Syncs every appended batch, takes a recovery point after them so the
     /// next start reads none of them again, and gives up the log's place in
-    /// `cache`.
+    /// `cache`, which it does before it returns the rest as a future.
     ///
     /// # Errors
     ///
     /// As for [`commit`](Self::commit); the log is closed either way.
-    pub async fn close(mut self, cache: &mut TailCache) -> Result<(), StorageError> {
+    pub fn close(
+        self,
+        cache: &mut TailCache,
+    ) -> impl Future<Output = Result<(), StorageError>> + use<S> {
         cache.release(self.slot);
+        self.finish()
+    }
+
+    async fn finish(mut self) -> Result<(), StorageError> {
         if self.active.is_none() && self.unborn.is_some() {
             // The roll that left the next segment unborn synced everything,
             // and no point can be taken until the next segment exists.

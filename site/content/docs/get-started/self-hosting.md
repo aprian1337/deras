@@ -41,6 +41,18 @@ A full data disk is a normal condition, not a crash. Each shard keeps `storage.d
 
 Only retention frees space: shorten `retention_ms` or `retention_bytes` on the streams that hold the most, or give the disk more room. Each shard also keeps the disk's total, free and reserved bytes, whether it is full, and how many writes it refused; the metrics endpoint that exports them, with an alert on the full gauge, arrives with the admin API in M3.
 
+## When the disk damages data
+
+Disks return wrong bytes now and then, most often in files nobody has read for months. The node reads through its data in the background and checks it, and logs what it finds once:
+
+```text
+[shard-0] warning: stream orders, partition 5b1f…: offsets 41200 up to 41260 are damaged on disk: …
+```
+
+A fetch of those offsets fails with `data_damaged` and says where to read on, a subscription goes on after them, and everything else is served. Restore the records from a backup or from whoever produced them, and look at the disk's own health with `smartctl`.
+
+The checks read 8 MiB a second at most, across all shards, and wait while clients keep the disk busy. A terabyte takes about 36 hours, and a new pass starts a day after the last one did at the earliest. `storage.scrub_bytes_per_sec` changes the rate, and `0` turns the checks off.
+
 ## From one node to a cluster
 
 A second and third node join with a token printed by the first, and the cluster spreads partitions across them on its own. [Scaling](@/docs/how-it-works/scaling.md) explains how partitions are placed on nodes and on the cores of each node, and what happens when you add or remove a node.

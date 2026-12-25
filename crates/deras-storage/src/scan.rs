@@ -13,7 +13,9 @@ use core::ops::ControlFlow;
 use std::io;
 
 use deras_io::File;
-use deras_proto::batch::{Decoded, Limits, Link, MAGIC, MIN_BATCH_LEN, decode};
+use deras_proto::batch::{
+    Decoded, HEADER_LEN, HeaderInfo, Limits, Link, MAGIC, MIN_BATCH_LEN, decode, decode_header,
+};
 use deras_proto::{Offset, PartitionUid, Term};
 
 use crate::error::{Corruption, Position, StorageError};
@@ -21,6 +23,8 @@ use crate::segment_cache::{SegmentCache, SegmentTag};
 
 /// Bytes read at a time by a scan of a whole segment.
 pub(crate) const SEQUENTIAL_CHUNK: usize = 64 * 1024;
+
+static ZEROS: [u8; 4096] = [0; 4096];
 
 /// Bytes read at a time by a scan from an index entry: the batches up to the
 /// next entry, `interval` bytes, and most often the one batch that ends past it.
@@ -305,6 +309,66 @@ pub(crate) async fn resync<F: File>(
     Ok(None)
 }
 
+/// What a chunk has in common with the next, so that one of them holds a
+/// header whole: all of it but a byte.
+const HEADER_OVERLAP: usize = HEADER_LEN - 1;
+
+/// The batch with the highest offset past `first`, of those that start at
+/// `from` or later and before `until`, whose header says that every batch before it was
+/// durable when it was written, and where it was found.
+///
+/// The header is enough: it passes its checks only if it was written whole,
+/// and what it says of the batches before it holds whatever became of its own
+/// body. Offsets that `fits` refuses are none of the segment's.
+pub(crate) async fn last_synced_before<F: File>(
+    mut bounds: Bounds<'_, F>,
+    mut from: u32,
+    until: u32,
+    first: Offset,
+    fits: impl Fn(Offset) -> bool,
+    scratch: &mut Vec<u8>,
+) -> Result<Option<(u32, HeaderInfo)>, StorageError> {
+    let mut last: Option<(u32, HeaderInfo)> = None;
+    // Where a header that starts right before `until` ends.
+    let end = u64::from(bounds.end).min(u64::from(until) + HEADER_OVERLAP as u64);
+    // Each round moves `from` forward by at least one byte of the file.
+    while u64::from(from) + HEADER_LEN as u64 <= end {
+        let want = usize::try_from(end - u64::from(from))
+            .unwrap_or(usize::MAX)
+            .min(SEQUENTIAL_CHUNK);
+        scratch.clear();
+        bounds
+            .source
+            .read_exact_at(bounds.end, scratch, u64::from(from), want)
+            .await
+            .map_err(StorageError::io("read segment"))?;
+        // Space that was never written is long, and quick to pass over.
+        let unwritten = scratch.chunks(ZEROS.len()).all(|c| c == &ZEROS[..c.len()]);
+        let mut at = if unwritten { scratch.len() } else { 0 };
+        while let Some(found) = memchr_magic(&scratch[at..]) {
+            let start = at + found;
+            let position = from
+                + u32::try_from(start)
+                    .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
+            if let Some(header) = scratch[start..].first_chunk::<HEADER_LEN>()
+                && let Ok(info) = decode_header(header, bounds.partition, &bounds.limits)
+                && info.synced_before
+                && info.base_offset > first
+                && fits(info.base_offset)
+                && last.is_none_or(|(_, best)| best.base_offset <= info.base_offset)
+            {
+                last = Some((position, info));
+            }
+            at = start + 1;
+        }
+        // A header the chunk cuts is read whole with the next.
+        let consumed = scratch.len().saturating_sub(HEADER_OVERLAP).max(1);
+        from += u32::try_from(consumed)
+            .unwrap_or_else(|_| unreachable!("a chunk is shorter than a segment"));
+    }
+    Ok(last)
+}
+
 /// Where the batch magic first starts in `bytes`.
 fn memchr_magic(bytes: &[u8]) -> Option<usize> {
     bytes
@@ -571,6 +635,44 @@ mod tests {
         let file = file_with(&fs, usize::try_from(end).unwrap(), 0, &[]);
         let (found, reads) = resync_after(&fs, &file, after, end);
         assert_eq!((found, reads), (None, 1));
+    }
+
+    /// Only a header after the first offset is proof of what came before it,
+    /// and only in the space searched.
+    #[test]
+    fn the_last_synced_header_is_past_the_first_offset_and_before_the_end() {
+        let fs = MemFs::new();
+        let mut batch = batch(7, 10);
+        let header = batch.first_chunk_mut().unwrap();
+        deras_proto::batch::set_synced_before(header, true);
+        deras_proto::batch::set_position(header, Offset::new(7), Term::new(1), Link::new(3));
+        // Its body is gone, and the header lies across two chunks.
+        batch.truncate(HEADER_LEN);
+        let at = 3 * SEQUENTIAL_CHUNK - 20;
+        let len = 4 * SEQUENTIAL_CHUNK;
+        let file = file_with(&fs, len, at, &batch);
+        let find = |from: u32, until: u32, first: u64, fits: bool| {
+            let bounds = Bounds {
+                source: Source::File(&file),
+                partition: PARTITION,
+                limits: Limits::DEFAULT,
+                end: u32::try_from(len).unwrap(),
+                chunk: SEQUENTIAL_CHUNK,
+            };
+            let first = Offset::new(first);
+            let mut scratch = Vec::new();
+            let search = last_synced_before(bounds, from, until, first, |_| fits, &mut scratch);
+            let found = block_on(search).unwrap();
+            found.map(|(position, info)| (position, info.base_offset.get(), info.prev_link.get()))
+        };
+        let at = u32::try_from(at).unwrap();
+        for from in [0, 1, at] {
+            assert_eq!(find(from, at + 1, 6, true), Some((at, 7, 3)), "{from}");
+        }
+        assert_eq!(find(0, at + 1, 7, true), None, "nothing lies before it");
+        assert_eq!(find(0, at + 1, 6, false), None);
+        assert_eq!(find(0, at, 6, true), None);
+        assert_eq!(find(at + 1, u32::MAX, 6, true), None);
     }
 
     #[test]

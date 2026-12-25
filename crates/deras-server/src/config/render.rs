@@ -334,6 +334,7 @@ mod tests {
         [storage]
         disk_reserve_percent = 5  # default
         disk_check_interval_ms = 1000  # default
+        scrub_bytes_per_sec = 8388608  # default
         "#);
     }
 

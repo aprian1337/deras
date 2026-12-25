@@ -32,6 +32,45 @@ fn a_time_past_the_system_clock_is_a_year_away() {
     assert!(away <= Duration::from_hours(365 * 24), "{away:?}");
 }
 
+// Stopping
+
+#[test]
+fn a_shard_keeps_its_partitions_until_every_shard_has_drained() {
+    let stops = Stops::new(2);
+    runtime(deras_io::compio::Driver::Polling)
+        .unwrap()
+        .block_on(async {
+            let first = Arc::clone(&stops);
+            let first = compio::runtime::spawn(async move { first.all_drained().await });
+            compio::time::sleep(3 * DRAIN_POLL).await;
+            assert!(!first.is_finished(), "the other shard still serves");
+            compio::time::timeout(Duration::from_secs(10), stops.all_drained())
+                .await
+                .expect("both have drained");
+            compio::time::timeout(Duration::from_secs(10), first)
+                .await
+                .expect("both have drained")
+                .unwrap();
+        });
+}
+
+#[test]
+fn only_the_last_shard_to_close_marks_the_stop() {
+    let stops = Stops::new(3);
+    assert_eq!([(); 3].map(|()| stops.closed()), [false, false, true]);
+}
+
+#[test]
+fn only_connections_past_the_deadline_are_cut_off() {
+    assert_eq!(cut_off(false, 0), None);
+    assert_eq!(cut_off(false, 3), None);
+    assert_eq!(cut_off(true, 0), None, "it waited for another shard");
+    assert_eq!(
+        cut_off(true, 3).as_deref(),
+        Some("drain deadline passed, closing 3 connections")
+    );
+}
+
 // Read buffer
 
 #[test]

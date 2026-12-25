@@ -12,6 +12,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Poll, Waker};
 use std::time::Duration;
@@ -49,6 +50,12 @@ pub(crate) const MAX_CONNECTIONS: usize = 10_000;
 /// before it ends what is left with `shutting_down`.
 const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
+/// How often a shard looks whether the connections it drains are done.
+const DRAIN_POLL: Duration = Duration::from_millis(5);
+
+/// How long a stopping shard may take to close its partitions.
+pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Each connection starts with this much room to read into. It grows to fit
 /// a larger frame as its bytes arrive, and shrinks back once the frame is
 /// handled, so an idle connection holds little.
@@ -81,6 +88,7 @@ pub(crate) struct Config {
     pub(crate) ring: Ring,
     /// How this shard learns what it serves at startup.
     pub(crate) boot: Boot,
+    pub(crate) stops: Arc<Stops>,
 }
 
 /// Gives each shard the file system the node keeps its streams on.
@@ -161,6 +169,42 @@ pub(crate) enum Boot {
     Wait(mpsc::Receiver<Start>),
 }
 
+/// How far the shards of a node are with stopping.
+///
+/// A shard keeps its partitions open until every shard has finished its
+/// connections, whose requests may be for any of them, and the shard that
+/// closes its partitions last marks the stop as clean.
+#[derive(Debug)]
+pub(crate) struct Stops {
+    shards: usize,
+    drained: AtomicUsize,
+    closed: AtomicUsize,
+}
+
+impl Stops {
+    pub(crate) fn new(shards: usize) -> Arc<Self> {
+        Arc::new(Self {
+            shards,
+            drained: AtomicUsize::new(0),
+            closed: AtomicUsize::new(0),
+        })
+    }
+
+    /// Notes that a shard has no connections left, and waits until none has.
+    async fn all_drained(&self) {
+        self.drained.fetch_add(1, Ordering::AcqRel);
+        while self.drained.load(Ordering::Acquire) < self.shards {
+            compio::time::sleep(DRAIN_POLL).await;
+        }
+    }
+
+    /// Notes that a shard closed all of its partitions, and says whether it
+    /// was the last.
+    fn closed(&self) -> bool {
+        self.closed.fetch_add(1, Ordering::AcqRel) + 1 == self.shards
+    }
+}
+
 /// What a shard thread tells the main thread while it runs.
 #[derive(Debug)]
 pub(crate) enum Event {
@@ -180,12 +224,15 @@ pub(crate) struct Wiring {
     pub(crate) epoch: std::time::Instant,
     pub(crate) ring: Ring,
     pub(crate) boot: Boot,
+    pub(crate) stops: Arc<Stops>,
 }
 
 impl Config {
     pub(crate) fn new(node: &Node, index: usize, wiring: Wiring) -> Self {
         let mut data = DataConfig::DEFAULT;
         data.space = node.space;
+        // The rate is the node's, for its one disk.
+        data.scrub_bytes_per_sec = node.scrub_bytes_per_sec.div_ceil(node.shards.max(1) as u64);
         Self {
             index,
             core: Some(cpus::of_shard(index, node.cores.get())),
@@ -201,6 +248,7 @@ impl Config {
             epoch: wiring.epoch,
             ring: wiring.ring,
             boot: wiring.boot,
+            stops: wiring.stops,
         }
     }
 }
@@ -314,7 +362,7 @@ async fn serve<F: Fs + Clone + 'static>(
     }
     let clock = Clock::with_epoch(config.epoch);
     let started = start_tasks(
-        fs,
+        fs.clone(),
         config.data_dir.as_deref(),
         (config.data, log),
         config.ring,
@@ -355,6 +403,7 @@ async fn serve<F: Fs + Clone + 'static>(
         stall();
     }
 
+    let stopping = Rc::clone(&hub);
     let state = Shard {
         node: Rc::new(conn::Node {
             version: env!("CARGO_PKG_VERSION"),
@@ -369,8 +418,33 @@ async fn serve<F: Fs + Clone + 'static>(
         hub,
     };
     let shared = shared.map(|(listener, _)| listener);
-    serve_connections(own, shared, state, config.drain_timeout).await;
+    serve_connections(own, shared, state, config.drain_timeout, &config.stops).await;
+    close_partitions(&fs, &stopping, &config.stops).await;
     Ok(())
+}
+
+/// Closes the shard's partitions, so that the next start reads none of
+/// their batches, and marks the stop as clean if every shard did.
+async fn close_partitions<F: Fs>(fs: &F, hub: &Hub, stops: &Stops) {
+    let Ok(failed) = compio::time::timeout(CLOSE_TIMEOUT, hub.stop()).await else {
+        log::warn(&format!(
+            "the partitions were not closed within {} seconds; the next start recovers them as \
+             after a crash",
+            CLOSE_TIMEOUT.as_secs()
+        ));
+        return;
+    };
+    if failed > 0 {
+        log::warn(&format!(
+            "{failed} partitions could not be closed; the next start recovers them as after a crash"
+        ));
+        return;
+    }
+    if stops.closed()
+        && let Err(e) = deras_storage::mark_clean_shutdown(fs, Path::new("")).await
+    {
+        log::warn(&format!("cannot mark the stop as clean: {e}"));
+    }
 }
 
 /// Serves connections on the shard's listeners until shutdown, then waits up
@@ -380,6 +454,7 @@ async fn serve_connections(
     shared: Option<CompioListener>,
     state: Shard,
     drain_timeout: Duration,
+    stops: &Stops,
 ) {
     let state = Rc::new(state);
     if let Some(listener) = shared {
@@ -391,16 +466,21 @@ async fn serve_connections(
     log::line(&format!("draining {} connections", active.get()));
     let drained = compio::time::timeout(drain_timeout, async {
         while active.get() > 0 {
-            compio::time::sleep(Duration::from_millis(5)).await;
+            compio::time::sleep(DRAIN_POLL).await;
         }
+        stops.all_drained().await;
     })
     .await;
-    if drained.is_err() {
-        log::line(&format!(
-            "drain deadline passed, closing {} connections",
-            active.get()
-        ));
+    if let Some(line) = cut_off(drained.is_err(), active.get()) {
+        log::line(&line);
     }
+}
+
+/// What to say of connections the drain deadline cuts off. A shard with none
+/// left may still have waited for the others, which say it of theirs.
+fn cut_off(past_deadline: bool, open: usize) -> Option<String> {
+    (past_deadline && open > 0)
+        .then(|| format!("drain deadline passed, closing {open} connections"))
 }
 
 /// Learns what the shard serves, opens its partitions, and starts its
@@ -442,6 +522,10 @@ async fn start_tasks<F: Fs + Clone + 'static>(
     let hub = Rc::new(Hub::new(ring, clock, pool, start.view, &data_config));
     let opened = start.partitions.len();
     hub::open_partitions(&hub, &mut data, start.partitions).await?;
+    let read = data.health().recovery_bytes;
+    if read > 0 {
+        log::line(&format!("recovery read {read} bytes of batches"));
+    }
     let seeded = match meta {
         Some(meta) => {
             let seed =
@@ -474,10 +558,18 @@ async fn open_meta<F: Fs + Clone>(
     let mut options = StoreOptions::new(count);
     options.log = log;
     let config = MetaConfig::new(options);
+    // Taken before anything is written, so that a crash from here on finds
+    // none.
+    let clean = deras_storage::take_clean_shutdown(&fs, Path::new(""))
+        .await
+        .map_err(|e| format!("cannot take the mark of the last stop: {e}"))?;
     // The store keeps `meta/` and `streams/` in the data directory itself.
     let (meta, _) = Meta::open(fs, PathBuf::new(), config)
         .await
         .map_err(|e| format!("cannot open the node's streams: {e}"))?;
+    if !clean && !meta.partitions().is_empty() {
+        log::line("the last stop was not clean; reading the end of each partition's log");
+    }
     let mut partitions: Vec<Vec<OpenPartition>> = (0..shards).map(|_| Vec::new()).collect();
     for (shard, partition) in meta.partitions() {
         let shard = usize::from(shard.get());

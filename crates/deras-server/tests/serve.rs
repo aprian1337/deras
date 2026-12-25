@@ -626,6 +626,134 @@ fn an_idempotent_retry_gets_the_first_offsets_after_a_restart() {
     server.stop();
 }
 
+/// The one log file of the node at `dir` that holds a batch.
+fn log_file(dir: &Path) -> PathBuf {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.join("streams")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "log")
+                && std::fs::read(&path).unwrap()[4096..]
+                    .iter()
+                    .any(|&byte| byte != 0)
+            {
+                found.push(path);
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
+fn says(log: &[String], what: &str) -> bool {
+    log.iter().any(|line| line.contains(what))
+}
+
+/// A graceful stop closes every partition and says so on the disk, so the
+/// next start reads no batch; after a kill it reads what the last recovery
+/// point leaves out.
+#[test]
+fn a_clean_stop_leaves_nothing_to_recover_and_a_kill_does() {
+    let dir = temp_dir("clean-stop");
+    let mark = dir.join("clean-shutdown");
+    let server = Server::start(&dir);
+    let mut client = Client::connect(server.addrs[0]);
+    let (_, placement) = client.create("orders", 2);
+    for shard in [0, 1] {
+        let p = on(&placement, shard);
+        base_offset(&client.produce(Acks::Quorum, p, &orders(p, 2, 1)));
+    }
+    assert!(!mark.exists(), "the node runs");
+    server.stop();
+    assert!(mark.exists());
+
+    let server = Server::start(&dir);
+    assert!(!mark.exists(), "the start took it");
+    assert!(!says(&server.log, "recovery"), "{:#?}", server.log);
+    assert!(!says(&server.log, "not clean"), "{:#?}", server.log);
+    let mut client = Client::connect(server.addrs[0]);
+    for shard in [0, 1] {
+        let p = on(&placement, shard);
+        assert_eq!(
+            fetched(&client.fetch(p, Position::Earliest, 0)),
+            (1, Offset::new(2))
+        );
+        base_offset(&client.produce(Acks::Quorum, p, &orders(p, 2, 1)));
+    }
+    // Dropping it kills it.
+    drop(server);
+    assert!(!mark.exists());
+
+    let server = Server::start(&dir);
+    assert!(
+        says(&server.log, "the last stop was not clean"),
+        "{:#?}",
+        server.log
+    );
+    for shard in ["[shard-0] ", "[shard-1] "] {
+        let line = format!("{shard}recovery read ");
+        assert!(says(&server.log, &line), "{:#?}", server.log);
+    }
+    let mut client = Client::connect(server.addrs[0]);
+    let p = on(&placement, 1);
+    assert_eq!(
+        fetched(&client.fetch(p, Position::Earliest, 0)),
+        (2, Offset::new(4))
+    );
+    server.stop();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A byte that went bad on the disk takes out its batch and no other: a
+/// fetch of it is refused with an error that says where to read on, the
+/// records around it are served, and the node's log names the damage.
+#[test]
+fn a_fetch_of_damaged_records_says_so_and_the_rest_is_served() {
+    let dir = temp_dir("damage");
+    let server = Server::start(&dir);
+    let mut client = Client::connect(server.addrs[0]);
+    let (_, placement) = client.create("orders", 1);
+    let (p, _) = placement[0];
+    let batch = orders(p, 2, 1);
+    for _ in 0..3 {
+        base_offset(&client.produce(Acks::Quorum, p, &batch));
+    }
+    server.stop();
+
+    let path = log_file(&dir);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[4096 + batch.len() + batch.len() / 2] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+
+    let mut server = Server::start(&dir);
+    let mut client = Client::connect(server.addrs[0]);
+    let mut at = |offset| client.fetch(p, Position::Offset(Offset::new(offset)), 0);
+    for offset in [2, 3] {
+        let got = at(offset);
+        let Response::Fetch(fetch) = got.response() else {
+            panic!("{got:?}");
+        };
+        let part = fetch.partitions.iter().next().unwrap();
+        assert_eq!(part.error_code, ErrorCode::DATA_DAMAGED);
+        assert_eq!(part.batch_count, 0);
+        assert_eq!(part.next_offset, Offset::new(4), "where to read on");
+    }
+    assert_eq!(fetched(&at(0)), (1, Offset::new(6)));
+    assert_eq!(fetched(&at(4)), (1, Offset::new(6)));
+    let line = server.lines.recv_timeout(DEADLINE).unwrap();
+    assert!(
+        line.contains("warning: stream orders, partition")
+            && line.contains("offsets 2 up to 4 are damaged on disk"),
+        "{line}"
+    );
+    server.log.push(line);
+    server.stop();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn wall_ms() -> i64 {
     let since = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

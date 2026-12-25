@@ -1,6 +1,6 @@
 # 0006. On-disk format v1
 
-- Status: Accepted; how a sealed log ends is superseded by [0008](0008-seal-trailer.md)
+- Status: Accepted; how a sealed log ends is superseded by [0008](0008-seal-trailer.md), and [0017](0017-damage-past-the-recovery-point.md) adds a batch header flag
 - Date: 2026-12-06
 - Issue: #75
 

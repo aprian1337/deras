@@ -5,8 +5,8 @@
 
 use super::lz4::Lz4Encoder;
 use super::{
-    BODY_FIXED_LEN, BatchInfo, Compression, EncodeError, FLAG_QUEUE_FIELDS, HEADER_LEN,
-    HEADER_VERSION, Limits, Link, MAGIC, Record, at, compression, header_crc, reserved,
+    BODY_FIXED_LEN, BatchInfo, Compression, EncodeError, FLAG_QUEUE_FIELDS, FLAG_SYNCED_BEFORE,
+    HEADER_LEN, HEADER_VERSION, Limits, Link, MAGIC, Record, at, compression, header_crc, reserved,
 };
 use crate::{Offset, Term};
 
@@ -166,6 +166,16 @@ pub fn set_position(
     let crc = header_crc(header);
     put(header, at::HEADER_CRC, &crc.to_le_bytes());
     Link::of_header(header)
+}
+
+/// Says in a batch's header whether every batch before it is durable (ADR
+/// 0017). [`set_position`] has to follow, which computes the checksum.
+pub const fn set_synced_before(header: &mut [u8; HEADER_LEN], synced: bool) {
+    if synced {
+        header[at::FLAGS] |= FLAG_SYNCED_BEFORE;
+    } else {
+        header[at::FLAGS] &= !FLAG_SYNCED_BEFORE;
+    }
 }
 
 /// Marks a whole, checked batch as timestamped by the node at `wall_ms`:

@@ -24,9 +24,10 @@
 //! partition, and watches or subscriptions past their limits are refused
 //! with a throttled error, before any work is done.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::cmp::Reverse;
 use core::future::poll_fn;
+use core::ops::Bound;
 use core::task::Poll;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -45,14 +46,15 @@ use deras_proto::frame::Batches;
 use deras_proto::subject::Subject;
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
-    ColdRead, IoBudget, LogConfig, LogRead, Partition, PartitionConfig, PartitionLog, Produced,
-    ProducerConfig, Retained, Retention, RetentionReason, SegmentCache, SegmentCacheConfig,
-    SpaceConfig, SpaceEvent, SpaceGuard, StorageError, TailCache,
+    ColdRead, Damage, IoBudget, LogConfig, LogRead, Partition, PartitionConfig, PartitionLog,
+    Produced, ProducerConfig, Retained, Retention, RetentionReason, SegmentCache,
+    SegmentCacheConfig, SpaceConfig, SpaceEvent, SpaceGuard, StorageError, TailCache,
 };
 
 use super::budget::{Budget, Claim, Share};
 use super::cold::ColdReads;
 use super::error::{partition_failure, storage_failure};
+use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::view::{Offsets, StreamView};
 
@@ -109,6 +111,9 @@ pub struct DataConfig {
     /// The disk operations retention may spend, shared by every partition
     /// of the shard so that one busy partition cannot take them all.
     pub retention_budget: IoBudget,
+    /// Bytes a second the scrubber may read to check the data at rest; 0
+    /// turns it off.
+    pub scrub_bytes_per_sec: u64,
     /// The term written into every batch until replication arrives (M4).
     pub term: Term,
 }
@@ -128,6 +133,7 @@ impl DataConfig {
         producers: ProducerConfig::DEFAULT,
         space: SpaceConfig::DEFAULT,
         retention_budget: IoBudget::DEFAULT,
+        scrub_bytes_per_sec: 8 * 1024 * 1024,
         term: Term::new(1),
     };
 }
@@ -164,6 +170,8 @@ impl DataConfig {
         Self {
             tail_cache_bytes: 64 * 1024,
             segment_cache,
+            // It would start after a minute, which few of them live.
+            scrub_bytes_per_sec: 0,
             ..Self::DEFAULT
         }
     }
@@ -570,6 +578,13 @@ impl<R> Subscription<R> {
         self.records == i64::MIN
     }
 
+    /// Takes a push of `data` off the credit.
+    fn spend(&mut self, data: &[u8]) {
+        self.records -= i64::from(records_in(data));
+        self.bytes -= i64::try_from(data.len()).unwrap_or(i64::MAX);
+        self.typical = data.len();
+    }
+
     const fn has_credit(&self) -> bool {
         self.records > 0 && self.bytes > 0
     }
@@ -599,6 +614,8 @@ struct Served<S: Fs + Clone, R> {
     committed: Option<Result<(), StorageError>>,
     /// The failure every request gets after the log failed.
     failed: Option<Failure>,
+    /// The damage that was reported, so that each is said once.
+    damages: Vec<Damage>,
     /// Segments the log had rolled when retention last looked: a new one
     /// may take the partition past its size limit.
     rolls: u64,
@@ -628,6 +645,25 @@ impl<S: Fs + Clone, R> Served<S, R> {
 
     fn publish(&self) {
         self.offsets.set(self.start(), self.committed());
+    }
+
+    /// Reports the damage its log found since the last look.
+    fn report_damage(&mut self, notices: &mut Vec<Notice>) {
+        let known = self.partition.log().damages();
+        for damage in &known {
+            if !self.damages.contains(damage) {
+                notices.push(self.notice(Finding::Damaged(*damage)));
+            }
+        }
+        self.damages = known;
+    }
+
+    fn notice(&self, what: Finding) -> Notice {
+        Notice {
+            stream: self.stream.name.as_str().into(),
+            partition: self.partition.log().partition(),
+            what,
+        }
     }
 }
 
@@ -675,19 +711,24 @@ fn retry<S: Fs + Clone, R>(
 }
 
 /// Commits each of `due`, up to 32 at a time.
-///
-/// Each lane takes the next partition once it is done with one. The lanes
-/// are part of this future, and so of the storage task, which allocates
-/// nothing for them.
 async fn commit_all<'a, S: Fs + Clone + 'a, R: 'a>(
     due: impl Iterator<Item = &'a mut Served<S, R>>,
     now: Instant,
 ) {
-    let due = RefCell::new(due);
-    let next = || due.borrow_mut().next();
+    in_lanes(due, async |served| served.commit(now).await).await;
+}
+
+/// Does `work` on each of `items`, up to 32 at a time.
+///
+/// Each lane takes the next item once it is done with one. The lanes are
+/// part of this future, and so of the storage task, which allocates nothing
+/// for them.
+async fn in_lanes<T>(items: impl Iterator<Item = T>, work: impl AsyncFn(T)) {
+    let items = RefCell::new(items);
+    let next = || items.borrow_mut().next();
     let lane = async || {
-        while let Some(served) = next() {
-            served.commit(now).await;
+        while let Some(item) = next() {
+            work(item).await;
         }
     };
     let two = || join(lane(), lane());
@@ -738,6 +779,10 @@ pub struct Partitions<S: Fs + Clone, R> {
     space_unreadable: bool,
     space_error: Option<String>,
     retention: RetentionRun,
+    scrub: ScrubRun,
+    /// What was found on the disk, for the driver to log.
+    notices: Vec<Notice>,
+    health: StorageHealth,
 }
 
 impl<S: Fs + Clone, R> core::fmt::Debug for Partitions<S, R> {
@@ -795,6 +840,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 removed: Vec::new(),
                 errors: 0,
             },
+            scrub: ScrubRun::new(config.scrub_bytes_per_sec),
+            notices: Vec::new(),
+            health: StorageHealth::default(),
         })
     }
 
@@ -837,6 +885,22 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// start failing.
     pub fn take_space_error(&mut self) -> Option<String> {
         self.space_error.take()
+    }
+
+    /// Takes what was found on the disk since the last call, each to be
+    /// logged once.
+    pub fn take_notices(&mut self) -> std::vec::Drain<'_, Notice> {
+        self.notices.drain(..)
+    }
+
+    /// Counts of what was found on the disk since the shard started.
+    #[must_use]
+    pub fn health(&self) -> StorageHealth {
+        let ranges = self.served.values().map(|served| served.damages.len());
+        StorageHealth {
+            damaged_ranges: ranges.sum::<usize>() as u64,
+            ..self.health
+        }
     }
 
     /// Reads free space if the guard asks for it. A failed reading changes
@@ -922,7 +986,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             return Ok(());
         }
         let config = PartitionConfig::new(open.log, self.config.producers);
-        let (partition, _recovery) = Partition::open(
+        let (partition, recovery) = Partition::open(
             self.fs.clone(),
             open.dir,
             open.uid,
@@ -947,8 +1011,19 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             held_back: false,
             committed: None,
             failed: None,
+            damages: Vec::new(),
             rolls: 0,
         };
+        let end = served.partition.log().next_offset();
+        self.notices
+            .extend(recovery_notices(&served.stream, open.uid, &recovery, end));
+        if let Some(active) = recovery.log.active {
+            let read = active.end.get().saturating_sub(active.scanned_from.get());
+            self.health.recovery_bytes += u64::from(read);
+            self.health.torn_bytes += active.torn_bytes;
+        }
+        served.report_damage(&mut self.notices);
+        self.scrub.start(now);
         roll_for_retention(&mut served);
         served.publish();
         self.served.insert(open.uid, served);
@@ -972,6 +1047,29 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         // partition has its answer, and the next open recovers the log.
         let _ = served.partition.close(now, &mut self.tail).await;
         true
+    }
+
+    /// Stops serving every partition: what was queued is done, what still
+    /// waits is answered with `failure`, and each log is synced and closed,
+    /// up to 32 at a time. Returns how many could not be closed, whose next
+    /// open recovers them as after a crash.
+    pub async fn stop(&mut self, failure: &Failure, now: Instant, wall_ms: i64) -> usize {
+        self.step(now, wall_ms).await;
+        let mut closing = Vec::with_capacity(self.served.len());
+        for mut served in core::mem::take(&mut self.served).into_values() {
+            self.fail_all(&mut served, failure);
+            closing.push(Box::pin(served.partition.close(now, &mut self.tail)));
+        }
+        // Reads that waited for blocks learn that the partition is gone.
+        self.step(now, wall_ms).await;
+        let failed = Cell::new(0);
+        in_lanes(closing.into_iter(), async |close| {
+            if close.await.is_err() {
+                failed.set(failed.get() + 1);
+            }
+        })
+        .await;
+        failed.get()
     }
 
     /// Takes the newest description of each partition's stream.
@@ -1015,17 +1113,19 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
 
     /// When the next step is due even if nothing is submitted: the first
     /// watch to expire, the first sync due under the `interval` policy on a
-    /// partition that has not failed, or the next look of retention.
+    /// partition that has not failed, the next look of retention, or the
+    /// scrubber's next read.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
         let retain = self.retains().then_some(self.retention.next_at);
-        [self.next_request_deadline(), retain]
+        let scrub = self.scrub.next_at().filter(|_| !self.served.is_empty());
+        [self.next_request_deadline(), retain, scrub]
             .into_iter()
             .flatten()
             .min()
     }
 
-    /// The same, without retention: when work that requests are owed is due.
+    /// The same, without retention and the scrubber: when work that requests are owed is due.
     #[must_use]
     pub fn next_request_deadline(&self) -> Option<Instant> {
         let watch = self.expiries.peek().map(|Reverse((at, _, _))| *at);
@@ -1123,6 +1223,50 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         if self.jobs.is_empty() && now >= self.retention.next_at {
             self.retain(now, wall_ms).await;
         }
+        // The scrubber comes last: while requests wait, or the disk is busy
+        // with their reads or full, it waits as well.
+        let busy = !self.jobs.is_empty() || self.cold.under_way();
+        if self.scrub.takes_turn(busy, self.space.is_full(), now) {
+            // Boxed, so that every step is not as large as this one.
+            Box::pin(self.scrub(now)).await;
+        }
+    }
+
+    /// Has the scrubber read a little of the partition whose turn it is.
+    async fn scrub(&mut self, now: Instant) {
+        let turn = self.scrub.turn;
+        let rest = self.served.range_mut((turn, Bound::Unbounded)).next();
+        let Some((&uid, served)) = rest else {
+            // The pass went past the last partition.
+            self.scrub.finished_pass();
+            self.health.scrub_passes += u64::from(turn != Bound::Unbounded);
+            return;
+        };
+        let mut done_with_it = served.failed.is_some();
+        let mut bytes = 0;
+        if !done_with_it {
+            let before = served.partition.log().stats().scrubbed_bytes;
+            let log = served.partition.log_mut();
+            let result = log.scrub(STEP_BYTES).await;
+            bytes = served.partition.log().stats().scrubbed_bytes - before;
+            match result {
+                Ok(done) => done_with_it = done.pass_finished,
+                Err(error) => {
+                    done_with_it = true;
+                    self.health.scrub_errors += 1;
+                    let what = Finding::Unreadable(error.to_string().into());
+                    self.notices.push(served.notice(what));
+                }
+            }
+            served.report_damage(&mut self.notices);
+        }
+        self.health.scrubbed_bytes += bytes;
+        self.scrub.spent(bytes, now);
+        self.scrub.turn = if done_with_it {
+            Bound::Excluded(uid)
+        } else {
+            Bound::Included(uid)
+        };
     }
 
     /// Takes what the reads that ended brought, without waiting for others.
@@ -1202,7 +1346,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         let retention = retention_of(served);
         let next = |served: &BTreeMap<PartitionUid, _>| {
             served
-                .range((core::ops::Bound::Excluded(uid), core::ops::Bound::Unbounded))
+                .range((Bound::Excluded(uid), Bound::Unbounded))
                 .next()
                 .map(|(&uid, _): (&PartitionUid, &Served<S, R>)| uid)
         };
@@ -1454,7 +1598,13 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     }
                 }
             }
-            Err(error) => done.failure = Some(storage_failure(&error)),
+            Err(error) => {
+                if let StorageError::Damaged(damage) = &error {
+                    done.next_offset = damage.resume;
+                    served.report_damage(&mut self.notices);
+                }
+                done.failure = Some(storage_failure(&error));
+            }
         }
         done.data = self.pool.fit(op.out);
         done.claim = self.unsent.claim(done.data.capacity());
@@ -1641,6 +1791,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
             served.push = false;
             let committed = served.committed();
+            let mut damaged = false;
             for sub in &mut served.subscriptions {
                 if !sub.has_credit() || sub.next == committed {
                     continue;
@@ -1672,8 +1823,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                         continue;
                     }
                     Err(StorageError::Damaged(damage)) => {
-                        // Skip the damaged range, as reads do.
+                        // The consumer reads on after the damaged range, and
+                        // sees from the offsets that some are missing.
                         self.pool.give(out);
+                        damaged = true;
                         (sub.next, served.push) = (damage.resume, true);
                         continue;
                     }
@@ -1715,21 +1868,17 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 if batch_count == 0 {
                     self.pool.give(out);
                 } else {
-                    sub.records -= i64::from(records_in(&out));
-                    sub.bytes -= i64::try_from(out.len()).unwrap_or(i64::MAX);
-                    sub.typical = out.len();
+                    sub.spend(&out);
                     let out = self.pool.fit(out);
                     let claim = self.unsent.claim_for(Some(&sub.unsent), out.capacity());
-                    self.done.push((
-                        sub.reply.clone(),
-                        Done::Pushed(PushDone {
-                            claim,
-                            partition: uid,
-                            batch_count,
-                            high_watermark: committed,
-                            data: out,
-                        }),
-                    ));
+                    let push = PushDone {
+                        claim,
+                        partition: uid,
+                        batch_count,
+                        high_watermark: committed,
+                        data: out,
+                    };
+                    self.done.push((sub.reply.clone(), Done::Pushed(push)));
                 }
                 // A push may have left more behind it; the next step looks
                 // again, and stops at the end or the credit.
@@ -1737,6 +1886,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
             // A subscription that ended is answered; forget it.
             served.subscriptions.retain(|sub| !sub.has_ended());
+            if damaged {
+                served.report_damage(&mut self.notices);
+            }
         }
     }
 

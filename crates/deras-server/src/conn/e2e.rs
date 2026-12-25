@@ -21,9 +21,9 @@ use deras_proto::frame::{self, Decoded, Flags, Header, Kind, PREAMBLE, RequestId
 use deras_proto::{Offset, PartitionUid, RequestToken, ShardId, StreamUid};
 
 use super::*;
-use crate::engine::MetaConfig;
 use crate::engine::local::Local;
 use crate::engine::sample::{self, From};
+use crate::engine::{Claim, MetaConfig};
 
 const WALL: i64 = 1_700_000_000_000;
 
@@ -763,6 +763,78 @@ fn a_fetch_reads_again_within_what_each_partition_still_takes() {
         "a is full after its first batch; b takes one more within its limit"
     );
     assert_eq!(got[0].data.len(), big.len() + 2 * small.len());
+}
+
+/// The reads and watches the session queued, each with its partition.
+fn queued(client: &mut Client) -> Vec<(CallRef, PartitionUid)> {
+    let queued = client.session.take_work();
+    let queued = queued.filter_map(|work| match work.op {
+        WorkOp::Data(DataOp::Read(read)) => Some((work.call, read.partition)),
+        WorkOp::Data(DataOp::Watch { partition, .. }) => Some((work.call, partition)),
+        WorkOp::Data(DataOp::Unwatch { .. }) => None,
+        other => panic!("{other:?}"),
+    });
+    queued.collect()
+}
+
+/// What a fetch read before the damage goes out as it is, and only the
+/// partitions that are not damaged are waited on.
+#[test]
+fn a_fetch_that_runs_into_damage_keeps_what_it_read_before() {
+    let mut client = client_on(0, limits());
+    let (_, parts) = client.create("orders", "orders.>", 2);
+    let (a, b) = (parts[0], parts[1]);
+    let wanted = [a, b].map(|p| FetchPartition::new(p, Position::Earliest, 1 << 20));
+    client.send(
+        Flags::EMPTY,
+        &FetchRequest::new(1 << 20, 1_000, 1 << 20, None, List::new(&wanted)),
+        &[],
+    );
+    let batch = orders(a, 1);
+    let read = |data: &[u8], next: u64, failure| {
+        Completion::Data(Done::Read(ReadDone {
+            failure,
+            high_watermark: Offset::new(3),
+            log_start_offset: Offset::ZERO,
+            batch_count: u32::from(!data.is_empty()),
+            next_offset: Offset::new(next),
+            data: data.to_vec(),
+            claim: Claim::default(),
+        }))
+    };
+    let complete = |client: &mut Client, call, done| {
+        client.session.complete(at(0), call, done, &mut client.out);
+    };
+    let reads = queued(&mut client);
+    assert_eq!(reads.iter().map(|r| r.1).collect::<Vec<_>>(), [a, b]);
+    complete(&mut client, reads[0].0, read(&batch, 1, None));
+    complete(&mut client, reads[1].0, read(&[], 0, None));
+    let watches = queued(&mut client);
+    assert_eq!(watches.len(), 2, "both may still get more");
+    let fired = Completion::Data(Done::Watched { fired: true });
+    complete(&mut client, watches[0].0, fired);
+
+    let reads = queued(&mut client);
+    assert_eq!(reads.iter().map(|r| r.1).collect::<Vec<_>>(), [a, b]);
+    complete(&mut client, reads[1].0, read(&[], 0, None));
+    assert_eq!(queued(&mut client).len(), 0, "a is still being read");
+    let damage = Failure::new(ErrorCode::DATA_DAMAGED, "offsets 1 up to 2 are damaged");
+    complete(&mut client, reads[0].0, read(&[], 2, Some(damage)));
+    let watches = queued(&mut client);
+    assert_eq!(watches.len(), 1, "a fetch goes no further than the damage");
+    assert_eq!(watches[0].1, b);
+
+    client.session.expire(at(1_000), &mut client.out);
+    let ended = Completion::Data(Done::Watched { fired: false });
+    complete(&mut client, watches[0].0, ended);
+    let got = client.one();
+    assert_eq!(fetched(&got), (1, Offset::new(3)));
+    assert_eq!(got.data, batch);
+    let Response::Fetch(fetch) = got.response() else {
+        panic!("{got:?}");
+    };
+    let first = fetch.partitions.iter().next().unwrap();
+    assert_eq!(first.next_offset, Offset::new(1), "the damage starts there");
 }
 
 #[test]

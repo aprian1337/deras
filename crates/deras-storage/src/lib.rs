@@ -153,7 +153,7 @@ pub use retention::{
 };
 pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
-pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
+pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment, Synced};
 pub use segment_cache::{
     ColdBlocks, ColdRead, Landed, SegmentCache, SegmentCacheConfig, SegmentCacheStats,
 };
