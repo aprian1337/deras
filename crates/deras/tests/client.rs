@@ -180,6 +180,61 @@ async fn the_trace_of_the_caller_travels_with_the_message() {
 }
 
 #[tokio::test]
+async fn a_handler_runs_in_the_trace_of_the_message() {
+    let broker = Broker::start().await.unwrap();
+    let jobs = broker.queue("jobs").await.unwrap();
+    let publish = |parent: &'static str| {
+        let message = Message::new("null").header("traceparent", parent);
+        jobs.publish(message.header("tracestate", "vendor=1"))
+    };
+    let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    for (parent, trace) in [
+        (
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            Some("0af7651916cd43dd8448eb211c80319c"),
+        ),
+        // A later version, with more to it.
+        (
+            "01-0af7651916cd43dd8448eb211c80319d-b7ad6b7169203331-00-more",
+            Some("0af7651916cd43dd8448eb211c80319d"),
+        ),
+        (
+            "ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            None,
+        ),
+        (
+            "00-00000000000000000000000000000000-b7ad6b7169203331-01",
+            None,
+        ),
+        ("00-0af7651916cd43dd8448eb211c80319c-b7ad-01", None),
+        ("nonsense", None),
+    ] {
+        publish(parent).await.unwrap();
+        let consumer = jobs.consumer().build().await.unwrap();
+        let handle = consumer.stop_handle();
+        let send = send.clone();
+        let work = consumer.consume(move |(): ()| {
+            let span = Context::current().span().span_context().clone();
+            send.send(span).unwrap();
+            handle.stop();
+            async {}
+        });
+        work.await.unwrap();
+        let span = seen.recv().await.unwrap();
+        let expected = trace.map(|trace| TraceId::from_hex(trace).unwrap());
+        assert_eq!(
+            span.is_valid().then(|| span.trace_id()),
+            expected,
+            "{parent}"
+        );
+        if expected.is_some() {
+            assert_eq!(span.trace_state().get("vendor"), Some("1"));
+            assert_eq!(span.is_sampled(), parent.contains("-01"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_server_that_says_nothing_is_given_up_after_the_timeout() {
     let broker = Broker::start().await.unwrap();
     let network = Network::new(broker.address()).await;

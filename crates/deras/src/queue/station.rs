@@ -686,7 +686,7 @@ impl Station {
 }
 
 /// Reads the messages of a push: every record with how it was handed out.
-fn unpack(
+pub(crate) fn unpack(
     push: &ConsumePush<'_>,
     data: &Bytes,
     partition: u32,
@@ -722,6 +722,7 @@ fn unpack(
         let base = delivery.base_offset.get();
         (0..u64::from(delivery.count)).map(move |n| (base.saturating_add(n), delivery))
     });
+    let found = messages.len();
     let matched: Vec<_> = messages
         .into_iter()
         .map_while(|record| {
@@ -729,8 +730,7 @@ fn unpack(
             (offset == record.offset().get()).then_some((record, delivery))
         })
         .collect();
-    let handed: u64 = push.deliveries.iter().map(|d| u64::from(d.count)).sum();
-    if matched.len() as u64 != handed || listed.next().is_some() {
+    if matched.len() != found || listed.next().is_some() {
         return Err("it handed out other messages than it said".into());
     }
     Ok(matched)

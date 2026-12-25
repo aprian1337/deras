@@ -13,15 +13,17 @@
 use bytes::Bytes;
 use deras_proto::PartitionUid;
 use deras_proto::api::{
-    AlterStreamResponse, CreateStreamResponse, DescribeStreamResponse, HelloResponse,
-    InitProducerIdResponse, ProduceResponse, SubscribePush, SubscribeResponse,
+    AlterStreamResponse, AlterSubscriptionResponse, ConsumePush, ConsumeResponse,
+    CreateStreamResponse, CreateSubscriptionResponse, DeleteSubscriptionResponse,
+    DescribeStreamResponse, HelloResponse, InitProducerIdResponse, ProduceResponse,
+    PurgeSubscriptionResponse, SettleResponse, SubscribePush, SubscribeResponse,
 };
 use deras_proto::batch::{self, Decoded, Limits, MIN_BATCH_LEN};
 use deras_proto::frame::PREAMBLE;
 
 use crate::consumer::{Place, records_in};
 use crate::wire::{self, Inbound, Incoming};
-use crate::{Record, admin, cluster};
+use crate::{DeadLetter, Record, admin, cluster, queue, subscription, trace};
 
 /// The partition whose batches are read.
 pub(crate) const PARTITION: PartitionUid = PartitionUid::new(1);
@@ -50,6 +52,9 @@ pub fn client(data: &[u8]) {
         assert_eq!((&a.header, &a.meta, &a.data), (&b.header, &b.meta, &b.data));
         answers(&a.meta);
         for record in records(&a.data) {
+            touch(&record);
+        }
+        for record in handed_out(&a.meta, &a.data) {
             touch(&record);
         }
     }
@@ -87,6 +92,42 @@ fn answers(meta: &[u8]) {
     }
     let _subscribed = wire::response::<SubscribeResponse>(meta);
     let _pushed = wire::push::<SubscribePush>(meta);
+    if let Ok(Ok(made)) = wire::response::<CreateSubscriptionResponse<'_>>(meta) {
+        let _read = subscription::read_subscription(&made.status, made.subscription.as_ref());
+    }
+    if let Ok(Ok(changed)) = wire::response::<AlterSubscriptionResponse<'_>>(meta) {
+        let _read = subscription::read_subscription(&changed.status, changed.subscription.as_ref());
+    }
+    let _described = subscription::read_described(meta);
+    let _listed = subscription::read_list(meta);
+    let _purged = wire::response::<PurgeSubscriptionResponse<'_>>(meta);
+    let _deleted = wire::response::<DeleteSubscriptionResponse<'_>>(meta);
+    let _attached = wire::response::<ConsumeResponse<'_>>(meta);
+    if let Ok(Ok(settled)) = wire::response::<SettleResponse<'_>>(meta) {
+        let _lost = settled.lost.iter().count();
+    }
+}
+
+/// The messages a push hands to a consumer of a queue, if it is one: those
+/// it lists, in their order.
+fn handed_out(meta: &[u8], data: &Bytes) -> Vec<Record> {
+    let Ok(push) = wire::push::<ConsumePush<'_>>(meta) else {
+        return Vec::new();
+    };
+    let Ok(messages) = queue::unpack(&push, data, 0) else {
+        return Vec::new();
+    };
+    messages
+        .into_iter()
+        .map(|(record, delivery)| {
+            let past = record
+                .offset()
+                .get()
+                .checked_sub(delivery.base_offset.get());
+            assert!(past.is_some_and(|past| past < delivery.count.into()));
+            record
+        })
+        .collect()
 }
 
 /// The records of the batches in `data`, up to the first that is not valid.
@@ -121,12 +162,17 @@ fn touch(record: &Record) {
     }
     // A part outside the batch reads as empty, so the clone is as long.
     assert_eq!(record, &record.clone());
+    if let Some(letter) = DeadLetter::read(record) {
+        let _original = letter.message();
+    }
+    let _context = trace::context_of(record);
     let _text = format!("{record:?} {len} {:?}", record.timestamp());
 }
 
 #[cfg(test)]
 mod tests {
     use deras_proto::Offset;
+    use deras_proto::api::{Delivery, List};
     use deras_proto::batch::{
         BatchBuilder, BatchEncoder, Compression, Header, NewRecord, Seal, reserved,
     };
@@ -180,6 +226,38 @@ mod tests {
         sent
     }
 
+    /// As much for a consumer of a queue: a push of these messages, listed
+    /// as `(offset, count)`.
+    fn handed(how: u8, batches: &[Vec<u8>], listed: &[(u64, u32)]) -> Vec<u8> {
+        let deliveries: Vec<_> = listed
+            .iter()
+            .map(|&(offset, count)| Delivery::new(Offset::new(offset), count, 2, 1))
+            .collect();
+        let count = u32::try_from(batches.len()).unwrap();
+        let push = ConsumePush::new(PARTITION, count, 30_000, 0, List::new(&deliveries));
+        let data = batches.concat();
+        let mut sent = vec![how];
+        let request = RequestId::new(3);
+        frame::encode(&mut sent, request, Flags::EMPTY, 0, &push, data.len()).unwrap();
+        sent.extend(data);
+        sent
+    }
+
+    #[test]
+    fn messages_are_handed_out_as_they_are_listed() {
+        let read = |listed: &[(u64, u32)]| {
+            let sent = handed(1, &[stored(3, Compression::None)], listed);
+            let (frames, _) = receive(&[&PREAMBLE[..], &sent[1..]].concat(), 64);
+            handed_out(&frames[0].meta, &frames[0].data).len()
+        };
+        assert_eq!(read(&[(0, 3)]), 3);
+        assert_eq!(read(&[(0, 1), (1, 2)]), 3);
+        // More, fewer, and others than it says.
+        for wrong in [&[(0, 4)][..], &[(0, 2)], &[(1, 3)], &[]] {
+            assert_eq!(read(wrong), 0, "{wrong:?}");
+        }
+    }
+
     #[test]
     fn records_of_every_batch_are_read() {
         let batches = [stored(3, Compression::None), stored(2, Compression::Lz4)];
@@ -214,6 +292,20 @@ mod tests {
         ) {
             let compression = if lz4 { Compression::Lz4 } else { Compression::None };
             let mut sent = pushed(how & !1, &[stored(3, compression)]);
+            for (at, byte) in damage {
+                let at = 1 + at.index(sent.len() - 1);
+                sent[at] = byte;
+            }
+            client(&sent);
+        }
+
+        #[test]
+        fn damage_does_not_break_a_consumer_of_a_queue(
+            how in any::<u8>(),
+            damage in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..4),
+        ) {
+            let batches = [stored(3, Compression::None)];
+            let mut sent = handed(how & !1, &batches, &[(0, 1), (1, 2)]);
             for (at, byte) in damage {
                 let at = 1 + at.index(sent.len() - 1);
                 sent[at] = byte;

@@ -17,6 +17,8 @@ pub use consumer::{QueueConsumer, QueueConsumerBuilder, QueueMetrics, StopHandle
 pub use dead::{DeadLetter, DeadLetters};
 pub use message::{FromMessage, IntoOutcome, Outcome, QueueMessage, Settling};
 pub(crate) use station::Shared;
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) use station::unpack;
 
 use crate::Error;
 use crate::client::{Client, Stream};

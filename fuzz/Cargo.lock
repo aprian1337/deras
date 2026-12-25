@@ -362,6 +362,7 @@ dependencies = [
  "deras-storage",
  "deras-term",
  "futures-util",
+ "rustix",
  "serde_json",
  "thiserror",
  "toml",
