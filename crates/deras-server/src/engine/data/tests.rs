@@ -811,6 +811,7 @@ fn a_step_without_work_for_a_partition_does_not_sync_it() {
     shard.submit(read(Position::Earliest), 2).unwrap();
     step(&mut shard, 2);
     assert_eq!(shard.served[&P].partition.log().stats().fsyncs, fsyncs);
+    assert!(!shard.served[&P].wants_commit(at(2)));
 }
 
 #[test]
@@ -1728,8 +1729,13 @@ fn a_batch_the_cache_cannot_hold_is_still_read() {
         .unwrap();
     let done = settle_sending(&mut shard, 2);
     assert_eq!(offsets(&pushed(&done, 7)), [0, 1]);
-    let read = done.iter().find(|(to, _)| *to == 2).unwrap();
-    assert_eq!(offsets(&read_done(&read.1).data)[0], 0);
+    let answer = done.iter().find(|(to, _)| *to == 2).unwrap();
+    assert_eq!(offsets(&read_done(&answer.1).data)[0], 0);
+
+    let before = shard.file_reads();
+    shard.submit(read(Position::Earliest), 3).unwrap();
+    assert_eq!(settle_sending(&mut shard, 3).len(), 1);
+    assert_eq!(shard.file_reads() - before, u64::from(COLD_TRIES));
 }
 
 #[test]
@@ -1755,6 +1761,7 @@ fn a_file_that_cannot_be_read_fails_its_readers() {
         done => matches!(done, Done::Ended(_)),
     };
     assert_eq!(done.iter().filter(|done| failed(done)).count(), 2);
+    assert!(shard.served[&P].subscriptions.is_empty(), "it has ended");
 }
 
 #[test]
@@ -1766,7 +1773,9 @@ fn closing_a_partition_answers_reads_waiting_for_the_disk() {
     shard.submit(read(Position::Earliest), 2).unwrap();
     assert_eq!(step(&mut shard, 2).len(), 0);
     let gone = Failure::unknown(P);
+    assert_eq!(shard.parked, 1);
     assert!(block_on(shard.close(P, &gone, at(3))));
+    assert_eq!(shard.parked, 0);
     assert!(shard.has_work(at(3)));
     let done = step(&mut shard, 3);
     assert_eq!(done.len(), 1);
@@ -1823,7 +1832,8 @@ fn a_reader_that_takes_nothing_is_pushed_no_more_than_two_pushes() {
         .unwrap();
     let mut held = settle(&mut shard, 2);
     assert_eq!(push_sizes(&held).len(), 2, "the rest waits for these");
-    assert!(shard.held_back);
+    shard.let_go();
+    assert!(shard.held_back, "nothing was sent");
     // Each push sent lets another one go.
     for left in [2, 1, 0] {
         let first = held
