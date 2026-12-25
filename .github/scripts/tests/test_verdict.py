@@ -445,6 +445,14 @@ class Verdict(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(result["counts"]["main"]["critical"], 1)
 
+    def test_light_mode_reaches_the_verdict_only_as_a_time(self):
+        def until(outputs):
+            return verdict.decide({"mode": {"result": "success", "outputs": outputs}}, [], self.NAMES)["light_until"]
+        self.assertEqual(until({"full": "false", "light_until": "2026-12-25T07:00:00Z"}), "2026-12-25T07:00:00Z")
+        self.assertEqual(until({"full": "true", "light_until": "2026-12-25T07:00:00Z"}), "")
+        self.assertEqual(until({"full": "false", "light_until": "@everyone"}), "")
+        self.assertEqual(verdict.decide({"fmt": {"result": "success"}}, [], self.NAMES)["light_until"], "")
+
     def test_job_names_strip_matrix_expressions(self):
         names = verdict.job_names(HERE.parent.parent / "workflows" / "ci.yml")
         self.assertEqual(names["test"], "Test")
@@ -459,6 +467,14 @@ class Render(unittest.TestCase):
         return {"schema": 1, "passed": not blocking if passed is None else passed, "findings": found,
                 "improvements": [], "jobs": [{"id": "fmt", "name": "Format", "result": "success"}],
                 "counts": {}}
+
+    def test_light_mode_names_the_checks_it_left_out(self):
+        skipped = self.verdict() | {"light_until": "2026-12-25T07:00:00Z"}
+        skipped["jobs"] = skipped["jobs"] + [{"id": "miri", "name": "Miri", "result": "skipped"}]
+        body = render.render(skipped, "o/r", "a" * 40)
+        self.assertIn("Light mode until 2026-12-25T07:00:00Z", body)
+        self.assertIn("on main afterwards: Miri.", body)
+        self.assertNotIn("Light mode", render.render(self.verdict(), "o/r", "a" * 40))
 
     def test_untrusted_text_cannot_ping_or_inject_markup(self):
         body = render.render(self.verdict(F.make("Clippy", "must-fix", "@everyone <img src=x> **bold** [x](y)")),
@@ -599,6 +615,12 @@ class ReviewPlan(unittest.TestCase):
     def test_a_broken_verdict_file_is_rejected(self):
         self.assertIsNone(review.load_verdict('{"schema": 99}'))
         self.assertIsNone(review.load_verdict("not json"))
+
+    def test_the_end_of_light_mode_is_checked_before_it_is_shown(self):
+        self.assertEqual(review.load_verdict({"schema": 1, "light_until": "2026-12-25T07:00:00Z"})["light_until"],
+                         "2026-12-25T07:00:00Z")
+        for bad in ("[x](y)", 7, None):
+            self.assertEqual(review.load_verdict({"schema": 1, "light_until": bad})["light_until"], "")
 
 
 if __name__ == "__main__":
