@@ -178,8 +178,9 @@ struct Member<R> {
     view: Arc<SubscriptionView>,
     group: Group,
     seats: Vec<Seat<R>>,
-    /// The strays the shard's budget counts, and its claim on them.
-    waiting: (usize, Claim),
+    /// The strays the shard's budget counts, and its claim on them, if there
+    /// are any. Boxed, since most groups have none.
+    waiting: Option<Box<(usize, Claim)>>,
     /// Reads for the group that waited for the disk.
     tries: u8,
     /// Dying messages whose copy is under way.
@@ -873,7 +874,7 @@ impl<R: Clone> Member<R> {
             view: Arc::clone(view),
             group,
             seats: Vec::new(),
-            waiting: (0, Claim::none()),
+            waiting: None,
             tries: 0,
             burying: 0,
             bury_at: None,
@@ -946,8 +947,13 @@ impl<R: Clone> Member<R> {
     /// Counts what the group keeps in memory now.
     fn claim(&mut self, budget: &Budget) {
         let strays = self.group.strays();
-        if strays != self.waiting.0 {
-            self.waiting = (strays, budget.claim(strays * STRAY_BYTES));
+        if strays == 0 {
+            self.waiting = None;
+            return;
+        }
+        let waiting = self.waiting.get_or_insert_default();
+        if strays != waiting.0 {
+            **waiting = (strays, budget.claim(strays * STRAY_BYTES));
         }
     }
 

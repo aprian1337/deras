@@ -493,3 +493,27 @@ proptest! {
         world.finish();
     }
 }
+
+/// Acks go out in as few lines as they can, whatever order the handlers end
+/// in.
+#[test]
+fn acks_go_out_as_ranges() {
+    let now = Instant::now();
+    let mut desk: Desk<usize> = Desk::new(ms(LOCK), None, Lanes::None);
+    let mut told = Vec::new();
+    let mut receipts = Vec::new();
+    for offset in 0..6 {
+        let arrival = desk.arrive((offset, 1), None, ms(LOCK), now, &mut told);
+        let Arrival::New(receipt) = arrival else {
+            panic!("it is new");
+        };
+        assert!(desk.take(receipt, now));
+        receipts.push(receipt);
+    }
+    for at in [4, 2, 5, 0, 1, 3] {
+        assert!(desk.settle(receipts[at], Verdict::Ack, None).is_ok());
+    }
+    let lines = desk.next(now, &mut told);
+    let ranges: Vec<_> = lines.iter().map(|line| (line.base, line.count)).collect();
+    assert_eq!(ranges, [(0, 6)]);
+}
