@@ -38,6 +38,8 @@ pub mod io_profile;
 mod listen;
 mod log;
 mod notify;
+#[cfg(target_os = "linux")]
+mod open_files;
 mod ring;
 mod shard;
 mod shutdown;
@@ -247,6 +249,8 @@ fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
+    #[cfg(target_os = "linux")]
+    open_files::raise();
     io_profile::report(&node.data_dir);
     let supervisor = Supervisor::from_env(node);
     start_shards(node, disk, &supervisor)

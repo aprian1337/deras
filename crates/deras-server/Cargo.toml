@@ -34,6 +34,9 @@ deras-proto.workspace = true
 serde_json = { workspace = true, optional = true }
 toml = { workspace = true, features = ["serde"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
 gungraun.workspace = true
 insta.workspace = true

@@ -349,3 +349,11 @@ fn segments_in_memory_start_small() {
     assert_eq!(on_disk, ahead(LogConfig::DEFAULT));
     assert!(ahead(Memory.log()) < on_disk);
 }
+
+#[test]
+fn a_node_that_was_not_told_to_poll_fell_back() {
+    use ActiveDriver::{IoUring, Polling};
+    assert!(fell_back(Driver::Auto, Polling));
+    assert!(!fell_back(Driver::Auto, IoUring));
+    assert!(!fell_back(Driver::Polling, Polling));
+}
