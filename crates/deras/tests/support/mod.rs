@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use deras::{Client, Consumer, Record};
+use deras::{Client, Consumer, Error, Record};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -66,6 +66,11 @@ pub(crate) async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
 
 /// A client that retries fast, through `address`.
 pub(crate) async fn quick(address: SocketAddr) -> Client {
+    try_quick(address).await.unwrap()
+}
+
+/// As [`quick`], through a network that may cut the first connection.
+pub(crate) async fn try_quick(address: SocketAddr) -> Result<Client, Error> {
     Client::builder(&format!("deras://{address}"))
         .environment(false)
         .reconnect_backoff(Duration::from_millis(1), Duration::from_millis(50))
@@ -76,7 +81,6 @@ pub(crate) async fn quick(address: SocketAddr) -> Client {
         })
         .connect()
         .await
-        .unwrap()
 }
 
 /// A network between a client and a broker. It is reached at another address

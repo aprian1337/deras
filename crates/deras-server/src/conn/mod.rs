@@ -1429,18 +1429,28 @@ impl Session {
     fn cancel(&mut self, header: &Header, out: &mut Vec<u8>) {
         // A request that already finished has nothing to cancel.
         if let Some(index) = self.calls.find_request(header.request_id) {
-            self.finish_with(
-                index,
-                ErrorCode::CANCELLED,
-                "the request was cancelled",
-                out,
-            );
+            // Whoever cancels is not at work on what it holds.
+            let why = (ErrorCode::CANCELLED, "the request was cancelled");
+            self.end(index, why, true, out);
         }
     }
 
     /// Ends the request in `index` with an error: answers it, and queues
     /// the work that frees what it holds on the shards.
     fn finish_with(&mut self, index: usize, code: ErrorCode, message: &str, out: &mut Vec<u8>) {
+        // A consumer that is cut off may still be at work on what it holds.
+        self.end(index, (code, message), false, out);
+    }
+
+    /// As [`finish_with`](Self::finish_with), and says whether a consumer
+    /// gives back what it holds.
+    fn end(
+        &mut self,
+        index: usize,
+        (code, message): (ErrorCode, &str),
+        releases: bool,
+        out: &mut Vec<u8>,
+    ) {
         let header = self.calls.get(index).header;
         error(out, &header, code, message);
         self.unwatch(index, None);
@@ -1454,9 +1464,7 @@ impl Session {
                 }),
             });
         }
-        // A consumer that is cut off may still be at work on what it holds;
-        // one that cancels is not.
-        self.leave(index, code == ErrorCode::CANCELLED);
+        self.leave(index, releases);
         self.release(index);
     }
 

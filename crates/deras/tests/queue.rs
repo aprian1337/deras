@@ -21,7 +21,7 @@ use deras::{
     QueueConsumer, QueueMessage, Retry, Start, SubscriptionMode,
 };
 use deras_embedded::Broker;
-use support::{Network, eventually, quick};
+use support::{Network, eventually, quick, try_quick};
 use tokio::time::{sleep, timeout};
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -512,8 +512,12 @@ async fn nothing_is_lost_through_an_unreliable_network() {
     numbers(&queue, 0..500, 500).await;
     let publish = Message::new("not a number").key("x");
     steady.stream("jobs").publish(publish).await.unwrap();
-    let network = Network::unreliable(broker.address(), 20_000).await;
-    let client = quick(network.address()).await;
+    let network = Network::unreliable(broker.address(), 10_000).await;
+    let client = loop {
+        if let Ok(client) = try_quick(network.address()).await {
+            break client;
+        }
+    };
     let queue = client.queue("jobs").subscription("short");
     let done = Arc::new(Mutex::new(BTreeMap::<u32, u32>::new()));
     let acked = Arc::clone(&done);
@@ -549,9 +553,33 @@ async fn nothing_is_lost_through_an_unreliable_network() {
     assert_eq!(done.len(), 500, "{:?}", handle.metrics());
     let metrics = handle.metrics();
     assert!(metrics.reattached > 0, "{metrics:?}");
-    // Work is repeated only for messages that were lost on the way.
+    // What was done is not done again, unless this machine is so slow that a
+    // lock runs out before the consumer is back.
     let repeated: u32 = done.values().map(|&count| count - 1).sum();
-    assert!(repeated <= 50, "{repeated} repeated; {metrics:?}");
+    assert!(repeated <= 5, "{repeated} repeated; {metrics:?}");
+}
+
+#[tokio::test]
+async fn a_connection_that_breaks_gives_nothing_back() {
+    let broker = Broker::start().await.unwrap();
+    let steady = quick(broker.address()).await;
+    let queue = queue_of(&steady, 1).await;
+    numbers(&queue, 0..8, 1).await;
+    let network = Network::new(broker.address()).await;
+    let client = quick(network.address()).await;
+    let mut consumer = client.queue("jobs").consumer().build().await.unwrap();
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        held.push(next(&mut consumer).await);
+    }
+    network.cut();
+    let mut other = queue.consumer().build().await.unwrap();
+    assert!(timeout(200 * MS, other.recv()).await.is_err());
+    for message in held {
+        assert_eq!(message.deliveries(), 1);
+        message.ack().await.unwrap();
+    }
+    assert_eq!(backlog(&queue).await, 0);
 }
 
 #[tokio::test]
