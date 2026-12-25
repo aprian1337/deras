@@ -41,6 +41,7 @@ fn clients_through_cut_connections_and_crashes_lose_and_repeat_nothing() {
         total.cuts += t.cuts;
         total.crashes += t.crashes;
         total.refused += t.refused;
+        total.file_reads += t.file_reads;
     }
     for (what, count) in [
         ("forwarded", total.forwarded),
@@ -48,22 +49,24 @@ fn clients_through_cut_connections_and_crashes_lose_and_repeat_nothing() {
         ("woken", total.woken),
         ("cuts", total.cuts),
         ("crashes", total.crashes),
+        ("file reads", total.file_reads),
     ] {
         assert!(count >= 50, "too few {what}: {total:?}");
     }
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ServingTally {
-        requests: 65090,
-        acked: 39054,
-        forwarded: 19023,
-        retries: 679,
-        woken: 20099,
-        fetched: 78402,
-        cuts: 1743,
-        crashes: 148,
+        requests: 65033,
+        acked: 39035,
+        forwarded: 18819,
+        retries: 673,
+        woken: 20060,
+        fetched: 78361,
+        cuts: 1731,
+        crashes: 147,
         refused: 0,
+        file_reads: 69,
     }
-    digest 2c33de3b3c93864f
+    digest ab4e80d58f9750d6
     ");
 }
 

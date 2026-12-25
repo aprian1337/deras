@@ -65,6 +65,8 @@ pub struct ServingTally {
     pub crashes: u64,
     /// Requests refused with a retryable error.
     pub refused: u64,
+    /// Reads of blocks that were in no cache, made beside other work.
+    pub file_reads: u64,
 }
 
 /// The result of one run.
@@ -182,9 +184,9 @@ struct State {
 
 async fn run(seed: u64, plant: ServingPlant) -> ServingOutcome {
     let fs = MemFs::new();
-    let result = match State::open(seed, plant, fs).await {
+    let result = match Box::pin(State::open(seed, plant, fs)).await {
         Ok(mut state) => {
-            let result = state.run().await;
+            let result = Box::pin(state.run()).await;
             return ServingOutcome {
                 outcome: Outcome {
                     seed,
@@ -278,7 +280,7 @@ impl State {
             steps: 0,
             tally: ServingTally::default(),
         };
-        state.setup().await?;
+        Box::pin(state.setup()).await?;
         Ok(state)
     }
 
@@ -300,14 +302,13 @@ impl State {
         let mut out = Vec::new();
         session.receive(self.now, &input, &mut out);
         let mut outs = [out];
-        self.node
-            .run(
-                core::slice::from_mut(&mut session),
-                &mut outs,
-                self.now,
-                self.wall_ms(),
-            )
-            .await;
+        Box::pin(self.node.run(
+            core::slice::from_mut(&mut session),
+            &mut outs,
+            self.now,
+            self.wall_ms(),
+        ))
+        .await;
         let [out] = outs;
         let frames = frames(&out);
         let Some((_, meta, _)) = frames.into_iter().find(|(h, _, _)| h.request_id.get() == 1)
@@ -417,7 +418,15 @@ impl State {
         if !self.settled() {
             return Err(self.fail(String::from("requests were still unanswered after the run")));
         }
+        self.count_file_reads();
         self.finish().await
+    }
+
+    /// Counts what the node read, before it goes.
+    fn count_file_reads(&mut self) {
+        for shard in 0..usize::from(SHARDS) {
+            self.tally.file_reads += self.node.shard(shard).file_reads();
+        }
     }
 
     fn settled(&self) -> bool {
@@ -459,9 +468,11 @@ impl State {
             self.outs[i] = out;
         }
         let wall = self.wall_ms();
-        self.node
-            .run(&mut self.sessions, &mut self.outs, self.now, wall)
-            .await;
+        Box::pin(
+            self.node
+                .run(&mut self.sessions, &mut self.outs, self.now, wall),
+        )
+        .await;
         // Answers travel back a piece at a time too, so a cut loses some.
         for i in 0..self.clients.len() {
             let out = core::mem::take(&mut self.outs[i]);
@@ -846,9 +857,11 @@ impl State {
         let mut out = Vec::new();
         self.sessions[i].end_all(ErrorCode::CANCELLED, "cut", &mut out);
         let wall = self.wall_ms();
-        self.node
-            .run(&mut self.sessions, &mut self.outs, self.now, wall)
-            .await;
+        Box::pin(
+            self.node
+                .run(&mut self.sessions, &mut self.outs, self.now, wall),
+        )
+        .await;
         self.outs[i].clear();
         self.reconnect(i);
     }
@@ -887,6 +900,7 @@ impl State {
     /// Crashes the node, losing what it did not sync, and starts it again.
     async fn crash(&mut self) -> Result<(), Violation> {
         self.tally.crashes += 1;
+        self.count_file_reads();
         self.fs.crash();
         let seed = self.rng.next_u64();
         self.node = open_node(&self.fs, seed, self.now)
@@ -952,14 +966,13 @@ impl State {
                 session.receive(self.now, &input, &mut out);
                 let mut outs = [out];
                 let wall = self.wall_ms();
-                self.node
-                    .run(
-                        core::slice::from_mut(&mut session),
-                        &mut outs,
-                        self.now,
-                        wall,
-                    )
-                    .await;
+                Box::pin(self.node.run(
+                    core::slice::from_mut(&mut session),
+                    &mut outs,
+                    self.now,
+                    wall,
+                ))
+                .await;
                 let [out] = outs;
                 let Some((_, _, data)) = frames(&out)
                     .into_iter()

@@ -27,9 +27,13 @@ use deras_io::{Fs, SeededRng};
 use deras_proto::{PartitionUid, ShardId};
 
 use super::Clock;
-use crate::conn::{AdminDone, AdminRequest, CallRef, Completion, Session, Target, Work, WorkOp};
+use crate::conn::{
+    AdminDone, AdminRequest, CallRef, Completion, OUTPUT_HIGH_WATER, Session, Target, Work, WorkOp,
+};
 use crate::engine::admin::{self, Shards};
-use crate::engine::{self, DataOp, Done, Failure, Meta, OpenPartition, Partitions, Pool, View};
+use crate::engine::{
+    self, Budget, DataConfig, DataOp, Done, Failure, Meta, OpenPartition, Partitions, Pool, View,
+};
 use crate::log;
 use crate::ring::{Lane, Port};
 use crate::shutdown::first;
@@ -102,6 +106,8 @@ pub(crate) struct Hub {
     ring: Ring,
     clock: Clock,
     pool: Pool,
+    /// What this shard's connections took in and partitions did not write.
+    unwritten: Budget,
     view: RefCell<Arc<View>>,
     /// Answered calls in flight to each shard, at most a ring's capacity.
     outstanding: Box<[Cell<usize>]>,
@@ -230,6 +236,16 @@ impl Acks {
     }
 }
 
+#[cfg(test)]
+impl Hub {
+    /// Refuses the oldest change that waits for the metadata task.
+    pub(super) async fn refuse_admin(&self) {
+        let (_, reply) = self.admin.pop().await;
+        let failure = Failure::busy("refused by the test");
+        self.answer(reply, Completion::Admin(AdminDone::Failed(failure)));
+    }
+}
+
 /// The answers waiting for each open connection.
 #[derive(Default)]
 struct Mailboxes {
@@ -264,7 +280,7 @@ impl Hub {
         clock: Clock,
         pool: Pool,
         view: Arc<View>,
-        max_jobs: usize,
+        limits: &DataConfig,
     ) -> Self {
         let outstanding = (0..ring.shards()).map(|_| Cell::new(0)).collect();
         Self {
@@ -272,6 +288,7 @@ impl Hub {
             ring,
             clock,
             pool,
+            unwritten: Budget::new(limits.max_unwritten_bytes),
             view: RefCell::new(view),
             outstanding,
             storage: Storage::default(),
@@ -279,13 +296,19 @@ impl Hub {
             acks: Acks::default(),
             mailboxes: RefCell::default(),
             refused: RefCell::default(),
-            max_jobs,
+            max_jobs: limits.max_jobs,
         }
     }
 
     /// The buffers this shard's sessions and partitions share.
     pub(crate) const fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// Counts what this shard's connections took in and partitions did not
+    /// write yet.
+    pub(crate) const fn unwritten(&self) -> &Budget {
+        &self.unwritten
     }
 
     /// The view this shard routes by now.
@@ -370,7 +393,9 @@ impl Hub {
         if new_view {
             session.set_view(self.view());
         }
-        loop {
+        // What is left is delivered once this is sent, so a client that
+        // reads slowly has its answers wait once, not twice.
+        while out.len() < OUTPUT_HIGH_WATER {
             let next = self
                 .mailboxes
                 .borrow_mut()
@@ -670,11 +695,15 @@ pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S,
                     Poll::Ready(())
                 }
             });
-            match data.next_deadline() {
+            let deadline = data.next_deadline();
+            let more = first(more, data.resumable());
+            match deadline {
                 Some(at) => {
                     let _ = first(more, compio::time::sleep_until(hub.clock.to_std(at))).await;
                 }
-                None => more.await,
+                None => {
+                    let _ = more.await;
+                }
             }
         }
     }

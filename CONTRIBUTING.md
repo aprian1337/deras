@@ -64,9 +64,9 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Crash tests | An acknowledged batch or record lost, written twice, or read back wrong after a crash; a run with one kind of sync removed that loses nothing | The runs could not go on (LazyFS did not build or mount) | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
 | Documentation site, Packaging, Release build | | The check fails; a Release build finding names the failed step | |
-| Resource budgets | The node does not start and report ready | The median time to ready or idle memory is over its budget in `docs/quality/budgets.toml` | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
+| Resource budgets | The node does not start and report ready | The median time to ready or idle memory, or the memory of each empty partition, is over its budget in `docs/quality/budgets.toml`; under load, the node takes more memory than it says its caches and buffers take, plus a tenth | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
 
-The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build.
+The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. It then creates 10,000 empty partitions on each to see what one costs, and puts the node under the load of W1 for a few seconds to see that its memory stays within what it logs at start. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build. The load is `cargo xtask bench run W1 --profile smoke --check-memory`.
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
@@ -101,6 +101,8 @@ GUNGRAUN_BASELINE=main cargo bench        # on your branch
 Everything a benchmark function does is counted, including dropping its arguments. Build test fixtures such as the in-memory file system in `setup`, and return them along with the result to a `teardown` that drops them, so that a change to the fixture does not show up as a change to the code under test.
 
 If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then re-run the Instruction counts check (it reads the description as it is when it runs); the finding becomes a Suggestion, and the reviewer decides.
+
+To see what a node does under load, run `cargo xtask bench run`. It builds the node and `deras-bench`, gives each half of the machine's CPUs, and runs W1 (highest rate), W2 (latency at fixed rates) and W3 (100-byte records) from [PLAN 9.3](PLAN.md#93-workloads); put `--data-root` on the disk to measure, and see `--help` for shorter and longer runs. Results land in `target/bench`, and `cargo xtask bench report DIR --data URL` turns them into the page under "How it works" on the site. Numbers from a laptop or a shared machine show what a change does on that machine, before and after; they are not published as a comparison.
 
 ### Fuzzing and Miri
 

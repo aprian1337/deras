@@ -69,10 +69,10 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
         reads_below_start: 3795,
         crashes: 194,
         segment_hits: 10120,
-        segment_misses: 20504,
+        segment_misses: 20506,
         segment_evictions: 19078,
     }
-    digest 3b0536f2c6febd35
+    digest c152317e5c2ccfa6
     ");
 }
 

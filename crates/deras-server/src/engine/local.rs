@@ -194,7 +194,10 @@ impl<S: Fs + Clone> Local<S> {
                 }
             }
             if !busy {
-                return ran;
+                let Some(shard) = self.shards.iter_mut().find(|shard| shard.reads_files()) else {
+                    return ran;
+                };
+                shard.resumable().await;
             }
             ran = true;
         }

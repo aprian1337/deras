@@ -29,7 +29,7 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 - **Built for tail latency.** One thread per core, each owning its partitions, memory, and I/O. Nothing on the data path takes a lock.
 - **Correctness you can check.** Every core state machine is pure and deterministic, so whole clusters can be simulated under faults and replayed from a seed.
 - **Yours to run.** Self-hosted on your servers, VMs, or Kubernetes, with no license key and no paid edition: everything is Apache-2.0. Nothing depends on a service the project runs.
-- **Light to run.** One native binary with no runtime underneath, built to idle under 100 MiB. That is a target until a benchmark measures it; see [Performance](#performance).
+- **Light to run.** One native binary with no runtime underneath, that idles at about 8 MiB. CI checks that on every change; see [Performance](#performance).
 
 ## Try it today
 
@@ -172,7 +172,33 @@ The full design lives in [PLAN.md](PLAN.md).
 
 ## Performance
 
-Deras is built to be fast and light, and no number here is a result yet. These are the targets the design aims for. Each one is replaced by a measured value, with a link to its configuration and raw histograms, once a published benchmark backs it.
+### What has been measured
+
+<!-- benchmarks: written by `cargo xtask bench publish` -->
+
+One node with 2 CPUs, every message synced to disk before it is acknowledged:
+
+| Workload | Load it kept up with | Ack p50 | Ack p99 | Produce to consume p99 | Node CPUs | Peak memory |
+|---|---|---|---|---|---|---|
+| W1: 1 KiB messages, maximum throughput | 643 MB/s | 26 ms | 152 ms | 173 ms | 1.2 | 384 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 50 MB/s | 3.3 ms | 16 ms | 16 ms | 1.3 | 236 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 200 MB/s | 8.3 ms | 32 ms | 35 ms | 1.3 | 289 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 500 MB/s | 22 ms | 152 ms | 158 ms | 1.4 | 347 MiB |
+| W3: 100 byte messages, small records | 212 MB/s, 2.1 million/s | 129 ms | 442 ms | 728 ms | 0.6 | 398 MiB |
+
+Measured on 2026-12-25 at commit `6e8b8f351557`: Intel(R) Xeon(R) Processor @ 2.10GHz, 16 GiB of memory, Linux 6.18.44-fc-v5705, with the load on 2 more CPUs of the same machine. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
+
+<!-- benchmarks end -->
+
+[Benchmark results](https://deras.aprian1337.dev/docs/how-it-works/benchmarks/) has every run, its configuration, its raw histograms, and what the numbers do not say. To measure your own disk:
+
+```sh
+cargo xtask bench run --data-root /path/on/the/disk/to/measure
+```
+
+### Targets
+
+These are what the design aims for. Each one is replaced by a measured value once a published benchmark on reference hardware backs it.
 
 | What | Target |
 |---|---|
@@ -183,7 +209,7 @@ Deras is built to be fast and light, and no number here is a result yet. These a
 | Idle memory, one node with defaults | ≤ 100 MiB |
 | Restart with 1 TiB on disk | Serving within 10 s |
 
-`deras-bench` ships with 0.0.2 and records the first single-node numbers. The first public report, across eleven workloads on fixed hardware, comes with M5. Workloads, fairness rules, and hardware profiles are in [PLAN.md](PLAN.md), sections 8 and 9. Until then, CI counts the instructions of hot paths on every pull request and fails a change that makes one more than 2% more expensive.
+The first report that compares Deras with other brokers, across eleven workloads on fixed hardware, comes with M5. Workloads, fairness rules, and hardware profiles are in [PLAN.md](PLAN.md), sections 8 and 9. CI counts the instructions of hot paths on every pull request and fails a change that makes one more than 2% more expensive.
 
 ## Status
 

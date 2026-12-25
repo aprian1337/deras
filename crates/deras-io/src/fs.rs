@@ -34,8 +34,8 @@ pub enum OpenMode {
     reason = "shard executors are single-threaded; futures are never sent"
 )]
 pub trait Fs {
-    /// An open file.
-    type File: File;
+    /// An open file, which borrows nothing, so an operation on it can go on beside its owner.
+    type File: File + 'static;
 
     /// Opens `path` for reading and writing.
     ///
@@ -54,13 +54,15 @@ pub trait Fs {
     /// partition finds its segments this way when it opens.
     async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
 
-    /// Opens the existing file at `path` read-only, for direct reads that
-    /// bypass the kernel's page cache where the platform and the file system
-    /// allow them, and for ordinary reads elsewhere; [`File::is_direct`] says
-    /// which. Either way [`File::read_direct`] works on it.
+    /// Opens the existing file at `path` for direct I/O that bypasses the
+    /// kernel's page cache where the platform and the file system allow it,
+    /// and for ordinary I/O elsewhere; [`File::is_direct`] says which. Either
+    /// way [`File::read_direct`] and [`File::write_direct`] work on it.
     ///
     /// Data written through another handle and not synced yet is still read
-    /// correctly: the kernel writes it back before a direct read of it.
+    /// correctly: the kernel writes it back before a direct read of it. And
+    /// what is written directly is what other handles read: the kernel drops
+    /// what its page cache holds of it.
     ///
     /// The default opens the file as [`open`](Self::open) does, for drivers
     /// without direct I/O.
@@ -220,11 +222,35 @@ pub trait File {
                 Err(e) => return (Err(e), buf),
             }
         }
-        buf.extend(&scratch);
+        buf.push(&scratch);
         (Ok(done), buf)
     }
 
-    /// Whether reads bypass the kernel's page cache: the file was opened with
+    /// Writes the bytes that the window of `buf` holds from index `from` on
+    /// at `pos`, straight to the device when the file was opened for direct
+    /// I/O ([`Fs::open_direct`]).
+    ///
+    /// In such a file `pos`, `from` and the number of bytes must be multiples
+    /// of [`DIRECT_ALIGN`](crate::DIRECT_ALIGN); otherwise the write fails
+    /// with [`io::ErrorKind::InvalidInput`] and writes nothing. Returns the
+    /// number of bytes written, which may be fewer than asked. As after
+    /// [`write_at`](Self::write_at), data is durable only once
+    /// [`sync_data`](Self::sync_data) returns: a direct write can still be in
+    /// the cache of the device.
+    ///
+    /// The default copies the bytes and writes them with
+    /// [`write_at`](Self::write_at), for files without direct I/O.
+    async fn write_direct(
+        &self,
+        buf: DirectBuf,
+        from: usize,
+        pos: u64,
+    ) -> (io::Result<usize>, DirectBuf) {
+        let (result, _) = self.write_at(buf.filled()[from..].to_vec(), pos).await;
+        (result, buf)
+    }
+
+    /// Whether I/O bypasses the kernel's page cache: the file was opened with
     /// [`Fs::open_direct`] where direct I/O is available.
     fn is_direct(&self) -> bool {
         false

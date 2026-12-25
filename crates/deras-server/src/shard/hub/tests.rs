@@ -22,9 +22,12 @@ fn hubs(shards: usize, capacity: usize, max_jobs: usize) -> Vec<Hub> {
             Hub::new(
                 port,
                 Clock::new(),
-                Pool::new(4, 1024),
+                Pool::own(),
                 Arc::default(),
-                max_jobs,
+                &DataConfig {
+                    max_jobs,
+                    ..DataConfig::small()
+                },
             )
         })
         .collect()
@@ -59,6 +62,16 @@ fn credit() -> DataOp {
 fn mail(hub: &Hub, conn: ConnId) -> usize {
     let mailboxes = hub.mailboxes.borrow();
     mailboxes.slots[conn.index as usize].done.len()
+}
+
+fn node() -> Node {
+    Node {
+        version: "0.0.0",
+        shard: ShardId::new(0),
+        port: 7400,
+        shard_ports: vec![7401],
+        limits: Limits::default(),
+    }
 }
 
 #[test]
@@ -127,13 +140,7 @@ fn an_answer_for_a_closed_connection_never_reaches_the_next_one() {
 fn a_session_is_handed_each_new_view_once() {
     let hub = hubs(1, 32, 4).remove(0);
     let (conn, number) = hub.open();
-    let node = Rc::new(Node {
-        version: "0.0.0",
-        shard: ShardId::new(0),
-        port: 7400,
-        shard_ports: vec![7401],
-        limits: Limits::default(),
-    });
+    let node = Rc::new(node());
     let mut session = Session::open(
         node,
         hub.view(),
@@ -193,4 +200,21 @@ fn a_full_disk_is_logged_as_a_warning_and_its_return_as_a_plain_line() {
         .expect("writes resume");
     let line = space_line(&resumed);
     assert!(line.starts_with("the disk holding /data has"), "{line}");
+}
+
+#[test]
+fn a_connection_is_handed_no_more_answers_than_it_can_send_at_once() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let (conn, number) = hub.open();
+    let mut session = Session::open(Rc::new(node()), hub.view(), number, "", hub.clock.now());
+    for _ in 0..3 {
+        let done = Completion::Data(Done::Watched { fired: false });
+        hub.deliver_local(conn, CallRef::NONE, done);
+    }
+    let mut out = vec![0; OUTPUT_HIGH_WATER];
+    hub.deliver(conn, &mut session, &mut out);
+    assert_eq!(mail(&hub, conn), 3, "the output is sent first");
+    out.pop();
+    hub.deliver(conn, &mut session, &mut out);
+    assert_eq!(mail(&hub, conn), 0);
 }

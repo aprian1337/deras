@@ -44,10 +44,13 @@ crc32c = "0.6.9"
 crossbeam-queue = "0.3.14"
 fastrand = "2.5.0"
 futures-core = { version = "0.3.34", default-features = false }
-# Only `AtomicWaker`, to wake a shard from another thread; already in the
-# tree through compio.
-futures-util = { version = "0.3.34", default-features = false }
+# `AtomicWaker`, to wake a shard from another thread, and `join`; already in
+# the tree through compio.
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 gungraun = "0.20.1"
+# Latency histograms of `deras-bench`, in the format every HdrHistogram tool
+# reads.
+hdrhistogram = "7.6.0"
 insta = { version = "1.49.0", default-features = false }
 # Times on the command line. Without a time zone database: the CLI reads and
 # writes UTC.

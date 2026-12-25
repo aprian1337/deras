@@ -28,12 +28,13 @@ use crate::index::DATA_START;
 use crate::policy::{FsyncPolicy, LogConfig};
 use crate::raft_state::{self, RaftState, StateFiles, StateLoad};
 use crate::retention::{
-    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, Roll, SEGMENT_DELETE_OPS,
 };
 use crate::segment::{self, ActiveSegment, Recovered, ScrubPoint, SealedSegment};
-use crate::segment_cache::SegmentCache;
+use crate::segment_cache::{ColdRead, SegmentCache};
 use crate::space::{DiskFull, FullCause};
 use crate::state::Appended;
+use crate::write_buffers::WriteBuffers;
 
 /// What a read of a partition log returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +282,7 @@ pub struct PartitionLog<S: Fs> {
     dir: PathBuf,
     partition: PartitionUid,
     config: LogConfig,
+    roll: Roll,
     sealed: Vec<Sealed<S::File>>,
     /// `None` after a roll failed, which poisons the log, or while the next
     /// segment waits to be created.
@@ -307,6 +309,7 @@ pub struct PartitionLog<S: Fs> {
     /// Set when writing the Raft state failed: what is on disk is unknown.
     state_failed: bool,
     slot: CacheSlot,
+    write_buffers: WriteBuffers,
     stats: LogStats,
     /// The largest timestamp of the oldest sealed segment, `i64::MIN` if it
     /// holds no batch, once retention has read it. Only a deletion changes
@@ -519,7 +522,8 @@ impl<S: Fs> PartitionLog<S> {
             raft,
         } = parts;
         let (active, unborn, next_offset, end) = match newest {
-            Newest::Active(active) => {
+            Newest::Active(mut active) => {
+                active.share(cache.write_buffers());
                 assert_eq!(
                     active.durable_end(),
                     active.end(),
@@ -540,6 +544,7 @@ impl<S: Fs> PartitionLog<S> {
             dir,
             partition,
             config,
+            roll: Roll::of(&config),
             sealed,
             committed_end: end,
             // No point is written for this segment yet.
@@ -555,6 +560,7 @@ impl<S: Fs> PartitionLog<S> {
             raft,
             state_failed: false,
             slot: cache.register(),
+            write_buffers: cache.write_buffers().clone(),
             stats: LogStats::default(),
             oldest_timestamp: None,
             scrub_at: None,
@@ -593,7 +599,13 @@ impl<S: Fs> PartitionLog<S> {
         self.state_failed = true;
         let written = self
             .state
-            .write(&self.fs, &self.dir, self.raft, Some(point))
+            .write(
+                &self.fs,
+                &self.dir,
+                self.raft,
+                Some(point),
+                &self.write_buffers,
+            )
             .await;
         match written {
             Ok(_) => {}
@@ -704,6 +716,16 @@ impl<S: Fs> PartitionLog<S> {
     #[must_use]
     pub fn segment_count(&self) -> usize {
         self.sealed.len() + usize::from(self.active.is_some())
+    }
+
+    /// Whether appends bypass the kernel's page cache, so that no memory
+    /// holds what was written but the caches with a limit. That needs a file
+    /// system with direct I/O and blocks of 4 KiB, and starts with the first
+    /// append to a segment.
+    #[must_use]
+    pub fn writes_directly(&self) -> bool {
+        let active = self.active.as_ref();
+        active.is_some_and(ActiveSegment::writes_directly)
     }
 
     /// When the next commit must run to sync on time under the `interval`
@@ -859,9 +881,10 @@ impl<S: Fs> PartitionLog<S> {
     /// The log stamps the batch in place with the next offset, `term` and
     /// the link of the last batch, recomputing its header checksum (ADR
     /// 0007), then checks it in full and stages it; a refused batch is not
-    /// written and leaves the offsets as they were. Before the batch, the active segment is rolled if
-    /// the batch would take it past `segment_bytes`, or `wall_ms` is
-    /// `segment_ms` or more after the segment was created.
+    /// written and leaves the offsets as they were. Before the batch, the active segment is
+    /// rolled if the batch would take it past `segment_bytes`, or `wall_ms`
+    /// is `segment_ms` or more after the segment was created, or sooner if
+    /// [`roll_at`](Self::roll_at) says so.
     ///
     /// The batch counts as written only after a [`commit`](Self::commit).
     /// The tail cache keeps a copy for reads.
@@ -880,13 +903,14 @@ impl<S: Fs> PartitionLog<S> {
         cache: &mut TailCache,
     ) -> Result<Appended, StorageError> {
         let next_offset = self.next_offset;
-        let config = self.config;
+        let (config, roll_at) = (self.config, self.roll);
         if self.state_failed {
             return Err(StorageError::Poisoned);
         }
         if let Some(prev_link) = self.unborn {
             let header = SegmentHeader::new(self.partition, next_offset, prev_link, wall_ms);
-            let next = create_segment(&self.fs, &self.dir, header, config).await?;
+            let mut next = create_segment(&self.fs, &self.dir, header, config).await?;
+            next.share(&self.write_buffers);
             self.committed_end = next.end();
             self.active = Some(next);
             self.unborn = None;
@@ -911,12 +935,13 @@ impl<S: Fs> PartitionLog<S> {
         let too_old = wall_ms
             .checked_sub(created)
             .and_then(|age| u64::try_from(age).ok())
-            .is_some_and(|age| age >= config.segment_ms);
-        if !empty && too_old {
+            .is_some_and(|age| age >= roll_at.ms);
+        let too_big = u64::from(active.end().get()) + len > u64::from(roll_at.bytes);
+        if !empty && (too_old || too_big) {
             let rolled = self.roll(wall_ms).await;
             rolled.map_err(|e| self.discarded(e, Some(cache)))?;
         }
-        let appended = self.active_mut()?.append(batch).await;
+        let appended = self.append_to_active(batch).await;
         let appended = match appended {
             // The batch would take the segment past `segment_bytes`, or its
             // offsets would not fit in 32 bits after the segment's base: a
@@ -930,7 +955,7 @@ impl<S: Fs> PartitionLog<S> {
                 }
                 let rolled = self.roll(wall_ms).await;
                 rolled.map_err(|e| self.discarded(e, Some(cache)))?;
-                let appended = self.active_mut()?.append(batch).await;
+                let appended = self.append_to_active(batch).await;
                 appended.map_err(|e| self.discarded(e, Some(cache)))?
             }
             other => other.map_err(|e| self.discarded(e, Some(cache)))?,
@@ -943,6 +968,31 @@ impl<S: Fs> PartitionLog<S> {
         self.stats.appended_bytes += len;
         cache.insert(self.slot, appended.base_offset, appended.last_offset, batch);
         Ok(appended)
+    }
+
+    /// Rolls segments at `roll` from the next append on, never later than the
+    /// log's settings say.
+    pub fn roll_at(&mut self, roll: Roll) {
+        let most = Roll::of(&self.config);
+        self.roll = Roll {
+            bytes: roll.bytes.min(most.bytes),
+            ms: roll.ms.min(most.ms),
+        };
+    }
+
+    /// Appends `batch` to the active segment, whose first append opens the
+    /// file that its writes go to past the page cache.
+    async fn append_to_active(&mut self, batch: &[u8]) -> Result<Appended, StorageError> {
+        let active = self.active.as_mut().ok_or(StorageError::Poisoned)?;
+        if active.wants_direct() {
+            let base = active.header().base_offset;
+            // Without it, say with no file handle left, writes go through the
+            // page cache, and the next append tries again.
+            if let Ok(file) = open_direct(&self.fs, &self.dir, base).await {
+                active.set_direct(file);
+            }
+        }
+        active.append(batch).await
     }
 
     /// Seals the active segment and starts the next. Sealing syncs every
@@ -984,7 +1034,8 @@ impl<S: Fs> PartitionLog<S> {
         self.stats.rolls += 1;
         self.stats.fsyncs += 1;
         match create_segment(&self.fs, &self.dir, header, self.config).await {
-            Ok(next) => {
+            Ok(mut next) => {
+                next.share(&self.write_buffers);
                 self.committed_end = next.end();
                 self.active = Some(next);
                 // The point moves to the new segment before any batch
@@ -1151,6 +1202,60 @@ impl<S: Fs> PartitionLog<S> {
         match self.read_cached(from, max_bytes, out, cache)? {
             Some(read) => Ok(read),
             None => self.read_files(from, max_bytes, out, segments).await,
+        }
+    }
+
+    /// [`read`](Self::read), except that it does not wait for the file when
+    /// `segments` lacks blocks the read needs. It appends nothing then, and
+    /// returns what to read, so that one shard can have many such reads
+    /// under way beside its other work. Once the blocks are in the cache
+    /// ([`SegmentCache::keep_cold`]), the same read finds them there, unless
+    /// others pushed them out.
+    ///
+    /// # Errors
+    ///
+    /// As for [`read`](Self::read).
+    pub async fn read_or_cold(
+        &mut self,
+        from: Offset,
+        max_bytes: usize,
+        out: &mut Vec<u8>,
+        cache: &mut TailCache,
+        segments: &mut SegmentCache,
+    ) -> Result<Result<LogRead, ColdRead<S::File>>, StorageError> {
+        if let Some(read) = self.read_cached(from, max_bytes, out, cache)? {
+            return Ok(Ok(read));
+        }
+        if segments.cold_reads() == 0 {
+            return self
+                .read_files(from, max_bytes, out, segments)
+                .await
+                .map(Ok);
+        }
+        let start = out.len();
+        segments.only_memory(true);
+        let read = self.read_files(from, max_bytes, out, segments).await;
+        let lacking = segments.take_lacking();
+        segments.only_memory(false);
+        let file = self.direct_of(from);
+        match (read, lacking.zip(file)) {
+            // Nothing else is read from a file meanwhile, so this is why.
+            (Err(StorageError::Io { .. }), Some((lacking, file))) => {
+                out.truncate(start);
+                Ok(Err(ColdRead { file, lacking }))
+            }
+            (read, _) => read.map(Ok),
+        }
+    }
+
+    /// The handle for direct I/O of the segment that holds `offset`.
+    fn direct_of(&self, offset: Offset) -> Option<Arc<S::File>> {
+        match self.segment_of(offset) {
+            Some(index) => match &self.sealed[index] {
+                Sealed::Open(segment) => segment.direct(),
+                Sealed::Lost(_) | Sealed::Closed { .. } => None,
+            },
+            None => self.active.as_ref()?.direct(),
         }
     }
 
@@ -1550,12 +1655,12 @@ fn batch_bytes(end: Position) -> u64 {
     u64::from(end.get().saturating_sub(DATA_START))
 }
 
-/// Opens the log of the segment at `base` in `dir` for direct reads.
+/// Opens the log of the segment at `base` in `dir` for direct I/O.
 async fn open_direct<S: Fs>(fs: &S, dir: &Path, base: Offset) -> Result<S::File, StorageError> {
     let path = dir.join(file_name(base, FileKind::Log));
     fs.open_direct(&path)
         .await
-        .map_err(StorageError::io("open segment for direct reads"))
+        .map_err(StorageError::io("open segment for direct I/O"))
 }
 
 /// The offset after `last`, which a stored batch never makes the largest.
@@ -1763,7 +1868,10 @@ mod tests {
             let block = config.segment.block_bytes as usize;
             let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, block).await.unwrap();
             let state = RaftState::new(Term::new(1), None, Offset::new(5));
-            files.write(&fs, dir, state, None).await.unwrap();
+            files
+                .write(&fs, dir, state, None, &WriteBuffers::default())
+                .await
+                .unwrap();
             let err = PartitionLog::open(fs.clone(), dir, PARTITION, config, 0, &mut cache)
                 .await
                 .unwrap_err();

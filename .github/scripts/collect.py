@@ -910,6 +910,7 @@ BUDGET_MEASURES = (
     # key in the report, budget in the report or None, what it is called, how to show a value
     ("time_to_ready_us", "time_to_ready", "Time to ready", lambda us: f"{us / 1000:.1f} ms"),
     ("idle_rss_kib", "idle_memory", "Idle memory", lambda kib: f"{kib / 1024:.1f} MiB"),
+    ("partition_memory_bytes", "partition_memory", "Memory per empty partition", lambda b: f"{b / 1024:.1f} KiB"),
     ("peak_rss_kib", None, "Peak memory", lambda kib: f"{kib / 1024:.1f} MiB"),
 )
 
@@ -925,7 +926,7 @@ def budget_report(path):
     budgets, series = report.get("budgets"), report.get("series")
     if not isinstance(budgets, dict) or not isinstance(series, list):
         return None
-    for name in ("time_to_ready", "idle_memory"):
+    for name in ("time_to_ready", "idle_memory", "partition_memory"):
         budget = budgets.get(name)
         if not isinstance(budget, dict) or not all(
                 isinstance(budget.get(k), int) and budget.get(k) > 0 for k in ("limit", "notable_percent", "notable_min")):
@@ -941,7 +942,7 @@ def spread(series, key):
 
 
 def parse_budgets(check, text, code, opts):
-    """`cargo xtask budgets`: time to ready and idle memory against docs/quality/budgets.toml.
+    """`cargo xtask budgets`: time to ready and memory against docs/quality/budgets.toml.
 
     A node that does not become ready, or stops while idle, is Critical. A median over its
     budget is Must fix. Against the base branch, measured on the same runner in turns: a
@@ -974,7 +975,7 @@ def parse_budgets(check, text, code, opts):
             message = str(error.get("message") if isinstance(error, dict) else error)
             log = error.get("log") if isinstance(error, dict) else None
             found.append(F.make(
-                check, "critical", f"deras-server does not run on the {driver} driver",
+                check, "critical", f"deras does not run on the {driver} driver",
                 rule="budget-no-start", path="docs/quality/budgets.toml",
                 detail="\n".join(filter(None, [message, "The base branch fails the same way." if base_failed else None,
                                                 f"End of the node's log:\n{log}" if log else None])),
@@ -1002,7 +1003,7 @@ def parse_budgets(check, text, code, opts):
                     found.append(F.make(
                         check, "must-fix", f"{label} on the {driver} driver is over its budget",
                         rule=f"budget-{budget_name}", path="docs/quality/budgets.toml",
-                        detail=(f"Median {show(value['median'])} over {runs} starts"
+                        detail=(f"Median {show(value['median'])} over {plural(1 if key == 'partition_memory_bytes' else runs, 'start')}"
                                 + ("" if span(value, show) == show(value["median"]) else f" ({span(value, show)})")
                                 + f"; the budget is {show(budget['limit'])}. "
                                 f"{budget.get('reason') or ''}").strip()
@@ -1028,7 +1029,7 @@ def parse_budgets(check, text, code, opts):
                     rule=f"budget-up-{key}",
                     detail=(f"{summary}. Every start of this pull request ({span(value, show)}) "
                             f"is above every start of the base branch ({span(base_value, show)})."),
-                    reproduce="cargo xtask budgets --driver " + driver + " --baseline <deras-server built from the base branch>",
+                    reproduce="cargo xtask budgets --driver " + driver + " --baseline <deras built from the base branch>",
                     fix="Within the budget, so it does not block; worth a look if the change was not meant to cost this."))
             elif -change >= threshold and value["max"] < base_value["min"]:
                 improvements.append(summary)

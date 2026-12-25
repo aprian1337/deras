@@ -18,7 +18,7 @@ use deras_proto::api::Position;
 use deras_proto::frame::{Header, RequestId};
 use deras_proto::{Offset, PartitionUid, ShardId};
 
-use crate::engine::Failure;
+use crate::engine::{Claim, Failure};
 
 /// Where an answer goes: a slot, its generation, the round of work it
 /// belongs to, and the part of the request.
@@ -84,6 +84,8 @@ pub(super) struct Part {
     pub(super) max: u32,
     pub(super) batch_count: u32,
     pub(super) data: Vec<u8>,
+    /// The memory `data` takes, counted until the fetch is answered.
+    pub(super) claim: Claim,
     /// A later round read a batch past `max`, which was left for the next
     /// fetch: the part takes nothing more.
     pub(super) full: bool,
@@ -112,6 +114,7 @@ impl Part {
             max: 0,
             batch_count: 0,
             data: Vec::new(),
+            claim: Claim::none(),
             full: false,
         }
     }

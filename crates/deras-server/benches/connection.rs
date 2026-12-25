@@ -33,7 +33,7 @@ use deras_proto::{Offset, PartitionUid, RequestToken, ShardId};
 use deras_server::conn::{Completion, Limits, Node, Session, WorkOp};
 use deras_server::engine::local::Local;
 use deras_server::engine::{
-    DataConfig, DataOp, Done, MetaConfig, Pool, ProduceDone, ReadDone, sample,
+    Claim, DataConfig, DataOp, Done, MetaConfig, Pool, ProduceDone, ReadDone, sample,
 };
 use gungraun::{
     Dhat, DhatMetric, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
@@ -146,7 +146,7 @@ fn served() -> (Session, PartitionUid) {
         shard_ports: vec![7401],
         limits: Limits::default(),
     });
-    let pool = Pool::new(1024, 4 * 1024 * 1024);
+    let pool = Pool::for_shard();
     let mut session = Session::open(
         Rc::clone(&info),
         Arc::clone(node.view()),
@@ -213,6 +213,7 @@ fn shard_answers(
     for (offset, work) in session.take_work().enumerate() {
         let done = match work.op {
             WorkOp::Data(DataOp::Produce(produce)) => Done::Produced(ProduceDone {
+                claim: Claim::none(),
                 failure: None,
                 base_offset: Offset::new(offset as u64),
                 log_append_time: -1,
@@ -223,6 +224,7 @@ fn shard_answers(
                 let mut data = read.out;
                 data.extend_from_slice(batch);
                 Done::Read(ReadDone {
+                    claim: Claim::none(),
                     failure: None,
                     high_watermark: Offset::new(1),
                     log_start_offset: Offset::ZERO,

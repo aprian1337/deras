@@ -22,7 +22,9 @@
 //! Deleting stops at the first segment that is not due, so a log always
 //! keeps an unbroken run of offsets from its start offset to its end.
 //! Retention never deletes uncommitted batches, and the active segment,
-//! however old, waits until `segment_ms` or `segment_bytes` rolls it.
+//! however old, waits until a batch rolls it. So that a small limit is not
+//! outweighed by one segment, a log that keeps little rolls sooner
+//! ([`Retention::roll`]).
 //!
 //! Each [`PartitionLog::retain`](crate::PartitionLog::retain) call deletes
 //! at most one segment and charges an [`IoBudget`] for it, so a shard runs
@@ -35,6 +37,8 @@ use core::time::Duration;
 
 use deras_io::Instant;
 use deras_proto::Offset;
+
+use crate::policy::LogConfig;
 
 /// How much history a partition keeps, by time, size, or both
 /// (PLAN 4.1). A limit of `None` keeps everything by that rule.
@@ -85,6 +89,41 @@ impl Retention {
         Self { ms, bytes }
     }
 
+    /// When a log under this retention rolls: as `config` says, or once a
+    /// segment holds an eighth of what is kept, if that is less. A log can
+    /// exceed its limits by one segment, so this is also how far. Segments of
+    /// less than 16 MiB or a minute would cost more in files and syncs than
+    /// they give back.
+    ///
+    /// ```
+    /// use core::num::NonZeroU64;
+    ///
+    /// use deras_storage::{LogConfig, Retention};
+    ///
+    /// let config = LogConfig::default();
+    /// let kept = |ms, bytes| Retention::new(NonZeroU64::new(ms), NonZeroU64::new(bytes));
+    /// let day = 24 * 60 * 60 * 1000;
+    /// assert_eq!(kept(day, 1 << 30).roll(&config).ms, day / 8);
+    /// assert_eq!(kept(day, 1 << 30).roll(&config).bytes, 1 << 27);
+    /// assert_eq!(kept(1, 1).roll(&config).bytes, 16 << 20);
+    /// assert_eq!(Retention::UNLIMITED.roll(&config).bytes, 1 << 30);
+    /// ```
+    #[must_use]
+    pub fn roll(&self, config: &LogConfig) -> Roll {
+        const SHARE: u64 = 8;
+        const LEAST_BYTES: u64 = 16 << 20;
+        const LEAST_MS: u64 = 60_000;
+        let share = |limit: Option<NonZeroU64>, least: u64| {
+            limit.map_or(u64::MAX, |limit| (limit.get() / SHARE).max(least))
+        };
+        let most = Roll::of(config);
+        let bytes = u32::try_from(share(self.bytes, LEAST_BYTES)).unwrap_or(u32::MAX);
+        Roll {
+            bytes: bytes.min(most.bytes),
+            ms: share(self.ms, LEAST_MS).min(most.ms),
+        }
+    }
+
     /// Whether a segment whose newest record is stamped `max_timestamp_ms`
     /// is past the time limit at wall time `wall_ms`.
     #[must_use]
@@ -105,6 +144,28 @@ impl Retention {
             return false;
         };
         total.saturating_sub(segment) >= bytes.get()
+    }
+}
+
+/// When a log starts a new segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Roll {
+    /// Before a batch would take the segment past this many bytes.
+    pub bytes: u32,
+    /// Before a batch that arrives this many milliseconds after the segment
+    /// was created.
+    pub ms: u64,
+}
+
+impl Roll {
+    /// What `config` says.
+    #[must_use]
+    pub const fn of(config: &LogConfig) -> Self {
+        Self {
+            bytes: config.segment.max_segment_bytes,
+            ms: config.segment_ms,
+        }
     }
 }
 

@@ -18,13 +18,14 @@ use std::io;
 use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
-use deras_io::{File, Fs, Instant, OpenMode};
+use deras_io::{DirectBuf, File, Fs, Instant, OpenMode};
 use deras_proto::batch::{Attributes, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog,
     PendingAppends, Recovery, Retained, Retention, RetentionReason, SEAL_LEN, SEAL_MAGIC,
-    STATE_FILE_NAMES, SealError, StorageError, TailCache, file_name,
+    STATE_FILE_NAMES, SealError, SegmentCache, SegmentCacheConfig, SegmentCacheStats, StorageError,
+    TailCache, file_name,
 };
 use support::{PARTITION, partition_fs, produced, seal_trailer, segment_cache};
 
@@ -290,10 +291,84 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
     });
 }
 
-/// A segment opens its file for direct reads the first time a read needs
-/// it, and keeps the handle.
+/// Reading every batch beside other work brings the same bytes as waiting
+/// for the file does, a block at a time, and the cache counts what was read.
 #[test]
-fn each_segment_opens_for_direct_reads_once() {
+fn cold_reads_bring_what_reads_that_wait_do() {
+    const BLOCK: usize = 4096;
+    let fs = partition_fs();
+    let mut tail = TailCache::new(0);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut tail).await;
+        for i in 0..100 {
+            let mut batch = produced(1 + i % 3, 300, 0, 0);
+            log.append(&mut batch, T1, 0, &mut tail).await.unwrap();
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        assert!(log.segment_count() > 3);
+        let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
+
+        let mut config = SegmentCacheConfig::DEFAULT;
+        config.capacity_bytes = 160 * BLOCK;
+        (config.block_bytes, config.read_bytes) = (BLOCK, BLOCK);
+        config.read_ahead_bytes = 0;
+        let mut segments = SegmentCache::new(config).unwrap();
+        assert_eq!(segments.cold_reads(), 16, "a tenth is for new blocks");
+        let mut other = SegmentCache::new(config).unwrap();
+        let mut landing = DirectBuf::new(config.read_bytes);
+        let before = fs.stats();
+        let (mut out, mut next) = (Vec::new(), Offset::ZERO);
+        let (mut cold, mut lacked) = (0, false);
+        while next < log.committed_offset() {
+            let read = log
+                .read_or_cold(next, 1 << 20, &mut out, &mut tail, &mut segments)
+                .await
+                .unwrap();
+            match read {
+                Ok(read) => (next, lacked) = (read.next_offset, false),
+                Err(lacking) => {
+                    cold += 1;
+                    assert!(!lacked || cold <= 3, "what is in memory is read first");
+                    lacked = true;
+                    // A read that is cut short brings nothing, nor does one
+                    // for another cache, and both are made again.
+                    if cold == 1 {
+                        fs.faults().short_next_read(512);
+                    }
+                    let landed = lacking.run(landing).await;
+                    let cache = if cold == 2 { &mut other } else { &mut segments };
+                    cache.keep_cold(&landed);
+                    landing = landed.into_landing();
+                }
+            }
+        }
+        assert_eq!(out, all);
+        assert_eq!(other.stats(), SegmentCacheStats::default());
+        let (stats, files) = (segments.stats(), fs.stats());
+        assert_eq!(files.reads - before.reads, cold);
+        assert_eq!(stats.reads, cold - 2);
+        assert_eq!(stats.misses, cold - 2, "one block each");
+        let first = BLOCK as u64;
+        assert_eq!(
+            stats.read_bytes,
+            files.bytes_read - before.bytes_read - 512 - first
+        );
+
+        // A cache too small for reads beside each other waits for the file.
+        config.read_bytes = 32 * BLOCK;
+        let mut segments = SegmentCache::new(config).unwrap();
+        assert_eq!(segments.cold_reads(), 0);
+        let read = log
+            .read_or_cold(Offset::ZERO, 1, &mut out, &mut tail, &mut segments)
+            .await;
+        assert_eq!(read.unwrap().unwrap().count, 1);
+    });
+}
+
+/// A segment opens its file for direct I/O with its first append, or its
+/// first read if it is an old one, and keeps the handle.
+#[test]
+fn each_segment_opens_for_direct_io_once() {
     let fs = partition_fs();
     let mut tail = TailCache::new(0);
     block_on(async {
@@ -301,7 +376,11 @@ fn each_segment_opens_for_direct_reads_once() {
         let batches = fill(&mut log, 60, &mut tail).await;
         let bases = segment_bases(&fs).await;
         assert!(bases.len() >= 3, "{bases:?}");
-        assert_eq!(fs.stats().direct_opens, 0, "no read has needed one yet");
+        let opened = bases.len() as u64;
+        assert_eq!(fs.stats().direct_opens, opened, "by their appends");
+        log.close(&mut tail).await.unwrap();
+        let (mut log, _) = open(&fs, small(), &mut tail).await.unwrap();
+        assert_eq!(fs.stats().direct_opens, opened, "nothing has needed one");
         let mut segments = segment_cache(8);
         let mut out = Vec::new();
         for _ in 0..2 {
@@ -309,21 +388,17 @@ fn each_segment_opens_for_direct_reads_once() {
                 .await
                 .unwrap();
         }
-        assert_eq!(fs.stats().direct_opens, 1, "the oldest segment, once");
+        assert_eq!(fs.stats().direct_opens, opened + 1, "the oldest, once");
         let last = Offset::new(log.committed_offset().get() - 1);
         for _ in 0..2 {
             log.read(last, 1, &mut out, &mut tail, &mut segments)
                 .await
                 .unwrap();
         }
-        assert_eq!(fs.stats().direct_opens, 2, "the active segment, once");
+        assert_eq!(fs.stats().direct_opens, opened + 2, "the active, once");
         let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
         assert_eq!(all, batches.concat());
-        assert_eq!(
-            fs.stats().direct_opens,
-            bases.len() as u64,
-            "every segment, once"
-        );
+        assert_eq!(fs.stats().direct_opens, 2 * opened, "every segment, once");
     });
 }
 

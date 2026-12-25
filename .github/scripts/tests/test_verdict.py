@@ -233,6 +233,14 @@ class Parsers(unittest.TestCase):
         code, found, _ = self.budgets_case(at_limit)
         self.assertEqual([f["rule"] for f in found if f["level"] == "must-fix"], [])
 
+    def test_a_heavy_empty_partition_is_over_its_budget(self):
+        def heavy(report, series):
+            series[("candidate", "polling")]["partition_memory_bytes"] = {"min": 9000, "median": 9000, "max": 9000}
+        code, found, _ = self.budgets_case(heavy)
+        self.assertEqual(code, 1)
+        self.assertEqual([(f["level"], f["rule"]) for f in found], [("must-fix", "budget-partition_memory")])
+        self.assertIn("Median 8.8 KiB over 1 start; the budget is 8.0 KiB", found[0]["detail"])
+
     def test_over_budget_on_main_too_does_not_block(self):
         def both(report, series):
             for role in ("candidate", "baseline"):

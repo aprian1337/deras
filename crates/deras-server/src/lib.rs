@@ -25,6 +25,7 @@ mod args;
 mod config;
 #[doc(hidden)]
 pub mod conn;
+mod cpus;
 mod crash;
 #[doc(hidden)]
 pub mod embed;
@@ -248,6 +249,11 @@ fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
         "deras {} starting {shards}, data directory {}",
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
+    ));
+    let each = engine::DataConfig::DEFAULT.memory_bytes() >> 20;
+    log::line(&format!(
+        "caches and buffers take up to {} MiB, {each} MiB on each shard",
+        each * node.shards
     ));
     #[cfg(target_os = "linux")]
     open_files::raise();

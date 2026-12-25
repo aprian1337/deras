@@ -18,6 +18,13 @@ reason = "small machines"
 notable_percent = 10
 notable_min_kib = 1024
 
+[partition_memory]
+partitions = 10_000
+limit_bytes = 8192
+reason = "many streams"
+notable_percent = 10
+notable_min_bytes = 512
+
 [time_to_ready]
 limit_ms = 200
 reason = "fast restarts"
@@ -41,6 +48,11 @@ fn series(role: Role, driver: &str, samples: &[(u64, u64)]) -> Series {
                 hwm_kib: rss_kib + 8,
             })
             .collect(),
+        partitions: Some(Partitions {
+            count: 1000,
+            before_kib: 8000,
+            after_kib: 12_000,
+        }),
         status: Some("serving on 4 shards".to_owned()),
         failure: None,
     }
@@ -82,6 +94,8 @@ fn budgets_are_converted_to_kib_and_microseconds() {
         }
     );
     assert_eq!((budgets.runs, budgets.settle_ms), (5, 5000));
+    assert_eq!(budgets.partitions, 10_000);
+    assert_eq!(budgets.partition_memory.limit, 8192);
 }
 
 #[test]
@@ -136,6 +150,27 @@ fn memory_is_read_from_proc_status() {
     // A key is matched whole, not as a prefix of a longer one.
     assert_eq!(status_kib("VmRSSx:\t 1 kB\n", "VmRSS"), None);
     assert_eq!(status_kib("VmRSS:\t lots kB\n", "VmRSS"), None);
+}
+
+#[test]
+fn the_nodes_address_is_read_from_its_log() {
+    let line = "[shard-1] listening on 127.0.0.1:28802 and the shared port, driver polling";
+    assert_eq!(address(line), Some("127.0.0.1:28802"));
+    assert_eq!(
+        address("listening on [::1]:7400, driver x"),
+        Some("[::1]:7400")
+    );
+    assert_eq!(address("[main] ready"), None);
+}
+
+#[test]
+fn the_open_files_limit_is_the_hard_one() {
+    let limits = "Limit                     Soft Limit           Hard Limit           Units\n\
+                  Max processes             1                    2                    processes\n\
+                  Max open files            1024                 20000                files\n";
+    assert_eq!(open_files(limits), Some(20_000));
+    assert_eq!(open_files("Max open files  1024  unlimited  files\n"), None);
+    assert_eq!(open_files(""), None);
 }
 
 #[test]
@@ -199,6 +234,8 @@ fn options_are_read_and_checked() {
         "polling",
         "--runs",
         "3",
+        "--partitions",
+        "20",
         "--settle-ms",
         "100",
         "--report",
@@ -216,6 +253,7 @@ fn options_are_read_and_checked() {
             baseline: Some("b".into()),
             drivers: vec!["polling".to_owned()],
             runs: Some(3),
+            partitions: Some(20),
             settle_ms: Some(100),
             report: Some("r.json".into()),
             summary: Some("s.md".into()),
@@ -265,6 +303,21 @@ fn only_the_measured_binary_can_fail_the_check() {
         problems(&[at_limit], &budgets),
         Vec::<String>::new(),
         "the limit itself is allowed"
+    );
+
+    let mut heavy = series(Role::Candidate, "polling", &[(1, 1)]);
+    let mut crowded = |after_kib| {
+        heavy.partitions = Some(Partitions {
+            count: 1000,
+            before_kib: 1000,
+            after_kib,
+        });
+        problems(std::slice::from_ref(&heavy), &budgets)
+    };
+    assert_eq!(crowded(9000), Vec::<String>::new());
+    assert_eq!(
+        crowded(9200),
+        ["polling driver: memory per empty partition 8.2 KiB is over the budget of 8.0 KiB"]
     );
 
     let over = series(
@@ -323,6 +376,8 @@ fn the_report_carries_budgets_samples_and_failures() {
         json!({"min": 1000, "median": 2000, "max": 3000})
     );
     assert_eq!(candidate["peak_rss_kib"]["median"], 28);
+    assert_eq!(candidate["partition_memory_bytes"]["median"], 4096);
+    assert_eq!(candidate["partitions"]["count"], 1000);
     assert_eq!(candidate["samples"].as_array().unwrap().len(), 3);
     let baseline = &report["series"][1];
     assert_eq!(baseline["error"], json!({"message": "no", "log": "a\nb"}));
@@ -375,6 +430,11 @@ fn the_tables_show_the_baseline_only_when_there_is_one() {
         text.contains("| polling | idle memory | 2.9 MiB | did not start | 100 MiB |"),
         "{text}"
     );
+    assert!(
+        text.contains("| polling | each empty partition | 4.0 KiB | did not start | 8 KiB |"),
+        "{text}"
+    );
+    assert!(text.contains("with 1000 of them"), "{text}");
     assert!(
         text.contains("| polling | peak memory | 2.9 MiB | did not start |  |"),
         "{text}"

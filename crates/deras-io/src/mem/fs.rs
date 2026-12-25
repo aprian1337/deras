@@ -4,9 +4,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
+use std::future::poll_fn;
 use std::io;
 use std::path::{Component, Path};
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 
 use crate::direct::{self, DirectBuf};
 use crate::{BufResult, File, Fs, OpenMode, Space};
@@ -278,6 +280,9 @@ struct Faults {
     lose_next_write: bool,
     /// Changes left before the file system halts; `Some(0)` means halted.
     halt_after: Option<u64>,
+    /// Whether direct reads wait, and those that do.
+    hold_direct_reads: bool,
+    held: Vec<Waker>,
 }
 
 impl Faults {
@@ -318,8 +323,11 @@ pub struct FsStats {
     pub bytes_read: u64,
     /// Files opened with [`Fs::open_direct`].
     pub direct_opens: u64,
-    /// Calls of [`File::write_at`].
+    /// Calls of [`File::write_at`] and [`File::write_direct`].
     pub writes: u64,
+    /// Calls of [`File::write_direct`] on a file opened with
+    /// [`Fs::open_direct`].
+    pub direct_writes: u64,
     /// Calls of [`File::sync_data`] that succeeded.
     pub syncs: u64,
     /// Calls of [`Fs::sync_dir`] that succeeded.
@@ -638,6 +646,18 @@ impl FsFaults {
         self.inner.borrow_mut().faults.short_next_read = Some(max);
     }
 
+    /// Makes direct reads wait until this is called with `false`, as a busy
+    /// disk does.
+    pub fn hold_direct_reads(&self, hold: bool) {
+        let mut inner = self.inner.borrow_mut();
+        inner.faults.hold_direct_reads = hold;
+        if !hold {
+            for waker in inner.faults.held.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+
     /// Limits the next write to at most `max` bytes.
     pub fn short_next_write(&self, max: usize) {
         self.inner.borrow_mut().faults.short_next_write = Some(max);
@@ -736,8 +756,9 @@ impl Fs for MemFs {
         })
     }
 
-    /// Opens the file read-only, with direct reads: [`File::read_direct`]
-    /// checks alignment as the kernel would, and writes fail.
+    /// Opens the file for direct I/O, whose alignment
+    /// [`File::read_direct`] and [`File::write_direct`] check as the kernel
+    /// would; ordinary writes fail.
     async fn open_direct(&self, path: &Path) -> io::Result<MemFile> {
         let mut inner = self.inner.borrow_mut();
         inner.faults.look()?;
@@ -924,7 +945,7 @@ impl MemFs {
 pub struct MemFile {
     inner: Rc<RefCell<Inner>>,
     ino: Ino,
-    /// Opened by [`Fs::open_direct`]: read-only, with direct reads.
+    /// Opened by [`Fs::open_direct`], for direct I/O.
     direct: bool,
 }
 
@@ -946,39 +967,13 @@ impl MemFile {
             Some(Node::File(_) | Node::Dir(_)) | None => Err(io::ErrorKind::NotFound.into()),
         }
     }
-}
 
-fn index(pos: u64) -> io::Result<usize> {
-    usize::try_from(pos).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-}
-
-impl File for MemFile {
-    async fn read_at(&self, mut buf: Vec<u8>, pos: u64) -> BufResult<usize> {
-        let result = self.with(|contents, faults, stats| {
-            let start = index(pos)?;
-            let available = contents.current.len().saturating_sub(start);
-            let mut n = available.min(buf.capacity() - buf.len());
-            if let Some(max) = faults.short_next_read.take() {
-                n = n.min(max);
-            }
-            if n > 0 {
-                buf.extend_from_slice(&contents.current[start..start + n]);
-            }
-            stats.reads += 1;
-            stats.bytes_read += n as u64;
-            Ok(n)
-        });
-        (result, buf)
-    }
-
-    async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
-        if self.direct {
-            return (Err(read_only()), buf);
-        }
+    fn write(&self, buf: &[u8], pos: u64) -> io::Result<usize> {
         let room = self.inner.borrow().room();
-        let result = self.with(|contents, faults, stats| {
+        self.with(|contents, faults, stats| {
             faults.change()?;
             stats.writes += 1;
+            stats.direct_writes += u64::from(self.direct);
             if let Some(kind) = faults.fail_next_write.take() {
                 return Err(kind.into());
             }
@@ -1034,7 +1029,40 @@ impl File for MemFile {
             contents.current[start..end].copy_from_slice(&buf[..n]);
             contents.wrote(start, end);
             Ok(n)
+        })
+    }
+}
+
+fn index(pos: u64) -> io::Result<usize> {
+    usize::try_from(pos).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+impl File for MemFile {
+    async fn read_at(&self, mut buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        let result = self.with(|contents, faults, stats| {
+            let start = index(pos)?;
+            let available = contents.current.len().saturating_sub(start);
+            let mut n = available.min(buf.capacity() - buf.len());
+            if let Some(max) = faults.short_next_read.take() {
+                n = n.min(max);
+            }
+            if n > 0 {
+                buf.extend_from_slice(&contents.current[start..start + n]);
+            }
+            stats.reads += 1;
+            stats.bytes_read += n as u64;
+            Ok(n)
         });
+        (result, buf)
+    }
+
+    async fn write_at(&self, buf: Vec<u8>, pos: u64) -> BufResult<usize> {
+        // Nothing aligns this buffer, so the kernel would refuse it.
+        let result = if self.direct {
+            Err(io::ErrorKind::InvalidInput.into())
+        } else {
+            self.write(&buf, pos)
+        };
         (result, buf)
     }
 
@@ -1056,9 +1084,6 @@ impl File for MemFile {
     }
 
     async fn set_len(&self, len: u64) -> io::Result<()> {
-        if self.direct {
-            return Err(read_only());
-        }
         self.with(|contents, faults, _| {
             let len = index(len)?;
             faults.change()?;
@@ -1085,6 +1110,22 @@ impl File for MemFile {
         if !direct::is_aligned(pos, len) || len > buf.capacity() {
             return (Err(io::ErrorKind::InvalidInput.into()), buf);
         }
+        let held = poll_fn(|cx| {
+            let held = self.with(|_, faults, _| {
+                if faults.hold_direct_reads {
+                    faults.held.push(cx.waker().clone());
+                }
+                Ok(faults.hold_direct_reads)
+            });
+            match held {
+                Ok(true) => Poll::Pending,
+                Ok(false) => Poll::Ready(Ok(())),
+                Err(e) => Poll::Ready(Err(e)),
+            }
+        });
+        if let Err(e) = held.await {
+            return (Err(e), buf);
+        }
         let result = self.with(|contents, faults, stats| {
             let start = index(pos)?;
             let available = contents.current.len().saturating_sub(start);
@@ -1093,7 +1134,7 @@ impl File for MemFile {
                 n = n.min(max);
             }
             if n > 0 {
-                buf.extend(&contents.current[start..start + n]);
+                buf.push(&contents.current[start..start + n]);
             }
             stats.reads += 1;
             stats.bytes_read += n as u64;
@@ -1102,17 +1143,25 @@ impl File for MemFile {
         (result, buf)
     }
 
+    async fn write_direct(
+        &self,
+        buf: DirectBuf,
+        from: usize,
+        pos: u64,
+    ) -> (io::Result<usize>, DirectBuf) {
+        let bytes = &buf.filled()[from..];
+        let aligned = direct::is_aligned(pos, bytes.len()) && direct::is_aligned(0, from);
+        let result = if self.direct && !aligned {
+            Err(io::ErrorKind::InvalidInput.into())
+        } else {
+            self.write(bytes, pos)
+        };
+        (result, buf)
+    }
+
     fn is_direct(&self) -> bool {
         self.direct
     }
-}
-
-/// The error of a write through a file opened read-only, as Linux gives it.
-fn read_only() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "the file was opened read-only for direct reads",
-    )
 }
 
 #[cfg(test)]
@@ -1172,6 +1221,62 @@ mod tests {
                 3 * DIRECT_ALIGN as u64
             );
         });
+    }
+
+    #[test]
+    fn writes_are_counted_by_the_handle_they_go_through() {
+        let fs = MemFs::new();
+        block_on(async {
+            let path = Path::new("a");
+            let file = fs.open(path, OpenMode::Create).await.unwrap();
+            let direct = fs.open_direct(path).await.unwrap();
+            let mut buf = DirectBuf::new(DIRECT_ALIGN);
+            buf.push(&[1; DIRECT_ALIGN]);
+            for handle in [&file, &direct, &direct] {
+                let (n, back) = handle.write_direct(buf, 0, 0).await;
+                assert_eq!(n.unwrap(), DIRECT_ALIGN);
+                buf = back;
+            }
+            let stats = fs.stats();
+            assert_eq!((stats.writes, stats.direct_writes), (3, 2));
+        });
+    }
+
+    #[test]
+    fn held_direct_reads_go_on_once_they_are_let_go() {
+        use std::task::{Context, Wake, Waker};
+
+        #[derive(Default)]
+        struct Woken(std::sync::atomic::AtomicBool);
+        impl Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let fs = MemFs::new();
+        let file = block_on(async {
+            let path = Path::new("a");
+            let file = fs.open(path, OpenMode::Create).await.unwrap();
+            file.write_at(vec![7; DIRECT_ALIGN], 0).await.0.unwrap();
+            fs.open_direct(path).await.unwrap()
+        });
+        fs.faults().hold_direct_reads(true);
+        let woken = std::sync::Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut read =
+            std::pin::pin!(file.read_direct(DirectBuf::new(DIRECT_ALIGN), 0, DIRECT_ALIGN));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        fs.faults().hold_direct_reads(true);
+        let is_woken = || woken.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!is_woken(), "still held");
+        fs.faults().hold_direct_reads(false);
+        assert!(is_woken());
+        let Poll::Ready((n, _)) = read.as_mut().poll(&mut cx) else {
+            panic!("nothing holds it any more");
+        };
+        assert_eq!(n.unwrap(), DIRECT_ALIGN);
     }
 
     /// Syncs copy only what changed; random writes, length changes, syncs,
@@ -1461,6 +1566,7 @@ mod tests {
                     bytes_read: 3,
                     direct_opens: 0,
                     writes: 1,
+                    direct_writes: 0,
                     syncs: 1,
                     dir_syncs: 0,
                 }

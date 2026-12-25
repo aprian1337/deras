@@ -9,6 +9,8 @@ extend-exclude = [
   "site/package-lock.json",
   ".claude/skills/**",
   "skills-lock.json",
+  # Histograms in base64.
+  "site/public/benchmarks/**",
   # Real tool output, misspellings included, that the CI scripts are tested against.
   ".github/scripts/tests/fixtures/**",
 ]

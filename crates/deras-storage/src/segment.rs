@@ -12,7 +12,7 @@ use core::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 
-use deras_io::{File, Fs, OpenMode, is_no_space};
+use deras_io::{DIRECT_ALIGN, DirectBuf, File, Fs, OpenMode, is_no_space};
 use deras_proto::batch::{HEADER_LEN, Link, MIN_BATCH_LEN};
 use deras_proto::{Offset, PartitionUid};
 
@@ -23,7 +23,7 @@ use crate::index::{
     DATA_START, IndexBuilder, IndexKind, IndexMark, IndexOwner, SparseIndex, TRAILER_LEN,
     check_file, decode_offsets, decode_times, encode_offsets, encode_times, trailer,
 };
-use crate::io::{read_exact_at, write_all_at};
+use crate::io::{read_exact_at, write_all_at, write_window_at};
 use crate::raft_state::{RecoveryPoint, StateError};
 use crate::scan::{self, Bounds, Expect, Meta, ReadBatches, Source, Walked};
 use crate::seal::{SEAL_LEN, SealError, SealTrailer};
@@ -31,6 +31,7 @@ use crate::segment_cache::{SegmentCache, SegmentTag};
 use crate::space::{DiskFull, FullCause};
 use crate::stage::{Stage, Write};
 use crate::state::{ActiveState, Appended, Tail};
+use crate::write_buffers::WriteBuffers;
 
 /// Pending index bytes written to an active index file at once. Active index
 /// files are rebuilt after a crash, so they are written lazily and unsynced.
@@ -144,9 +145,9 @@ fn source<'a, F>(
 #[derive(Debug)]
 struct Reader<F> {
     log: F,
-    /// The log opened for direct reads, which reads through the segment
-    /// cache use when the partition has opened it.
-    direct: Option<F>,
+    /// The log opened for direct I/O, which appends and reads through the
+    /// segment cache use when the partition has opened it.
+    direct: Option<Arc<F>>,
     /// The segment's tag in the segment cache that read it last.
     tag: Option<SegmentTag>,
     header: SegmentHeader,
@@ -174,6 +175,17 @@ impl<F: File> Reader<F> {
         }
     }
 
+    /// The file appends go to: past the page cache if the partition opened
+    /// one for that ([`ActiveSegment::set_direct`]) and the segment's blocks
+    /// are as large as direct I/O needs.
+    fn writer(&self) -> &F {
+        let whole = (self.config.block_bytes as usize).is_multiple_of(DIRECT_ALIGN);
+        self.direct
+            .as_deref()
+            .filter(|_| whole)
+            .unwrap_or(&self.log)
+    }
+
     /// Bounds of a scan from an index entry, through the file.
     fn bounds(&self, end: u32) -> Bounds<'_, F> {
         self.bounds_in(end, None)
@@ -183,7 +195,7 @@ impl<F: File> Reader<F> {
     /// segment must have its tag in that cache ([`Self::tag_in`]).
     fn bounds_in<'a>(&'a self, end: u32, cache: Option<&'a mut SegmentCache>) -> Bounds<'a, F> {
         Bounds {
-            source: source(&self.log, self.direct.as_ref(), self.tag, cache),
+            source: source(&self.log, self.direct.as_deref(), self.tag, cache),
             partition: self.header.partition_uid,
             limits: self.config.limits,
             end,
@@ -549,7 +561,7 @@ impl<F: File> Reader<F> {
             // The bounds are spelled out, not taken from `bounds_in`, so
             // that the walk borrows the scratch buffer in place.
             let bounds = Bounds {
-                source: source(&self.log, self.direct.as_ref(), self.tag, cache),
+                source: source(&self.log, self.direct.as_deref(), self.tag, cache),
                 partition: self.header.partition_uid,
                 limits: self.config.limits,
                 end: visible.end,
@@ -1782,14 +1794,24 @@ impl<F: File> ActiveSegment<F> {
             .await
     }
 
-    /// Whether the log still needs a handle for direct reads.
+    /// Whether the log still needs a handle for direct I/O.
     pub(crate) const fn wants_direct(&self) -> bool {
         self.reader.direct.is_none()
     }
 
-    /// Gives the segment the handle for direct reads of its log.
+    /// Gives the segment the handle for direct I/O on its log.
     pub(crate) fn set_direct(&mut self, file: F) {
-        self.reader.direct = Some(file);
+        self.reader.direct = Some(Arc::new(file));
+    }
+
+    /// The handle for direct I/O, once there is one.
+    pub(crate) fn direct(&self) -> Option<Arc<F>> {
+        self.reader.direct.clone()
+    }
+
+    /// Whether appends bypass the kernel's page cache.
+    pub(crate) fn writes_directly(&self) -> bool {
+        self.reader.writer().is_direct()
     }
 
     /// The damaged ranges found in the segment so far, in file order.
@@ -1933,6 +1955,11 @@ impl<F: File> ActiveSegment<F> {
         Ok(())
     }
 
+    /// Has appends take turns on `buffers` with other segments.
+    pub(crate) fn share(&mut self, buffers: &WriteBuffers) {
+        self.stage.share(buffers.clone());
+    }
+
     /// Stages `bytes` after those staged before, writing whole buffers as
     /// they fill.
     async fn stage_bytes(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
@@ -1974,7 +2001,8 @@ impl<F: File> ActiveSegment<F> {
         }
         let Write { buf, pos, data_len } = self.stage.take();
         let block = self.reader.config.block_bytes as usize;
-        let (result, buf) = write_all_at(&self.reader.log, buf, pos, block).await;
+        let file = self.reader.writer();
+        let (result, buf) = write_window_at(file, buf, pos, block).await;
         match result {
             Ok(()) => {
                 self.stage.restore(Write { buf, pos, data_len });
@@ -2001,7 +2029,7 @@ impl<F: File> ActiveSegment<F> {
     /// crash, or a producer told to retry would find it stored twice. The
     /// segment stays poisoned if the cut or the sync fails. `buf` is the
     /// stage's buffer back from the refused write, if it was handed out.
-    async fn discard_unflushed(&mut self, buf: Option<Vec<u8>>) -> Result<(), StorageError> {
+    async fn discard_unflushed(&mut self, buf: Option<DirectBuf>) -> Result<(), StorageError> {
         let end = self.visible.end;
         let log = &self.reader.log;
         log.set_len(u64::from(end))
@@ -2781,14 +2809,19 @@ impl<F: File> SealedSegment<F> {
         Ok(read)
     }
 
-    /// Whether the log still needs a handle for direct reads.
+    /// Whether the log still needs a handle for direct I/O.
     pub(crate) const fn wants_direct(&self) -> bool {
         self.reader.direct.is_none()
     }
 
-    /// Gives the segment the handle for direct reads of its log.
+    /// Gives the segment the handle for direct I/O on its log.
     pub(crate) fn set_direct(&mut self, file: F) {
-        self.reader.direct = Some(file);
+        self.reader.direct = Some(Arc::new(file));
+    }
+
+    /// The handle for direct I/O, once there is one.
+    pub(crate) fn direct(&self) -> Option<Arc<F>> {
+        self.reader.direct.clone()
     }
 
     /// The first batch whose largest timestamp is at or after `timestamp_ms`,
