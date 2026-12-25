@@ -81,10 +81,9 @@ def merge(found):
     return sorted(merged.values(), key=F.sort_key)
 
 
-def light_until(mode):
-    """When light mode ends, if this run is in it: only a UTC time counts."""
-    until = mode.get("light_until") or ""
-    return until if mode.get("full") == "false" and F.UTC_TIME.fullmatch(until) else ""
+def without_slow(mode):
+    """Whether this run left out the slow checks."""
+    return mode.get("full") == "false"
 
 
 def decide(needs, reports, names):
@@ -127,7 +126,7 @@ def decide(needs, reports, names):
         "findings": found,
         "improvements": improvements,
         "jobs": jobs,
-        "light_until": light_until(mode),
+        "without_slow": without_slow(mode),
     }
 
 

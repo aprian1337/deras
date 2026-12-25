@@ -70,11 +70,11 @@ The resource budgets check starts the release node five times per driver, altern
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
-### Light mode
+### Slow checks
 
-When short pull request runs matter more than complete ones for a few hours, set `LIGHT_UNTIL` at the top of `.github/workflows/ci.yml` to a UTC time. Until then a pull request runs the build, lints, tests on Linux, docs, and dependency checks, and leaves out mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, and the other systems' tests. The verdict lists what did not run. Light mode ends by itself and never applies to pushes to `main`.
+A pull request runs the build, lints, tests on Linux, docs, and dependency checks. It does not wait for mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, CodeQL, and the other systems' tests; the verdict lists them. Run the ones your change can break on your own machine before you merge, for the crates it touches. They run on `main`: most after each merge, and the ones that compare with a base (mutation testing, instruction counts, fuzzing) once a day over everything that merged since the day before. Whoever merged the change fixes what they find.
 
-Run what it leaves out on your own machine before you merge. Afterwards, run the full set on `main` for everything that merged in the meantime, where the base is the last commit that had a full run:
+To have pull requests wait for all of them, set `SLOW_CHECKS_ON_PULL_REQUESTS` to `"true"` at the top of `.github/workflows/ci.yml`. To run everything on `main` over the changes since some commit:
 
 ```sh
 gh workflow run ci.yml --ref main -f base=<full commit SHA>
@@ -186,7 +186,7 @@ Pull requests run short versions of the long checks. Every night, `.github/workf
 
 | Check | Each night |
 | --- | --- |
-| Simulation | 4 million seeds that no earlier night ran, in four jobs, each using every core |
+| Simulation | 1.2 million seeds that no earlier night ran, in four jobs, each using every core |
 | Fuzzing | 30 minutes per target on every core, starting from the corpus the earlier nights grew |
 | Crash tests | 5,000 kill cycles and 2,000 power-loss cycles for each of ext4 and XFS with each compio driver |
 | Mutation testing | Sundays: every mutant of `deras-storage`, `deras-core`, and `deras-proto` |

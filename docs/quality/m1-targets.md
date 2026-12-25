@@ -145,7 +145,7 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Done: 256 seeds per pull request, and 4 million new seeds every night (`nightly.yml`) |
+| Deterministic simulation of the real state machines, with long runs every night | FoundationDB runs tens of thousands of simulations nightly; TigerBeetle VOPR | Done: 256 seeds per pull request, and 1.2 million new seeds every night (`nightly.yml`) |
 | Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; 30 minutes per target every night, with a corpus that grows between nights; applying to OSS-Fuzz is a maintainer step |
 | Mutation testing | | Done on each diff, and every mutant of the storage, core, and protocol crates weekly |
 | Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Done: runs of the partition log (#183) and of a whole node through the SDK (#184), on every pull request that can change them and nightly |

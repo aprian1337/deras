@@ -15,6 +15,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "43 18 * * *" # daily, 18:43 UTC: every check, over what merged since the day before
   workflow_dispatch:
     inputs:
       base:
@@ -31,53 +33,60 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Enough for the lines in a backtrace, and a good part less to compile and link.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
   # One nightly for fuzzing and Miri, so a new nightly cannot fail a pull request that did not
   # change. Move it forward on purpose, in a pull request of its own.
   NIGHTLY: nightly-2026-12-14
-  # Light mode: a pull request run that starts before this time leaves out the slow checks, and
-  # the verdict names them. It ends by itself; set a new time, in UTC, to turn it on again. What
-  # merged in the meantime gets the full set from a manual run with `base` set to the last commit
-  # that had it. CONTRIBUTING.md, "Light mode", has the steps.
-  LIGHT_UNTIL: "2026-12-25T07:00:00Z"
+  # Whether pull requests wait for the slow checks, `true` or `false`. Without them, they run on
+  # main: most after each merge, and those that compare with a base in the daily run.
+  # CONTRIBUTING.md, "Slow checks", has the details.
+  SLOW_CHECKS_ON_PULL_REQUESTS: "false"
 
 jobs:
   mode:
     name: Checks to run
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read # find the commit a daily run compares with
     outputs:
       full: ${{ steps.mode.outputs.full }}
-      light_until: ${{ steps.mode.outputs.light_until }}
       test_os: ${{ steps.mode.outputs.test_os }}
       base: ${{ steps.mode.outputs.base }}
     steps:
-      - name: Full set or light mode?
+      - name: With the slow checks or without?
         id: mode
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           INPUT_BASE: ${{ inputs.base }}
         run: |
           full=true
-          light_until=
           test_os='["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]'
-          if [ "${EVENT}" = pull_request ] && [ "$(date -u +%s)" -lt "$(date -u -d "${LIGHT_UNTIL}" +%s)" ]; then
+          if [ "${EVENT}" = pull_request ] && [ "${SLOW_CHECKS_ON_PULL_REQUESTS}" != true ]; then
             full=false
-            light_until="${LIGHT_UNTIL}"
             test_os='["ubuntu-latest"]'
-            echo "::notice::Light mode until ${LIGHT_UNTIL}: the slow checks do not run."
+            echo "::notice::The slow checks run on main, not on this pull request."
           fi
           base="${PR_BASE:-${INPUT_BASE}}"
+          if [ "${EVENT}" = schedule ]; then
+            base="$(gh api "repos/${GITHUB_REPOSITORY}/commits?sha=main&until=$(date -u -d '1 day ago' +%FT%TZ)&per_page=1" --jq '.[0].sha')"
+            if [ "${base}" = "${GITHUB_SHA}" ]; then
+              echo "::notice::Nothing merged since the last daily run."
+              full=false
+              base=
+            fi
+          fi
           if [ -n "${base}" ] && ! [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::base must be a full commit SHA of 40 hex digits"
             exit 1
           fi
           {
             echo "full=${full}"
-            echo "light_until=${light_until}"
             echo "test_os=${test_os}"
             echo "base=${base}"
           } >> "${GITHUB_OUTPUT}"

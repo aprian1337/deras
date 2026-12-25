@@ -30,7 +30,7 @@ Some bugs need far more runs than a pull request can wait for. Every night, `mai
 
 | Check | How much |
 |---|---|
-| Deterministic simulation | 4 million seeds that no earlier night ran |
+| Deterministic simulation | 1.2 million seeds that no earlier night ran |
 | Crash tests | About 40,000 kills and power losses, with new seeds |
 | Fuzzing | 30 minutes per target on every core, with a corpus that grows from night to night |
 | Mutation testing | Every mutant of the storage, core, and protocol crates, once a week |
