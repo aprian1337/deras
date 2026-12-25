@@ -4,8 +4,6 @@ description = "How a producer that retries never writes a message twice, and wha
 weight = 4
 +++
 
-> The broker side of this page is built in milestone M1. The server answers `Produce` and `InitProducerId` with it once the native server lands, and the Rust SDK turns it on by default.
-
 A producer that sends a batch and hears nothing back cannot know whether the batch was written. It sends the batch again. Deras recognizes the second copy and answers it with the offsets the first copy was written at, so a retry never writes a message twice and never leaves a gap. This is on by default; nothing has to be configured.
 
 ## Producer IDs, epochs, and sequences

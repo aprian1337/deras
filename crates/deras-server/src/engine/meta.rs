@@ -344,12 +344,17 @@ fn store_failure(error: &StoreError) -> Failure {
                 failure
             }
         }
-        _ => Failure::new(
-            ErrorCode::STORAGE_ERROR,
-            format!(
+        _ => {
+            let message = format!(
                 "the node could not write the change: {error}; it refuses changes until it restarts"
-            ),
-        ),
+            );
+            // Whoever runs the node has to act, and the client that asked may
+            // only see the refusals after this one.
+            if !matches!(error, StoreError::Poisoned) {
+                crate::log::warn(&message);
+            }
+            Failure::new(ErrorCode::STORAGE_ERROR, message)
+        }
     }
 }
 

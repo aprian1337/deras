@@ -30,7 +30,7 @@ mod view;
 
 pub use data::{
     DataConfig, DataOp, Done, Failure, OpenPartition, Partitions, ProduceDone, ProduceOp, PushDone,
-    ReadDone, ReadOp, Removed, SubscribeOp, SubscriptionId,
+    ReadDone, ReadOp, Removed, SubscribeOp, SubscriptionId, busy,
 };
 pub use error::{partition_failure, storage_failure};
 pub use meta::{Changed, Meta, MetaConfig, MetaError, Removal};

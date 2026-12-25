@@ -9,7 +9,7 @@ There is nothing to install yet. The first release, 0.0.2, ships at the end of m
 - Install Deras as a binary, with the install script, or as a container.
 - A quickstart that publishes and reads messages in five minutes.
 - Your first stream: partitions, keys, and replay.
-- A producer and consumer with the Rust SDK, and the same flow over HTTP.
+- The same flow over HTTP. For Rust, [Use the Rust SDK](@/docs/guides/rust-sdk.md) is already there.
 
 [Self-hosting](@/docs/get-started/self-hosting.md) explains what running Deras on your own machines takes and which ways to deploy it arrive with which milestone.
 

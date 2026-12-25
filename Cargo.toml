@@ -22,25 +22,40 @@ deras-storage = { path = "crates/deras-storage" }
 deras-meta = { path = "crates/deras-meta" }
 deras-term = { path = "crates/deras-term" }
 deras-server = { path = "crates/deras-server" }
+deras = { path = "crates/deras", version = "0.0.1" }
+bytes = "1.12.2"
 crc32c = "0.6.9"
 # Lock-free bounded queues for the rings between shards; already in the tree
 # through compio.
 crossbeam-queue = "0.3.14"
+fastrand = "2.5.0"
+futures-core = { version = "0.3.34", default-features = false }
 # Only `AtomicWaker`, to wake a shard from another thread; already in the
 # tree through compio.
 futures-util = { version = "0.3.34", default-features = false }
 gungraun = "0.20.1"
 insta = { version = "1.49.0", default-features = false }
 lz4_flex = "0.14.2"
+# The API only: the SDK reads the current span to send its trace context.
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ruzstd = "0.9.1"
 # Already in the tree through compio; deras-io uses it for `statvfs`,
 # `statx` and `O_DIRECT`.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 socket2 = { version = "0.6.5", features = ["all"] }
+tempfile = "3.27.0"
+# Without TLS: a Docker daemon on the same machine needs none, and whoever
+# needs it turns it on in their own dependency.
+testcontainers = { version = "0.29.2", default-features = false }
 thiserror = "2.0.21"
+# The SDK's runtime (ADR 0014), and the control plane's from M3. Never in a
+# data-plane crate.
+tokio = { version = "1.55.0", default-features = false }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_64", "xxhash32"] }
 unicode-width = "0.2.3"
 

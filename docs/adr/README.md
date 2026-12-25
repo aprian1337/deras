@@ -25,3 +25,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Accepted |
 | [0012](0012-serving-requests-across-shards.md) | Serving requests across shards: sessions ask, shards answer over bounded rings | Accepted |
 | [0013](0013-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |
+| [0014](0014-rust-sdk-and-embedded-node.md) | The Rust SDK runs on tokio, sends each partition from one queue, and is tested against an embedded node | Proposed |

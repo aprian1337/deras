@@ -541,7 +541,7 @@ fn a_full_queue_refuses_new_work_but_never_what_ends_work() {
             3,
         )
         .unwrap();
-    let busy = Partitions::<MemFs, u32>::busy();
+    let busy = busy();
     assert_eq!(busy.code, ErrorCode::SERVER_BUSY);
     assert!(busy.retry_after_ms.is_some());
 }

@@ -172,6 +172,12 @@ impl Failure {
     }
 }
 
+/// The answer an operation gets when a shard's queue is full.
+#[must_use]
+pub fn busy() -> Failure {
+    Failure::busy("the shard has as much work queued as it takes")
+}
+
 /// Appends a produce request's batches for one partition.
 #[derive(Debug)]
 pub struct ProduceOp {
@@ -802,12 +808,6 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
         self.jobs.push_back((op, reply));
         Ok(())
-    }
-
-    /// The answer a refused operation gets.
-    #[must_use]
-    pub fn busy() -> Failure {
-        Failure::busy("the shard has as much work queued as it takes")
     }
 
     /// Whether a step has work to do now.

@@ -20,13 +20,27 @@ const NATIVE_BUILD_TOOLS: &[&str] = &[
     "vcpkg",
 ];
 
+/// Workspace crates that only tests depend on, so that nothing they pull in is
+/// ever part of a binary: the Docker client of Testcontainers has native code.
+const TEST_ONLY: &[&str] = &["deras-testcontainers"];
+
 /// The approved exception (ADR 0004): the TLS crypto provider and everything under it.
 const NATIVE_ALLOWED: &[&str] = &["aws-lc-rs", "aws-lc-sys", "aws-lc-fips-sys"];
+
+/// The platforms binaries are built for (PLAN 6.2). What a dependency needs
+/// elsewhere, such as in a browser, is part of none of them.
+const PLATFORMS: &[&str] = &[
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+];
 
 fn metadata() -> Result<Value, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
     let output = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--locked"])
+        .args(PLATFORMS.iter().flat_map(|p| ["--filter-platform", p]))
         .output()
         .map_err(|e| format!("could not run cargo metadata: {e}"))?;
     if !output.status.success() {
@@ -105,6 +119,10 @@ pub(crate) fn pure_rust() -> Result<(), String> {
     let mut stack: Vec<(&str, Vec<String>)> = array(&meta, "workspace_members")
         .iter()
         .filter_map(Value::as_str)
+        .filter(|id| {
+            let name = packages.get(id).map(|p| str_field(p, "name"));
+            !name.is_some_and(|name| TEST_ONLY.contains(&name))
+        })
         .map(|id| (id, Vec::new()))
         .collect();
     let mut seen = BTreeSet::new();

@@ -14,236 +14,37 @@
 //! synced before it was acknowledged.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use deras_io::compio::{CompioFs, Driver, runtime};
-use deras_io::{Rng, SeededRng};
+use deras_io::compio::{CompioFs, runtime};
 use deras_proto::Offset;
 use deras_proto::batch::{Decoded, decode};
 use deras_storage::{PartitionLog, SegmentCache, SegmentCacheConfig, StorageError, TailCache};
 
-use crate::args::{Args, driver_name};
-use crate::lazyfs::LazyFs;
+use crate::args::driver_name;
+use crate::plan::{self, CYCLE_TIMEOUT, Crash, Failure, KillPoint, Options, Target, Totals};
+use crate::power::Power;
 use crate::sync::Changed;
 use crate::workload::{self, PARTITION, PARTITION_DIR};
 use crate::writer::{TAIL_CACHE, wall_ms};
 
-/// Longest a cycle waits for its writer to reach the kill point.
-const CYCLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Most acknowledgements a cycle waits for before its kill.
-const MAX_KILL_ACKS: u64 = 48;
-/// Longest extra wait after them, in microseconds.
-const MAX_KILL_DELAY_US: u64 = 3_000;
 /// Bytes a check reads at a time.
 const READ_BYTES: usize = 1 << 20;
-
-/// Why a run stopped.
-pub(crate) enum Failure {
-    /// The log lost an acknowledged batch, returned something invalid, or
-    /// did not recover: what the run exists to find.
-    Check(String),
-    /// The run itself could not go on: a missing tool, a full disk.
-    Harness(String),
-}
-
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
-        Self::Harness(message)
-    }
-}
-
-/// The run's settings, from its command line.
-struct Options {
-    work: PathBuf,
-    driver: Driver,
-    cycles: u64,
-    seed: u64,
-    lazyfs: Option<PathBuf>,
-    drop_data_sync: bool,
-    /// The run must find lost data: it passes on the first failed check,
-    /// and fails if every cycle passes.
-    expect_loss: bool,
-}
-
-impl Options {
-    fn parse(args: &[String]) -> Result<Self, String> {
-        let mut args = Args::parse(args)?;
-        let options = Self {
-            work: args.path("work")?,
-            driver: args.driver()?,
-            cycles: args.number("cycles")?.unwrap_or(200),
-            seed: match args.number("seed")? {
-                Some(seed) => seed,
-                None => deras_io::compio::os_seeded_rng()
-                    .map_err(|e| format!("no seed: {e}"))?
-                    .next_u64(),
-            },
-            lazyfs: args.text("lazyfs")?.map(PathBuf::from),
-            drop_data_sync: args.flag("drop-data-sync"),
-            expect_loss: args.flag("expect-loss"),
-        };
-        args.finish()?;
-        Ok(options)
-    }
-
-    /// The command that runs the same cycles again, up to `cycles`.
-    fn replay(&self, cycles: u64) -> String {
-        let mut line = format!(
-            "deras-crash run --work <empty dir> --driver {} --seed {} --cycles {cycles}",
-            driver_name(self.driver),
-            self.seed
-        );
-        if let Some(lazyfs) = &self.lazyfs {
-            // Writing to a String does not fail.
-            let _written = write!(line, " --lazyfs {}", lazyfs.display());
-        }
-        if self.drop_data_sync {
-            line.push_str(" --drop-data-sync");
-        }
-        if self.expect_loss {
-            line.push_str(" --expect-loss");
-        }
-        line
-    }
-
-    /// Where cycle `cycle` kills its writer, and the writer's seed. Each
-    /// comes from the run's seed and the cycle alone, so a replay of the
-    /// first cycles kills at the same points.
-    fn kill_point(&self, cycle: u64) -> (KillPoint, u64) {
-        let mut rng = SeededRng::new(self.seed ^ cycle.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let kill = KillPoint {
-            // One cycle in six kills the writer while the log opens and
-            // recovers, the rest while it writes.
-            acks: if rng.chance(1, 6) {
-                0
-            } else {
-                1 + rng.below(MAX_KILL_ACKS)
-            },
-            delay_us: rng.below(MAX_KILL_DELAY_US),
-            torn: (self.lazyfs.is_some() && rng.chance(1, 4)).then(|| {
-                let persist = ["1", "2", "3", "1,3", "1,2"];
-                let pick = usize::try_from(rng.below(5)).unwrap_or(0);
-                (1 + rng.below(6), persist[pick])
-            }),
-        };
-        (kill, rng.next_u64())
-    }
-}
-
-/// Where a cycle kills its writer.
-#[derive(Clone, Copy, Debug)]
-struct KillPoint {
-    /// Acknowledgements read before the kill; 0 kills while the log opens.
-    acks: u64,
-    /// Then this many microseconds.
-    delay_us: u64,
-    /// In `power-loss` mode, a torn write instead: the write to tear,
-    /// counted from the writer's start, and which of its three parts land.
-    torn: Option<(u64, &'static str)>,
-}
-
-impl std::fmt::Display for KillPoint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "after {} acknowledgements and {} µs",
-            self.acks, self.delay_us
-        )?;
-        if let Some((occurrence, persist)) = self.torn {
-            write!(
-                f,
-                ", or at write {occurrence}, torn with parts {persist} landing"
-            )?;
-        }
-        Ok(())
-    }
-}
-
-/// Counts for the summary line.
-#[derive(Default)]
-struct Totals {
-    acks: u64,
-    killed_opening: u64,
-    torn: u64,
-    exited: u64,
-    batches_checked: u64,
-}
 
 /// Everything acknowledged so far, by base offset: last offset and checksum.
 type Acked = BTreeMap<Offset, (Offset, u32)>;
 
 /// Runs the cycles with the arguments after `run`, and prints a summary.
 pub(crate) fn main(args: &[String]) -> Result<(), Failure> {
-    let options = Options::parse(args)?;
-    prepare(&options.work)?;
-    let mode = if options.lazyfs.is_some() {
-        "power-loss"
-    } else {
-        "kill"
-    };
-    eprintln_line(&format!(
-        "deras-crash: {} {mode} cycles on the {} driver, seed {}, in {}",
-        options.cycles,
-        driver_name(options.driver),
-        options.seed,
-        options.work.display()
-    ));
-    let mut run = Run::start(options)?;
-    for cycle in 0..run.options.cycles {
-        let (kill, writer_seed) = run.options.kill_point(cycle);
-        match (run.cycle(kill, writer_seed), run.options.expect_loss) {
-            (Ok(()), _) => {}
-            (Err(Failure::Check(message)), true) => {
-                eprintln_line(&format!(
-                    "deras-crash: cycle {cycle} found the loss it was expected to find: {message}"
-                ));
-                return Ok(());
-            }
-            (Err(failure), _) => {
-                let kind = match failure {
-                    Failure::Check(_) => "failed",
-                    Failure::Harness(_) => "could not run",
-                };
-                eprintln_line(&format!(
-                    "deras-crash: cycle {cycle} {kind}; seed {}, kill point {kill}\n  \
-                     the log and acks.log are kept in {}\n  replay: {}",
-                    run.options.seed,
-                    run.options.work.display(),
-                    run.options.replay(cycle + 1)
-                ));
-                return Err(failure);
-            }
-        }
-    }
-    run.finish()
-}
-
-/// Makes `work`, which must be empty if it exists.
-fn prepare(work: &Path) -> Result<(), String> {
-    fs::create_dir_all(work).map_err(|e| format!("{} cannot be made: {e}", work.display()))?;
-    let mut entries =
-        fs::read_dir(work).map_err(|e| format!("{} cannot be read: {e}", work.display()))?;
-    if entries.next().is_some() {
-        return Err(format!(
-            "{} is not empty; give an empty directory",
-            work.display()
-        ));
-    }
-    Ok(())
-}
-
-/// One line on standard error.
-fn eprintln_line(line: &str) {
-    let mut err = io::stderr().lock();
-    // Nothing better can be done if standard error is gone.
-    let _written = writeln!(err, "{line}");
+    let options = Options::parse(Target::Log, args)?;
+    plan::begin(&options)?;
+    Run::start(options)?.run()
 }
 
 /// A line the writer printed, or the end of its output.
@@ -299,25 +100,6 @@ fn read_all(mut err: impl Read + Send + 'static) -> JoinHandle<String> {
     })
 }
 
-/// The newest segment file in the partition directory `dir`, or, when
-/// `pick` says so, another of its files, for a torn write to hit.
-fn torn_target(dir: &Path, pick: u64) -> Option<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
-    files.sort();
-    if pick.is_multiple_of(4) && !files.is_empty() {
-        let index = usize::try_from(pick / 4).unwrap_or(0) % files.len();
-        return files.get(index).cloned();
-    }
-    files
-        .iter()
-        .rev()
-        .find(|p| p.extension().is_some_and(|e| e == "log"))
-        .cloned()
-}
-
 /// A running writer and what it has printed so far.
 struct Writer {
     child: Child,
@@ -355,7 +137,7 @@ struct Ended {
 /// The state that lasts from cycle to cycle.
 struct Run {
     options: Options,
-    lazy: Option<LazyFs>,
+    power: Option<Power>,
     /// The data directory the writer is given.
     data: PathBuf,
     ack_log: File,
@@ -365,82 +147,32 @@ struct Run {
     totals: Totals,
 }
 
-impl Run {
-    fn start(options: Options) -> Result<Self, Failure> {
-        let lazy = match &options.lazyfs {
-            Some(binary) => Some(LazyFs::start(binary, &options.work)?),
-            None => None,
-        };
-        let data = match &lazy {
-            Some(lazy) => lazy.mount_point().join("data"),
-            None => options.work.join("data"),
-        };
-        fs::create_dir_all(&data).map_err(|e| format!("{} cannot be made: {e}", data.display()))?;
-        let ack_log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(options.work.join("acks.log"))
-            .map_err(|e| format!("the acknowledgement log cannot be opened: {e}"))?;
-        Ok(Self {
-            options,
-            lazy,
-            data,
-            ack_log,
-            acked: Acked::new(),
-            start: Offset::ZERO,
-            totals: Totals::default(),
-        })
+impl Crash for Run {
+    fn options(&self) -> &Options {
+        &self.options
     }
 
-    /// The summary, or why a run that passed every cycle still fails.
-    fn finish(self) -> Result<(), Failure> {
-        let Self {
-            options,
-            lazy,
-            start,
-            totals,
-            ..
-        } = self;
-        if options.expect_loss {
-            return Err(Failure::Check(format!(
-                "{} cycles passed, but this run was expected to lose acknowledged data: \
-                 the checks no longer see a missing sync",
-                options.cycles
-            )));
-        }
-        // Torn writes come from a LazyFS command that its releases up to
-        // 0.3.1 do not take; a LazyFS without it would quietly test less.
-        if lazy.is_some() && options.cycles >= 40 && totals.torn == 0 {
-            return Err(Failure::Harness(format!(
-                "LazyFS tore no write in {} cycles: it does not take `lazyfs::torn-op` commands; \
-                 build it from the commit CI pins",
-                options.cycles
-            )));
-        }
-        eprintln_line(&format!(
-            "deras-crash: {} cycles passed: {} batches acknowledged, {} checked after recovery, \
-             {} kills while opening, {} torn writes, {} writers stopped by the file system; \
-             log starts at {start}",
-            options.cycles,
-            totals.acks,
-            totals.batches_checked,
-            totals.killed_opening,
-            totals.torn,
-            totals.exited,
-        ));
-        Ok(())
+    fn totals(&self) -> &Totals {
+        &self.totals
     }
 
-    /// One cycle: write, kill, lose what a power loss loses, check.
-    fn cycle(&mut self, kill: KillPoint, writer_seed: u64) -> Result<(), Failure> {
-        let armed = self.arm_torn_write(kill, writer_seed)?;
-        let mut writer = self.spawn(writer_seed)?;
+    fn cycle(&mut self, kill: KillPoint, seed: u64) -> Result<(), Failure> {
+        if let Some(power) = &mut self.power {
+            power.arm(kill, seed)?;
+        }
+        let mut writer = self.spawn(seed)?;
         let ended = self.kill_at(&mut writer, kill)?;
         self.totals.acks += writer.acks;
         if !writer.opened {
             self.totals.killed_opening += 1;
         }
-        let fs_stopped = self.lose_unsynced(armed)?;
+        let fs_stopped = match &mut self.power {
+            Some(power) => power.lose(seed)?,
+            None => false,
+        };
+        if fs_stopped {
+            self.totals.torn += 1;
+        }
         if ended.timed_out && !fs_stopped {
             return Err(Failure::Check(format!(
                 "the writer made no progress for {CYCLE_TIMEOUT:?} ({} acknowledgements)",
@@ -461,18 +193,36 @@ impl Run {
         Ok(())
     }
 
-    /// Asks LazyFS to tear a write to come, if the kill point says so and
-    /// the log has a file to tear. Returns whether it did.
-    fn arm_torn_write(&self, kill: KillPoint, pick: u64) -> Result<bool, Failure> {
-        let (Some(lazy), Some((occurrence, persist))) = (&self.lazy, kill.torn) else {
-            return Ok(false);
+    fn end(&mut self) -> Result<String, Failure> {
+        Ok(format!("log starts at {}", self.start))
+    }
+}
+
+impl Run {
+    fn start(options: Options) -> Result<Self, Failure> {
+        let power = match &options.lazyfs {
+            Some(binary) => Some(Power::start(binary, &options.work)?),
+            None => None,
         };
-        let dir = lazy.root().join("data").join(PARTITION_DIR);
-        let Some(file) = torn_target(&dir, pick) else {
-            return Ok(false);
+        let data = match &power {
+            Some(power) => power.data().to_owned(),
+            None => options.work.join("data"),
         };
-        lazy.torn_write(&file, occurrence, persist)?;
-        Ok(true)
+        fs::create_dir_all(&data).map_err(|e| format!("{} cannot be made: {e}", data.display()))?;
+        let ack_log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(options.work.join("acks.log"))
+            .map_err(|e| format!("the acknowledgement log cannot be opened: {e}"))?;
+        Ok(Self {
+            options,
+            power,
+            data,
+            ack_log,
+            acked: Acked::new(),
+            start: Offset::ZERO,
+            totals: Totals::default(),
+        })
     }
 
     fn spawn(&self, writer_seed: u64) -> Result<Writer, Failure> {
@@ -491,7 +241,11 @@ impl Run {
         if self.options.drop_data_sync {
             command.arg("--drop-data-sync");
         }
-        if self.lazy.is_some() {
+        if self.options.drop_dir_sync {
+            command.arg("--drop-dir-sync");
+        }
+        if let Some(power) = &self.power {
+            command.arg("--journal").arg(power.journal());
             command.arg("--buffered-reads");
         }
         let mut child = command
@@ -561,26 +315,6 @@ impl Run {
         })
     }
 
-    /// In `power-loss` mode, drops what was not synced. Returns whether
-    /// LazyFS stopped itself on a torn write.
-    fn lose_unsynced(&mut self, armed: bool) -> Result<bool, Failure> {
-        let Some(lazy) = &mut self.lazy else {
-            return Ok(false);
-        };
-        let stopped = lazy.crashed()?;
-        if stopped {
-            self.totals.torn += 1;
-        }
-        // A torn write that did not happen is still armed: only a restart
-        // takes it away. A restart also loses the cache, as clearing it does.
-        if armed || stopped {
-            lazy.restart()?;
-        } else {
-            lazy.clear_cache()?;
-        }
-        Ok(stopped)
-    }
-
     /// Opens the log as a restart would and checks it: every acknowledged
     /// batch still there, every batch it returns the one written at its
     /// offset, and retention never past its limit. Returns the log's start
@@ -588,9 +322,8 @@ impl Run {
     fn check(&mut self) -> Result<Offset, Failure> {
         let rt = runtime(self.options.driver).map_err(|e| format!("no runtime: {e}"))?;
         let fs = Changed {
-            fs: CompioFs::new(&self.data),
-            drop_data_sync: false,
-            buffered_reads: self.lazy.is_some(),
+            buffered_reads: self.power.is_some(),
+            ..Changed::new(CompioFs::new(&self.data))
         };
         rt.block_on(async {
             let mut cache = TailCache::new(TAIL_CACHE);
@@ -610,7 +343,7 @@ impl Run {
             };
             let start = log.start_offset();
             self.check_bounds(start, log.committed_offset(), log.size_bytes())?;
-            self.totals.batches_checked += read_back(&mut log, &mut cache, &self.acked).await?;
+            self.totals.checked += read_back(&mut log, &mut cache, &self.acked).await?;
             // Dropped, not closed: a clean stop would let the next writer
             // skip the recovery this run exists to test.
             drop(log);
@@ -728,18 +461,6 @@ async fn read_back<F: deras_io::Fs>(
 mod tests {
     use super::*;
 
-    fn options(seed: u64) -> Options {
-        Options {
-            work: PathBuf::new(),
-            driver: Driver::Polling,
-            cycles: 9,
-            seed,
-            lazyfs: None,
-            drop_data_sync: false,
-            expect_loss: false,
-        }
-    }
-
     #[test]
     fn writer_lines_are_read() {
         assert!(matches!(parse_line("ready 0"), Ok(Line::Ready)));
@@ -753,39 +474,5 @@ mod tests {
         assert!(parse_line("ack 8").is_err());
         assert!(parse_line("ack 8 11 4294967296").is_err());
         assert!(parse_line("hello").is_err());
-    }
-
-    #[test]
-    fn kill_points_follow_the_seed_and_the_cycle() {
-        let run = options(7);
-        let point = |o: &Options, c| format!("{:?}", o.kill_point(c));
-        assert_eq!(point(&run, 3), point(&options(7), 3));
-        assert_ne!(point(&run, 3), point(&run, 4));
-        // Without LazyFS there are no torn writes, and some cycles kill
-        // while the log opens.
-        let points: Vec<KillPoint> = (0..200).map(|c| run.kill_point(c).0).collect();
-        assert!(points.iter().all(|k| k.torn.is_none()));
-        assert!(points.iter().any(|k| k.acks == 0));
-        assert!(points.iter().all(|k| k.acks <= MAX_KILL_ACKS));
-        let lazy = Options {
-            lazyfs: Some(PathBuf::from("lazyfs")),
-            ..options(7)
-        };
-        assert!((0..200).any(|c| lazy.kill_point(c).0.torn.is_some()));
-    }
-
-    #[test]
-    fn the_replay_names_every_setting() {
-        let run = Options {
-            lazyfs: Some(PathBuf::from("/opt/lazyfs")),
-            drop_data_sync: true,
-            expect_loss: true,
-            ..options(42)
-        };
-        assert_eq!(
-            run.replay(3),
-            "deras-crash run --work <empty dir> --driver polling --seed 42 --cycles 3 \
-             --lazyfs /opt/lazyfs --drop-data-sync --expect-loss"
-        );
     }
 }

@@ -882,3 +882,30 @@ fn a_closing_connection_ends_what_it_has_in_flight() {
     assert_eq!(got.header.api_key, ApiKey::PRODUCE);
     assert_eq!(base_offset(&got), Offset::ZERO);
 }
+
+#[test]
+fn a_stopping_node_ends_what_waits_for_records_and_finishes_the_rest() {
+    let mut client = client_on(0, limits());
+    let (_, parts) = client.create("orders", "orders.>", 1);
+    let p = parts[0];
+    let subscribe = SubscribeRequest::new(p, Position::Latest, None, Credits::new(10, 1000));
+    client.send(Flags::EMPTY, &subscribe, &[]);
+    client.fetch(p, Position::Latest, 60_000);
+    client.run();
+    assert_eq!(client.take().len(), 1, "the subscription was accepted");
+    client.produce(p, &[orders(p, 1)]);
+    assert_eq!(client.session.in_flight(), 3);
+
+    client.session.drain(&[], &mut client.out);
+    let ended = client.take();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    for got in &ended {
+        assert_eq!(got.code(), ErrorCode::SHUTTING_DOWN);
+        assert!(got.header.flags.contains(Flags::END));
+        assert_ne!(got.header.api_key, ApiKey::PRODUCE);
+    }
+    client.run();
+    let got = client.one();
+    assert_eq!(got.header.api_key, ApiKey::PRODUCE);
+    assert_eq!(base_offset(&got), Offset::ZERO);
+}

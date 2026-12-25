@@ -23,7 +23,6 @@ use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use deras_io::compio::CompioFs;
 use deras_io::{Fs, SeededRng};
 use deras_proto::{PartitionUid, ShardId};
 
@@ -420,7 +419,7 @@ impl Hub {
                 } else {
                     self.forward_data(to, op, reply).err()
                 };
-                let done = refused?.refused(Partitions::<CompioFs, Reply>::busy())?;
+                let done = refused?.refused(engine::busy())?;
                 Some((work.call, Completion::Data(done)))
             }
             (_, WorkOp::Admin(request)) => {
@@ -570,7 +569,7 @@ impl Hub {
         match envelope {
             Envelope::Data { reply, op } => {
                 if let Err(op) = self.queue_data(op, reply)
-                    && let Some(done) = op.refused(Partitions::<CompioFs, Reply>::busy())
+                    && let Some(done) = op.refused(engine::busy())
                 {
                     self.answer(reply, Completion::Data(done));
                 }
@@ -630,7 +629,7 @@ impl Hub {
 
 /// Runs this shard's partitions: the work its sessions and the other
 /// shards send, and the changes the metadata task asks for.
-pub(crate) async fn storage(hub: Rc<Hub>, mut data: Partitions<CompioFs, Reply>) {
+pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S, Reply>) {
     loop {
         loop {
             let next = hub.storage.controls.borrow_mut().pop_front();
@@ -647,7 +646,7 @@ pub(crate) async fn storage(hub: Rc<Hub>, mut data: Partitions<CompioFs, Reply>)
                 break;
             };
             if let Err((op, reply)) = data.submit(op, reply)
-                && let Some(done) = op.refused(Partitions::<CompioFs, Reply>::busy())
+                && let Some(done) = op.refused(engine::busy())
             {
                 hub.answer(reply, Completion::Data(done));
             }
@@ -681,7 +680,7 @@ pub(crate) async fn storage(hub: Rc<Hub>, mut data: Partitions<CompioFs, Reply>)
     }
 }
 
-fn answer_all(hub: &Hub, data: &mut Partitions<CompioFs, Reply>) {
+fn answer_all<S: Fs + Clone>(hub: &Hub, data: &mut Partitions<S, Reply>) {
     for (reply, done) in data.take_done() {
         hub.answer(reply, Completion::Data(done));
     }
@@ -707,9 +706,9 @@ fn space_line(event: &deras_storage::SpaceEvent) -> String {
     }
 }
 
-async fn apply(
+async fn apply<S: Fs + Clone>(
     hub: &Hub,
-    data: &mut Partitions<CompioFs, Reply>,
+    data: &mut Partitions<S, Reply>,
     control: Control,
 ) -> Option<Failure> {
     let now = hub.clock.now();
@@ -752,7 +751,7 @@ pub(crate) async fn open_partitions<S: Fs + Clone>(
 }
 
 /// Makes the node's changes, one at a time, on shard 0.
-pub(crate) async fn metadata(hub: Rc<Hub>, mut meta: Meta<CompioFs>, mut rng: SeededRng) {
+pub(crate) async fn metadata<S: Fs + Clone>(hub: Rc<Hub>, mut meta: Meta<S>, mut rng: SeededRng) {
     loop {
         let (request, reply) = hub.admin.pop().await;
         let mut shards = RingShards { hub: &hub };

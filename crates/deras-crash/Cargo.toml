@@ -3,7 +3,7 @@
 
 [package]
 name = "deras-crash"
-description = "Kill-and-recover and power-loss tests of the Deras partition log on a real file system."
+description = "Kill-and-recover and power-loss tests of the Deras partition log and server on a real file system."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,12 +14,15 @@ publish = false
 
 [dependencies]
 crc32c.workspace = true
+deras.workspace = true
 deras-io = { workspace = true, features = ["compio"] }
 deras-proto.workspace = true
+deras-server.workspace = true
 deras-storage.workspace = true
 # `O_NONBLOCK` for the LazyFS completion pipe; already in the tree through
 # compio.
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

@@ -13,7 +13,10 @@ The workspace keeps protocol and consensus logic apart from anything that does I
 | `deras-io` | The seam to the outside world: clock, randomness, network, and storage traits, with in-memory doubles for tests and the real implementation on the compio runtime |
 | `deras-sim` | The deterministic simulator that runs state machines on a virtual clock and network |
 | `deras-server` | The node binary: one shard per core, each running the state machines on the real runtime |
-| `deras` | The crate published for users, which will hold the SDK |
+| `deras` | The Rust SDK, published for users |
+| `deras-embedded` | A whole node inside another program, for tests |
+| `deras-testcontainers` | The container image as a Testcontainers module |
+| `deras-crash` | The tester that kills a node, or cuts its power, and checks what is left |
 
 ## State machines without I/O
 
