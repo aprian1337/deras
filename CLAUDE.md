@@ -143,6 +143,7 @@ cargo xtask pure-rust     # no C or C++ in the default build except the crypto p
 cargo xtask sans-io       # state machine crates reach no runtime or simulator
 cargo xtask budgets       # release node's time to ready and idle memory against docs/quality/budgets.toml (Linux)
 cargo nextest run         # tests
+DERAS_UPDATE_REFERENCE=1 cargo test -p deras-cli  # regenerate the command reference on the site
 cargo insta review        # accept or reject changed snapshots
 cargo mutants --in-diff pr.diff  # mutation testing on a diff, as CI runs it (CONTRIBUTING.md)
 cargo +nightly fuzz run decode -- -max_total_time=60  # fuzz the frame decoder (`message`: every API's messages, `client`: what the SDK reads)
@@ -160,7 +161,8 @@ cargo xtask site serve    # serve it locally with live reload
 cargo xtask site check    # test the landing page's model, build, and check every internal link
 cargo mutants --in-diff <(git diff main)   # mutation testing on changed code
 reuse lint                # license headers
-sudo packaging/systemd/test-unit.sh target/debug/deras-server  # the systemd unit; disposable machines only
+packaging/test-tune.sh target/debug/deras  # what `deras tune --apply` and `--revert` do to a machine (Docker)
+sudo packaging/systemd/test-unit.sh target/debug/deras  # the systemd unit; disposable machines only
 zizmor .github/workflows  # workflow security audit
 ```
 

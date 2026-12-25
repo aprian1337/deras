@@ -12,7 +12,7 @@ There is no release yet. This page describes how deployment works from 0.0.2 on,
 
 | Path | When to use it | Arrives in |
 |---|---|---|
-| Install script, Homebrew, or `cargo binstall` | A laptop, a VM, a first look | M1 (0.0.2) |
+| [Install script, Homebrew, or `cargo binstall`](@/docs/internals/releases.md) | A laptop, a VM, a first look | M1 (0.0.2) |
 | `.deb` or `.rpm` package from the signed apt or dnf repository | Servers you manage with a package manager; includes the systemd unit | M1 |
 | Container image | Containers on one host | M1 |
 | Compose file with three nodes | A local cluster | M4 |
@@ -31,9 +31,9 @@ Every archive is checked against the release's SHA-256 checksums by the install 
 
 ## Getting a machine ready
 
-`deras tune` checks the machine and prints each finding with its fix: kernel and `io_uring`, filesystem, disk scheduler, CPU governor, transparent huge pages, swappiness, file and memory limits, NUMA layout, and clock sync. `deras tune --apply` writes the fixes as files under `/etc`, so they survive a reboot, and `deras tune --revert` removes them.
+`deras tune` checks the machine and prints each finding with its fix: kernel and `io_uring`, filesystem, disk scheduler, CPU governor, transparent huge pages, swappiness, file and memory limits, NUMA layout, and clock sync. It needs no root and changes nothing. `sudo deras tune --apply` writes the fixes as files under `/etc/sysctl.d`, `/etc/udev/rules.d` and `/etc/security/limits.d`, so they survive a reboot, and `sudo deras tune --revert` removes them.
 
-`deras tune --disk` measures the data disk once and writes a profile the node's I/O scheduler uses. Nodes on identical hardware can copy the file instead of measuring again.
+`deras tune --disk` measures the data disk for about a minute and writes `io-profile.toml` to the data directory. The node logs it at every start, so the log says what the disk can do, and the I/O scheduler will use it once it exists. Nodes on identical hardware can copy the file instead of measuring again.
 
 ## Running it as a service
 
@@ -49,7 +49,7 @@ How the unit behaves:
 
 - **Ready means serving.** `systemctl start deras` returns once every shard listens, and `systemctl status deras` shows how many shards are serving.
 - **A stuck node is restarted.** Each shard proves from its own event loop that it is making progress, and the node feeds the systemd watchdog only while all of them do. If a shard makes no progress for 30 seconds, systemd stops the node with `SIGABRT` and starts it again.
-- **A crash is restarted, a bad configuration is not.** After a crash the node starts again 2 seconds later and recovers from disk. An invalid configuration exits with status 78, which systemd does not restart: check the file with `deras-server config validate --config /etc/deras/deras.toml`, fix it, and start the node.
+- **A crash is restarted, a bad configuration is not.** After a crash the node starts again 2 seconds later and recovers from disk. An invalid configuration exits with status 78, which systemd does not restart: check the file with `deras config validate --config /etc/deras/deras.toml`, fix it, and start the node.
 - **Stopping drains.** `systemctl stop deras` sends `SIGTERM`, and the node asks systemd for its drain timeout plus 5 seconds before it is killed, so a longer `runtime.drain_timeout_ms` needs no change to the unit.
 
 Change the unit with a drop-in, `systemctl edit deras`, rather than editing the file, which an upgrade replaces. The unit sets the data directory with `DERAS_DATA_DIR`, which takes precedence over `data_dir` in the configuration file, so the sandbox and the node always agree on it. To move the data, create the directory for the `deras` user and set both:

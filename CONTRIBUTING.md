@@ -158,7 +158,15 @@ DERAS_TEST_IMAGE=deras:dev cargo nextest run -p deras-testcontainers --run-ignor
 
 ```sh
 systemd-analyze security --offline=true packaging/systemd/deras.service   # the score alone, safe anywhere
-cargo build -p deras-server && sudo packaging/systemd/test-unit.sh target/debug/deras-server
+cargo build -p deras-cli && sudo packaging/systemd/test-unit.sh target/debug/deras
+```
+
+### Tuning a machine
+
+`packaging/test-tune.sh` runs `deras tune` in a container and compares every file before and after: a check changes nothing, `--apply` writes only its own files under `/etc`, and `--revert` leaves nothing behind. It needs Docker:
+
+```sh
+cargo build -p deras-cli && packaging/test-tune.sh target/debug/deras
 ```
 
 ### Mutation testing

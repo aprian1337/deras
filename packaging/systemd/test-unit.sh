@@ -9,12 +9,12 @@
 # It changes the machine (a user, files under /etc and /usr, a running service),
 # so it runs as root on a disposable machine only: CI's runner.
 #
-# Usage: sudo packaging/systemd/test-unit.sh path/to/deras-server
+# Usage: sudo packaging/systemd/test-unit.sh path/to/deras
 
 set -euo pipefail
 
 if [[ $# -ne 1 || ! -x $1 ]]; then
-  echo "usage: $0 path/to/deras-server" >&2
+  echo "usage: $0 path/to/deras" >&2
   exit 2
 fi
 if [[ ${EUID} -ne 0 ]]; then
@@ -103,7 +103,7 @@ threshold=$(awk -v max="${max_exposure}" 'BEGIN { printf "%d", max * 10 }')
 systemd-analyze security --offline=true --threshold="${threshold}" --no-pager "${here}/${unit}"
 
 step "Install the binary, the user, the unit, and a configuration"
-install -m 0755 "${binary}" /usr/bin/deras-server
+install -m 0755 "${binary}" /usr/bin/deras
 install -D -m 0644 "${here}/deras.sysusers" /usr/lib/sysusers.d/deras.conf
 systemd-sysusers deras.conf
 install -m 0644 "${here}/${unit}" "/etc/systemd/system/${unit}"
