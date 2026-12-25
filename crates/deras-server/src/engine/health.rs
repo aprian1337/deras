@@ -239,3 +239,23 @@ pub(super) fn recovery_notices(
         what,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_shard_puts_a_read_off_for_a_while_only() {
+        let mut scrub = ScrubRun::new(1);
+        scrub.start(Instant::ZERO);
+        let due = Instant::ZERO.saturating_add(FIRST_PASS_AFTER);
+        assert!(!scrub.takes_turn(true, false, due));
+        let late = due.saturating_add(MAX_WAIT);
+        let before = Instant::from_nanos(late.as_nanos() - 1);
+        assert!(!scrub.takes_turn(true, false, before));
+        scrub.not_before = late;
+        assert!(!scrub.takes_turn(true, true, late), "a full disk waits on");
+        scrub.not_before = late;
+        assert!(scrub.takes_turn(true, false, late));
+    }
+}

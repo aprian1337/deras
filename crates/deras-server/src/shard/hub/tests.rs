@@ -5,12 +5,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use deras_io::Instant;
+use deras_io::mem::{MemFs, block_on};
+use deras_meta::{Explicit, StreamSettings};
 use deras_proto::api::ApiKey;
-use deras_proto::{Offset, PartitionUid, ShardId};
+use deras_proto::error::ErrorCode;
+use deras_proto::{Offset, PartitionUid, ShardId, StreamUid};
+use deras_storage::LogConfig;
 
 use super::*;
 use crate::conn::{Limits, Node};
-use crate::engine::SubscriptionId;
+use crate::engine::{OpenPartition, StreamView, SubscriptionId};
 use crate::ring;
 
 const P: PartitionUid = PartitionUid::new(7);
@@ -217,4 +221,35 @@ fn a_connection_is_handed_no_more_answers_than_it_can_send_at_once() {
     out.pop();
     hub.deliver(conn, &mut session, &mut out);
     assert_eq!(mail(&hub, conn), 0);
+}
+
+#[test]
+fn a_shard_that_stops_opens_no_more_partitions() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let mut data = Partitions::new(MemFs::new(), DataConfig::small()).unwrap();
+    let mut open = || {
+        let stream = StreamView {
+            uid: StreamUid::new(1),
+            name: "orders".into(),
+            epoch: 1,
+            subjects: Vec::new(),
+            explicit: Explicit::default(),
+            settings: StreamSettings::default(),
+            partitions: Vec::new(),
+        };
+        let partition = OpenPartition {
+            uid: P,
+            dir: "p".into(),
+            log: LogConfig::DEFAULT,
+            stream: Arc::new(stream),
+            offsets: Arc::default(),
+        };
+        block_on(apply(&hub, &mut data, Control::Open(partition))).unwrap()
+    };
+    let missing = open();
+    assert_eq!(missing.code, ErrorCode::STORAGE_ERROR, "it has no files");
+    for stop in [Stopping::Asked, Stopping::Done(0)] {
+        hub.storage.stop.set(stop);
+        assert_eq!(open().code, ErrorCode::SHUTTING_DOWN, "{stop:?}");
+    }
 }
