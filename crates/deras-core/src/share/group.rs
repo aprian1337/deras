@@ -402,6 +402,12 @@ impl Group {
         stray.map_or(self.start, |stray| stray.min(self.start))
     }
 
+    /// Messages behind the window that are not done, each kept on its own.
+    #[must_use]
+    pub fn strays(&self) -> usize {
+        self.strays.len()
+    }
+
     /// Where the group stands.
     #[must_use]
     pub fn stats(&self) -> GroupStats {

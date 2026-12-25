@@ -45,6 +45,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             buffers: &mut self.filter_buffers,
             pool: &self.pool,
             unsent: &self.unsent,
+            waiting: &self.waiting,
             max_push: self.config.max_push_bytes as usize,
             done: &mut self.done,
             burials: &mut self.burials,

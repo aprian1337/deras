@@ -36,7 +36,7 @@ use self::deliver::Seat;
 use self::journal::{Journal, JournalFailure, image_of};
 use self::stretch::Found;
 pub(super) use self::stretch::{Reads, Stretch};
-use super::budget::Budget;
+use super::budget::{Budget, Claim};
 use super::data::{DataOp, Done, Failure, SubscriptionId};
 use super::error::{DISK_FULL_RETRY_MS, storage_failure};
 use super::pool::Pool;
@@ -46,6 +46,12 @@ pub use self::deliver::HandedDone;
 
 /// Bytes of the log that one group looks at in a step.
 const LOOK_BYTES: usize = 1 << 20;
+
+/// What a stray takes in memory.
+const STRAY_BYTES: usize = 100;
+
+/// Strays a group may have whatever others do.
+const OWN_STRAYS: usize = 1000;
 
 /// How long the groups of a partition rest after the disk had no room for
 /// their journal.
@@ -158,6 +164,7 @@ pub(super) struct Shard<'a, R> {
     pub(super) buffers: &'a mut FilterBuffers,
     pub(super) pool: &'a Pool,
     pub(super) unsent: &'a Budget,
+    pub(super) waiting: &'a Budget,
     pub(super) max_push: usize,
     pub(super) done: &'a mut Vec<(R, Done)>,
     pub(super) burials: &'a mut Vec<Burial>,
@@ -171,6 +178,8 @@ struct Member<R> {
     view: Arc<SubscriptionView>,
     group: Group,
     seats: Vec<Seat<R>>,
+    /// The strays the shard's budget counts, and its claim on them.
+    waiting: (usize, Claim),
     /// Reads for the group that waited for the disk.
     tries: u8,
     /// Dying messages whose copy is under way.
@@ -644,6 +653,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             for handed in self.handed.drain(..) {
                 member.assign(&handed, shard.now);
             }
+            member.claim(shard.waiting);
             changed |= member.group.has_changes();
         }
         if changed {
@@ -863,6 +873,7 @@ impl<R: Clone> Member<R> {
             view: Arc::clone(view),
             group,
             seats: Vec::new(),
+            waiting: (0, Claim::none()),
             tries: 0,
             burying: 0,
             bury_at: None,
@@ -897,6 +908,10 @@ impl<R: Clone> Member<R> {
         let mut looked = Looked::default();
         let mut left = LOOK_BYTES;
         while let Some(from) = self.group.wants() {
+            // The locks and waits of its own strays bring the group back.
+            if self.group.strays() >= OWN_STRAYS && shard.waiting.is_spent() {
+                break;
+            }
             if from >= log.committed_offset().get() {
                 break;
             }
@@ -911,6 +926,7 @@ impl<R: Clone> Member<R> {
                 Found::Here(at) => {
                     left = left.saturating_sub(shard.stretch.batch(at).2.len());
                     self.load(at, log.partition(), shard);
+                    self.claim(shard.waiting);
                 }
                 Found::Damaged(damage) => {
                     self.lose(from, &damage);
@@ -925,6 +941,14 @@ impl<R: Clone> Member<R> {
             }
         }
         looked
+    }
+
+    /// Counts what the group keeps in memory now.
+    fn claim(&mut self, budget: &Budget) {
+        let strays = self.group.strays();
+        if strays != self.waiting.0 {
+            self.waiting = (strays, budget.claim(strays * STRAY_BYTES));
+        }
     }
 
     /// Passes over what the disk damaged, from `from` on.

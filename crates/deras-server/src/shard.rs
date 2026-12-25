@@ -368,7 +368,7 @@ async fn serve<F: Fs + Clone + 'static>(
     let started = start_tasks(
         fs.clone(),
         config.data_dir.as_deref(),
-        (config.data, log),
+        (&config.data, log),
         config.ring,
         config.boot,
         (clock, config.ahead),
@@ -493,14 +493,14 @@ fn cut_off(past_deadline: bool, open: usize) -> Option<String> {
 async fn start_tasks<F: Fs + Clone + 'static>(
     fs: F,
     disk: Option<&Path>,
-    (data_config, log_config): (DataConfig, LogConfig),
+    (data_config, log_config): (&DataConfig, LogConfig),
     ring: Ring,
     boot: Boot,
     (clock, ahead): (Clock, Arc<Ahead>),
 ) -> Result<(Rc<Hub>, usize), String> {
     let shards = ring.shards();
     let pool = Pool::for_shard();
-    let mut data = Partitions::new(fs.clone(), data_config)
+    let mut data = Partitions::new(fs.clone(), *data_config)
         .map_err(|e| format!("cannot set up its caches: {e}"))?
         .with_pool(pool.clone());
     if let Some(dir) = disk {
@@ -528,7 +528,7 @@ async fn start_tasks<F: Fs + Clone + 'static>(
         (clock, ahead),
         pool,
         start.view,
-        &data_config,
+        data_config,
     ));
     let opened = start.partitions.len();
     hub::open_partitions(&hub, &mut data, start.partitions).await?;

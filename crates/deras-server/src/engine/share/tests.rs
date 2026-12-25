@@ -759,6 +759,44 @@ fn delayed_and_expiring_messages_keep_their_times_through_a_restart() {
 }
 
 #[test]
+fn messages_that_wait_take_no_more_memory_than_the_shard_has_for_them() {
+    let world = |max_waiting_bytes| {
+        let config = DataConfig {
+            max_waiting_bytes,
+            ..DataConfig::small()
+        };
+        let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
+        let later = batch::reserved::timestamp_value(WALL + 5000);
+        let deliver = Header {
+            key: batch::reserved::DELIVER_AT,
+            value: Some(&later),
+        };
+        for _ in 0..25 {
+            world.publish_as(&["late"; 100], None, &[deliver]);
+        }
+        world.consume(1, 5000).unwrap();
+        world
+    };
+    assert_eq!(world(2500 * STRAY_BYTES + 1).standing().waiting, 2500);
+    assert_eq!(world(1500 * STRAY_BYTES).standing().waiting, 1500);
+    // What it may have whatever others do.
+    let mut world = world(1);
+    assert_eq!(world.standing().waiting, 1000);
+    // Once they are due it looks on.
+    world.wait(5000);
+    let mut got = 0;
+    while got < 2500 {
+        let offsets = world.offsets(1);
+        assert!(!offsets.is_empty(), "{got}");
+        for &offset in &offsets {
+            world.settle(offset, 1, 1, How::Ack);
+        }
+        got += offsets.len();
+    }
+    assert_eq!(world.standing().backlog, 0);
+}
+
+#[test]
 fn a_message_that_expires_as_it_comes_due_does_not_stop_the_rest() {
     let mut world = World::new(vec![with(|config| config.mode = Mode::Failover)]);
     let soon = batch::reserved::timestamp_value(WALL + 50);

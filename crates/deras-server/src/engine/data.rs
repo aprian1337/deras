@@ -105,6 +105,11 @@ pub struct DataConfig {
     /// Past them, pushes wait and reads are cut short, each reader still
     /// getting 64 KiB or one batch at a time.
     pub max_unsent_bytes: usize,
+    /// Bytes that messages which lag behind their subscription may take:
+    /// those that wait for a time, and those out for long while the rest
+    /// went on. Past them, a subscription with 1,000 of its own looks at no
+    /// more until some are done.
+    pub max_waiting_bytes: usize,
     /// Bytes of the shard's cache of the newest batches.
     pub tail_cache_bytes: usize,
     /// The shard's cache of older segment blocks.
@@ -133,6 +138,7 @@ impl DataConfig {
         max_push_bytes: 1024 * 1024,
         max_unwritten_bytes: 32 * 1024 * 1024,
         max_unsent_bytes: 32 * 1024 * 1024,
+        max_waiting_bytes: 64 * 1024 * 1024,
         tail_cache_bytes: 64 * 1024 * 1024,
         segment_cache: SegmentCacheConfig::DEFAULT,
         producers: ProducerConfig::DEFAULT,
@@ -860,6 +866,8 @@ pub struct Partitions<S: Fs + Clone, R> {
     done: Vec<(R, Done)>,
     /// What was read and is not yet sent.
     unsent: Budget,
+    /// Counts the messages that lag behind their subscriptions.
+    waiting: Budget,
     /// Whether a partition holds back a subscription.
     held_back: bool,
     cold: ColdReads,
@@ -933,6 +941,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             batch: VecDeque::new(),
             done: Vec::new(),
             unsent: Budget::new(config.max_unsent_bytes),
+            waiting: Budget::new(config.max_waiting_bytes),
             held_back: false,
             cold: ColdReads::new(cold_reads, config.segment_cache.read_bytes),
             resumed: Vec::new(),
