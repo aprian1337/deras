@@ -1,6 +1,6 @@
 # 0016. The package repositories are an index over the GitHub Releases, and the image only packs their binaries
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Issue: #186
 
