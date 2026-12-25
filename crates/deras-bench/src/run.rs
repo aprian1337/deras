@@ -139,6 +139,13 @@ impl Runner {
     async fn highest(&mut self, workload: Workload, driver: &str) -> Result<(), String> {
         let name = format!("{}-{driver}-closed", workload.id);
         let closed = self.once(workload, driver, name, None).await?;
+        if closed.failed > 0 {
+            return Err(format!(
+                "the node refused records of {}, so this says nothing about how fast it is: {}",
+                closed.name,
+                closed.first_failure.as_deref().unwrap_or("no reason given"),
+            ));
+        }
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
