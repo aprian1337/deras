@@ -23,5 +23,5 @@ installers = ["shell", "homebrew"]
 # release-binaries.yml pushes the formula to this tap itself, so dist warns that its own
 # Homebrew publish job is off; that is expected.
 tap = "aprian1337/homebrew-tap"
-# Installs never update themselves (PLAN.md section 18); `deras upgrade` arrives with #100.
+# `deras upgrade` does this itself, after checking the signed release list (ADR 0015).
 install-updater = false
