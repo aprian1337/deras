@@ -19,6 +19,10 @@
 //!   of batches without it. The log never shrinks below the limit, and can
 //!   exceed it by less than one segment.
 //!
+//! Whoever reads a log can have a say too: a segment is due as well once
+//! nobody needs its records ([`Retention::done_below`]), and never while
+//! somebody does ([`Retention::held_from`]).
+//!
 //! Deleting stops at the first segment that is not due, so a log always
 //! keeps an unbroken run of offsets from its start offset to its end.
 //! Retention never deletes uncommitted batches, and the active segment,
@@ -67,6 +71,12 @@ pub struct Retention {
     /// Sealed segments are deleted, oldest first, while the log would still
     /// hold at least this many bytes of batches without them.
     pub bytes: Option<NonZeroU64>,
+    /// A sealed segment with batches only below this offset is deleted,
+    /// whatever the limits say.
+    pub done_below: Option<Offset>,
+    /// A segment with a batch at or past this offset is kept, whatever the
+    /// limits say.
+    pub held_from: Option<Offset>,
 }
 
 impl Retention {
@@ -74,30 +84,52 @@ impl Retention {
     /// `retention.ms` and `retention.bytes`.
     pub const DEFAULT: Self = Self {
         ms: NonZeroU64::new(7 * 24 * 60 * 60 * 1000),
-        bytes: None,
+        ..Self::UNLIMITED
     };
 
     /// Keeps everything.
     pub const UNLIMITED: Self = Self {
         ms: None,
         bytes: None,
+        done_below: None,
+        held_from: None,
     };
 
     /// Retention with a time limit of `ms`, a size limit of `bytes`, or both.
     #[must_use]
     pub const fn new(ms: Option<NonZeroU64>, bytes: Option<NonZeroU64>) -> Self {
-        Self { ms, bytes }
+        Self {
+            ms,
+            bytes,
+            ..Self::UNLIMITED
+        }
+    }
+
+    /// The same, and nobody needs the records below `offset`.
+    #[must_use]
+    pub const fn done_below(mut self, offset: Offset) -> Self {
+        self.done_below = Some(offset);
+        self
+    }
+
+    /// The same, but somebody needs the records from `offset` on.
+    #[must_use]
+    pub const fn held_from(mut self, offset: Offset) -> Self {
+        self.held_from = Some(offset);
+        self
     }
 
     /// When a log under this retention rolls: as `config` says, or once a
     /// segment holds an eighth of what is kept, if that is less. A log can
     /// exceed its limits by one segment, so this is also how far. Segments of
     /// less than 16 MiB or a minute would cost more in files and syncs than
-    /// they give back.
+    /// they give back. A log whose records go once nobody needs them rolls at
+    /// 64 MiB, so that they go soon.
     ///
     /// ```
     /// use core::num::NonZeroU64;
     ///
+    /// use deras_proto::Offset;
     /// use deras_storage::{LogConfig, Retention};
     ///
     /// let config = LogConfig::default();
@@ -107,19 +139,23 @@ impl Retention {
     /// assert_eq!(kept(day, 1 << 30).roll(&config).bytes, 1 << 27);
     /// assert_eq!(kept(1, 1).roll(&config).bytes, 16 << 20);
     /// assert_eq!(Retention::UNLIMITED.roll(&config).bytes, 1 << 30);
+    /// let queue = Retention::UNLIMITED.done_below(Offset::ZERO);
+    /// assert_eq!(queue.roll(&config).bytes, 64 << 20);
     /// ```
     #[must_use]
     pub fn roll(&self, config: &LogConfig) -> Roll {
         const SHARE: u64 = 8;
         const LEAST_BYTES: u64 = 16 << 20;
         const LEAST_MS: u64 = 60_000;
+        const DONE_BYTES: u32 = 64 << 20;
         let share = |limit: Option<NonZeroU64>, least: u64| {
             limit.map_or(u64::MAX, |limit| (limit.get() / SHARE).max(least))
         };
         let most = Roll::of(config);
         let bytes = u32::try_from(share(self.bytes, LEAST_BYTES)).unwrap_or(u32::MAX);
+        let done = self.done_below.map_or(u32::MAX, |_| DONE_BYTES);
         Roll {
-            bytes: bytes.min(most.bytes),
+            bytes: bytes.min(done).min(most.bytes),
             ms: share(self.ms, LEAST_MS).min(most.ms),
         }
     }
@@ -196,15 +232,18 @@ pub enum RetentionReason {
     Size,
     /// The segment's newest record was older than the time limit.
     Time,
+    /// Nobody needed its records any more.
+    Done,
 }
 
 impl RetentionReason {
-    /// The reason as a metric label and log field: `size` or `time`.
+    /// The reason as a metric label and log field: `size`, `time` or `done`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Size => "size",
             Self::Time => "time",
+            Self::Done => "done",
         }
     }
 }

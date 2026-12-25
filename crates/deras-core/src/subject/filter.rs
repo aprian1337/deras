@@ -253,63 +253,97 @@ impl SubjectFilter {
             return Ok(Filtered::Unchanged);
         }
         let base = batch.base_offset();
-        let records = batch.records(scratch, limits)?;
-        let mut total = 0_usize;
-        let mut matched = 0_usize;
-        for record in records.clone() {
-            total += 1;
-            matched += usize::from(self.matches(subject(&record?, base)?));
-        }
-        if matched == total {
-            return Ok(Filtered::Unchanged);
-        }
-        if matched == 0 {
-            return Ok(Filtered::Skipped);
-        }
+        select(batch, scratch, limits, buffers, out, |record| {
+            Ok(self.matches(subject(record, base)?))
+        })
+    }
+}
 
-        // Some match: collect them, then write them as a new batch, in lists
-        // that reuse the room of the last batch cut.
-        let mut headers: Vec<Header<'_>> = reuse(core::mem::take(&mut buffers.headers));
-        let mut views: Vec<(RecordView<'_>, Range<usize>)> =
-            reuse(core::mem::take(&mut buffers.kept));
-        let collected = self.collect(records, base, &mut headers, &mut views);
-        let mut kept: Vec<Record<'_>> = reuse(core::mem::take(&mut buffers.records));
-        kept.extend(views.iter().map(|(record, range)| Record {
-            attributes: record.attributes,
-            timestamp_delta: record.timestamp_delta,
-            offset_delta: record.offset_delta,
-            key: record.key,
-            value: record.value,
-            headers: &headers[range.clone()],
-        }));
-        let result = collected.and_then(|()| {
-            encode_kept(batch, base, &kept, &mut buffers.encoder, out)?;
-            Ok(Filtered::Reencoded { records: matched })
-        });
-        buffers.records = reuse(kept);
-        buffers.kept = reuse(views);
-        buffers.headers = reuse(headers);
-        result
+/// Cuts a stored batch to the records whose offsets `keep` names, as
+/// [`SubjectFilter::apply`] cuts one to the records that match.
+///
+/// # Errors
+///
+/// [`FilterError`] if a record cannot be read, or the records kept cannot be
+/// encoded. `out` is unchanged then.
+pub fn cut(
+    batch: &BatchView<'_>,
+    keep: impl Fn(Offset) -> bool,
+    scratch: &mut Vec<u8>,
+    limits: &Limits,
+    buffers: &mut FilterBuffers,
+    out: &mut Vec<u8>,
+) -> Result<Filtered, FilterError> {
+    let base = batch.base_offset();
+    select(batch, scratch, limits, buffers, out, |record| {
+        Ok(keep(offset_of(record, base)))
+    })
+}
+
+/// Appends a batch of the records that `wanted` picks to `out`, unless it
+/// picks all or none.
+fn select(
+    batch: &BatchView<'_>,
+    scratch: &mut Vec<u8>,
+    limits: &Limits,
+    buffers: &mut FilterBuffers,
+    out: &mut Vec<u8>,
+    wanted: impl Fn(&RecordView<'_>) -> Result<bool, FilterError>,
+) -> Result<Filtered, FilterError> {
+    let records = batch.records(scratch, limits)?;
+    let mut total = 0_usize;
+    let mut matched = 0_usize;
+    for record in records.clone() {
+        total += 1;
+        matched += usize::from(wanted(&record?)?);
+    }
+    if matched == total {
+        return Ok(Filtered::Unchanged);
+    }
+    if matched == 0 {
+        return Ok(Filtered::Skipped);
     }
 
-    /// The matching records of `records`, with their headers.
-    fn collect<'a>(
-        &self,
-        records: deras_proto::batch::Records<'a>,
-        base: Offset,
-        headers: &mut Vec<Header<'a>>,
-        kept: &mut Vec<(RecordView<'a>, Range<usize>)>,
-    ) -> Result<(), FilterError> {
-        for record in records {
-            let record = record?;
-            if self.matches(subject(&record, base)?) {
-                let start = headers.len();
-                headers.extend(record.headers.clone());
-                kept.push((record, start..headers.len()));
-            }
+    // Some match: collect them, then write them as a new batch, in lists
+    // that reuse the room of the last batch cut.
+    let mut headers: Vec<Header<'_>> = reuse(core::mem::take(&mut buffers.headers));
+    let mut views: Vec<(RecordView<'_>, Range<usize>)> = reuse(core::mem::take(&mut buffers.kept));
+    let collected = collect(records, &wanted, &mut headers, &mut views);
+    let mut kept: Vec<Record<'_>> = reuse(core::mem::take(&mut buffers.records));
+    kept.extend(views.iter().map(|(record, range)| Record {
+        attributes: record.attributes,
+        timestamp_delta: record.timestamp_delta,
+        offset_delta: record.offset_delta,
+        key: record.key,
+        value: record.value,
+        headers: &headers[range.clone()],
+    }));
+    let result = collected.and_then(|()| {
+        encode_kept(batch, batch.base_offset(), &kept, &mut buffers.encoder, out)?;
+        Ok(Filtered::Reencoded { records: matched })
+    });
+    buffers.records = reuse(kept);
+    buffers.kept = reuse(views);
+    buffers.headers = reuse(headers);
+    result
+}
+
+/// The records of `records` that `wanted` picks, with their headers.
+fn collect<'a>(
+    records: deras_proto::batch::Records<'a>,
+    wanted: impl Fn(&RecordView<'_>) -> Result<bool, FilterError>,
+    headers: &mut Vec<Header<'a>>,
+    kept: &mut Vec<(RecordView<'a>, Range<usize>)>,
+) -> Result<(), FilterError> {
+    for record in records {
+        let record = record?;
+        if wanted(&record)? {
+            let start = headers.len();
+            headers.extend(record.headers.clone());
+            kept.push((record, start..headers.len()));
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// Writes the kept records of `batch` as a batch of their own.
@@ -348,14 +382,17 @@ fn encode_kept(
     Ok(())
 }
 
+/// The offset of a stored record.
+fn offset_of(record: &RecordView<'_>, base: Offset) -> Offset {
+    Offset::new(
+        base.get()
+            .saturating_add_signed(i64::from(record.offset_delta)),
+    )
+}
+
 /// The subject of a stored record.
 fn subject<'a>(record: &RecordView<'a>, base: Offset) -> Result<Subject<'a>, FilterError> {
-    let offset = || {
-        Offset::new(
-            base.get()
-                .saturating_add_signed(i64::from(record.offset_delta)),
-        )
-    };
+    let offset = || offset_of(record, base);
     let value = record
         .headers
         .clone()

@@ -1487,9 +1487,14 @@ impl<S: Fs> PartitionLog<S> {
         let base = oldest.base_offset();
         let next = oldest.next_offset();
         assert!(next <= committed, "a roll commits every sealed batch");
+        if retention.held_from.is_some_and(|held| next > held) {
+            return Ok(Retained::Done);
+        }
         let bytes = batch_bytes(oldest.end());
         let lost = matches!(oldest, Sealed::Lost(_));
-        let reason = if retention.over_size(total, bytes) {
+        let reason = if retention.done_below.is_some_and(|done| next <= done) {
+            RetentionReason::Done
+        } else if retention.over_size(total, bytes) {
             RetentionReason::Size
         } else if retention.ms.is_some() && !lost {
             // A lost segment's timestamps cannot be read: only retention by

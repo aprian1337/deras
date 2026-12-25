@@ -281,6 +281,34 @@ fn keeps_only_the_matching_records_with_their_offsets() {
 }
 
 #[test]
+fn cuts_a_batch_to_the_offsets_asked_for() {
+    let owned = Owned::with_subjects(&["a", "b", "c", "d"]);
+    for codec in Compression::ALL {
+        let wire = owned.encode(&info(codec), Limits::DEFAULT);
+        let cut_to = |keep: &[u64]| {
+            let mut out = Vec::new();
+            let cut = cut(
+                &view(&wire),
+                |offset| keep.contains(&offset.get()),
+                &mut Vec::new(),
+                &Limits::DEFAULT,
+                &mut FilterBuffers::new(),
+                &mut out,
+            );
+            (cut.unwrap(), out)
+        };
+        // Every third offset from 1000 on has a record.
+        assert_eq!(cut_to(&[999, 1001, 1010]), (Filtered::Skipped, vec![]));
+        let all = [1000, 1003, 1006, 1009];
+        assert_eq!(cut_to(&all), (Filtered::Unchanged, vec![]));
+        let (cut, out) = cut_to(&[1003, 1004, 1009]);
+        assert_eq!(cut, Filtered::Reencoded { records: 2 });
+        assert_eq!(contents(&out), [(3, "b".into()), (9, "d".into())]);
+        assert_eq!(view(&out).base_offset(), Offset::new(1000));
+    }
+}
+
+#[test]
 fn appends_to_the_output() {
     let wire = Owned::with_subjects(&["a", "b"]).encode(&info(Compression::None), Limits::DEFAULT);
     let mut out = b"before".to_vec();
