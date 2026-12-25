@@ -158,8 +158,24 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 |---|---|---|
 | A lost or misdirected write after the last recovery point is cut as a torn tail | An acknowledged batch can go missing without a report on one node | #161 |
 | Release archives are not reproducible | Nobody can check a binary against its source | #128 |
-| The M1 exit criteria record numbers but set no bar | A slow release would still pass | #102 |
 | No reference machine for W1 to W3 yet | Results on shared CI runners vary by more than 30% (PLAN 9.7) | A maintainer decision |
+
+## Exit check
+
+Taken on 2026-12-25, with the numbers of the [published run](../../site/content/docs/how-it-works/benchmarks.md): a virtual machine with two CPUs for the node, not the reference machine.
+
+| Bar | Result |
+|---|---|
+| Property, crash and simulator suites pass on `main` | Met |
+| No acknowledged write lost in kill and power-loss runs | Met |
+| Memory: idle, under W1, and time to ready | Met, and held in CI |
+| Write amplification at W1, allocations, instruction counts | Met, the last two held in CI |
+| Polling driver at W1 and at 50 MB/s | Throughput met; p99 missed like the bar for `io_uring` |
+| W1 throughput against the disk | Open: two shards take a quarter of this disk. It needs the reference machine with 8 shards |
+| W3, 2.5 million messages/s | Open: 2.1 million, where the load generator's two CPUs were full and the node's were not |
+| W2 latency, p99 at most 3 ms | Missed: 16 ms at 50 MB/s. #197 has what the profile showed |
+
+The roadmap asks M1 to record W1, W2 and W3, not to meet these bars, so 0.0.2 ships with the last three open. The numbers and what they do not say are on the site for anyone who decides by them. #197 closes the latency gap before the performance pass of M5.
 
 ## Order of the remaining M1 work
 
@@ -172,7 +188,7 @@ On 2026-12-24 the open issues were combined into six, each done in one pull requ
 | #185 | `deras` command line (#92, #99, #100) | Done |
 | #186 | Linux packages and container image (#96, #97) | Done |
 | #187 | Benchmarks and memory (#94, #134, #157) | Done |
-| #188 | M1 documentation, exit criteria, release 0.0.2 (#101, #102) | Next |
+| #188 | M1 documentation and exit criteria (#101, #102) | Done; a maintainer releases 0.0.2 |
 
 Reproducible archives (#128) are in M5.
 

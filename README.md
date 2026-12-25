@@ -33,10 +33,25 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 
 ## Try it today
 
-There is no release to install until 0.0.2, but the simulator and the full test suite run now. With Git and [rustup](https://rustup.rs):
+Until 0.0.2 is out, build it with Git and [rustup](https://rustup.rs):
 
 ```sh
 git clone https://github.com/aprian1337/deras.git && cd deras
+cargo install --locked --path crates/deras-cli
+deras dev                      # a node to try things on, until Ctrl-C
+```
+
+In a second terminal:
+
+```sh
+deras stream create orders --partitions 3
+deras produce orders '{"id":7}' --key customer-1
+deras consume orders
+```
+
+The [quickstart](https://deras.aprian1337.dev/docs/get-started/quickstart/) goes on from there, and a [tutorial](https://deras.aprian1337.dev/docs/get-started/rust-program/) builds two small Rust programs on it. The simulator and the full test suite run from the same clone:
+
+```sh
 cargo xtask sim --seeds 1000   # 1000 simulated runs under network faults
 cargo xtask sim --seed 7       # replay one run; the trace is the same on every machine
 cargo xtask ci                 # format, clippy, tests, and doc tests, as CI runs them
@@ -213,14 +228,14 @@ The first report that compares Deras with other brokers, across eleven workloads
 
 ## Status
 
-The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). M1, the single node, is next. Nothing has been released yet.
+The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. It ships as 0.0.2, the first release. M2, queues and consumer groups, is next.
 
 Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
 
 | Milestone | Scope |
 |---|---|
 | M0 | Workspace, CI, I/O abstraction, simulator, release pipeline (done, not released) |
-| M1 | Single-node storage engine, native protocol, Rust SDK, CLI; first release, 0.0.2 |
+| M1 | Single-node storage engine, native protocol, Rust SDK, CLI (done); first release, 0.0.2 |
 | M2 | Share groups and consumer groups |
 | M3 | Admin API, HTTP gateway, web console, observability |
 | M4 | Replication and clustering: placement, balancing, partition splits, Helm chart |
