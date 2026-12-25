@@ -490,8 +490,9 @@ impl Follower {
                 .and_then(|last| last.checked_add(1))
                 .ok_or("it pushed a batch past the last offset there is")?;
             let from = self.next.unwrap_or(base);
-            if base > from && self.shared.filter.is_none() {
-                self.missing(from, base);
+            // With a filter, what does not match is left out as well.
+            if self.shared.filter.is_none() {
+                self.missing(base.get().saturating_sub(from.get()), from);
             }
             let attributes = view.attributes();
             let chunk = Chunk {
@@ -532,10 +533,13 @@ impl Follower {
         Ok((chunks, push.high_watermark))
     }
 
-    /// The server left out a range it can no longer read. It logs what it
-    /// found; here the application's operator can see that records are gone.
-    fn missing(&self, from: Offset, to: Offset) {
-        let count = to.get().saturating_sub(from.get());
+    /// The server left out `count` records it can no longer read. It logs
+    /// what it found; here the application's operator can see that records
+    /// are gone.
+    fn missing(&self, count: u64, from: Offset) {
+        if count == 0 {
+            return;
+        }
         self.shared
             .metrics
             .missing
@@ -544,7 +548,7 @@ impl Follower {
             stream = %self.shared.stream,
             partition = self.track.index,
             from = from.get(),
-            to = to.get(),
+            count,
             "the server skipped records it cannot read; its log says why"
         );
     }
@@ -588,7 +592,84 @@ fn credits(amount: Amount) -> Credits {
 
 #[cfg(test)]
 mod tests {
+    use deras_proto::batch::{
+        BatchBuilder, BatchEncoder, Compression, Link, NewRecord, Seal, set_position,
+    };
+    use deras_proto::frame::{self, RequestId};
+
     use super::*;
+
+    const PARTITION: PartitionUid = PartitionUid::new(5);
+
+    /// A push with one batch of this many records from `base` on.
+    fn pushed(base: u64, records: u32) -> Incoming {
+        let mut builder = BatchBuilder::new();
+        for _ in 0..records {
+            let record = NewRecord {
+                timestamp_ms: 1,
+                key: None,
+                value: Some(b"x"),
+            };
+            builder.push(&record, std::iter::empty()).unwrap();
+        }
+        let seal = Seal {
+            partition_uid: PARTITION,
+            compression: Compression::None,
+            producer: None,
+        };
+        let mut batch = builder.finish(&seal, &mut BatchEncoder::new()).unwrap();
+        let header = batch.first_chunk_mut().unwrap();
+        set_position(
+            header,
+            Offset::new(base),
+            deras_proto::Term::ZERO,
+            Link::new(0),
+        );
+        let push = SubscribePush::new(PARTITION, 1, Offset::new(99));
+        let mut wire = Vec::new();
+        let id = RequestId::new(3);
+        frame::encode(&mut wire, id, Flags::EMPTY, 0, &push, batch.len()).unwrap();
+        wire.extend(batch);
+        let frame::Decoded::Frame(frame, _) = frame::decode(&wire, u32::MAX).unwrap() else {
+            panic!("the frame is whole");
+        };
+        Incoming {
+            header: frame.header,
+            meta: Bytes::copy_from_slice(frame.meta),
+            data: Bytes::copy_from_slice(frame.data),
+        }
+    }
+
+    /// Records the server could not read are counted, but not those before
+    /// the first push, nor those a filter left out.
+    #[tokio::test]
+    async fn a_gap_between_batches_is_counted() {
+        let broker = deras_embedded::Broker::start().await.unwrap();
+        broker.stream("orders").await.unwrap();
+        let client = crate::Client::connect(&broker.url()).await.unwrap();
+        let missing = async |filter: Option<&str>| {
+            let mut consumer = client.stream("orders").consumer();
+            if let Some(filter) = filter {
+                consumer = consumer.filter(filter);
+            }
+            let consumer = consumer.build().await.unwrap();
+            let (events, _) = mpsc::unbounded_channel();
+            let track = Arc::new(Track::new(0));
+            let shared = Arc::clone(&consumer.shared);
+            let mut follower = Follower::new(shared, track, PARTITION, Position::Earliest, events);
+            let mut counts = Vec::new();
+            for (base, records) in [(10, 2), (12, 3), (20, 1)] {
+                let (chunks, end) = follower.unpack(&pushed(base, records)).unwrap();
+                assert_eq!((chunks.len(), end), (1, Offset::new(99)));
+                assert_eq!(chunks[0].amount.records, i64::from(records));
+                counts.push(consumer.metrics().missing);
+            }
+            assert_eq!(follower.next, Some(Offset::new(21)));
+            counts
+        };
+        assert_eq!(missing(None).await, [0, 0, 5]);
+        assert_eq!(missing(Some("orders")).await, [0, 0, 0]);
+    }
 
     #[test]
     fn a_partition_lags_by_what_the_application_has_not_read() {

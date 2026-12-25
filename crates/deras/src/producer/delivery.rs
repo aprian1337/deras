@@ -264,7 +264,9 @@ mod tests {
             unseen: Mutex::default(),
             metrics: Metrics::default(),
         });
-        (Fate::new(3, Arc::clone(&reports)), reports)
+        let fate = Fate::new(3, Arc::clone(&reports));
+        assert!(format!("{fate:?}").contains("Reports"));
+        (fate, reports)
     }
 
     #[tokio::test]
