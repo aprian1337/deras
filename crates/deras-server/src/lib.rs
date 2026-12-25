@@ -27,6 +27,8 @@ mod config;
 pub mod conn;
 mod crash;
 #[doc(hidden)]
+pub mod embed;
+#[doc(hidden)]
 pub mod engine;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]

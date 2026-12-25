@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::net::TcpListener;
 use std::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -18,18 +18,21 @@ use std::time::Duration;
 
 use deras_io::compio::{
     ActiveDriver, CompioFs, CompioListener, Driver, active_driver, os_seeded_rng, pinned_runtime,
+    runtime,
 };
-use deras_io::{Instant, Listener, Stream, write_all};
+use deras_io::mem::MemFs;
+use deras_io::{Fs, Instant, Listener, Stream, write_all};
 use deras_meta::StoreOptions;
 use deras_proto::ShardId;
 use deras_proto::error::ErrorCode;
+use deras_storage::LogConfig;
 
 use crate::config::Node;
 use crate::conn::{self, Limits, Session, Step};
 use crate::engine::{DataConfig, Meta, MetaConfig, OpenPartition, Partitions, Pool, View};
 use crate::listen::Listeners;
 use crate::log;
-use crate::shutdown::{Either, Shutdown, first, poll_once};
+use crate::shutdown::{Either, Shutdown, StopFlag, first, poll_once};
 use crate::watchdog::Pulse;
 
 mod hub;
@@ -54,7 +57,9 @@ const READ_BUFFER: usize = 8 * 1024;
 #[derive(Debug)]
 pub(crate) struct Config {
     pub(crate) index: usize,
-    pub(crate) core: usize,
+    /// The CPU to pin the shard's thread to, unless it shares its process
+    /// with other work.
+    pub(crate) core: Option<usize>,
     pub(crate) listeners: Listeners,
     /// The shared port, and each shard's own, for `Metadata`.
     pub(crate) port: u16,
@@ -63,10 +68,11 @@ pub(crate) struct Config {
     pub(crate) drain_timeout: Duration,
     /// The heartbeat the watchdog reads, when systemd asked for a watchdog.
     pub(crate) pulse: Option<Pulse>,
-    /// The node's data directory.
-    pub(crate) data_dir: PathBuf,
-    /// The free space kept on the data disk.
-    pub(crate) space: deras_storage::SpaceConfig,
+    pub(crate) store: Store,
+    pub(crate) stop: Stop,
+    pub(crate) data: DataConfig,
+    /// What the logs of new partitions start from.
+    pub(crate) log: LogConfig,
     /// When the node's clock starts, the same for every shard: work that
     /// moves between shards carries its deadlines with it.
     pub(crate) epoch: std::time::Instant,
@@ -74,6 +80,25 @@ pub(crate) struct Config {
     pub(crate) ring: Ring,
     /// How this shard learns what it serves at startup.
     pub(crate) boot: Boot,
+}
+
+/// Where a node keeps its streams.
+#[derive(Clone, Debug)]
+pub(crate) enum Store {
+    /// In this directory.
+    Directory(PathBuf),
+    /// In memory, gone with the node. Only for a node of one shard, since
+    /// the files cannot be shared between threads.
+    Memory,
+}
+
+/// What makes a shard drain and end.
+#[derive(Clone, Debug)]
+pub(crate) enum Stop {
+    /// SIGTERM, for a node with a process of its own.
+    Signal,
+    /// Whoever runs the node inside its process.
+    Flag(Arc<StopFlag>),
 }
 
 /// What a shard serves when it starts.
@@ -96,7 +121,7 @@ pub(crate) enum Boot {
 /// What a shard thread tells the main thread while it runs.
 #[derive(Debug)]
 pub(crate) enum Event {
-    /// SIGTERM arrived and the shard started draining.
+    /// The shard was asked to stop and started draining.
     Stopping,
     /// The shard thread ended, cleanly or not.
     Exited { index: usize, clean: bool },
@@ -116,17 +141,21 @@ pub(crate) struct Wiring {
 
 impl Config {
     pub(crate) fn new(node: &Node, index: usize, wiring: Wiring) -> Self {
+        let mut data = DataConfig::DEFAULT;
+        data.space = node.space;
         Self {
             index,
-            core: index % node.cores,
+            core: Some(index % node.cores),
             listeners: wiring.listeners,
             port: wiring.port,
             ports: wiring.ports,
             driver: node.driver,
             drain_timeout: node.drain_timeout,
             pulse: wiring.pulse,
-            data_dir: node.data_dir.clone(),
-            space: node.space,
+            store: Store::Directory(node.data_dir.clone()),
+            stop: Stop::Signal,
+            data,
+            log: LogConfig::DEFAULT,
             epoch: wiring.epoch,
             ring: wiring.ring,
             boot: wiring.boot,
@@ -152,15 +181,20 @@ pub(crate) fn wall_ms() -> i64 {
         })
 }
 
-/// Runs the shard until SIGTERM and a drain. Sends `Ok(())` on `ready` once it
-/// listens and handles SIGTERM, or `Err` with a message if it cannot start,
-/// and [`Event::Stopping`] on `events` when SIGTERM arrives.
+/// Runs the shard until it is asked to stop, and a drain. Sends `Ok(())` on
+/// `ready` once it listens and can be stopped, or `Err` with a message if it
+/// cannot start, and [`Event::Stopping`] on `events` when it is asked to
+/// stop.
 pub(crate) fn run(
     config: Config,
     ready: &mpsc::Sender<Result<(), String>>,
     events: &mpsc::Sender<Event>,
 ) -> Result<(), ()> {
-    let runtime = match pinned_runtime(config.driver, config.core) {
+    let built = match config.core {
+        Some(core) => pinned_runtime(config.driver, core),
+        None => runtime(config.driver),
+    };
+    let runtime = match built {
         Ok(runtime) => runtime,
         Err(e) => {
             let _ = ready.send(Err(format!(
@@ -171,7 +205,13 @@ pub(crate) fn run(
         }
     };
     let driver = active_driver(&runtime);
-    runtime.block_on(serve(config, driver, ready, events))
+    match &config.store {
+        Store::Directory(dir) => {
+            let (fs, dir) = (CompioFs::new(dir), dir.clone());
+            runtime.block_on(serve(config, fs, Some(dir), driver, ready, events))
+        }
+        Store::Memory => runtime.block_on(serve(config, MemFs::new(), None, driver, ready, events)),
+    }
 }
 
 /// What every connection of a shard shares.
@@ -183,8 +223,12 @@ struct Shard {
     hub: Rc<Hub>,
 }
 
-async fn serve(
+/// Serves with the streams kept on `fs`, which is the directory `disk` if it
+/// is on one.
+async fn serve<F: Fs + Clone + 'static>(
     config: Config,
+    fs: F,
+    disk: Option<PathBuf>,
     driver: ActiveDriver,
     ready: &mpsc::Sender<Result<(), String>>,
     events: &mpsc::Sender<Event>,
@@ -212,26 +256,33 @@ async fn serve(
     let stopping = move || {
         let _ = events.send(Event::Stopping);
     };
-    if let Err(e) = watch_sigterm(&shutdown, stopping).await {
+    if let Err(e) = watch_stop(config.stop, &shutdown, stopping).await {
         return fail(format!("cannot handle SIGTERM: {e}"));
     }
     let clock = Clock::with_epoch(config.epoch);
-    let mut data = DataConfig::DEFAULT;
-    data.space = config.space;
-    let (hub, opened) =
-        match start_tasks(&config.data_dir, data, config.ring, config.boot, clock).await {
-            Ok(started) => started,
-            Err(message) => return fail(message),
-        };
+    let started = start_tasks(
+        fs,
+        disk.as_deref(),
+        (config.data, config.log),
+        config.ring,
+        config.boot,
+        clock,
+    );
+    let (hub, opened) = match started.await {
+        Ok(started) => started,
+        Err(message) => return fail(message),
+    };
     log::line(&format!(
-        "listening on {own_addr}{}, driver {}, core {}, {opened} partitions",
+        "listening on {own_addr}{}, driver {}{}, {opened} partitions",
         if shared.is_some() {
             " and the shared port"
         } else {
             ""
         },
         driver.as_str(),
-        config.core
+        config
+            .core
+            .map_or_else(String::new, |core| format!(", core {core}")),
     ));
     let _ = ready.send(Ok(()));
     if let Some(pulse) = &config.pulse {
@@ -245,7 +296,7 @@ async fn serve(
         stall();
     }
 
-    let state = Rc::new(Shard {
+    let state = Shard {
         node: Rc::new(conn::Node {
             version: env!("CARGO_PKG_VERSION"),
             shard: ShardId::new(u16::try_from(index).unwrap_or(u16::MAX)),
@@ -257,15 +308,29 @@ async fn serve(
         shutdown,
         connections: Connections::default(),
         hub,
-    });
-    if let Some((listener, _)) = shared {
+    };
+    let shared = shared.map(|(listener, _)| listener);
+    serve_connections(own, shared, state, config.drain_timeout).await;
+    Ok(())
+}
+
+/// Serves connections on the shard's listeners until shutdown, then waits up
+/// to `drain_timeout` for those that are open to finish.
+async fn serve_connections(
+    own: CompioListener,
+    shared: Option<CompioListener>,
+    state: Shard,
+    drain_timeout: Duration,
+) {
+    let state = Rc::new(state);
+    if let Some(listener) = shared {
         compio::runtime::spawn(accept(listener, Rc::clone(&state))).detach();
     }
     accept(own, Rc::clone(&state)).await;
 
     let active = &state.connections.active;
     log::line(&format!("draining {} connections", active.get()));
-    let drained = compio::time::timeout(config.drain_timeout, async {
+    let drained = compio::time::timeout(drain_timeout, async {
         while active.get() > 0 {
             compio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -277,34 +342,34 @@ async fn serve(
             active.get()
         ));
     }
-    Ok(())
 }
 
-/// Accepts connections on `listener` until shutdown, serving each in a task
-/// of its own.
 /// Learns what the shard serves, opens its partitions, and starts its
 /// storage task, its task for the rings and, on shard 0, the metadata
 /// task. Returns the hub they share and how many partitions it serves.
-async fn start_tasks(
-    data_dir: &std::path::Path,
-    data_config: DataConfig,
+async fn start_tasks<F: Fs + Clone + 'static>(
+    fs: F,
+    disk: Option<&Path>,
+    (data_config, log_config): (DataConfig, LogConfig),
     ring: Ring,
     boot: Boot,
     clock: Clock,
 ) -> Result<(Rc<Hub>, usize), String> {
     let shards = ring.shards();
-    let fs = CompioFs::new(data_dir);
     let pool = Pool::for_shard();
-    // Refusals name the disk by the path the operator gave, made absolute
-    // so that the file system does not resolve it below the data directory.
-    let disk = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     let mut data = Partitions::new(fs.clone(), data_config)
         .map_err(|e| format!("cannot set up its caches: {e}"))?
-        .with_pool(pool.clone())
-        .watch_disk(&disk);
+        .with_pool(pool.clone());
+    if let Some(dir) = disk {
+        // Refusals name the disk by the path the operator gave, made absolute
+        // so that the file system does not resolve it below the data
+        // directory.
+        let disk = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        data = data.watch_disk(&disk);
+    }
     let (start, meta) = match boot {
         Boot::Meta(others) => {
-            let (start, meta) = open_meta(fs, shards, others).await?;
+            let (start, meta) = open_meta(fs, shards, log_config, others).await?;
             (start, Some(meta))
         }
         // Shard 0 opens the metadata first; nothing else runs here meanwhile.
@@ -343,16 +408,19 @@ async fn start_tasks(
 
 /// Opens the node's streams on shard 0, and tells every other shard what
 /// it serves.
-async fn open_meta(
-    fs: CompioFs,
+async fn open_meta<F: Fs + Clone>(
+    fs: F,
     shards: usize,
+    log: LogConfig,
     others: Vec<mpsc::Sender<Start>>,
-) -> Result<(Start, Meta<CompioFs>), String> {
+) -> Result<(Start, Meta<F>), String> {
     let count = u16::try_from(shards)
         .ok()
         .and_then(NonZeroU16::new)
         .ok_or_else(|| format!("{shards} shards is more than the metadata can place"))?;
-    let config = MetaConfig::new(StoreOptions::new(count));
+    let mut options = StoreOptions::new(count);
+    options.log = log;
+    let config = MetaConfig::new(options);
     // The store keeps `meta/` and `streams/` in the data directory itself.
     let (meta, _) = Meta::open(fs, PathBuf::new(), config)
         .await
@@ -384,6 +452,8 @@ async fn open_meta(
     ))
 }
 
+/// Accepts connections on `listener` until shutdown, serving each in a task
+/// of its own.
 async fn accept<L: Listener<Stream: 'static>>(listener: L, shard: Rc<Shard>) {
     loop {
         if let Either::Right(()) = first(shard.connections.room(), shard.shutdown.wait()).await {
@@ -573,6 +643,7 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
                 // What the pending read had is lost; whole frames read before
                 // were taken in already and are answered.
                 session.drain(&[], &mut output);
+                hub.dispatch(conn, &mut session, &mut output);
                 drain(&mut session, hub, conn, clock, &mut writer, &mut output).await;
                 false
             }
@@ -781,6 +852,26 @@ impl Clock {
             .checked_add(Duration::from_nanos(at.as_nanos()))
             .map_or(far, |at| at.min(far))
     }
+}
+
+/// Calls `stopping` and triggers `shutdown` when `stop` says so.
+async fn watch_stop(
+    stop: Stop,
+    shutdown: &Shutdown,
+    stopping: impl FnOnce() + 'static,
+) -> std::io::Result<()> {
+    let flag = match stop {
+        Stop::Signal => return watch_sigterm(shutdown, stopping).await,
+        Stop::Flag(flag) => flag,
+    };
+    let shutdown = shutdown.clone();
+    compio::runtime::spawn(async move {
+        flag.asked().await;
+        stopping();
+        shutdown.trigger();
+    })
+    .detach();
+    Ok(())
 }
 
 /// Registers for SIGTERM now, so a signal sent right after "ready" is not

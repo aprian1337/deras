@@ -138,7 +138,7 @@ impl<S: Fs + Clone> Local<S> {
                             if let Err((op, (session, call))) =
                                 shard_of(&mut self.shards, shard).submit(op, (index, work.call))
                             {
-                                let failure = Partitions::<S, Reply>::busy();
+                                let failure = super::busy();
                                 if let Some(done) = op.refused(failure) {
                                     sessions[session].complete(
                                         now,

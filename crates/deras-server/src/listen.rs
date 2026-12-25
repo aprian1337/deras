@@ -70,18 +70,32 @@ fn describe(shared: SocketAddr, balanced: bool, ports: &[u16]) -> String {
 /// Binds the shared port at `addr` and one port per shard. Port 0 picks a
 /// free shared port and a free port for each shard.
 pub(crate) fn bind(addr: SocketAddr, shards: usize) -> Result<Bound, String> {
-    bind_with(addr, shards, bind_std)
+    bind_with(addr, addr, shards, bind_std)
 }
 
-/// [`bind`] with the socket call given, so tests can play a platform that
-/// cannot share a port.
+/// [`bind`], with a free port for each shard whatever the shared port is.
+/// Clients learn those ports from `Metadata`.
+pub(crate) fn bind_free(addr: SocketAddr, shards: usize) -> Result<Bound, String> {
+    let any = SocketAddr::new(addr.ip(), 0);
+    bind_with(addr, any, shards, bind_std)
+}
+
+/// [`bind`] with the address the shards' ports follow and the socket call
+/// given, so tests can play a platform that cannot share a port.
 fn bind_with(
     addr: SocketAddr,
+    own: SocketAddr,
     shards: usize,
     bind_std: impl Fn(SocketAddr, bool) -> io::Result<TcpListener>,
 ) -> Result<Bound, String> {
     let cannot =
         |addr: SocketAddr, e: io::Error| format!("cannot listen on {addr}: {e}{}", hint(e.kind()));
+    if addr.port() != 0 {
+        // Sharing a port works between processes of one user too, so a second
+        // node would quietly take part of the first one's connections. An
+        // exclusive bind fails while anyone listens.
+        drop(bind_std(addr, false).map_err(|e| cannot(addr, e))?);
+    }
     let (first, balanced) = match bind_std(addr, true) {
         Ok(listener) => (listener, true),
         Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -103,7 +117,7 @@ fn bind_with(
             None if balanced => Some(bind_std(shared, true).map_err(|e| cannot(shared, e))?),
             None => None,
         };
-        let own_addr = own_port(addr, index);
+        let own_addr = own_port(own, index);
         let own = bind_std(own_addr, false).map_err(|e| cannot(own_addr, e))?;
         let port = own.local_addr().map_err(|e| cannot(own_addr, e))?.port();
         bound.ports.push(port);
@@ -140,6 +154,8 @@ fn own_port(mut addr: SocketAddr, index: usize) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ANY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
 
     #[test]
     fn shard_ports_follow_the_shared_port() {
@@ -211,6 +227,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_port_another_node_shares_is_in_use_too() {
+        let first = bind("127.0.0.1:0".parse().unwrap(), 2).unwrap();
+        let error = bind(first.shared, 1).unwrap_err();
+        assert!(error.contains("another process uses it"), "{error}");
+    }
+
     /// The socket call of a platform without `SO_REUSEPORT`.
     fn unshared(addr: SocketAddr, shared: bool) -> io::Result<TcpListener> {
         if shared {
@@ -221,7 +244,7 @@ mod tests {
 
     #[test]
     fn without_a_shared_port_only_shard_0_accepts_on_it() {
-        let bound = bind_with("127.0.0.1:0".parse().unwrap(), 3, unshared).unwrap();
+        let bound = bind_with(ANY, ANY, 3, unshared).unwrap();
         assert!(!bound.balanced);
         assert_ne!(bound.shared.port(), 0);
         let shared: Vec<bool> = bound.shards.iter().map(|l| l.shared.is_some()).collect();
@@ -247,7 +270,7 @@ mod tests {
             }
             bind_std(addr, false)
         };
-        let error = bind_with("127.0.0.1:0".parse().unwrap(), 1, refused).unwrap_err();
+        let error = bind_with(ANY, ANY, 1, refused).unwrap_err();
         assert!(
             error.ends_with("; ports below 1024 need privileges"),
             "{error}"
