@@ -18,17 +18,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use deras_io::compio::Driver;
-use deras_storage::LogConfig;
 
 use crate::engine::DataConfig;
 use crate::log::Sink;
-use crate::shard::{self, Event, Stop, Store};
+use crate::shard::{self, Direct, Disk, Event, Memory, Stop};
 use crate::shutdown::StopFlag;
 use crate::{listen, log, ring};
-
-/// Room a store in memory takes for each segment ahead of its batches. On a
-/// disk the 32 MiB of a node cost nothing until they are written.
-const MEMORY_PREALLOCATE: u32 = 1024 * 1024;
 
 /// How an embedded node runs.
 #[derive(Clone)]
@@ -92,30 +87,28 @@ impl Embedded {
     ///
     /// Why it cannot run, as text with the fix, such as a port that is in
     /// use.
-    pub fn start(options: Options) -> Result<Self, String> {
+    pub fn start(options: &Options) -> Result<Self, String> {
         let shards = options.shards.get();
-        let store = match options.data_dir {
-            Some(dir) => {
-                std::fs::create_dir_all(&dir)
-                    .map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
-                Store::Directory(dir)
-            }
-            None if shards == 1 => Store::Memory,
-            None => {
-                return Err(format!(
-                    "a node that keeps its streams in memory has one shard, not {shards}; give \
-                     it a data directory, or one shard"
-                ));
-            }
-        };
+        if let Some(dir) = options.data_dir.clone() {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create data directory {}: {e}", dir.display()))?;
+            return Self::start_on(&Direct(dir), options);
+        }
+        if shards > 1 {
+            return Err(format!(
+                "a node that keeps its streams in memory has one shard, not {shards}; give it a \
+                 data directory, or one shard"
+            ));
+        }
+        Self::start_on(&Memory, options)
+    }
+
+    fn start_on(disk: &impl Disk, options: &Options) -> Result<Self, String> {
+        let shards = options.shards.get();
         let mut data = DataConfig::small();
         // The disk belongs to whoever runs the program; a test on a nearly
         // full one should not fail for the reserve a server keeps.
         data.space.reserve_percent = 0;
-        let mut log_config = LogConfig::DEFAULT;
-        if matches!(store, Store::Memory) {
-            log_config.segment.preallocate_bytes = MEMORY_PREALLOCATE;
-        }
         let bound = listen::bind_free(options.listen, shards)?;
         let address = bound.shared;
         let (ready_tx, ready) = mpsc::channel();
@@ -143,21 +136,21 @@ impl Embedded {
                 driver: Driver::Auto,
                 drain_timeout: options.drain_timeout,
                 pulse: None,
-                store: store.clone(),
+                data_dir: options.data_dir.clone(),
                 stop: Stop::Flag(Arc::clone(&flag)),
                 data,
-                log: log_config,
                 epoch,
                 ring,
                 boot,
             };
             let (ready, events) = (ready_tx.clone(), events.clone());
             let sink: Sink = options.log.clone().unwrap_or_else(|| Arc::new(|_| {}));
+            let disk = disk.clone();
             let thread = thread::Builder::new()
                 .name(format!("deras-shard-{index}"))
                 .spawn(move || {
                     log::redirect(sink);
-                    shard::run(config, &ready, &events)
+                    shard::run(config, &disk, &ready, &events)
                 })
                 .map_err(|e| format!("cannot start shard {index}: {e}"))?;
             node.shards.push(Shard {
@@ -242,7 +235,7 @@ mod tests {
     fn a_node_starts_logs_where_it_is_told_and_stops() {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&lines);
-        let node = Embedded::start(Options {
+        let node = Embedded::start(&Options {
             log: Some(Arc::new(move |line| {
                 sink.lock().unwrap().push(line.to_owned());
             })),
@@ -262,7 +255,7 @@ mod tests {
 
     #[test]
     fn a_store_in_memory_takes_one_shard() {
-        let error = Embedded::start(Options {
+        let error = Embedded::start(&Options {
             shards: NonZeroUsize::new(2).unwrap(),
             ..Options::default()
         })
@@ -275,8 +268,8 @@ mod tests {
 
     #[test]
     fn a_node_that_cannot_start_leaves_nothing_running() {
-        let first = Embedded::start(Options::default()).unwrap();
-        let error = Embedded::start(Options {
+        let first = Embedded::start(&Options::default()).unwrap();
+        let error = Embedded::start(&Options {
             listen: first.address(),
             ..Options::default()
         })

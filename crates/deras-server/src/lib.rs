@@ -41,8 +41,9 @@ mod shard;
 mod shutdown;
 mod watchdog;
 
+use std::ffi::OsString;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
@@ -55,6 +56,8 @@ use deras_term::{
 };
 use notify::Notifier;
 use shard::Event;
+#[doc(hidden)]
+pub use shard::{Direct, Disk};
 use watchdog::{Heartbeats, Watchdog};
 
 /// Time asked of systemd for exiting after the drain deadline passed.
@@ -62,10 +65,20 @@ const EXIT_MARGIN: Duration = Duration::from_secs(5);
 
 /// Runs `deras-server` with the arguments and environment of this process.
 pub fn main() -> ExitCode {
-    let env = ColorEnv::from_process();
     // `env::args` would panic on an argument that is not UTF-8.
-    let parsed = std::env::args_os()
-        .skip(1)
+    main_on(std::env::args_os().skip(1), Direct)
+}
+
+/// Runs `deras-server` with `args`, on the file system `disk` makes of the
+/// data directory: for the crash tests, which run the whole node over a file
+/// system that leaves syncs out.
+#[doc(hidden)]
+pub fn main_on<D: Disk>(
+    args: impl Iterator<Item = OsString>,
+    disk: impl FnOnce(PathBuf) -> D,
+) -> ExitCode {
+    let env = ColorEnv::from_process();
+    let parsed = args
         .map(|arg| {
             arg.into_string().map_err(|arg| Rejected {
                 problem: Diagnostic::error(
@@ -105,7 +118,9 @@ pub fn main() -> ExitCode {
             Format::Json => stdout(&config::show_json(loaded, effective)),
             Format::Text => stdout(&line(&config::show(loaded, effective, terminal.stdout))),
         }),
-        Command::Run => with_config(&args, terminal, |loaded| run(&loaded.node, loaded)),
+        Command::Run => with_config(&args, terminal, |loaded| {
+            run(&loaded.node, loaded, &disk(loaded.node.data_dir.clone()))
+        }),
     }
 }
 
@@ -203,7 +218,7 @@ fn stdout(text: &str) -> ExitCode {
 }
 
 /// Runs the node until SIGTERM or a failed shard.
-fn run(node: &Node, loaded: &Loaded) -> ExitCode {
+fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
     let crashes = node.data_dir.join(crash::DIR);
     if let Err(e) = std::fs::create_dir_all(&crashes) {
         log::line(&format!(
@@ -231,7 +246,7 @@ fn run(node: &Node, loaded: &Loaded) -> ExitCode {
         node.data_dir.display()
     ));
     let supervisor = Supervisor::from_env(node);
-    start_shards(node, &supervisor)
+    start_shards(node, disk, &supervisor)
 }
 
 /// The service manager this node reports to, if any.
@@ -295,7 +310,7 @@ impl Supervisor {
     }
 }
 
-fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
+fn start_shards(node: &Node, disk: &impl Disk, supervisor: &Supervisor) -> ExitCode {
     let bound = match listen::bind(node.listen, node.shards) {
         Ok(bound) => bound,
         Err(message) => {
@@ -340,12 +355,13 @@ fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
             clean: false,
             events: events_tx.clone(),
         };
+        let disk = disk.clone();
         let spawned = thread::Builder::new()
             .name(format!("shard-{index}"))
             .spawn(move || {
                 // Bind the whole notice, so it moves into the thread and drops there.
                 let mut exit = exit;
-                exit.clean = shard::run(config, &ready, &events).is_ok();
+                exit.clean = shard::run(config, &disk, &ready, &events).is_ok();
             });
         if let Err(e) = spawned {
             log::line(&format!("cannot start shard {index}: {e}"));

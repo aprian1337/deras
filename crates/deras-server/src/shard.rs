@@ -68,11 +68,11 @@ pub(crate) struct Config {
     pub(crate) drain_timeout: Duration,
     /// The heartbeat the watchdog reads, when systemd asked for a watchdog.
     pub(crate) pulse: Option<Pulse>,
-    pub(crate) store: Store,
+    /// The directory the streams are in, whose free space is watched;
+    /// `None` if they are in memory.
+    pub(crate) data_dir: Option<PathBuf>,
     pub(crate) stop: Stop,
     pub(crate) data: DataConfig,
-    /// What the logs of new partitions start from.
-    pub(crate) log: LogConfig,
     /// When the node's clock starts, the same for every shard: work that
     /// moves between shards carries its deadlines with it.
     pub(crate) epoch: std::time::Instant,
@@ -82,14 +82,56 @@ pub(crate) struct Config {
     pub(crate) boot: Boot,
 }
 
-/// Where a node keeps its streams.
+/// Gives each shard the file system the node keeps its streams on.
+///
+/// The binary runs on [`Direct`]; the crash tests put a layer over the same
+/// files that leaves syncs out.
+pub trait Disk: Clone + Send + 'static {
+    /// The file system, with the data directory as its root.
+    type Fs: Fs + Clone + 'static;
+
+    /// The file system for one shard, on whose thread this is called.
+    fn open(&self) -> Self::Fs;
+
+    /// What the logs of new partitions start from.
+    fn log(&self) -> LogConfig {
+        LogConfig::DEFAULT
+    }
+}
+
+/// What a partition's segment allocates ahead when it is in memory, where
+/// allocating means writing zeros.
+const MEMORY_PREALLOCATE: u32 = 1024 * 1024;
+
+/// The files of a directory, as the operating system has them.
 #[derive(Clone, Debug)]
-pub(crate) enum Store {
-    /// In this directory.
-    Directory(PathBuf),
-    /// In memory, gone with the node. Only for a node of one shard, since
-    /// the files cannot be shared between threads.
-    Memory,
+pub struct Direct(pub PathBuf);
+
+impl Disk for Direct {
+    type Fs = CompioFs;
+
+    fn open(&self) -> CompioFs {
+        CompioFs::new(&self.0)
+    }
+}
+
+/// Files in memory, gone with the node. Only for a node of one shard, since
+/// they cannot be shared between threads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Memory;
+
+impl Disk for Memory {
+    type Fs = MemFs;
+
+    fn open(&self) -> MemFs {
+        MemFs::new()
+    }
+
+    fn log(&self) -> LogConfig {
+        let mut log = LogConfig::DEFAULT;
+        log.segment.preallocate_bytes = MEMORY_PREALLOCATE;
+        log
+    }
 }
 
 /// What makes a shard drain and end.
@@ -152,10 +194,9 @@ impl Config {
             driver: node.driver,
             drain_timeout: node.drain_timeout,
             pulse: wiring.pulse,
-            store: Store::Directory(node.data_dir.clone()),
+            data_dir: Some(node.data_dir.clone()),
             stop: Stop::Signal,
             data,
-            log: LogConfig::DEFAULT,
             epoch: wiring.epoch,
             ring: wiring.ring,
             boot: wiring.boot,
@@ -187,6 +228,7 @@ pub(crate) fn wall_ms() -> i64 {
 /// stop.
 pub(crate) fn run(
     config: Config,
+    disk: &impl Disk,
     ready: &mpsc::Sender<Result<(), String>>,
     events: &mpsc::Sender<Event>,
 ) -> Result<(), ()> {
@@ -205,13 +247,14 @@ pub(crate) fn run(
         }
     };
     let driver = active_driver(&runtime);
-    match &config.store {
-        Store::Directory(dir) => {
-            let (fs, dir) = (CompioFs::new(dir), dir.clone());
-            runtime.block_on(serve(config, fs, Some(dir), driver, ready, events))
-        }
-        Store::Memory => runtime.block_on(serve(config, MemFs::new(), None, driver, ready, events)),
-    }
+    runtime.block_on(serve(
+        config,
+        disk.open(),
+        disk.log(),
+        driver,
+        ready,
+        events,
+    ))
 }
 
 /// What every connection of a shard shares.
@@ -223,12 +266,11 @@ struct Shard {
     hub: Rc<Hub>,
 }
 
-/// Serves with the streams kept on `fs`, which is the directory `disk` if it
-/// is on one.
+/// Serves with the streams kept on `fs`.
 async fn serve<F: Fs + Clone + 'static>(
     config: Config,
     fs: F,
-    disk: Option<PathBuf>,
+    log: LogConfig,
     driver: ActiveDriver,
     ready: &mpsc::Sender<Result<(), String>>,
     events: &mpsc::Sender<Event>,
@@ -262,8 +304,8 @@ async fn serve<F: Fs + Clone + 'static>(
     let clock = Clock::with_epoch(config.epoch);
     let started = start_tasks(
         fs,
-        disk.as_deref(),
-        (config.data, config.log),
+        config.data_dir.as_deref(),
+        (config.data, log),
         config.ring,
         config.boot,
         clock,
