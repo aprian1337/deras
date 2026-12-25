@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The streams page of the documentation site, made from the code it
-//! describes, so the two cannot drift apart.
+//! The streams and subscriptions pages of the documentation site, made from
+//! the code they describe, so the two cannot drift apart.
 
 use std::fmt::Write as _;
 
-use crate::settings::SETTINGS;
+use crate::settings::{OfStream, SETTINGS, Setting};
+use crate::subscription::{OfSubscription, SUBSCRIPTION_SETTINGS};
 use crate::{Explicit, Limits, MAX_NAME_LEN, StreamName};
 
 /// The site's streams reference in Markdown.
@@ -44,8 +45,6 @@ A stream that sets nothing has every default. A request to change settings names
 settings it changes; a setting changed to nothing goes back to its default. Every value is \
 checked before anything is written.
 
-| Setting | Default | Accepted values | What it does |
-|---|---|---|---|
 ",
         namespace = crate::DEFAULT_NAMESPACE,
         default_partitions = limits.default_partitions,
@@ -53,16 +52,7 @@ checked before anything is written.
         max_streams = limits.max_streams,
         max_subjects = limits.max_subjects,
     );
-    for setting in SETTINGS {
-        let _ = writeln!(
-            out,
-            "| `{}` | `{}` | {} | {} |",
-            setting.name,
-            setting.default,
-            capitalized(setting.expected),
-            setting.description
-        );
-    }
+    table(&mut out, SETTINGS);
     let _ = write!(
         out,
         "\n\
@@ -79,8 +69,40 @@ and what it takes:\n\n```text\n{}\n{}\n{}\n```\n",
     out
 }
 
+/// The site's subscriptions reference in Markdown.
+/// `site/content/docs/reference/subscriptions.md` is this output; a test
+/// fails when it is out of date.
+pub(crate) fn subscriptions_page() -> String {
+    let mut out = String::from(SUBSCRIPTIONS_HEAD);
+    table(&mut out, SUBSCRIPTION_SETTINGS);
+    let wrong = Explicit::<OfSubscription>::parse([("retry", "5s")]);
+    let _ = write!(
+        out,
+        "\n\
+A request that gets a setting wrong is refused as a whole, with a message that names the setting \
+and what it takes:\n\n```text\n{}\n```\n",
+        wrong.err().map_or_else(String::new, |e| e.to_string())
+    );
+    out.push_str(SUBSCRIPTIONS_TAIL);
+    out
+}
+
+fn table(out: &mut String, settings: &[Setting]) {
+    out.push_str("| Setting | Default | Accepted values | What it does |\n|---|---|---|---|\n");
+    for setting in settings {
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} | {} |",
+            setting.name,
+            setting.default,
+            capitalized(setting.expected),
+            setting.description
+        );
+    }
+}
+
 fn refusal(settings: &[(&str, &str)]) -> String {
-    Explicit::parse(settings.iter().copied())
+    Explicit::<OfStream>::parse(settings.iter().copied())
         .err()
         .map_or_else(String::new, |e| e.to_string())
 }
@@ -132,20 +154,82 @@ A directory under `streams/` that the metadata log does not know is moved to `qu
 Partitions are placed on the node's shards evenly, so the shards' partition counts differ by at most one. The node places them itself each time it starts, which lets it start with a different shard count.
 ";
 
+const SUBSCRIPTIONS_HEAD: &str = "+++
+title = \"Subscriptions\"
+description = \"The modes a subscription can have, the settings it takes, what its dead letters carry, and how each settlement is answered.\"
+weight = 5
++++
+
+<!-- Generated from crates/deras-meta by `DERAS_UPDATE_REFERENCE=1 cargo test -p deras-meta`. Do not edit by hand. -->
+
+A subscription hands the messages of a stream to its consumers one by one and keeps track of each. [Queues](@/docs/how-it-works/queues.md) explains how that works; this page lists what can be set. Today subscriptions are made and used through the [native protocol](@/docs/reference/protocol.md). The Rust SDK and the command line get them next.
+
+A subscription belongs to one stream. Its name follows the rules of stream names and is unique on the stream. Creating one also creates the stream's dead-letter stream, `<stream>.dlq` with one partition, if there is none.
+
+## Mode
+
+The mode is chosen when the subscription is made and never changes.
+
+| Mode | Who gets a message |
+|---|---|
+| `shared` | Any consumer with room. |
+| `key-shared` | Any consumer with room, as long as every earlier message with the same key is done or with the same consumer. |
+| `failover` | The consumer that has been attached to the partition longest. The others stand by. |
+| `exclusive` | The only consumer. A second one is refused with `subscription_in_use`. |
+
+`failover` and `exclusive` also take a cumulative ack, which acks everything the consumer has up to an offset.
+
+## Start and filter
+
+A new subscription starts at the oldest message, at the next one published, or at a time. Its filter is a list of subject patterns, and messages that match none are passed over. The filter can change later; the new one applies to messages the subscription has not looked at yet.
+
+## Settings
+
+Settings can change at any time, and apply at once.
+
+";
+
+const SUBSCRIPTIONS_TAIL: &str = "
+The `retry` waits apply when a consumer gives a message back with a nack and names no wait of its own. A message whose lock runs out is ready again at once.
+
+## Headers a producer can set
+
+| Header | What it does |
+|---|---|
+| `__deras.deliver_at` | Holds the message back until this time, up to 90 days ahead. |
+| `__deras.expires_at` | Drops the message at this time if nobody has handled it by then. |
+
+Both are times in milliseconds since the Unix epoch, as 8 bytes, big-endian. They act on subscriptions only: a reader of the stream sees every message at once.
+
+## Dead letters
+
+A dead letter has the key, value, subject and headers of the message it copies, and these headers:
+
+| Header | Value |
+|---|---|
+| `x-deras-origin-stream` | The stream it was published to |
+| `x-deras-origin-partition` | The index of its partition |
+| `x-deras-origin-offset` | Its offset there |
+| `x-deras-origin-subscription` | The subscription that gave it up |
+| `x-deras-origin-deliveries` | How often it was delivered |
+| `x-deras-origin-reason` | `rejected`, `max_deliveries` or `expired` |
+| `x-deras-origin-reason-text` | What the consumer said when it rejected it, if it said anything |
+
+A crash at the wrong moment can write a dead letter twice, never zero times. The stream, partition, offset and subscription together say whether two are the same.
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Regenerate with `DERAS_UPDATE_REFERENCE=1 cargo test -p deras-meta`.
-    #[test]
-    fn site_page_is_current() {
-        let path = concat!(
+    fn is_current(name: &str, page: &str) {
+        let path = &format!(
+            "{}/../../site/content/docs/reference/{name}.md",
             env!("CARGO_MANIFEST_DIR"),
-            "/../../site/content/docs/reference/streams.md"
         );
-        let page = page();
         if std::env::var_os("DERAS_UPDATE_REFERENCE").is_some() {
-            std::fs::write(path, &page).unwrap();
+            std::fs::write(path, page).unwrap();
         }
         let on_site = std::fs::read_to_string(path).unwrap_or_default();
         assert!(
@@ -156,10 +240,20 @@ mod tests {
     }
 
     #[test]
+    fn site_pages_are_current() {
+        is_current("streams", &page());
+        is_current("subscriptions", &subscriptions_page());
+    }
+
+    #[test]
     fn lists_every_setting_with_its_default() {
-        let page = page();
-        for setting in SETTINGS {
-            assert!(page.contains(&format!("| `{}` | `{}` |", setting.name, setting.default)));
+        for (page, settings) in [
+            (page(), SETTINGS),
+            (subscriptions_page(), SUBSCRIPTION_SETTINGS),
+        ] {
+            for setting in settings {
+                assert!(page.contains(&format!("| `{}` | `{}` |", setting.name, setting.default)));
+            }
         }
     }
 
@@ -168,6 +262,7 @@ mod tests {
         let page = page();
         assert!(page.contains("`retention_ms` cannot be `1d`: expected"));
         assert!(page.contains("did you mean `retention_ms`?"));
-        assert!(page.contains("byte 6 of the stream name is 0x20"));
+        assert!(page.contains("byte 6 of the name is 0x20"));
+        assert!(subscriptions_page().contains("`retry` cannot be `5s`: expected"));
     }
 }

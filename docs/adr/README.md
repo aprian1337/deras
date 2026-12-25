@@ -29,3 +29,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0015](0015-release-list-and-self-update.md) | One signed list tells every tool about releases, and `deras upgrade` runs the release's own installer | Accepted |
 | [0016](0016-packages-and-container-image.md) | The package repositories are an index over the GitHub Releases, and the image only packs their binaries | Accepted |
 | [0017](0017-damage-past-the-recovery-point.md) | A batch says that everything before it was synced | Accepted |
+| [0018](0018-share-groups.md) | Share groups: a journal of settlements beside each partition | Accepted |

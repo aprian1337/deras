@@ -25,6 +25,8 @@ use crate::engine::local::Local;
 use crate::engine::sample::{self, From};
 use crate::engine::{Claim, MetaConfig};
 
+mod shares;
+
 const WALL: i64 = 1_700_000_000_000;
 
 fn at(ms: u64) -> Instant {

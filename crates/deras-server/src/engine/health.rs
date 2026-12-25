@@ -69,6 +69,8 @@ pub enum Finding {
     Damaged(Damage),
     /// The scrubber could not read the partition, and went on with the next.
     Unreadable(Box<str>),
+    /// The partition does not serve its subscriptions.
+    Unshared(Box<str>),
 }
 
 impl Notice {
@@ -78,7 +80,10 @@ impl Notice {
     pub const fn is_warning(&self) -> bool {
         matches!(
             self.what,
-            Finding::Damaged(_) | Finding::Unreadable(_) | Finding::HeaderRebuilt
+            Finding::Damaged(_)
+                | Finding::Unreadable(_)
+                | Finding::HeaderRebuilt
+                | Finding::Unshared(_)
         )
     }
 }
@@ -111,6 +116,7 @@ impl fmt::Display for Notice {
                     "the scrubber cannot read it and goes on without it: {error}"
                 )
             }
+            Finding::Unshared(why) => f.write_str(why),
         }
     }
 }

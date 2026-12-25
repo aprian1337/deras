@@ -14,9 +14,13 @@
 //! that was published, whole, in the order it was published and there once,
 //! and every stream must be there or gone as the node said. At the end,
 //! every record ever published must be there.
+//!
+//! Meanwhile consumers work through the stream that keeps everything, as a
+//! queue ([`queue`]).
 
 mod load;
 mod node;
+mod queue;
 pub(crate) mod serve;
 
 use std::collections::BTreeMap;
@@ -29,6 +33,7 @@ use tokio::runtime::Runtime;
 
 use self::load::{Acked, Load, Presence, STREAMS, StreamPlan};
 use self::node::{Node, Nodes};
+use self::queue::Queue;
 use crate::plan::{self, CYCLE_TIMEOUT, Crash, Failure, KillPoint, Options, Target, Totals};
 use crate::power::Power;
 
@@ -48,6 +53,7 @@ struct Run {
     nodes: Nodes,
     node: Node,
     load: Load,
+    queue: Queue,
     /// The first offset of each partition at the last check.
     starts: BTreeMap<(usize, u32), Offset>,
     totals: Totals,
@@ -94,6 +100,7 @@ impl Crash for Run {
         let Self {
             runtime,
             load,
+            queue,
             node,
             ..
         } = self;
@@ -111,8 +118,16 @@ impl Crash for Run {
                 every_record_is_there(plan, load.published(index), &read[index])?;
             }
         }
+        let ends = read[0]
+            .iter()
+            .map(|(&index, found)| (index, found.range.end));
+        runtime.block_on(queue.finish(&ends.collect()))?;
         node.stop()?;
-        Ok("every record published is there once".to_owned())
+        Ok(format!(
+            "every record published is there once, and was acked in every subscription \
+             ({} acks counted)",
+            queue.acks()
+        ))
     }
 }
 
@@ -133,11 +148,13 @@ impl Run {
         let url = format!("deras://{}", nodes.address);
         let acks = options.work.join("acks.log");
         let load = runtime.block_on(Load::start(&url, &acks))?;
+        let queue = runtime.block_on(Queue::start(nodes.address, STREAMS[0].name))?;
         Ok(Self {
             options,
             nodes,
             node,
             load,
+            queue,
             starts: BTreeMap::new(),
             totals: Totals::default(),
             runtime,
@@ -201,6 +218,7 @@ impl Run {
     /// Reads everything back and holds the node to what it said.
     fn check(&mut self) -> Result<(), Failure> {
         self.load.failure()?;
+        self.queue.failure()?;
         let acks = self.load.acks();
         let read = self.runtime.block_on(async {
             streams_are_as_said(&self.load).await?;

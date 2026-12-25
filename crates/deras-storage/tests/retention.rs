@@ -216,6 +216,42 @@ fn segment_models(held: &[Held], bases: &[u64], end: u64) -> Vec<SegmentModel> {
         .collect()
 }
 
+/// Records go once nobody needs them, and stay while somebody does, whatever
+/// the limits say.
+#[test]
+fn readers_say_what_goes_and_what_stays() {
+    let fs = partition_fs();
+    block_on(async {
+        let mut f = Fixture::create(fs.clone(), small()).await;
+        for i in 0..60 {
+            f.append(3, 200, 1_000 + i, 1).await;
+        }
+        let before = bases(&fs).await;
+        assert!(before.len() >= 6, "{} segments", before.len());
+        let at = |segment: usize| Offset::new(before[segment]);
+
+        // Done up to inside the third segment: the first two go.
+        let done = Retention::UNLIMITED.done_below(at(2).next().unwrap());
+        assert_eq!(f.retain_all(&done.held_from(at(1)), 0).await.len(), 1);
+        let removed = f.retain_all(&done, 0).await;
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].reason, RetentionReason::Done);
+        assert_eq!(removed[0].reason.as_str(), "done");
+        assert_eq!(f.log.start_offset(), at(2));
+
+        // A limit takes no segment with a record somebody needs.
+        let least = Retention::new(None, ms(1));
+        let need = at(4).next().unwrap();
+        let removed = f.retain_all(&least.held_from(need), 0).await;
+        assert!(removed.iter().all(|r| r.reason == RetentionReason::Size));
+        assert_eq!(f.log.start_offset(), at(4));
+        // The active segment stays though all of it is done.
+        let end = f.log.next_offset();
+        f.retain_all(&done.done_below(end), 0).await;
+        assert_eq!(f.log.start_offset().get(), *before.last().unwrap());
+    });
+}
+
 #[test]
 fn size_retention_keeps_at_least_the_limit_and_deletes_whole_segments() {
     let fs = partition_fs();

@@ -36,6 +36,8 @@ wire_enum! {
         Node = 1,
         /// Set on the stream.
         Stream = 2,
+        /// Set on the subscription.
+        Subscription = 3,
     }
 }
 

@@ -10,15 +10,18 @@
 //! [`encode_snapshot`] would not write is refused, so every payload has one
 //! meaning, and a count can never claim more items than the bytes hold.
 
+use deras_core::share::Mode;
+use deras_core::subject::SubjectFilter;
 use deras_proto::api::{ProducerEpoch, ProducerId, ProducerIdentity};
 use deras_proto::route::HashVersion;
 use deras_proto::subject::Pattern;
-use deras_proto::{PartitionUid, RequestToken, StreamUid};
+use deras_proto::{PartitionUid, RequestToken, StreamUid, SubscriptionUid};
 
 use crate::catalog::{Change, Done, Op, PartitionMeta, Pending, StreamMeta};
 use crate::name::{DEFAULT_NAMESPACE, StreamName};
 use crate::producers::{NamedProducer, ProducerChange, ProducerIdSnapshot, ProducerName};
-use crate::settings::{Explicit, SETTINGS};
+use crate::settings::{Explicit, Kind};
+use crate::subscription::{Start, SubscriptionMeta, SubscriptionName};
 
 /// The version of the payload format.
 pub const CODEC_VERSION: u8 = 1;
@@ -33,6 +36,9 @@ mod tag {
     pub(super) const PURGE: u8 = 7;
     pub(super) const RESERVE_PRODUCER_IDS: u8 = 8;
     pub(super) const NAMED_PRODUCER: u8 = 9;
+    pub(super) const SUBSCRIBE: u8 = 10;
+    pub(super) const ALTER_SUBSCRIPTION: u8 = 11;
+    pub(super) const UNSUBSCRIBE: u8 = 12;
     pub(super) const SNAPSHOT: u8 = 0x53;
 }
 
@@ -164,6 +170,36 @@ pub fn encode_change(change: &Change, out: &mut Vec<u8>) {
             out.push(tag::PURGE);
             out.extend_from_slice(&uid.to_le_bytes());
         }
+        Change::Subscribe {
+            uid,
+            subscription,
+            token,
+        } => {
+            out.push(tag::SUBSCRIBE);
+            out.extend_from_slice(&uid.to_le_bytes());
+            put_subscription(subscription, out);
+            put_token(*token, out);
+        }
+        Change::AlterSubscription {
+            uid,
+            subscription,
+            token,
+        } => {
+            out.push(tag::ALTER_SUBSCRIPTION);
+            out.extend_from_slice(&uid.to_le_bytes());
+            put_subscription(subscription, out);
+            put_token(*token, out);
+        }
+        Change::Unsubscribe {
+            uid,
+            subscription,
+            token,
+        } => {
+            out.push(tag::UNSUBSCRIBE);
+            out.extend_from_slice(&uid.to_le_bytes());
+            out.extend_from_slice(&subscription.to_le_bytes());
+            put_token(*token, out);
+        }
     }
 }
 
@@ -250,6 +286,21 @@ pub fn decode_record(bytes: &[u8]) -> Result<Record, DecodeError> {
         tag::PURGE => Change::Purge {
             uid: r.stream_uid()?,
         },
+        tag::SUBSCRIBE => Change::Subscribe {
+            uid: r.stream_uid()?,
+            subscription: r.subscription()?,
+            token: r.token()?,
+        },
+        tag::ALTER_SUBSCRIPTION => Change::AlterSubscription {
+            uid: r.stream_uid()?,
+            subscription: r.subscription()?,
+            token: r.token()?,
+        },
+        tag::UNSUBSCRIBE => Change::Unsubscribe {
+            uid: r.stream_uid()?,
+            subscription: r.subscription_uid()?,
+            token: r.token()?,
+        },
         _ => return Err(r.invalid("change tag", 1)),
     };
     r.finish()?;
@@ -271,6 +322,9 @@ pub fn encode_snapshot(snapshot: &Snapshot, out: &mut Vec<u8>) {
             Op::Create => 0,
             Op::Alter => 1,
             Op::Delete => 2,
+            Op::Subscribe => 3,
+            Op::AlterSubscription => 4,
+            Op::Unsubscribe => 5,
         });
         out.extend_from_slice(&done.stream.to_le_bytes());
     }
@@ -321,6 +375,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, DecodeError> {
             0 => Op::Create,
             1 => Op::Alter,
             2 => Op::Delete,
+            3 => Op::Subscribe,
+            4 => Op::AlterSubscription,
+            5 => Op::Unsubscribe,
             _ => return Err(r.invalid("request kind", at)),
         };
         tokens.push(Done {
@@ -398,14 +455,43 @@ fn put_token(token: Option<RequestToken>, out: &mut Vec<u8>) {
     out.extend_from_slice(&token.map_or(0, RequestToken::get).to_le_bytes());
 }
 
-fn put_settings(settings: &Explicit, out: &mut Vec<u8>) {
-    // There are five settings.
-    #[expect(clippy::cast_possible_truncation, reason = "at most five settings")]
-    out.push(settings.len() as u8);
+fn put_settings<K: Kind>(settings: &Explicit<K>, out: &mut Vec<u8>) {
+    // There are about ten settings of each kind.
+    out.push(u8::try_from(settings.len()).unwrap_or(u8::MAX));
     for (name, value) in settings.iter() {
         put_str(name, out);
         put_str(value, out);
     }
+}
+
+fn put_subscription(subscription: &SubscriptionMeta, out: &mut Vec<u8>) {
+    out.extend_from_slice(&subscription.uid.to_le_bytes());
+    put_str(subscription.name.as_str(), out);
+    out.extend_from_slice(&subscription.epoch.to_le_bytes());
+    out.push(match subscription.mode {
+        Mode::Shared => 0,
+        Mode::KeyShared => 1,
+        Mode::Failover => 2,
+        Mode::Exclusive => 3,
+    });
+    let patterns = subscription
+        .filter
+        .as_ref()
+        .map_or(&[][..], SubjectFilter::patterns);
+    // A filter has at least one pattern, and far fewer than 2^16.
+    let count = u16::try_from(patterns.len()).unwrap_or(u16::MAX);
+    out.extend_from_slice(&count.to_le_bytes());
+    for pattern in patterns.iter().take(usize::from(count)) {
+        put_str(pattern.as_str(), out);
+    }
+    let (start, at_ms) = match subscription.start {
+        Start::Earliest => (0, 0),
+        Start::Latest => (1, 0),
+        Start::Timestamp(at_ms) => (2, at_ms),
+    };
+    out.push(start);
+    out.extend_from_slice(&at_ms.to_le_bytes());
+    put_settings(&subscription.settings, out);
 }
 
 fn put_partitions(partitions: &[PartitionMeta], out: &mut Vec<u8>) {
@@ -436,6 +522,12 @@ fn put_stream(stream: &StreamMeta, out: &mut Vec<u8>) {
     }
     put_partitions(&stream.partitions, out);
     put_settings(&stream.settings, out);
+    // At most the subscription limit, far below 2^16.
+    let subscriptions = u16::try_from(stream.subscriptions.len()).unwrap_or(u16::MAX);
+    out.extend_from_slice(&subscriptions.to_le_bytes());
+    for subscription in stream.subscriptions.iter().take(usize::from(subscriptions)) {
+        put_subscription(subscription, out);
+    }
     match &stream.pending {
         None => out.push(0),
         Some(Pending::Create { token }) => {
@@ -573,10 +665,71 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    fn settings(&mut self) -> Result<Explicit, DecodeError> {
+    fn subscription_uid(&mut self) -> Result<SubscriptionUid, DecodeError> {
+        let at = self.pos;
+        match self.u128()? {
+            0 => Err(self.invalid("subscription id", at)),
+            uid => Ok(SubscriptionUid::new(uid)),
+        }
+    }
+
+    fn pattern(&mut self) -> Result<Pattern, DecodeError> {
+        let at = self.pos;
+        let text = self.str()?;
+        Pattern::new(text)
+            .ok()
+            .filter(|p| p.as_str() == text)
+            .ok_or_else(|| self.invalid("subject pattern", at))
+    }
+
+    fn subscription(&mut self) -> Result<SubscriptionMeta, DecodeError> {
+        let uid = self.subscription_uid()?;
+        let at = self.pos;
+        let name = SubscriptionName::new(self.str()?)
+            .map_err(|_| self.invalid("subscription name", at))?;
+        let epoch = self.u64()?;
+        let at = self.pos;
+        let mode = match self.u8()? {
+            0 => Mode::Shared,
+            1 => Mode::KeyShared,
+            2 => Mode::Failover,
+            3 => Mode::Exclusive,
+            _ => return Err(self.invalid("subscription mode", at)),
+        };
+        let at = self.pos;
+        let count = usize::from(self.u16()?);
+        let mut patterns = Vec::with_capacity(count.min(self.bytes.len() - self.pos));
+        for _ in 0..count {
+            patterns.push(self.pattern()?);
+        }
+        let filter = if patterns.is_empty() {
+            None
+        } else {
+            Some(SubjectFilter::new(patterns).map_err(|_| self.invalid("filter", at))?)
+        };
+        let at = self.pos;
+        let start = (self.u8()?, i64::from_le_bytes(self.array()?));
+        let start = match start {
+            (0, 0) => Start::Earliest,
+            (1, 0) => Start::Latest,
+            (2, at_ms) => Start::Timestamp(at_ms),
+            _ => return Err(self.invalid("subscription start", at)),
+        };
+        Ok(SubscriptionMeta {
+            uid,
+            name,
+            epoch,
+            mode,
+            filter,
+            start,
+            settings: self.settings()?,
+        })
+    }
+
+    fn settings<K: Kind>(&mut self) -> Result<Explicit<K>, DecodeError> {
         let at = self.pos;
         let count = usize::from(self.u8()?);
-        if count > SETTINGS.len() {
+        if count > K::ALL.len() {
             return Err(self.invalid("setting count", at));
         }
         let mut settings = Explicit::default();
@@ -648,16 +801,15 @@ impl<'a> Reader<'a> {
         let count = usize::from(self.u16()?);
         let mut subjects = Vec::with_capacity(count.min(self.bytes.len() - self.pos));
         for _ in 0..count {
-            let at = self.pos;
-            let text = self.str()?;
-            let pattern = Pattern::new(text)
-                .ok()
-                .filter(|p| p.as_str() == text)
-                .ok_or_else(|| self.invalid("subject pattern", at))?;
-            subjects.push(pattern);
+            subjects.push(self.pattern()?);
         }
         let partitions = self.partitions(Some(0))?;
         let settings = self.settings()?;
+        let count = usize::from(self.u16()?);
+        let mut subscriptions = Vec::with_capacity(count.min(self.bytes.len() - self.pos) / 64);
+        for _ in 0..count {
+            subscriptions.push(self.subscription()?);
+        }
         let at = self.pos;
         let pending = match self.u8()? {
             0 => None,
@@ -689,6 +841,7 @@ impl<'a> Reader<'a> {
             hash_version,
             partitions,
             settings,
+            subscriptions,
             pending,
             deleting,
         })
@@ -759,19 +912,24 @@ mod tests {
 
     #[test]
     fn settings_read_back_all_at_once_and_only_in_name_order() {
-        let all = Explicit::parse([
+        let all: Explicit = Explicit::parse([
+            ("delete_acked", "true"),
             ("fsync", "none"),
+            ("keep_unread", "false"),
             ("max_message_bytes", "2048"),
             ("retention_bytes", "-1"),
             ("retention_ms", "1000"),
             ("timestamp_type", "append"),
         ])
         .unwrap();
-        assert_eq!(all.len(), SETTINGS.len());
+        assert_eq!(all.len(), crate::settings::SETTINGS.len());
         let mut body = Vec::new();
         put_settings(&all, &mut body);
         let (bytes, _) = reader(&body);
-        assert_eq!(Reader::new(&bytes).unwrap().settings(), Ok(all));
+        assert_eq!(
+            Reader::new(&bytes).unwrap().settings::<crate::OfStream>(),
+            Ok(all)
+        );
 
         // A value as a client may send it, but not as it is stored.
         let mut body = vec![1];
@@ -779,7 +937,7 @@ mod tests {
         put_str("interval:0250", &mut body);
         let (bytes, at) = reader(&body);
         assert_eq!(
-            Reader::new(&bytes).unwrap().settings(),
+            Reader::new(&bytes).unwrap().settings::<crate::OfStream>(),
             Err(DecodeError::Invalid {
                 what: "setting",
                 at: at + 1
@@ -797,7 +955,7 @@ mod tests {
             }
             let (bytes, at) = reader(&body);
             assert_eq!(
-                Reader::new(&bytes).unwrap().settings(),
+                Reader::new(&bytes).unwrap().settings::<crate::OfStream>(),
                 Err(DecodeError::Invalid {
                     what: "setting",
                     at: at + 1 + 2 + pairs[0].len() + 2 + pairs[1].len()

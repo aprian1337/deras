@@ -170,8 +170,16 @@ codes! {
     UNKNOWN_PRODUCER = 42, "unknown_producer", Some(ErrorClass::Fatal);
     /// The partition, or the node's list of named producers, holds as many producers as it may, none idle long enough to drop; retry later.
     TOO_MANY_PRODUCERS = 43, "too_many_producers", Some(ErrorClass::Throttled);
-    /// `Credit` or `Cancel` named no live subscription.
+    /// The stream has no such subscription, or `Credit` or `Cancel` named none that is open.
     UNKNOWN_SUBSCRIPTION = 60, "unknown_subscription", Some(ErrorClass::Fatal);
+    /// The stream has a subscription with this name.
+    SUBSCRIPTION_EXISTS = 61, "subscription_exists", Some(ErrorClass::Fatal);
+    /// The subscription is exclusive and has its consumer; retry when that one has left.
+    SUBSCRIPTION_IN_USE = 62, "subscription_in_use", Some(ErrorClass::Retryable);
+    /// The subscription has as many consumers as its `max_consumers` allows; retry later.
+    TOO_MANY_CONSUMERS = 63, "too_many_consumers", Some(ErrorClass::Throttled);
+    /// The message was settled already, or somebody else got it since: this delivery no longer counts.
+    LOCK_LOST = 64, "lock_lost", Some(ErrorClass::Fatal);
 }
 
 impl ErrorCode {
@@ -308,6 +316,10 @@ mod tests {
             (42, "unknown_producer", Some(Fatal)),
             (43, "too_many_producers", Some(Throttled)),
             (60, "unknown_subscription", Some(Fatal)),
+            (61, "subscription_exists", Some(Fatal)),
+            (62, "subscription_in_use", Some(Retryable)),
+            (63, "too_many_consumers", Some(Throttled)),
+            (64, "lock_lost", Some(Fatal)),
         ];
         assert_eq!(ErrorCode::ALL.len(), adr.len());
         for (code, &(number, name, class)) in ErrorCode::ALL.iter().zip(adr) {
@@ -321,7 +333,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_are_fatal_and_keep_their_number() {
-        for number in [17, 19, 37, 44, 61, 999, u16::MAX] {
+        for number in [17, 19, 37, 44, 65, 999, u16::MAX] {
             let code = ErrorCode::from(number);
             assert_eq!(code.name(), None);
             assert_eq!(code.meaning(), None);

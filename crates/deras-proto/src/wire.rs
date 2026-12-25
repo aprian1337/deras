@@ -329,6 +329,7 @@ uid_field! {
     crate::StreamUid;
     crate::ClusterId;
     crate::RequestToken;
+    crate::SubscriptionUid;
 }
 
 /// A list of fields: a varint count, then each element.

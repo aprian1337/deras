@@ -88,6 +88,8 @@ fn shard() -> Partitions<MemFs, u32> {
             explicit: Explicit::default(),
             settings: StreamSettings::default(),
             partitions: Vec::new(),
+            subscriptions: Vec::new(),
+            dead_letters: Vec::new(),
         });
         let open = OpenPartition {
             uid: P,

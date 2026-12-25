@@ -4,7 +4,7 @@ description = "One log, many ways to read it."
 weight = 1
 +++
 
-> This page describes the whole design. The log, streams, partitions, subjects and live tail work today on a single node. Consumer groups, share groups and queues arrive with M2, replication with M4, and namespaces with M5.
+> This page describes the whole design. The log, streams, partitions, subjects and live tail work today on a single node. The node also hands out messages as a queue, over the native protocol; the SDK and the commands for that, and consumer groups, arrive with M2, replication with M4, and namespaces with M5.
 
 Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
 
@@ -41,7 +41,7 @@ Several subscriptions can read the same stream at once, so the same history can 
 
 ## Queues
 
-A **queue** in Deras is a stream with a share group attached and queue-friendly defaults: messages are removed once every subscriber is done with them, and failed messages move to a dead-letter stream.
+A **queue** in Deras is a stream with a share group attached and queue-friendly defaults: messages are removed once every subscriber is done with them, and failed messages move to a dead-letter stream. [Queues](@/docs/how-it-works/queues.md) goes through it step by step.
 
 ## Namespaces
 

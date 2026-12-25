@@ -13,10 +13,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use deras_meta::{Explicit, ShardMap, StreamMeta, StreamSettings};
+use deras_core::share::GroupConfig;
+use deras_core::subject::SubjectFilter;
+use deras_meta::{
+    DEAD_LETTER_SUFFIX, Explicit, OfSubscription, ShardMap, Start, StreamMeta, StreamSettings,
+    SubscriptionMeta,
+};
 use deras_proto::route::even_starts;
 use deras_proto::subject::{Pattern, Subject};
-use deras_proto::{Offset, PartitionUid, ShardId, StreamUid};
+use deras_proto::{Offset, PartitionUid, ShardId, StreamUid, SubscriptionUid};
 
 /// A partition's first and committed offsets, written by the shard that
 /// owns it and read by any shard that describes it.
@@ -54,6 +59,127 @@ impl Offsets {
     }
 }
 
+/// Where a subscription stands on one partition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Standing {
+    /// The oldest message that is not done.
+    pub oldest: u64,
+    /// Messages that are not done, those not looked at included.
+    pub backlog: u64,
+    /// Messages out with consumers.
+    pub in_flight: u64,
+    /// Messages waiting for a time.
+    pub waiting: u64,
+    /// Messages on their way to the dead-letter stream.
+    pub dying: u64,
+    /// Consumers attached.
+    pub consumers: u64,
+}
+
+/// The [`Standing`] of a subscription on one partition, written by the shard
+/// that owns it and read by any shard that describes it.
+#[derive(Debug, Default)]
+pub struct Standings([AtomicU64; 6]);
+
+impl Standings {
+    /// Records where the subscription stands.
+    pub fn set(&self, now: Standing) {
+        let Standing {
+            oldest,
+            backlog,
+            in_flight,
+            waiting,
+            dying,
+            consumers,
+        } = now;
+        let values = [oldest, backlog, in_flight, waiting, dying, consumers];
+        for (gauge, value) in self.0.iter().zip(values) {
+            // Each value is read alone, so none needs to order with another.
+            gauge.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// Where the subscription stood when its shard last said so.
+    #[must_use]
+    pub fn get(&self) -> Standing {
+        let [oldest, backlog, in_flight, waiting, dying, consumers] = &self.0;
+        let read = |gauge: &AtomicU64| gauge.load(Ordering::Relaxed);
+        Standing {
+            oldest: read(oldest),
+            backlog: read(backlog),
+            in_flight: read(in_flight),
+            waiting: read(waiting),
+            dying: read(dying),
+            consumers: read(consumers),
+        }
+    }
+}
+
+/// One subscription of a stream, as every shard sees it.
+#[derive(Debug)]
+pub struct SubscriptionView {
+    /// Its identity.
+    pub uid: SubscriptionUid,
+    /// Its name.
+    pub name: String,
+    /// Its epoch, which every change raises.
+    pub epoch: u64,
+    /// The messages it takes, if not all.
+    pub filter: Option<Arc<SubjectFilter>>,
+    /// Where it began.
+    pub start: Start,
+    /// The settings it sets itself.
+    pub explicit: Explicit<OfSubscription>,
+    /// What its groups work by.
+    pub config: GroupConfig,
+    /// Where it stands on each partition, by index.
+    pub standings: Vec<Arc<Standings>>,
+}
+
+impl SubscriptionView {
+    fn new(
+        meta: &SubscriptionMeta,
+        partitions: &[PartitionView],
+        standings: &mut HashMap<(SubscriptionUid, PartitionUid), Arc<Standings>>,
+    ) -> Self {
+        Self {
+            uid: meta.uid,
+            name: meta.name.as_str().to_owned(),
+            epoch: meta.epoch,
+            filter: meta.filter.clone().map(Arc::new),
+            start: meta.start,
+            explicit: meta.settings.clone(),
+            config: meta.config(),
+            standings: partitions
+                .iter()
+                .map(|partition| {
+                    Arc::clone(standings.entry((meta.uid, partition.uid)).or_default())
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What outlives a [`View`]: what the shards publish of their partitions,
+/// shared by every view that has them.
+#[derive(Debug, Default)]
+pub struct Published {
+    offsets: HashMap<PartitionUid, Arc<Offsets>>,
+    standings: HashMap<(SubscriptionUid, PartitionUid), Arc<Standings>>,
+}
+
+impl Published {
+    /// Forgets the partitions and subscriptions that `view` does not have.
+    pub fn retain(&mut self, view: &View) {
+        self.offsets.retain(|&uid, _| view.route(uid).is_some());
+        self.standings.retain(|&(subscription, partition), _| {
+            view.route(partition)
+                .is_some_and(|route| route.stream.subscription(subscription).is_some())
+        });
+    }
+}
+
 /// One partition of a stream, as every shard sees it.
 #[derive(Clone, Debug)]
 pub struct PartitionView {
@@ -88,9 +214,39 @@ pub struct StreamView {
     pub settings: StreamSettings,
     /// Its partitions, by index.
     pub partitions: Vec<PartitionView>,
+    /// Its subscriptions, the oldest first.
+    pub subscriptions: Vec<Arc<SubscriptionView>>,
+    /// The partitions of its dead-letter stream, if there is one.
+    pub dead_letters: Vec<PartitionUid>,
 }
 
 impl StreamView {
+    /// Its subscription with this ID.
+    #[must_use]
+    pub fn subscription(&self, uid: SubscriptionUid) -> Option<&Arc<SubscriptionView>> {
+        self.subscriptions.iter().find(|sub| sub.uid == uid)
+    }
+
+    /// Its subscription with this name.
+    #[must_use]
+    pub fn subscription_named(&self, name: &str) -> Option<&Arc<SubscriptionView>> {
+        self.subscriptions.iter().find(|sub| sub.name == name)
+    }
+
+    /// The index of one of its partitions.
+    #[must_use]
+    pub fn index_of(&self, partition: PartitionUid) -> Option<usize> {
+        self.partitions.iter().position(|p| p.uid == partition)
+    }
+
+    /// The partition of the dead-letter stream that takes the dead letters of
+    /// its partition at `index`, if there is such a stream.
+    #[must_use]
+    pub fn dead_letters_of(&self, index: usize) -> Option<PartitionUid> {
+        let count = self.dead_letters.len();
+        self.dead_letters.get(index.checked_rem(count)?).copied()
+    }
+
     /// Whether the stream captures `subject`.
     #[must_use]
     pub fn captures(&self, subject: Subject<'_>) -> bool {
@@ -130,25 +286,27 @@ pub struct View {
 
 impl View {
     /// The view of `streams`, served by the shards `shards` places them on,
-    /// with each partition's offsets from `offsets`: entries for partitions
-    /// not in it yet are added.
+    /// with what the shards publish in `published`: entries for partitions
+    /// and subscriptions not in it yet are added.
     pub fn build<'a>(
         version: u64,
         streams: impl IntoIterator<Item = &'a StreamMeta>,
         shards: &ShardMap,
-        offsets: &mut HashMap<PartitionUid, Arc<Offsets>>,
+        published: &mut Published,
     ) -> Self {
         let mut view = Self {
             version,
             ..Self::default()
         };
-        for meta in streams {
-            if !meta.is_live() {
-                continue;
-            }
+        let live: Vec<_> = streams.into_iter().filter(|meta| meta.is_live()).collect();
+        let dead_letters: HashMap<&str, &StreamMeta> = live
+            .iter()
+            .filter_map(|meta| Some((meta.name.as_str().strip_suffix(DEAD_LETTER_SUFFIX)?, *meta)))
+            .collect();
+        for meta in live {
             let count = meta.partition_count();
             let starts: Vec<u64> = even_starts(count).collect();
-            let partitions = meta
+            let partitions: Vec<_> = meta
                 .partitions
                 .iter()
                 .map(|partition| {
@@ -161,7 +319,7 @@ impl View {
                         hash_first,
                         hash_last,
                         shard: shards.shard(partition.uid).unwrap_or(ShardId::new(0)),
-                        offsets: Arc::clone(offsets.entry(partition.uid).or_default()),
+                        offsets: Arc::clone(published.offsets.entry(partition.uid).or_default()),
                     }
                 })
                 .collect();
@@ -172,6 +330,19 @@ impl View {
                 subjects: meta.subjects.clone(),
                 explicit: meta.settings.clone(),
                 settings: StreamSettings::resolve(&meta.settings),
+                subscriptions: meta
+                    .subscriptions
+                    .iter()
+                    .map(|sub| {
+                        let standings = &mut published.standings;
+                        Arc::new(SubscriptionView::new(sub, &partitions, standings))
+                    })
+                    .collect(),
+                dead_letters: dead_letters
+                    .get(meta.name.as_str())
+                    .into_iter()
+                    .flat_map(|stream| stream.partitions.iter().map(|p| p.uid))
+                    .collect(),
                 partitions,
             });
             for partition in &stream.partitions {
@@ -259,11 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn dead_letters_spread_over_the_partitions_there_are_for_them() {
+        let catalog = catalog_with(&[("orders", "orders.>", 1)]);
+        let shards = ShardMap::build(NonZeroU16::new(1).unwrap(), catalog.streams());
+        let view = View::build(5, catalog.streams(), &shards, &mut Published::default());
+        let View {
+            mut by_name,
+            by_uid,
+            partitions,
+            ..
+        } = view;
+        drop((by_uid, partitions));
+        let mut stream = Arc::into_inner(by_name.remove("orders").unwrap()).unwrap();
+        assert_eq!(stream.dead_letters_of(0), None);
+        let [a, b] = [PartitionUid::new(3), PartitionUid::new(4)];
+        stream.dead_letters = vec![a, b];
+        let to = |index| stream.dead_letters_of(index);
+        assert_eq!([to(0), to(1), to(2), to(5)], [a, b, a, b].map(Some));
+    }
+
+    #[test]
     fn partitions_route_to_their_shard_and_cover_every_hash() {
         let catalog = catalog_with(&[("orders", "orders.>", 3), ("audit", "audit.>", 1)]);
         let shards = ShardMap::build(NonZeroU16::new(2).unwrap(), catalog.streams());
-        let mut offsets = HashMap::new();
-        let view = View::build(5, catalog.streams(), &shards, &mut offsets);
+        let mut published = Published::default();
+        let view = View::build(5, catalog.streams(), &shards, &mut published);
         assert_eq!(view.version, 5);
         let names: Vec<_> = view.streams().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["audit", "orders"], "listed by name");
@@ -280,7 +471,7 @@ mod tests {
             assert_eq!(route.stream.uid, orders.uid);
             assert_eq!(Some(partition.shard), shards.shard(partition.uid));
         }
-        assert_eq!(offsets.len(), 4, "one entry per partition");
+        assert_eq!(published.offsets.len(), 4, "one entry per partition");
         assert_eq!(view.streams_after("audit").count(), 1);
         for shard in [ShardId::new(0), ShardId::new(1)] {
             let served: Vec<_> = view.partitions_of(shard).collect();
@@ -297,9 +488,9 @@ mod tests {
     fn a_rebuilt_view_shares_each_partitions_offsets() {
         let catalog = catalog_with(&[("orders", "orders.>", 2)]);
         let shards = ShardMap::build(NonZeroU16::MIN, catalog.streams());
-        let mut offsets = HashMap::new();
-        let first = View::build(1, catalog.streams(), &shards, &mut offsets);
-        let second = View::build(2, catalog.streams(), &shards, &mut offsets);
+        let mut published = Published::default();
+        let first = View::build(1, catalog.streams(), &shards, &mut published);
+        let second = View::build(2, catalog.streams(), &shards, &mut published);
         let uid = first.named("orders").unwrap().partitions[1].uid;
         first
             .route(uid)

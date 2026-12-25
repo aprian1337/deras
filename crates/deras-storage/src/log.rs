@@ -1487,9 +1487,14 @@ impl<S: Fs> PartitionLog<S> {
         let base = oldest.base_offset();
         let next = oldest.next_offset();
         assert!(next <= committed, "a roll commits every sealed batch");
+        if retention.held_from.is_some_and(|held| next > held) {
+            return Ok(Retained::Done);
+        }
         let bytes = batch_bytes(oldest.end());
         let lost = matches!(oldest, Sealed::Lost(_));
-        let reason = if retention.over_size(total, bytes) {
+        let reason = if retention.done_below.is_some_and(|done| next <= done) {
+            RetentionReason::Done
+        } else if retention.over_size(total, bytes) {
             RetentionReason::Size
         } else if retention.ms.is_some() && !lost {
             // A lost segment's timestamps cannot be read: only retention by
@@ -1713,8 +1718,12 @@ async fn create_segment<S: Fs>(
         Err(StorageError::Io { source, .. }) if is_no_space(&source) => {
             // A crash before the removal is durable leaves a log file
             // without a synced header, which opening the partition removes
-            // and creates again.
+            // and creates again. Once this log is opened again instead, it
+            // goes on in the segment before, and the file must not come back.
             segment::remove_files(fs, dir, header.base_offset).await?;
+            fs.sync_dir(dir)
+                .await
+                .map_err(StorageError::io("sync partition directory"))?;
             Err(StorageError::DiskFull {
                 full: DiskFull {
                     path: Arc::from(dir),

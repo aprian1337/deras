@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Stream and namespace names.
+//! Stream, subscription and namespace names.
 
 use core::fmt;
 use core::str::FromStr;
@@ -33,17 +33,17 @@ pub struct StreamName(String);
 #[non_exhaustive]
 pub enum NameError {
     /// The name has no bytes.
-    #[error("the stream name is empty; give a name such as orders")]
+    #[error("the name is empty; give one such as orders")]
     Empty,
     /// The name is longer than [`MAX_NAME_LEN`].
-    #[error("the stream name is {len} bytes, over the limit of {MAX_NAME_LEN}; use a shorter name")]
+    #[error("the name is {len} bytes, over the limit of {MAX_NAME_LEN}; use a shorter name")]
     TooLong {
         /// Bytes in the name.
         len: usize,
     },
     /// A byte that names do not allow.
     #[error(
-        "byte {at} of the stream name is {byte:#04x}, which names do not allow; \
+        "byte {at} of the name is {byte:#04x}, which names do not allow; \
          use ASCII letters, digits, and . _ -"
     )]
     InvalidByte {
@@ -53,7 +53,7 @@ pub enum NameError {
         byte: u8,
     },
     /// `.` or `..`, which read as directories.
-    #[error("a stream cannot be named . or ..; add a letter or digit")]
+    #[error("a name cannot be . or ..; add a letter or digit")]
     Dots,
 }
 

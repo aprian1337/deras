@@ -55,18 +55,18 @@ fn clients_through_cut_connections_and_crashes_lose_and_repeat_nothing() {
     }
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ServingTally {
-        requests: 65033,
-        acked: 39035,
+        requests: 65032,
+        acked: 39034,
         forwarded: 18819,
         retries: 673,
         woken: 20060,
-        fetched: 78361,
+        fetched: 78358,
         cuts: 1731,
         crashes: 147,
         refused: 0,
         file_reads: 69,
     }
-    digest d8c8cd5933329ec2
+    digest 06b2fceb3a8418ef
     ");
 }
 

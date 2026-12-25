@@ -28,7 +28,9 @@ id        775fbd445c3f25536adf1b8b86d9f8fc
 subjects  payments.>
 
 Settings:
+  delete_acked       false      default
   fsync              per-batch  default
+  keep_unread        true       default
   max_message_bytes  1048576    default
   retention_bytes    -1         default
   retention_ms       604800000  stream
@@ -144,7 +146,9 @@ id        775fbd445c3f25536adf1b8b86d9f8fc
 subjects  payments.>
 
 Settings:
+  delete_acked       false      default
   fsync              per-batch  default
+  keep_unread        true       default
   max_message_bytes  1048576    default
   retention_bytes    -1         default
   retention_ms       86400000   stream

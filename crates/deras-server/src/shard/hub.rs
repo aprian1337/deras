@@ -33,7 +33,8 @@ use crate::conn::{
 };
 use crate::engine::admin::{self, Shards};
 use crate::engine::{
-    self, Budget, DataConfig, DataOp, Done, Failure, Meta, OpenPartition, Partitions, Pool, View,
+    self, Budget, Burial, DataConfig, DataOp, Done, Failure, Meta, OpenPartition, Partitions, Pool,
+    StreamView, View,
 };
 use crate::log;
 use crate::ring::{Lane, Port};
@@ -86,6 +87,10 @@ pub(crate) enum Control {
         partition: PartitionUid,
         failure: Failure,
     },
+    Share {
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    },
     Publish(Arc<View>),
 }
 
@@ -118,7 +123,39 @@ pub(crate) struct Hub {
     mailboxes: RefCell<Mailboxes>,
     /// Reused to answer work refused while a session's work is taken.
     refused: RefCell<Vec<(CallRef, Completion)>>,
+    /// Dead letters on their way to their streams.
+    burials: RefCell<Burials>,
     max_jobs: usize,
+}
+
+/// Dead letters on their way, each at its number.
+#[derive(Default)]
+struct Burials(Vec<Option<Burial>>);
+
+impl Burials {
+    /// Keeps `burial` and returns whom its answer goes to.
+    fn add(&mut self, burial: Burial) -> ConnId {
+        let free = self.0.iter().position(Option::is_none);
+        let number = free.unwrap_or_else(|| {
+            self.0.push(None);
+            self.0.len() - 1
+        });
+        self.0[number] = Some(burial);
+        ConnId {
+            index: ConnId::BURIALS,
+            generation: u32::try_from(number).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn take(&mut self, conn: ConnId) -> Option<Burial> {
+        self.0.get_mut(conn.generation as usize)?.take()
+    }
+}
+
+impl ConnId {
+    /// The index that says that the answer is not for a connection, but for
+    /// the dead letter whose number is the generation.
+    const BURIALS: u32 = u32::MAX;
 }
 
 impl core::fmt::Debug for Hub {
@@ -314,6 +351,7 @@ impl Hub {
             acks: Acks::default(),
             mailboxes: RefCell::default(),
             refused: RefCell::default(),
+            burials: RefCell::default(),
             max_jobs: limits.max_jobs,
         }
     }
@@ -487,12 +525,13 @@ impl Hub {
     fn queue_data(&self, op: DataOp, reply: Reply) -> Result<(), DataOp> {
         let mut ops = self.storage.ops.borrow_mut();
         // Work that ends or credits other work is never refused, but a
-        // client could send credits without end: past twice the queue,
-        // those are dropped.
+        // client could send credits, or settlements that need no answer,
+        // without end: past twice the queue, those are dropped.
         let full = if op.refusable() {
             ops.len() >= self.max_jobs
         } else {
-            matches!(op, DataOp::Credit { .. }) && ops.len() >= 2 * self.max_jobs
+            matches!(op, DataOp::Credit { .. } | DataOp::Settle(_))
+                && ops.len() >= 2 * self.max_jobs
         };
         if full {
             return Err(op);
@@ -568,7 +607,53 @@ impl Hub {
         );
     }
 
+    /// Brings a dead letter to its stream, on whichever shard.
+    fn bury(&self, mut burial: Burial) {
+        let batch = core::mem::take(&mut burial.batch);
+        let to = burial.to;
+        let route = self.view.borrow().route(to).map(|route| route.shard);
+        let conn = self.burials.borrow_mut().add(burial);
+        let reply = Reply {
+            shard: self.index,
+            conn,
+            call: CallRef::NONE,
+        };
+        let claim = self.unwritten.claim(batch.capacity());
+        let op = DataOp::bury(to, batch, claim);
+        let refused = match route.map(|shard| usize::from(shard.get())) {
+            Some(to) if to == self.index => self.queue_data(op, reply).is_err(),
+            Some(to) => self.forward_data(to, op, reply).is_err(),
+            None => true,
+        };
+        if refused {
+            self.buried(conn, false);
+        }
+    }
+
+    /// Tells the partition a dead letter is of whether it is written.
+    fn buried(&self, conn: ConnId, written: bool) {
+        let burial = self.burials.borrow_mut().take(conn);
+        if let Some(burial) = burial {
+            let reply = Reply {
+                shard: self.index,
+                conn,
+                call: CallRef::NONE,
+            };
+            // Never refused.
+            let _ = self.queue_data(burial.done(written), reply);
+        }
+    }
+
     fn deliver_local(&self, conn: ConnId, call: CallRef, completion: Completion) {
+        if conn.index == ConnId::BURIALS {
+            let written = matches!(
+                &completion,
+                Completion::Data(Done::Produced(done)) if done.failure.is_none()
+            );
+            self.buried(conn, written);
+            self.recycle(completion);
+            return;
+        }
         let mut mailboxes = self.mailboxes.borrow_mut();
         if let Some(mailbox) = mailboxes.get(conn) {
             mailbox.done.push_back((call, completion));
@@ -587,8 +672,8 @@ impl Hub {
             Completion::Data(Done::Read(read)) => self.pool.give(read.data),
             Completion::Data(Done::Pushed(push)) => self.pool.give(push.data),
             Completion::Data(Done::Produced(produced)) => self.pool.give(produced.batches),
-            Completion::Data(Done::Watched { .. } | Done::Subscribed(_) | Done::Ended(_))
-            | Completion::Admin(_) => {}
+            Completion::Data(Done::Handed(handed)) => self.pool.give(handed.data),
+            Completion::Data(_) | Completion::Admin(_) => {}
         }
     }
 
@@ -776,6 +861,10 @@ fn answer_all<S: Fs + Clone>(hub: &Hub, data: &mut Partitions<S, Reply>) {
     for (reply, done) in data.take_done() {
         hub.answer(reply, Completion::Data(done));
     }
+    let burials: Vec<_> = data.take_burials().collect();
+    for burial in burials {
+        hub.bury(burial);
+    }
     log_notices(data);
     for event in data.take_space_events() {
         log_space(&event);
@@ -820,6 +909,17 @@ async fn apply<S: Fs + Clone>(
         Control::Close { partition, failure } => {
             data.close(partition, &failure, now).await;
             None
+        }
+        Control::Share { partition, stream } => {
+            let shared = data.share(partition, &stream, now, super::wall_ms());
+            let failure = shared.await.err();
+            if let Some(failure) = &failure {
+                log::warn(&format!(
+                    "partition {partition} does not follow its subscriptions: {}",
+                    failure.message
+                ));
+            }
+            failure
         }
         Control::Publish(view) => {
             data.update_streams(|uid| view.route(uid).map(|route| &route.stream));
@@ -913,6 +1013,16 @@ impl Shards for RingShards<'_> {
                 failure.message
             ));
         }
+    }
+
+    async fn share(
+        &mut self,
+        shard: ShardId,
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    ) -> Result<(), Failure> {
+        let to = usize::from(shard.get());
+        self.one(to, Control::Share { partition, stream }).await
     }
 
     async fn publish(&mut self, view: Arc<View>) {

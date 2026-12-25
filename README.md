@@ -60,12 +60,13 @@ cargo xtask ci                 # format, clippy, tests, and doc tests, as CI run
 ```text
 seed 7: counter: 2064 steps, trace ec0b91b18817083a
 seed 7: partition log: 350 steps, trace e8e12c387d86408e
-seed 7: retention: 439 steps, trace a8bfaa637568e778
+seed 7: retention: 439 steps, trace 11389a14e78fe75e
 seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
-seed 7: stream catalog: 239 steps, trace bfc6c4e38eae0125
+seed 7: stream catalog: 239 steps, trace 979088fe9a2bd3a6
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
-seed 7: serving: 406 steps, trace 6f7ec79fb92bb0c8
+seed 7: serving: 406 steps, trace 29ff7d07a4894a69
+seed 7: share groups: 350 steps, trace c52c1f85b7705624
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
 all invariants held
 ```
@@ -228,15 +229,15 @@ The first report that compares Deras with other brokers, across eleven workloads
 
 ## Status
 
-The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. It ships as 0.0.2, the first release. M2, queues and consumer groups, is next.
+The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. M2, queues and consumer groups, is in progress. The first release, 0.0.2, has both.
 
-Each milestone from M1 ships as one release on the 0.0 line: M1 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
+Each milestone from M2 ships as one release on the 0.0 line: M1 and M2 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
 
 | Milestone | Scope |
 |---|---|
 | M0 | Workspace, CI, I/O abstraction, simulator, release pipeline (done, not released) |
-| M1 | Single-node storage engine, native protocol, Rust SDK, CLI (done); first release, 0.0.2 |
-| M2 | Share groups and consumer groups |
+| M1 | Single-node storage engine, native protocol, Rust SDK, CLI (done) |
+| M2 | Share groups and consumer groups; first release, 0.0.2 |
 | M3 | Admin API, HTTP gateway, web console, observability |
 | M4 | Replication and clustering: placement, balancing, partition splits, Helm chart |
 | M5 | Security, multi-tenancy, first public benchmark report |

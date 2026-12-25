@@ -35,16 +35,17 @@ use std::sync::Arc;
 
 use futures_util::future::join;
 
+use deras_core::share::Counts;
 use deras_core::subject::{FilterBuffers, SubjectFilter};
 use deras_io::{Fs, Instant};
 use deras_meta::TimestampType;
-use deras_proto::StreamUid;
 use deras_proto::api::{Acks, Position};
 use deras_proto::batch::{self, Decoded, Limits, reserved::Reserved};
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::Batches;
 use deras_proto::subject::Subject;
 use deras_proto::{Offset, PartitionUid, Term};
+use deras_proto::{StreamUid, SubscriptionUid};
 use deras_storage::{
     ColdRead, Damage, IoBudget, LogConfig, LogRead, Partition, PartitionConfig, PartitionLog,
     Produced, ProducerConfig, Retained, Retention, RetentionReason, SegmentCache,
@@ -56,7 +57,10 @@ use super::cold::ColdReads;
 use super::error::{partition_failure, storage_failure};
 use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
-use super::view::{Offsets, StreamView};
+use super::share::{
+    Burial, ConsumeOp, HandedDone, Home, Reads, SettleDone, SettleOp, Shard, Shares, Stretch,
+};
+use super::view::{Offsets, Standing, StreamView};
 
 /// How long a client waits before it retries work a full queue refused.
 const BUSY_RETRY_MS: u32 = 10;
@@ -334,23 +338,74 @@ pub enum DataOp {
         /// The subscription.
         id: SubscriptionId,
     },
+    /// Attach a consumer to a share group.
+    Consume(ConsumeOp),
+    /// Settle messages of a share group.
+    Settle(SettleOp),
+    /// Detach a consumer from its share group. Never answered.
+    Leave {
+        /// The partition.
+        partition: PartitionUid,
+        /// The consumer.
+        id: SubscriptionId,
+        /// Whether what it holds goes to others at once, and not only when
+        /// its locks run out.
+        releases: bool,
+    },
+    /// Append a [`Burial`] to the dead-letter stream, which takes what no
+    /// producer may send it. Answered as a produce.
+    Bury(ProduceOp),
+    /// Say what became of a [`Burial`]. Never answered.
+    Buried {
+        /// The partition the messages are of.
+        partition: PartitionUid,
+        /// The subscription that gave them up.
+        subscription: SubscriptionUid,
+        /// Their offsets.
+        offsets: Vec<u64>,
+        /// Whether the copy is written.
+        written: bool,
+    },
 }
 
 impl DataOp {
+    /// Appends a dead letter, one batch, to partition `to`.
+    #[must_use]
+    pub const fn bury(to: PartitionUid, batch: Vec<u8>, claim: Claim) -> Self {
+        Self::Bury(ProduceOp {
+            partition: to,
+            acks: Acks::Quorum,
+            batches: batch,
+            claim,
+            count: 1,
+        })
+    }
+
     /// The answer to an operation refused before it ran, with `failure`, or
     /// `None` for one that is never answered. Its buffer comes back in the
     /// answer, or is dropped.
     #[must_use]
     pub fn refused(self, failure: Failure) -> Option<Done> {
         match self {
-            Self::Produce(op) => Some(Done::Produced(failed_produce(
+            Self::Produce(op) | Self::Bury(op) => Some(Done::Produced(failed_produce(
                 failure, op.batches, op.claim,
             ))),
             Self::Read(op) => Some(Done::Read(failed_read(failure, op.out))),
             // The fetch answers with what it has, as if the wait timed out.
             Self::Watch { .. } => Some(Done::Watched { fired: false }),
             Self::Subscribe(_) => Some(Done::Subscribed(Err(failure))),
-            Self::Unwatch { .. } | Self::Credit { .. } | Self::Unsubscribe { .. } => None,
+            Self::Consume(_) => Some(Done::Consuming(Err(failure))),
+            Self::Settle(op) => op.answered.then(|| {
+                Done::Settled(SettleDone {
+                    failure: Some(failure),
+                    lost: Vec::new(),
+                })
+            }),
+            Self::Unwatch { .. }
+            | Self::Credit { .. }
+            | Self::Unsubscribe { .. }
+            | Self::Leave { .. }
+            | Self::Buried { .. } => None,
         }
     }
 
@@ -359,7 +414,13 @@ impl DataOp {
     pub const fn refusable(&self) -> bool {
         matches!(
             self,
-            Self::Produce(_) | Self::Read(_) | Self::Watch { .. } | Self::Subscribe(_)
+            Self::Produce(_)
+                | Self::Read(_)
+                | Self::Watch { .. }
+                | Self::Subscribe(_)
+                | Self::Consume(_)
+                | Self::Bury(_)
+                | Self::Settle(SettleOp { answered: true, .. })
         )
     }
 
@@ -367,13 +428,17 @@ impl DataOp {
     #[must_use]
     pub const fn partition(&self) -> PartitionUid {
         match self {
-            Self::Produce(op) => op.partition,
+            Self::Produce(op) | Self::Bury(op) => op.partition,
+            Self::Consume(op) => op.partition,
+            Self::Settle(op) => op.partition,
             Self::Read(op) => op.partition,
             Self::Subscribe(op) => op.partition,
             Self::Watch { partition, .. }
             | Self::Unwatch { partition, .. }
             | Self::Credit { partition, .. }
-            | Self::Unsubscribe { partition, .. } => *partition,
+            | Self::Unsubscribe { partition, .. }
+            | Self::Leave { partition, .. }
+            | Self::Buried { partition, .. } => *partition,
         }
     }
 }
@@ -449,8 +514,16 @@ pub enum Done {
     Subscribed(Result<Offset, Failure>),
     /// Batches for a subscription.
     Pushed(PushDone),
-    /// A subscription ended, and why. Nothing more comes for it.
+    /// A subscription or a consumer ended, and why. Nothing more comes for
+    /// it.
     Ended(Failure),
+    /// A consumer is attached, or not.
+    Consuming(Result<(), Failure>),
+    /// Messages for a consumer.
+    /// Boxed, so that it does not make the answers of other requests larger.
+    Handed(Box<HandedDone>),
+    /// What was settled is written down.
+    Settled(SettleDone),
 }
 
 /// Segments and bytes retention removed from one stream's partitions on a
@@ -610,6 +683,10 @@ struct Served<S: Fs + Clone, R> {
     push: bool,
     /// A subscription waits until what was pushed to it is sent.
     held_back: bool,
+    /// Its share groups, if its stream has subscriptions.
+    shares: Option<Box<Shares<S, R>>>,
+    /// Why there are none though its stream has subscriptions.
+    unshared: Option<Failure>,
     /// How the commit under way went, until it is dealt with.
     committed: Option<Result<(), StorageError>>,
     /// The failure every request gets after the log failed.
@@ -630,16 +707,42 @@ impl<S: Fs + Clone, R> Served<S, R> {
         self.partition.log().start_offset()
     }
 
-    /// Whether a commit has something to do.
-    fn wants_commit(&self, now: Instant) -> bool {
+    /// Whether a commit of its log has something to do.
+    fn wants_log(&self, now: Instant) -> bool {
         let log = self.partition.log();
         let due = log.sync_due().is_some_and(|at| at <= now);
         (self.dirty || due) && self.failed.is_none()
     }
 
+    /// Whether a commit has something to do.
+    fn wants_commit(&self, now: Instant) -> bool {
+        self.wants_log(now)
+            || self
+                .shares
+                .as_ref()
+                .is_some_and(|shares| shares.wants_commit(now))
+    }
+
+    /// Commits its log and the journal of its share groups, side by side.
     async fn commit(&mut self, now: Instant) {
+        let wants_log = self.wants_log(now);
+        let journal = async |shares: Option<&mut Box<Shares<S, R>>>| {
+            if let Some(shares) = shares.filter(|shares| shares.wants_commit(now)) {
+                // Boxed: up to 32 commits are part of the step's future.
+                Box::pin(shares.commit(now)).await;
+            }
+        };
+        if !wants_log {
+            journal(self.shares.as_mut()).await;
+            return;
+        }
         self.dirty = false;
-        let result = self.partition.log_mut().commit(now).await;
+        let log = self.partition.log_mut().commit(now);
+        let result = if self.shares.is_some() {
+            join(log, journal(self.shares.as_mut())).await.0
+        } else {
+            log.await
+        };
         self.committed = Some(result.map(drop));
     }
 
@@ -669,7 +772,7 @@ impl<S: Fs + Clone, R> Served<S, R> {
 
 /// Reads the batches from `from` on, or says which blocks to read first. The
 /// last of [`COLD_TRIES`] waits for the file.
-async fn read_log<S: Fs + Clone>(
+pub(super) async fn read_log<S: Fs + Clone>(
     log: &mut PartitionLog<S>,
     from: Offset,
     max_bytes: usize,
@@ -688,7 +791,7 @@ async fn read_log<S: Fs + Clone>(
 /// their way, or `None` if it has to wait until more was sent: a reader has
 /// at most two pushes on their way, and one small one while all readers
 /// together have too much (`spent`).
-fn room_for(used: usize, spent: bool, max_push: usize) -> Option<usize> {
+pub(super) fn room_for(used: usize, spent: bool, max_push: usize) -> Option<usize> {
     match (used, spent) {
         (0, true) => Some(max_push.min(SMALL_READ)),
         (used, false) if used < 2 * max_push => Some(max_push),
@@ -705,6 +808,9 @@ fn retry<S: Fs + Clone, R>(
 ) {
     if let Some(served) = partitions.get_mut(&uid) {
         served.push = !served.subscriptions.is_empty();
+        if let Some(shares) = &mut served.shares {
+            (shares.active, shares.deliver) = (true, true);
+        }
         *parked -= served.parked.len();
         resumed.append(&mut served.parked);
     }
@@ -770,6 +876,12 @@ pub struct Partitions<S: Fs + Clone, R> {
     bounds: Vec<(usize, usize)>,
     /// What cutting a batch to a filter's records reuses.
     filter_buffers: FilterBuffers,
+    /// What the share groups of a partition read of its log, reused.
+    stretch: Stretch,
+    /// The tail cache of the journals, which holds nothing.
+    no_tail: TailCache,
+    /// Dead letters for the driver to bring to their streams.
+    burials: Vec<Burial>,
     /// Admits writes while the data disk has room above its reserve.
     space: SpaceGuard,
     /// Changes in whether writes are admitted, for the driver to log.
@@ -828,6 +940,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             unfiltered: Vec::new(),
             bounds: Vec::new(),
             filter_buffers: FilterBuffers::new(),
+            stretch: Stretch::default(),
+            no_tail: TailCache::new(0),
+            burials: Vec::new(),
             space,
             space_events: Vec::new(),
             space_unreadable: false,
@@ -1009,6 +1124,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             dirty: false,
             push: false,
             held_back: false,
+            shares: None,
+            unshared: None,
             committed: None,
             failed: None,
             damages: Vec::new(),
@@ -1026,6 +1143,14 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.scrub.start(now);
         roll_for_retention(&mut served);
         served.publish();
+        if !served.stream.subscriptions.is_empty() {
+            let fs = self.fs.clone();
+            let (_, mut shard, notices) = self.parts(now, wall_ms);
+            if let Err(failure) = Box::pin(served.share(&fs, &mut shard)).await {
+                // The partition serves everything else.
+                notices.push(served.notice(Finding::Unshared(failure.message)));
+            }
+        }
         self.served.insert(open.uid, served);
         Ok(())
     }
@@ -1043,6 +1168,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             return false;
         };
         self.fail_all(&mut served, failure);
+        let journal = served.shares.take();
+        self.close_journals(journal.into_iter().collect()).await;
         // A close that fails leaves nothing to answer: every request on the
         // partition has its answer, and the next open recovers the log.
         let _ = served.partition.close(now, &mut self.tail).await;
@@ -1056,12 +1183,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     pub async fn stop(&mut self, failure: &Failure, now: Instant, wall_ms: i64) -> usize {
         self.step(now, wall_ms).await;
         let mut closing = Vec::with_capacity(self.served.len());
+        let mut journals = Vec::new();
         for mut served in core::mem::take(&mut self.served).into_values() {
             self.fail_all(&mut served, failure);
+            journals.extend(served.shares.take());
             closing.push(Box::pin(served.partition.close(now, &mut self.tail)));
         }
         // Reads that waited for blocks learn that the partition is gone.
         self.step(now, wall_ms).await;
+        self.close_journals(journals).await;
         let failed = Cell::new(0);
         in_lanes(closing.into_iter(), async |close| {
             if close.await.is_err() {
@@ -1081,6 +1211,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             if let Some(stream) = streams(*uid) {
                 served.stream = Arc::clone(stream);
                 roll_for_retention(served);
+                if let Some(shares) = &mut served.shares {
+                    shares.update(stream);
+                }
             }
         }
     }
@@ -1107,7 +1240,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             || !self.resumed.is_empty()
             || self.cold.has_turn()
             || (self.held_back && self.unsent.changed())
-            || self.served.values().any(|served| served.push)
+            || self.served.values().any(|served| {
+                let shares = served.shares.as_ref();
+                served.push || shares.is_some_and(|shares| shares.active || shares.deliver)
+            })
             || self.next_deadline().is_some_and(|at| at <= now)
     }
 
@@ -1135,7 +1271,14 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             .served
             .values()
             .filter(|served| served.failed.is_none())
-            .filter_map(|served| served.partition.log().sync_due())
+            .flat_map(|served| {
+                let shares = served.shares.as_ref();
+                [
+                    served.partition.log().sync_due(),
+                    shares.and_then(|shares| shares.next_deadline()),
+                ]
+            })
+            .flatten()
             .min();
         [watch, sync].into_iter().flatten().min()
     }
@@ -1147,7 +1290,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.served.values().any(|served| {
             served.failed.is_none()
                 && served.partition.log().segment_count() > 1
-                && retention_of(served) != Retention::UNLIMITED
+                && !retention_of(served).is_unlimited()
         })
     }
 
@@ -1167,7 +1310,31 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         core::mem::swap(&mut self.jobs, &mut self.batch);
         while let Some((op, reply)) = self.batch.pop_front() {
             match op {
-                DataOp::Produce(op) => self.produce(op, reply, now, wall_ms).await,
+                DataOp::Produce(op) => self.produce(op, reply, false, now, wall_ms).await,
+                DataOp::Bury(op) => self.produce(op, reply, true, now, wall_ms).await,
+                DataOp::Consume(op) => {
+                    Box::pin(self.consume(op, reply, now, wall_ms)).await;
+                }
+                DataOp::Settle(op) => self.settle(&op, reply, now, wall_ms),
+                DataOp::Leave {
+                    partition,
+                    id,
+                    releases,
+                } => {
+                    if let Some(shares) = self.shares(partition) {
+                        shares.leave(id, releases, now, wall_ms);
+                    }
+                }
+                DataOp::Buried {
+                    partition,
+                    subscription,
+                    offsets,
+                    written,
+                } => {
+                    if let Some(shares) = self.shares(partition) {
+                        shares.buried(subscription, &offsets, written, now);
+                    }
+                }
                 DataOp::Read(op) => self.read(op, reply, 0).await,
                 DataOp::Watch {
                     partition,
@@ -1211,9 +1378,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 }
             }
         }
+        self.advance(now, wall_ms).await;
         self.commit(now).await;
         self.let_go();
         self.push().await;
+        self.finish(now, wall_ms).await;
         // Reads started above reach the file system when first polled.
         self.land().await;
         self.expire(now);
@@ -1292,6 +1461,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             self.held_back = false;
             for served in self.served.values_mut() {
                 served.push |= core::mem::take(&mut served.held_back);
+                if let Some(shares) = &mut served.shares {
+                    shares.deliver |= core::mem::take(&mut shares.held_back);
+                }
             }
         }
     }
@@ -1350,7 +1522,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 .next()
                 .map(|(&uid, _): (&PartitionUid, &Served<S, R>)| uid)
         };
-        if served.failed.is_some() || retention == Retention::UNLIMITED {
+        if served.failed.is_some() || retention.is_unlimited() {
             self.retention.turn = next(&self.served);
             self.idle(count, now);
             return;
@@ -1368,6 +1540,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 // The partition starts later now: readers learn it from
                 // its offsets, and the same partition goes again next step.
                 served.publish();
+                if let Some(shares) = &mut served.shares {
+                    shares.active = true;
+                }
                 self.retention.next_at = now;
             }
             Ok(Retained::Throttled { ready_at }) => self.retention.next_at = ready_at,
@@ -1410,7 +1585,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
     }
 
-    async fn produce(&mut self, mut op: ProduceOp, reply: R, now: Instant, wall_ms: i64) {
+    /// Appends a produce, or with `internal` what the node itself writes.
+    async fn produce(
+        &mut self,
+        mut op: ProduceOp,
+        reply: R,
+        internal: bool,
+        now: Instant,
+        wall_ms: i64,
+    ) {
         let term = self.config.term;
         if self.space.measure_due(now) && self.served.contains_key(&op.partition) {
             self.measure_space(now).await;
@@ -1432,7 +1615,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 discarded_from: None,
             }))
         } else {
-            check_batches(&op, &served.stream, &mut self.scratch, &mut self.bounds).err()
+            let stream = (!internal).then_some(&*served.stream);
+            check_batches(&op, stream, &mut self.scratch, &mut self.bounds).err()
         };
         if let Some(failure) = failure {
             let mut done = failed_produce(failure, op.batches, op.claim);
@@ -1778,6 +1962,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             if !served.subscriptions.is_empty() {
                 served.push = true;
             }
+            if let Some(shares) = &mut served.shares {
+                shares.active = true;
+            }
         }
     }
 
@@ -1938,6 +2125,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         for sub in served.subscriptions.drain(..) {
             self.done.push((sub.reply, Done::Ended(failure.clone())));
         }
+        if let Some(shares) = &mut served.shares {
+            shares.fail(failure, &mut self.done);
+        }
     }
 }
 
@@ -2009,7 +2199,21 @@ async fn append_batches<S: Fs + Clone, R>(
 /// to the stream applies from the next step.
 fn retention_of<S: Fs + Clone, R>(served: &Served<S, R>) -> Retention {
     let settings = &served.stream.settings;
-    Retention::new(settings.retention_ms, settings.retention_bytes)
+    let mut retention = Retention::new(settings.retention_ms, settings.retention_bytes);
+    if served.stream.subscriptions.is_empty() {
+        return retention;
+    }
+    // Groups that are not served may need every message.
+    let shares = served.shares.as_ref();
+    let oldest = shares.and_then(|shares| shares.oldest());
+    let oldest = oldest.map_or_else(|| served.start(), Offset::new);
+    if settings.keep_unread {
+        retention = retention.held_from(oldest);
+    }
+    if settings.delete_acked {
+        retention = retention.done_below(oldest);
+    }
+    retention
 }
 
 /// Has the partition's log roll often enough for its stream's retention.
@@ -2117,16 +2321,19 @@ async fn resolve<S: Fs + Clone>(
 /// Checks every batch of a produce before any is appended, and records
 /// where each starts and ends in `bounds`: its framing, checksums and
 /// size, then each record's reserved headers and subject, which the
-/// stream must capture (ADR 0007). Records are read once.
+/// stream must capture (ADR 0007). Records are read once. What the node
+/// itself writes, without a `stream`, was checked when it came.
 fn check_batches(
     op: &ProduceOp,
-    stream: &StreamView,
+    stream: Option<&StreamView>,
     scratch: &mut Vec<u8>,
     bounds: &mut Vec<(usize, usize)>,
 ) -> Result<(), Failure> {
     bounds.clear();
     let limits = Limits {
-        max_batch_len: stream.settings.max_message_bytes.get(),
+        max_batch_len: stream.map_or(Limits::DEFAULT.max_batch_len, |stream| {
+            stream.settings.max_message_bytes.get()
+        }),
         ..Limits::DEFAULT
     };
     let mut at = 0;
@@ -2156,7 +2363,9 @@ fn check_batches(
                 "a producer may not send control batches; only the node writes them",
             ));
         }
-        check_records(&view, stream, scratch, &limits)?;
+        if let Some(stream) = stream {
+            check_records(&view, stream, scratch, &limits)?;
+        }
         bounds.push((at, at + slice.len()));
         at += slice.len();
     }
@@ -2321,5 +2530,8 @@ fn records_in(data: &[u8]) -> u32 {
     count
 }
 
+mod groups;
 #[cfg(test)]
 mod tests;
+
+pub use groups::Shared;

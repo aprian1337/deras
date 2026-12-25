@@ -4,7 +4,7 @@ description = "How a release is cut, built, signed, and installed, and how to ch
 weight = 4
 +++
 
-How a Deras release is made, and how to check one. The first is 0.0.2, which ends milestone M1. The pipeline runs on every change to it without publishing anything.
+How a Deras release is made, and how to check one. The first is 0.0.2, which comes when milestone M2 is done. The pipeline runs on every change to it without publishing anything.
 
 ## How a release is cut
 

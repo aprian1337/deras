@@ -3,7 +3,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/*", "xtask"]
+members = ["crates/*", "examples/*", "models", "xtask"]
 
 [workspace.package]
 version = "0.0.1"
@@ -67,6 +67,8 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 socket2 = { version = "0.6.5", features = ["all"] }
+# The model checker of `models/` (PLAN 10.1).
+stateright = "0.31.0"
 tempfile = "3.27.0"
 # Without TLS: a Docker daemon on the same machine needs none, and whoever
 # needs it turns it on in their own dependency.

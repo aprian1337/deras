@@ -11,23 +11,25 @@
 //! once every shard has the new view, so a client that hears a stream
 //! exists can produce to it on any shard.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use deras_core::share::Mode;
 use deras_io::{Fs, Rng};
 use deras_meta::{
-    AlterStream, CatalogError, CreateStream, NodeStore, Plan, Recovery, StoreError, StoreOptions,
-    StreamMeta,
+    AlterStream, AlterSubscription, CatalogError, CreateStream, NodeStore, Plan, Recovery, Start,
+    StoreError, StoreOptions, StreamMeta, Subscribe,
 };
 use deras_proto::api::{
-    AlterStreamRequest, CreateStreamRequest, DeleteStreamRequest, ProducerIdentity,
+    AlterStreamRequest, AlterSubscriptionRequest, CreateStreamRequest, CreateSubscriptionRequest,
+    DeleteStreamRequest, DeleteSubscriptionRequest, ProducerIdentity, SubscriptionMode,
+    SubscriptionStart,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::{PartitionUid, ShardId, StreamUid};
 
 use super::data::{Failure, OpenPartition};
-use super::view::{Offsets, View};
+use super::view::{Published, StreamView, View};
 
 /// How the metadata shard keeps the node's streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub struct Changed {
     pub open: Vec<(ShardId, OpenPartition)>,
     /// Partitions their shards close and open again, with new log settings.
     pub reopen: Vec<(ShardId, OpenPartition)>,
+    /// A stream whose partitions look at their share groups again.
+    pub share: Option<Arc<StreamView>>,
 }
 
 /// What a delete needs before it is written.
@@ -76,7 +80,7 @@ pub enum Removal {
 /// The node's streams and producer IDs.
 pub struct Meta<S: Fs + Clone> {
     store: NodeStore<S>,
-    offsets: HashMap<PartitionUid, Arc<Offsets>>,
+    published: Published,
     view: Arc<View>,
 }
 
@@ -104,7 +108,7 @@ impl<S: Fs + Clone> Meta<S> {
         let (store, recovery) = NodeStore::open(fs, root, config.store).await?;
         let mut meta = Self {
             store,
-            offsets: HashMap::new(),
+            published: Published::default(),
             view: Arc::new(View::default()),
         };
         meta.rebuild();
@@ -233,12 +237,92 @@ impl<S: Fs + Clone> Meta<S> {
             )
             .await
             .map_err(|e| store_failure(&e))?;
-        for uid in &before {
-            if !self.store_has(*uid) {
-                self.offsets.remove(uid);
-            }
-        }
         Ok(self.changed(outcome.stream(), &before, None))
+    }
+
+    /// Creates a subscription, and its dead-letter stream if it needs one.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, or a storage error.
+    pub async fn subscribe(
+        &mut self,
+        request: &CreateSubscriptionRequest<'_>,
+        rng: &mut impl Rng,
+        wall_ms: i64,
+    ) -> Result<Changed, Failure> {
+        let mut subscribe = Subscribe::new(request.stream_uid, request.name);
+        subscribe.mode = mode_of(request.mode)?;
+        subscribe.filter = request.filter.unwrap_or_default();
+        subscribe.start = start_of(request.start)?;
+        subscribe.settings = request.configs.iter().map(|c| (c.name, c.value)).collect();
+        subscribe.token = request.request_token;
+        let before = self.live_partitions();
+        let subscribed = self
+            .store
+            .subscribe(&subscribe, rng, wall_ms)
+            .await
+            .map_err(|e| store_failure(&e))?;
+        Ok(self.shared(request.stream_uid, subscribed.dead_letter, &before))
+    }
+
+    /// Changes a subscription's settings or filter.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, or a storage error.
+    pub async fn alter_subscription(
+        &mut self,
+        request: &AlterSubscriptionRequest<'_>,
+        rng: &mut impl Rng,
+        wall_ms: i64,
+    ) -> Result<Changed, Failure> {
+        let mut alter =
+            AlterSubscription::new(request.stream_uid, request.name, request.expected_epoch);
+        alter.filter = request.filter;
+        alter.settings = request.configs.iter().map(|c| (c.name, c.value)).collect();
+        alter.token = request.request_token;
+        let before = self.live_partitions();
+        let subscribed = self
+            .store
+            .alter_subscription(&alter, rng, wall_ms)
+            .await
+            .map_err(|e| store_failure(&e))?;
+        Ok(self.shared(request.stream_uid, subscribed.dead_letter, &before))
+    }
+
+    /// Deletes a subscription.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, or a storage error.
+    pub async fn unsubscribe(
+        &mut self,
+        request: &DeleteSubscriptionRequest<'_>,
+    ) -> Result<Changed, Failure> {
+        let before = self.live_partitions();
+        self.store
+            .unsubscribe(request.stream_uid, request.name, request.request_token)
+            .await
+            .map_err(|e| store_failure(&e))?;
+        Ok(self.shared(request.stream_uid, None, &before))
+    }
+
+    /// What a change to a subscription of `stream` did: its partitions look
+    /// at their share groups again, and those of a new dead-letter stream
+    /// open.
+    fn shared(
+        &mut self,
+        stream: StreamUid,
+        dead_letter: Option<StreamUid>,
+        before: &[PartitionUid],
+    ) -> Changed {
+        let mut changed = self.changed(dead_letter.unwrap_or(stream), before, None);
+        changed.stream = stream;
+        if let Some(view) = self.view.stream(stream) {
+            changed.share = Some(Arc::clone(view));
+        }
+        changed
     }
 
     /// Answers an `InitProducerId`.
@@ -258,10 +342,6 @@ impl<S: Fs + Clone> Meta<S> {
             .map_err(|e| store_failure(&e))
     }
 
-    fn store_has(&self, partition: PartitionUid) -> bool {
-        self.store.shards().shard(partition).is_some()
-    }
-
     fn live_partitions(&self) -> Vec<PartitionUid> {
         self.store
             .catalog()
@@ -277,8 +357,9 @@ impl<S: Fs + Clone> Meta<S> {
             version,
             self.store.catalog().streams(),
             self.store.shards(),
-            &mut self.offsets,
+            &mut self.published,
         );
+        self.published.retain(&view);
         self.view = Arc::new(view);
     }
 
@@ -306,6 +387,7 @@ impl<S: Fs + Clone> Meta<S> {
             view: Arc::clone(&self.view),
             open,
             reopen,
+            share: None,
         }
     }
 
@@ -356,6 +438,32 @@ fn store_failure(error: &StoreError) -> Failure {
             Failure::new(ErrorCode::STORAGE_ERROR, message)
         }
     }
+}
+
+fn mode_of(mode: SubscriptionMode) -> Result<Mode, Failure> {
+    match mode {
+        SubscriptionMode::Shared => Ok(Mode::Shared),
+        SubscriptionMode::KeyShared => Ok(Mode::KeyShared),
+        SubscriptionMode::Failover => Ok(Mode::Failover),
+        SubscriptionMode::Exclusive => Ok(Mode::Exclusive),
+        _ => Err(unknown_to_node("the mode")),
+    }
+}
+
+fn start_of(start: SubscriptionStart) -> Result<Start, Failure> {
+    match start {
+        SubscriptionStart::Earliest => Ok(Start::Earliest),
+        SubscriptionStart::Latest => Ok(Start::Latest),
+        SubscriptionStart::Timestamp(ms) => Ok(Start::Timestamp(ms)),
+        _ => Err(unknown_to_node("the start")),
+    }
+}
+
+fn unknown_to_node(what: &str) -> Failure {
+    Failure::new(
+        ErrorCode::INVALID_REQUEST,
+        format!("this node does not know {what} of the subscription"),
+    )
 }
 
 fn catalog_failure(error: &CatalogError) -> Failure {

@@ -16,7 +16,7 @@ use deras_core::subject::SubjectFilter;
 use deras_io::Instant;
 use deras_proto::api::Position;
 use deras_proto::frame::{Header, RequestId};
-use deras_proto::{Offset, PartitionUid, ShardId};
+use deras_proto::{Offset, PartitionUid, ShardId, SubscriptionUid};
 
 use crate::engine::{Claim, Failure};
 
@@ -66,6 +66,13 @@ pub(super) enum Kind {
         /// subscription has no deadline.
         started: bool,
     },
+    Consume {
+        partition: PartitionUid,
+        subscription: SubscriptionUid,
+        /// As for a subscription.
+        started: bool,
+    },
+    Settle,
 }
 
 /// One partition of a request.
@@ -156,7 +163,9 @@ impl Slot {
     const fn has_deadline(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Free | Kind::Subscribe { started: true, .. }
+            Kind::Free
+                | Kind::Subscribe { started: true, .. }
+                | Kind::Consume { started: true, .. }
         )
     }
 }
@@ -260,7 +269,7 @@ impl Slots {
             && self
                 .all
                 .iter()
-                .any(|slot| matches!(slot.kind, Kind::Subscribe { .. }))
+                .any(|slot| matches!(slot.kind, Kind::Subscribe { .. } | Kind::Consume { .. }))
     }
 
     /// The earliest deadline that still holds.
@@ -297,7 +306,9 @@ impl Slots {
             .filter(|(_, slot)| {
                 matches!(
                     slot.kind,
-                    Kind::Subscribe { .. } | Kind::Fetch { watching: true, .. }
+                    Kind::Subscribe { .. }
+                        | Kind::Consume { .. }
+                        | Kind::Fetch { watching: true, .. }
                 )
             })
             .map(|(index, _)| index)

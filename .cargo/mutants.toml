@@ -9,8 +9,8 @@
 all_features = true
 
 # Repository tooling is exercised by running it in CI, not by unit tests. The fuzz checks in
-# deras and deras-server and the storage fault and serving scenarios in deras-sim are test code: a mutant
-# there changes which inputs are tried or weakens a check, and only a test of the tests could
+# deras and deras-server, the storage fault, serving and share group scenarios in deras-sim, and
+# the models are test code: a mutant there changes which inputs are tried or weakens a check, and only a test of the tests could
 # catch it. The code they check is mutated as usual, and each scenario's own test plants a bug to
 # show that its checks still fail one. The crash tester (deras-crash) is test code the same way:
 # the storage code it runs is mutated as usual, and its CI job plants a missing data sync in
@@ -31,6 +31,9 @@ exclude_globs = [
   "crates/deras-server/src/fuzzing/**",
   "crates/deras-sim/src/scenario/storage_faults.rs",
   "crates/deras-sim/src/scenario/serving.rs",
+  "crates/deras-sim/src/scenario/share_groups.rs",
+  "crates/deras-sim/src/scenario/share_groups/**",
+  "models/**",
 ]
 
 # Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
@@ -70,6 +73,13 @@ exclude_re = [
   # so this skips nothing that runs there.
   'replace Notifier::open -> Result<Self, String> with Ok\(Default::default\(\)\)',
   'replace abstract_addr -> io::Result<std::os::unix::net::SocketAddr> with Ok\(Default::default\(\)\)',
+  # A varint's seven bits never meet the bit that says more follow, nor an offset the top bit
+  # that marks a lane of its own: | and ^ give the same value.
+  "replace \\| with \\^ in Writer<'a>::put",
+  'replace \| with \^ in Group::lane_of',
+  # Whether anything may go out is asked again for each message; asking before a turn only saves
+  # the turn.
+  'replace < with <= in Group::fill',
   # xxh3 is the only key-hash version, and its code is 1: the mutant returns the right answer.
   'replace HashVersion::code -> u8 with 1',
   # Metadata recovery stops at the first index neither copy holds, so no record past a break
@@ -157,4 +167,8 @@ exclude_re = [
   # A file system that opens a file for direct I/O and then says it has none takes a device with
   # blocks over 4 KiB. `alignment_fits`, which reads the answer, has a test.
   'replace match guard linux::takes_direct_io\(&file\) with true in <impl Fs for CompioFs>::open_direct',
+  # Whether the next step looks at a share group again: a look too many finds nothing to do.
+  'replace (&& with \|\||< with <=) in Shares<S, R>::advance',
+  # The largest batch of dead letters, to the byte.
+  'replace < with <= in Member<R>::bury',
 ]
