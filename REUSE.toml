@@ -21,6 +21,7 @@ path = [
   "site/src/assets/**",
   "site/public/favicon.svg",
   "site/public/img/**",
+  "site/public/benchmarks/**",
   "ui-check.json",
   "site/package.json",
   "site/package-lock.json",

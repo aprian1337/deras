@@ -96,11 +96,11 @@ pub(crate) fn readme(readme: &str, results: &Results) -> Result<String, String> 
     let machine = &results.machine;
     let _ = write!(
         out,
-        "\nMeasured on {} at commit `{}`: {}, {} MiB of memory, Linux {}, with the load on {} more CPUs of the same machine.",
+        "\nMeasured on {} at commit `{}`: {}, {} GiB of memory, Linux {}, with the load on {} more CPUs of the same machine.",
         day(results),
         short(&results.commit),
         machine.cpu,
-        machine.memory_mib,
+        machine.memory_mib.div_ceil(1024),
         machine.kernel,
         count(&results.load_cpus),
     );
@@ -260,33 +260,30 @@ fn section(out: &mut String, workload: Workload, results: &Results) {
          | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for Group { median: run, runs } in &groups {
-        let load = match run.target_rate {
-            None => format!("{:.0} MB/s, as fast as it goes", run.megabytes()),
-            Some(rate) => {
-                let rate = (rate * run.value_bytes as u64 + MB / 2) / MB;
-                let behind = runs.iter().filter(|run| !run.kept_up).count();
-                let kept = if behind == runs.len() {
-                    ", more than it takes".to_owned()
-                } else if behind > 0 {
-                    format!(", where {behind} of {} runs fell behind", runs.len())
-                } else {
-                    String::new()
-                };
-                let retention = run.retention_bytes.map_or_else(String::new, |bytes| {
-                    format!(", keeping {} MiB per partition", bytes >> 20)
-                });
-                format!("{rate} MB/s{retention}{kept}")
-            }
-        };
+        let behind = runs.iter().filter(|run| !run.kept_up).count();
+        let mut load = speed(run);
+        if run.target_rate.is_none() {
+            load.push_str(", as fast as it goes");
+        }
+        if let Some(bytes) = run.retention_bytes {
+            let _ = write!(load, ", keeping {} MiB per partition", bytes >> 20);
+        }
+        if behind == runs.len() {
+            load.push_str(", more than it takes");
+        } else if behind > 0 {
+            let _ = write!(load, ", where {behind} of {} runs fell behind", runs.len());
+        }
         // Without a rate, records are due when the node has room for them,
-        // so their latency says nothing.
-        let latency = |us: f64| run.target_rate.map_or_else(String::new, |_| ms(us));
+        // and past what it takes they wait longer and longer: neither says
+        // how long a record takes.
+        let timed = run.target_rate.is_some() && behind < runs.len();
+        let latency = |us: f64| if timed { ms(us) } else { String::new() };
         let p99 = runs.iter().map(|run| run.ack.p99);
         let (low, high) = (
             p99.clone().fold(f64::INFINITY, f64::min),
             p99.fold(0.0, f64::max),
         );
-        let range = if runs.len() > 1 && run.target_rate.is_some() {
+        let range = if runs.len() > 1 && timed {
             format!(" ({} to {})", ms(low), ms(high))
         } else {
             String::new()
@@ -436,9 +433,14 @@ fn figure(out: &mut String, results: &Results) {
         let _ = writeln!(
             out,
             "<line class=\"bench-grid\" x1=\"{LEFT}\" x2=\"{RIGHT}\" y1=\"{at:.1}\" y2=\"{at:.1}\"/>\
-             <text class=\"bench-axis\" x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">{ms} ms</text>",
+             <text class=\"bench-axis\" x=\"{}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>",
             LEFT - 10.0,
             at + 4.0,
+            if ms < 1000.0 {
+                format!("{ms} ms")
+            } else {
+                format!("{} s", ms / 1000.0)
+            },
         );
         decade += 1.0;
     }
@@ -452,7 +454,7 @@ fn figure(out: &mut String, results: &Results) {
     }
     let ends: Vec<f64> = lines.iter().map(|line| y(line.points[4])).collect();
     let names = spread(&ends);
-    let mut before = "";
+    let (mut before, mut rate) = ("", 1);
     for (line, name) in lines.iter().zip(names) {
         let points: Vec<String> = line
             .points
@@ -460,16 +462,12 @@ fn figure(out: &mut String, results: &Results) {
             .zip(PERCENTILES)
             .map(|(&ms, (_, nines))| format!("{:.1},{:.1}", x(nines), y(ms)))
             .collect();
-        // The rates of a workload go up.
-        let higher = if line.workload == before {
-            " bench-higher"
-        } else {
-            ""
-        };
+        // The rates of a workload go up, each with a dash of its own.
+        rate = if line.workload == before { rate + 1 } else { 1 };
         before = line.workload;
         let _ = writeln!(
             out,
-            "<g class=\"bench-series bench-{}{higher}\"><polyline points=\"{}\"/>",
+            "<g class=\"bench-series bench-{} bench-rate-{rate}\"><polyline points=\"{}\"/>",
             line.workload.to_lowercase(),
             points.join(" ")
         );

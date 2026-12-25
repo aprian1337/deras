@@ -2,7 +2,7 @@
 
 What milestone M1 (`0.0.2`, a single node) has to reach before it ships, how each number is measured so anyone can repeat it, what the closest comparable systems do in each area, and where Deras stands today. It was written on 2026-12-15 against `main` at `9f7b66d`.
 
-[PLAN.md 8.1](../../PLAN.md#81-targets) sets the targets for the stability track, most of them for three nodes. M1 ships one node and its exit criteria only ask for W1, W2, and W3 numbers to be recorded. This file sets the bar those numbers have to clear. Every row stays a target until a run from `deras-bench` (#94) replaces it with a result, published with its configuration and raw histograms ([CLAUDE.md, Benchmarks](../../CLAUDE.md#benchmarks)).
+[PLAN.md 8.1](../../PLAN.md#81-targets) sets the targets for the stability track, most of them for three nodes. M1 ships one node and its exit criteria only ask for W1, W2, and W3 numbers to be recorded. This file sets the bar those numbers have to clear. `deras-bench` (#187) measures them. The results so far are from a small virtual machine with two CPUs for the node and are published with their configuration and raw histograms on the [benchmark page](../../site/content/docs/how-it-works/benchmarks.md); a bar counts as met or missed only once the reference machine has run it.
 
 ## Targets
 
@@ -10,19 +10,19 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 
 | Metric | M1 bar | Stability target (PLAN 8.1) | On `main` today | Measured by |
 |---|---|---|---|---|
-| Write throughput, W1 (1 KiB, 100 partitions, 16 producers, 16 consumers) | At least 80% of the disk's sequential write bandwidth (fio baseline below), with at most 8 shards, consumers keeping up | Saturates the disk with at most 8 cores | No produce path yet | #94 |
-| Small messages, W3 (100 B) | At least 2.5 million messages/s ingested | At least 5 million | No produce path yet | #94 |
-| Produce-to-ack latency, W2, at every rate up to 50% of W1 peak | p50 at most the disk's fio sync p50 plus 0.3 ms; p99 at most 3 ms; p99.9 at most 6 ms; p99.99 at most 20 ms | Three nodes: p99 at most 5 ms, p99.9 at most 10 ms | No produce path yet | #94 |
-| End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | No produce path yet | #94 |
+| Write throughput, W1 (1 KiB, 100 partitions, 16 producers, 16 consumers) | At least 80% of the disk's sequential write bandwidth (fio baseline below), with at most 8 shards, consumers keeping up | Saturates the disk with at most 8 cores | 643 MB/s, a quarter of what the disk writes by itself (2,575 MB/s), with 2 shards at 1.2 of their 2 CPUs and the load on the other 2; consumers keep up | `cargo xtask bench` (#187) |
+| Small messages, W3 (100 B) | At least 2.5 million messages/s ingested | At least 5 million | 2.1 million messages/s with 2 shards at 0.6 CPUs; the load generator's 2 CPUs are the limit | `cargo xtask bench` (#187) |
+| Produce-to-ack latency, W2, at every rate up to 50% of W1 peak | p50 at most the disk's fio sync p50 plus 0.3 ms; p99 at most 3 ms; p99.9 at most 6 ms; p99.99 at most 20 ms | Three nodes: p99 at most 5 ms, p99.9 at most 10 ms | At 50 MB/s p50 3.3 ms, p99 16 ms, p99.9 59 ms; at 200 MB/s 8.3, 32 and 75 ms | `cargo xtask bench` (#187); #197 for the gap |
+| End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | p99 16 ms at 50 MB/s and 35 ms at 200 MB/s | `cargo xtask bench` (#187); #197 for the gap |
 | Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery reads only the active segment past its last recovery point: at most 455 KiB measured, bound 576 KiB, plus index files (ADR 0010). End-to-end time waits on the server (#160) | #80, #160 |
 | Restart after a clean stop, same data | Serving within 2 s | | No batch read: 7.4 KiB to 27.7 KiB of headers and trailers (ADR 0010). The server writes the marker in #160 | #80, #160 |
 | Acknowledged writes lost in crash and power-loss runs | None | None | None in the simulator (torn writes and failed fsync; lost or misdirected writes after the last recovery point are cut as a torn tail, #161) in kill and LazyFS power-loss runs of the partition log on ext4 and XFS, both drivers (`deras-crash`, #183), nor in those of a whole node with clients of the SDK, which now also take back directory changes that were not synced (#184) | #79, #80, #121, #161, #183, #184 |
 | Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.0 to 3.3 MiB with 4 shards, no storage loaded; checked on every pull request by Resource budgets | #123 |
-| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | Not measured | #134 |
+| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | 384 MiB at the highest rate consumers keep up with, against limits of 590 MiB; checked after each merge | `cargo xtask bench run --check-memory`, after each merge (#187) |
 | Time to ready, empty data directory | At most 200 ms from exec | | About 3 ms; checked on every pull request by Resource budgets | #123 |
-| Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | Not measured | #94 |
+| Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | 1.05; at W2 3.5, 1.4 and 1.1 for 50, 200 and 500 MB/s | `cargo xtask bench` (#187) |
 | Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Zero on every pull request, by DHAT in the Instruction counts check: a connection's round (`deras-server` `connection`), a shard's produce, commit and fetch with filters (`engine`), the partition log's append, commit and tail read (`deras-storage` `hot_path`), checking a batch with each codec (`deras-proto` `batch`), and applying a subject filter (`deras-core` `subject`) | #183 |
-| Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | Not measured | #94 |
+| Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | As fast as io_uring at W1 (645 MB/s) with the same CPU; p99 7.6 ms at 50 MB/s with a fifth more CPU | `cargo xtask bench` (#187) |
 | Instruction counts of hot paths | No pull request raises one by more than 2% | Same | Enforced in CI | Instruction counts check |
 
 ### Why these numbers
@@ -57,7 +57,7 @@ Every published number follows [PLAN 9.2](../../PLAN.md#92-fairness-rules). For 
 6. **Memory** is read from `VmRSS` and `VmHWM` in `/proc/<pid>/status`. **Recovery** is the time from exec to the `ready` line and `read_bytes` from `/proc/<pid>/io`, after `SIGKILL` during W1 at 200 MB/s.
 7. **Report** everything in [PLAN 9.4](../../PLAN.md#94-metrics-reported) (throughput, every latency percentile up to max, CPU per node, RSS, write amplification, network bytes, errors), plus the two fio baselines, `deras config show --effective`, the commit, and the raw histogram logs.
 
-Runs start from one command, `cargo xtask bench run W1` (#94).
+Runs start from one command, `cargo xtask bench run W1`, which measures the disk first (a sequential write, and a block with a sync, both past the page cache, as `deras tune --disk` does). On the machine above, fio agreed on the sync, 41 µs against 43, and wrote 1,975 MB/s in sequence against 2,575, on a disk whose speed varies that much between runs. Then `cargo xtask bench publish DIR` writes the page and the README from the results.
 
 ## Practices by area
 
@@ -137,8 +137,8 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 
 | Practice | Evidence | Deras |
 |---|---|---|
-| Open-loop load, corrected for coordinated omission | wrk2, HdrHistogram | #94 |
-| Configurations, versions, hardware, and raw histograms published with every number; durability tiers labeled | Vendor benchmarks are hard to compare: Confluent's 2020 run did not sync, and Redpanda's 2023 run compared different node counts | PLAN 9.2, #94 |
+| Open-loop load, corrected for coordinated omission | wrk2, HdrHistogram | Done (#187) |
+| Configurations, versions, hardware, and raw histograms published with every number; durability tiers labeled | Vendor benchmarks are hard to compare: Confluent's 2020 run did not sync, and Redpanda's 2023 run compared different node counts | Done: PLAN 9.2, #187 |
 | Targets relative to the hardware's own baseline | | This file |
 
 ### Testing
@@ -149,22 +149,17 @@ Each practice names the system it comes from, and where Deras stands: **done**, 
 | Continuous fuzzing | OSS-Fuzz | Fuzz smoke on pull requests; 30 minutes per target every night, with a corpus that grows between nights; applying to OSS-Fuzz is a maintainer step |
 | Mutation testing | | Done on each diff, and every mutant of the storage, core, and protocol crates weekly |
 | Crash and power-loss tests against real processes and file systems | ALICE, LazyFS | Done: runs of the partition log (#183) and of a whole node through the SDK (#184), on every pull request that can change them and nightly |
-| The no-allocation rule is checked by a test | TigerBeetle static allocation | Gap: #125 |
-| Memory and start-up budgets are checked | | Done for an empty node: `docs/quality/budgets.toml`, Resource budgets in CI; memory per partition and under W1 load in #134 |
+| The no-allocation rule is checked by a test | TigerBeetle static allocation | Done: DHAT in the Instruction counts check (#183) |
+| Memory and start-up budgets are checked | | Done: `docs/quality/budgets.toml`, Resource budgets in CI, for an empty node, each empty partition, and a node under W1 (#187) |
 
 ## Gaps
 
 | Gap | Why it matters | Where |
 |---|---|---|
-| A sealed segment does not record its end | A cut log reads as whole | #112 |
-| Memory per partition and under load are not checked | Growth with partition count or load goes unnoticed until the benchmark report | #134 |
-| The no-allocation rule is not enforced | One allocation per message costs more than any later tuning wins back | #125 |
 | A lost or misdirected write after the last recovery point is cut as a torn tail | An acknowledged batch can go missing without a report on one node | #161 |
-| No terminal output convention | Four commands are about to define their own | #127 |
 | Release archives are not reproducible | Nobody can check a binary against its source | #128 |
-| The benchmark report does not yet ask for the disk baseline, write amplification, or CPU per GB | The bars above cannot be checked without them | #94 |
 | The M1 exit criteria record numbers but set no bar | A slow release would still pass | #102 |
-| No reference machine for W1 to W3 yet | Results on shared CI runners vary by more than 30% (PLAN 9.7) | #94, a maintainer decision |
+| No reference machine for W1 to W3 yet | Results on shared CI runners vary by more than 30% (PLAN 9.7) | A maintainer decision |
 
 ## Order of the remaining M1 work
 
@@ -176,8 +171,8 @@ On 2026-12-24 the open issues were combined into six, each done in one pull requ
 | #184 | Rust SDK, embedded broker, crash tests of a node (#90, #91, #93, #121 server half) | Done |
 | #185 | `deras` command line (#92, #99, #100) | Done |
 | #186 | Linux packages and container image (#96, #97) | Done |
-| #187 | Benchmarks and memory (#94, #134, #157) | Next |
-| #188 | M1 documentation, exit criteria, release 0.0.2 (#101, #102) | Last |
+| #187 | Benchmarks and memory (#94, #134, #157) | Done |
+| #188 | M1 documentation, exit criteria, release 0.0.2 (#101, #102) | Next |
 
 Reproducible archives (#128) are in M5.
 

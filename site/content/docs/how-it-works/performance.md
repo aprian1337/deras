@@ -4,7 +4,7 @@ description = "What Deras is built to reach, what has been measured so far, and 
 weight = 8
 +++
 
-One node on a small virtual machine, with two CPUs, takes in @W1@ of 1 KiB messages with every one synced to disk before it is acknowledged, and @W3@ of 100 bytes. [Benchmark results](@/docs/how-it-works/benchmarks.md) has every number, the machine, and the raw histograms. A shared machine shows how a node behaves under load, not how fast it can be; runs on dedicated hardware replace these when there is a machine for them.
+[Benchmark results](@/docs/how-it-works/benchmarks.md) has what one node did so far: how much it takes in with every message synced to disk, how long a message waits at fixed rates, and how much CPU and memory that costs, with the machine and the raw histograms behind each number. This page has what Deras is built to reach, and how to measure it yourself.
 
 ## Targets
 
@@ -34,7 +34,7 @@ The targets follow from the design:
 
 ## What small commits cost
 
-Most of the time a message waits for is the disk's. A message sent alone is written and synced alone, so at low rates the disk decides the latency, and at high rates many messages share each sync. Between the two, many partitions with small batches each make a disk do the most work for the fewest bytes. That is where a node is furthest from its targets today: at 50 MB/s over 100 partitions, in batches of a few messages, p99 is @W2@ on the machine above. [Fewer disk operations for small commits](https://github.com/aprian1337/deras/issues/197) is planned for the performance pass in M5.
+Most of the time a message waits for is the disk's. A message sent alone is written and synced alone, so at low rates the disk decides the latency, and at high rates many messages share each sync. Between the two, many partitions with small batches each make a disk do the most work for the fewest bytes. That is where a node is furthest from its targets today, as the lowest rate of the second workload shows. [Fewer disk operations for small commits](https://github.com/aprian1337/deras/issues/197) is planned for the performance pass in M5.
 
 ## Measure it yourself
 

@@ -145,7 +145,7 @@ Starlight in the same tokens, by day by default and at night when the visitor's 
 
 The sections, in order: Start here, Concepts, Guides, Reference (generated from the code) and Contributing. The front page follows ui-ux-pro-max's documentation pattern: a search box first ("/" opens it), the goals to start from, every section as a card with its page count, the questions people ask first, and where to report a problem. By day the section cards take shallow, land and night in turn.
 
-**The benchmark figure.** One line for each load, acknowledgement latency on a log scale over percentiles that get rarer to the right, as HdrHistogram's own plots draw it. Each line carries its name at its end, so no legend and no colour is needed to read it: W1 #1f5fa8, W2 #d9560f, W3 #1a9a86 by day, #4a86d8, #e0692c, #1fa58f at night, told apart under every colour-vision deficiency; the higher rate of a workload is dashed. Text stays in the ink ramp. On a phone the figure scrolls sideways like the tables, which hold the same numbers.
+**The benchmark figure.** One line for each load, acknowledgement latency on a log scale over percentiles that get rarer to the right, as HdrHistogram's own plots draw it. Each line carries its name at its end, so no legend and no colour is needed to read it: W1 #1f5fa8, W2 #d9560f, W3 #1a9a86 by day, #4a86d8, #e0692c, #1fa58f at night, told apart under every colour-vision deficiency; the higher rates of a workload are dashed, then dotted. Text stays in the ink ramp. On a phone the figure scrolls sideways like the tables, which hold the same numbers.
 
 ## Console (from M3)
 

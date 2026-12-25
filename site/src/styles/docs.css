@@ -245,11 +245,12 @@ starlight-toc a[aria-current='true'] { color: var(--docs-link); }
 .bench-series text { font-size: 14px; fill: var(--sl-color-white); font-variant-numeric: tabular-nums; }
 .bench-series polyline { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .bench-series circle { fill: var(--series); stroke: var(--sl-color-bg); stroke-width: 2; }
-/* One colour for a workload; its higher rate is dashed. */
+/* One colour for a workload; its higher rates are dashed, then dotted. */
 .bench-w1 { --series: #1f5fa8; }
 .bench-w2 { --series: #d9560f; }
 .bench-w3 { --series: #1a9a86; }
 :root[data-theme='dark'] .bench-w1 { --series: #4a86d8; }
 :root[data-theme='dark'] .bench-w2 { --series: #e0692c; }
 :root[data-theme='dark'] .bench-w3 { --series: #1fa58f; }
-.bench-higher polyline { stroke-dasharray: 6 5; }
+.bench-rate-2 polyline { stroke-dasharray: 8 5; }
+.bench-rate-3 polyline { stroke-dasharray: 1 5; }

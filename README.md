@@ -175,6 +175,19 @@ The full design lives in [PLAN.md](PLAN.md).
 ### What has been measured
 
 <!-- benchmarks: written by `cargo xtask bench publish` -->
+
+One node with 2 CPUs, every message synced to disk before it is acknowledged:
+
+| Workload | Load it kept up with | Ack p50 | Ack p99 | Produce to consume p99 | Node CPUs | Peak memory |
+|---|---|---|---|---|---|---|
+| W1: 1 KiB messages, maximum throughput | 643 MB/s | 26 ms | 152 ms | 173 ms | 1.2 | 384 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 50 MB/s | 3.3 ms | 16 ms | 16 ms | 1.3 | 236 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 200 MB/s | 8.3 ms | 32 ms | 35 ms | 1.3 | 289 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 500 MB/s | 22 ms | 152 ms | 158 ms | 1.4 | 347 MiB |
+| W3: 100 byte messages, small records | 212 MB/s, 2.1 million/s | 129 ms | 442 ms | 728 ms | 0.6 | 398 MiB |
+
+Measured on 2026-12-25 at commit `10d75241027e`: Intel(R) Xeon(R) Processor @ 2.10GHz, 16 GiB of memory, Linux 6.18.44-fc-v5705, with the load on 2 more CPUs of the same machine. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
+
 <!-- benchmarks end -->
 
 [Benchmark results](https://deras.aprian1337.dev/docs/how-it-works/benchmarks/) has every run, its configuration, its raw histograms, and what the numbers do not say. To measure your own disk:
