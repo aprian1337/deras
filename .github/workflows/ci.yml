@@ -395,7 +395,9 @@ jobs:
         with:
           tool: cargo-mutants
       # Mutates only the lines this pull request changes, so the cost follows the size of the
-      # change, and splits the mutants into shards of about 80 that run side by side.
+      # change, and splits the mutants into shards of about 80 that run side by side. Each takes
+      # its mutants from every file in turn: those of the server take five times as long as those
+      # of the core, so a shard with only them did not finish in time.
       - name: Count the mutants of the changed lines
         id: plan
         env:
@@ -408,7 +410,7 @@ jobs:
             count="$(cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --list | grep -c . || true)"
           fi
           shards=$(( (count + 79) / 80 ))
-          [ "${shards}" -le 8 ] || shards=8
+          [ "${shards}" -le 18 ] || shards=18
           echo "${count} mutants of the changed lines, in ${shards} shards"
           echo "shards=$(jq -cn --argjson n "${shards}" '[range(1; $n + 1)]')" >> "${GITHUB_OUTPUT}"
 
@@ -452,7 +454,7 @@ jobs:
           git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
           python3 .github/scripts/collect.py --check "Mutation testing" --parser mutants --input mutants.out -- \
             cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --shard "$(( SHARD - 1 ))/${SHARDS}" \
-            --test-tool nextest --no-shuffle --annotations=none
+            --sharding round-robin --test-tool nextest --no-shuffle --annotations=none
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings

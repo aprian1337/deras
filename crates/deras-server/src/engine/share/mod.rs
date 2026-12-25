@@ -29,7 +29,7 @@ use deras_proto::batch::{Limits, RecordView, reserved::Reserved};
 use deras_proto::error::ErrorCode;
 use deras_proto::route::HashVersion;
 use deras_proto::subject::Subject;
-use deras_proto::{PartitionUid, SubscriptionUid};
+use deras_proto::{Offset, PartitionUid, SubscriptionUid};
 use deras_storage::{Damage, PartitionLog, StorageError, TailCache};
 
 use self::deliver::Seat;
@@ -894,7 +894,7 @@ impl<R: Clone> Member<R> {
 
     /// Passes over what the disk damaged, from `from` on.
     fn lose(&mut self, from: u64, damage: &Damage) {
-        let last = damage.resume.get().saturating_sub(1).max(from);
+        let last = past(from, damage.resume) - 1;
         self.group.remove(Range { base: from, last });
     }
 
@@ -918,7 +918,7 @@ impl<R: Clone> Member<R> {
         let size = u32::try_from(bytes.len() as u64 / count.max(1)).unwrap_or(u32::MAX);
         let filter = self.view.filter.as_deref();
         let keyed = group.config().mode == Mode::KeyShared;
-        if filter.is_none() && !keyed && !view.has_queue_fields() && count == rest_of(base, last) {
+        if filter.is_none() && !keyed && !view.has_queue_fields() && has_all(base, last, count) {
             // Every offset is a message like the others: no need to read
             // them.
             let meta = share::Meta {
@@ -959,9 +959,15 @@ impl<R: Clone> Member<R> {
     }
 }
 
-/// The offsets of a batch.
-const fn rest_of(base: u64, last: u64) -> u64 {
-    last - base + 1
+/// Whether `count` records are one for each offset from `base` to `last`.
+const fn has_all(base: u64, last: u64, count: u64) -> bool {
+    last - base + 1 == count
+}
+
+/// Where to go on after `from` could not be read: at `resume`, and past
+/// `from` in any case.
+fn past(from: u64, resume: Offset) -> u64 {
+    resume.get().max(from + 1)
 }
 
 /// What a group has to know of a record, or `None` if it is not for it.

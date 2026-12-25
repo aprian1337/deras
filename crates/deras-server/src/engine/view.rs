@@ -239,6 +239,14 @@ impl StreamView {
         self.partitions.iter().position(|p| p.uid == partition)
     }
 
+    /// The partition of the dead-letter stream that takes the dead letters of
+    /// its partition at `index`, if there is such a stream.
+    #[must_use]
+    pub fn dead_letters_of(&self, index: usize) -> Option<PartitionUid> {
+        let count = self.dead_letters.len();
+        self.dead_letters.get(index.checked_rem(count)?).copied()
+    }
+
     /// Whether the stream captures `subject`.
     #[must_use]
     pub fn captures(&self, subject: Subject<'_>) -> bool {
@@ -419,6 +427,26 @@ mod tests {
             catalog.apply(&deras_meta::Change::Commit { uid }).unwrap();
         }
         catalog
+    }
+
+    #[test]
+    fn dead_letters_spread_over_the_partitions_there_are_for_them() {
+        let catalog = catalog_with(&[("orders", "orders.>", 1)]);
+        let shards = ShardMap::build(NonZeroU16::new(1).unwrap(), catalog.streams());
+        let view = View::build(5, catalog.streams(), &shards, &mut Published::default());
+        let View {
+            mut by_name,
+            by_uid,
+            partitions,
+            ..
+        } = view;
+        drop((by_uid, partitions));
+        let mut stream = Arc::into_inner(by_name.remove("orders").unwrap()).unwrap();
+        assert_eq!(stream.dead_letters_of(0), None);
+        let [a, b] = [PartitionUid::new(3), PartitionUid::new(4)];
+        stream.dead_letters = vec![a, b];
+        let to = |index| stream.dead_letters_of(index);
+        assert_eq!([to(0), to(1), to(2), to(5)], [a, b, a, b].map(Some));
     }
 
     #[test]

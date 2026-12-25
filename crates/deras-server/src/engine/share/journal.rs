@@ -34,7 +34,7 @@ const PREALLOCATE_BYTES: u32 = 1 << 20;
 const ASIDE: &str = "share.new";
 
 /// Bytes read from the journal at a time when it is opened.
-const READ_BYTES: usize = 1 << 20;
+const READ_BYTES: usize = 1_048_576;
 
 /// The shard's two caches, which every read goes through.
 pub(super) type Caches<'a> = (&'a mut TailCache, &'a mut SegmentCache);

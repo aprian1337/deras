@@ -173,7 +173,10 @@ impl World {
     fn run(&mut self) {
         for _ in 0..1000 {
             if !self.shard.has_work(at(self.now)) {
-                return;
+                if !self.shard.reads_files() {
+                    return;
+                }
+                block_on(self.shard.resumable());
             }
             block_on(self.shard.step(at(self.now), self.wall()));
             self.done.extend(self.shard.take_done());
@@ -477,6 +480,12 @@ fn consumers_share_the_messages_and_hear_that_more_wait() {
     assert_eq!(notices(&mut world), 1);
     world.wait(1000);
     assert_eq!(notices(&mut world), 0);
+    world.publish(&["f"]);
+    assert!(
+        world.done.is_empty(),
+        "nor are the others: {:?}",
+        world.done
+    );
 }
 
 #[test]
@@ -691,7 +700,8 @@ fn a_message_that_failed_comes_back_after_its_wait() {
     for (attempt, wait) in [(1, 2000), (2, 5000)] {
         assert_eq!(world.got(1), [one(0, attempt, "a")]);
         world.settle(0, 1, attempt, How::Nack(None));
-        assert_eq!(world.standing().waiting, 1);
+        let standing = world.standing();
+        assert_eq!((standing.waiting, standing.backlog), (1, 1));
         world.wait(wait - 1);
         assert_eq!(world.got(1), []);
         world.wait(1);
@@ -969,6 +979,10 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
     world.wait(5000);
     assert_eq!(world.got(1), []);
     world.fs.set_capacity(None);
+    world.consume(2, 0).unwrap();
+    let failure = world.try_settle(0, 1, 1, How::Ack).failure.unwrap();
+    assert_eq!(failure.code, ErrorCode::STORAGE_FULL, "until their time");
+    world.leave(2, true);
     world.wait(1000);
     let got = world.got(1);
     assert_eq!((got.len(), got[0].offset), (1, 0));
@@ -1110,30 +1124,188 @@ fn a_journal_that_does_not_read_is_left_alone_and_the_partition_served() {
     assert_eq!(world.got(1), [one(1, 1, "b")], "it knows of the ack");
 }
 
-#[test]
-fn messages_the_disk_damaged_are_passed_over() {
-    let mut world = World::new(vec![shared()]);
+/// A partition with three batches of one message each that are read from
+/// the disk every time.
+fn three_on_disk() -> World {
+    let mut config = DataConfig::small();
+    config.tail_cache_bytes = 0;
+    config.segment_cache.capacity_bytes = 0;
+    let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
     for value in ["a", "b", "c"] {
         world.publish(&[value]);
     }
+    world
+}
+
+/// Damages the first batch of the partition.
+fn damage_first(world: &World) {
     let names = block_on(world.fs.list(Path::new("p"))).unwrap();
     let log = names
         .iter()
         .find(|name| name.to_string_lossy().ends_with(".log"));
     let log = Path::new("p").join(log.unwrap());
-    let size = block_on(async {
-        let mode = deras_io::OpenMode::Existing;
-        let file = world.fs.open(&log, mode).await.unwrap();
-        deras_io::File::size(&file).await.unwrap()
-    });
-    assert!(size > 4096);
-    let len = 150;
-    assert!(world.fs.faults().flip_bit(&log, 4096 + len, 0));
-    world.crash();
-    world.consume(1, 10).unwrap();
-    let offsets = world.offsets(1);
-    assert_eq!(offsets.last(), Some(&2), "{offsets:?}");
-    assert!(offsets.len() < 3, "{offsets:?}");
+    assert!(world.fs.faults().flip_bit(&log, 4096 + 100, 0));
+}
+
+fn dropped(world: &World) -> u64 {
     let counts = world.shard.shared().next().unwrap().counts;
-    assert_eq!(counts.dropped.iter().sum::<u64>(), 3 - offsets.len() as u64);
+    counts.dropped.iter().sum()
+}
+
+#[test]
+fn messages_the_disk_damaged_are_passed_over() {
+    let mut world = three_on_disk();
+    damage_first(&world);
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.got(1), [one(1, 1, "b"), one(2, 1, "c")]);
+    assert_eq!(dropped(&world), 1);
+    assert_eq!(world.shard.take_notices().count(), 1, "the damage is told");
+}
+
+#[test]
+fn messages_damaged_while_they_were_out_hold_up_no_others() {
+    let mut world = three_on_disk();
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [0, 1, 2]);
+    damage_first(&world);
+    // The group knows them all, so only the delivery finds out.
+    world.leave(1, true);
+    world.consume(2, 10).unwrap();
+    assert_eq!(world.offsets(2), [1, 2], "at once");
+    assert_eq!(dropped(&world), 1);
+    assert_eq!(world.shard.take_notices().count(), 1, "the damage is told");
+}
+
+#[test]
+fn what_cannot_be_read_is_passed_even_if_it_holds_no_offset() {
+    assert_eq!(past(5, Offset::new(9)), 9);
+    assert_eq!(past(5, Offset::new(5)), 6);
+    assert!(has_all(3, 5, 3) && has_all(0, 0, 1));
+    assert!(!has_all(3, 5, 2) && !has_all(3, 5, 4));
+}
+
+#[test]
+fn counts_add_up_one_by_one() {
+    let mut counts = Counts::default();
+    (counts.delivered, counts.redelivered) = (1, 2);
+    (counts.acked, counts.locks_lost) = (3, 4);
+    counts.dropped[1] = 5;
+    let mut sum = counts;
+    add_counts(&mut sum, &counts);
+    let expected = (2, 4, 6, 8);
+    let got = (sum.delivered, sum.redelivered, sum.acked, sum.locks_lost);
+    assert_eq!((got, sum.dropped[1]), (expected, 10));
+}
+
+#[test]
+fn groups_at_rest_ask_for_nothing() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 1, 1, How::Ack);
+    let now = at(world.now);
+    let shares = world.shard.shares_of(P).unwrap();
+    assert!(!shares.is_due(now) && !shares.wants_commit(now) && !shares.is_unfinished());
+}
+
+#[test]
+fn runs_of_several_batches_keep_their_order() {
+    let mut world = World::new(vec![shared()]);
+    for pair in [["a", "b"], ["c", "d"], ["e", "f"]] {
+        world.publish(&pair);
+    }
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [0, 1, 2, 3, 4, 5]);
+    // One of the last batch was handed out once more than the others.
+    world.settle(4, 1, 1, How::Release);
+    assert_eq!(
+        world.got(1),
+        [Got {
+            deliveries: 1,
+            ..one(4, 2, "e")
+        }]
+    );
+    world.leave(1, true);
+    world.consume(2, 10).unwrap();
+    let got = world.got(2);
+    let of: Vec<_> = got.iter().map(|got| (got.offset, got.attempt)).collect();
+    assert_eq!(of, [(0, 2), (1, 2), (2, 2), (3, 2), (4, 3), (5, 2)]);
+}
+
+#[test]
+fn a_batch_that_ends_one_message_before_a_run_leaves_that_to_the_next() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b"]);
+    world.publish(&["c"]);
+    world.consume(1, 3).unwrap();
+    assert_eq!(world.offsets(1), [0, 1, 2]);
+}
+
+#[test]
+fn a_consumer_gets_about_as_many_bytes_as_it_holds() {
+    let mut world = World::new(vec![shared()]);
+    let value = "x".repeat(1000);
+    world.publish(&[&*value; 4]);
+    let op = ConsumeOp {
+        partition: P,
+        subscription: SUB,
+        id: SubscriptionId(1),
+        records: 10,
+        bytes: 1500,
+        lock: Duration::from_secs(10),
+    };
+    world.submit(DataOp::Consume(op), 1);
+    assert_eq!(world.offsets(1), [0, 1], "the one that passes it too");
+}
+
+#[test]
+fn a_group_looks_only_as_far_as_its_consumers_can_use() {
+    // With and without the need to read each message.
+    for mode in [Mode::Shared, Mode::KeyShared] {
+        let mut world = World::new(vec![with(|config| config.mode = mode)]);
+        world.publish(&["x"; 400]);
+        world.consume(1, 1).unwrap();
+        assert_eq!(world.offsets(1), [0]);
+        let shares = world.shard.shares_of(P).unwrap();
+        let looked_at = shares.groups[&SUB].group.end();
+        assert!((2..=300).contains(&looked_at), "{mode:?}: {looked_at}");
+    }
+}
+
+#[test]
+fn a_batch_of_dead_letters_has_a_limit() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["x"; 101]);
+    world.consume(1, 200).unwrap();
+    world.settle(0, 101, 1, How::Reject(None));
+    let burial = world.shard.take_burials().next().unwrap();
+    assert_eq!(burial.offsets, (0..100).collect::<Vec<_>>());
+    assert_eq!(open_burial(&burial).len(), 100);
+    world.submit(burial.done(true), 0);
+    let burial = world.shard.take_burials().next().unwrap();
+    assert_eq!(burial.offsets, [100]);
+    world.submit(burial.done(true), 0);
+
+    let large = "z".repeat(400_000);
+    for _ in 0..4 {
+        world.publish(&[&large]);
+    }
+    world.settle(101, 4, 1, How::Reject(None));
+    let burial = world.shard.take_burials().next().unwrap();
+    assert_eq!(
+        burial.offsets,
+        [101, 102, 103],
+        "the one that passes it too"
+    );
+}
+
+#[test]
+fn a_journal_whose_sync_finds_the_disk_full_is_not_written_again() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    world.consume(1, 10).unwrap();
+    let full = std::io::ErrorKind::StorageFull;
+    world.fs.faults().fail_next_sync(full);
+    assert!(world.try_settle(0, 1, 1, How::Ack).failure.is_some());
+    assert!(world.ended(1).is_some());
 }

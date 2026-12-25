@@ -28,8 +28,8 @@ use crate::conn::{CallRef, Completion, Session, Target, WorkOp};
 /// Which session an answer goes to, and where in it.
 pub type Reply = (usize, CallRef);
 
-/// The session a burial is answered to, less its number.
-const BURIALS: usize = usize::MAX / 2;
+/// The session a burial is answered to, less its number: past every session.
+const BURIALS: usize = 0x4000_0000;
 
 /// Why a [`Local`] node cannot open.
 #[derive(Debug, thiserror::Error)]

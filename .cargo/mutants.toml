@@ -167,4 +167,8 @@ exclude_re = [
   # A file system that opens a file for direct I/O and then says it has none takes a device with
   # blocks over 4 KiB. `alignment_fits`, which reads the answer, has a test.
   'replace match guard linux::takes_direct_io\(&file\) with true in <impl Fs for CompioFs>::open_direct',
+  # Whether the next step looks at a share group again: a look too many finds nothing to do.
+  'replace (&& with \|\||< with <=) in Shares<S, R>::advance',
+  # The largest batch of dead letters, to the byte.
+  'replace < with <= in Member<R>::bury',
 ]

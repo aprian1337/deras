@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::num::NonZeroU16;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use deras_io::Instant;
 use deras_io::mem::{MemFs, block_on};
-use deras_meta::{Explicit, StreamSettings};
+use deras_io::{Instant, SeededRng};
+use deras_meta::{Catalog, Change, CreateStream, Explicit, Plan, ShardMap, StreamSettings};
 use deras_proto::api::ApiKey;
 use deras_proto::error::ErrorCode;
 use deras_proto::{Offset, PartitionUid, ShardId, StreamUid};
@@ -14,7 +15,8 @@ use deras_storage::LogConfig;
 
 use super::*;
 use crate::conn::{Limits, Node};
-use crate::engine::{OpenPartition, StreamView, SubscriptionId};
+
+use crate::engine::{OpenPartition, PartitionView, Published, StreamView, SubscriptionId};
 use crate::ring;
 
 const P: PartitionUid = PartitionUid::new(7);
@@ -221,6 +223,47 @@ fn a_connection_is_handed_no_more_answers_than_it_can_send_at_once() {
     out.pop();
     hub.deliver(conn, &mut session, &mut out);
     assert_eq!(mail(&hub, conn), 0);
+}
+
+#[test]
+fn dead_letters_go_to_the_shard_of_their_stream() {
+    let hubs = hubs(2, 32, 4);
+    let burial = |to: PartitionUid| Burial {
+        from: P,
+        subscription: deras_proto::SubscriptionUid::new(1),
+        offsets: vec![3],
+        to,
+        batch: vec![0; 8],
+    };
+    let mut catalog = Catalog::new(deras_meta::Limits::DEFAULT);
+    let mut request = CreateStream::new("orders", vec!["orders.>"]);
+    request.partitions = 2;
+    let Plan::Write(change) = catalog
+        .plan_create(&request, &mut SeededRng::new(7))
+        .unwrap()
+    else {
+        panic!("a new stream is written");
+    };
+    let uid = change.stream();
+    catalog.apply(&change).unwrap();
+    catalog.apply(&Change::Commit { uid }).unwrap();
+    let shards = ShardMap::build(NonZeroU16::new(2).unwrap(), catalog.streams());
+    let view = View::build(1, catalog.streams(), &shards, &mut Published::default());
+    let partitions = &view.named("orders").unwrap().partitions;
+    let to = [0, 1].map(|shard| {
+        let on = |p: &&PartitionView| p.shard == ShardId::new(shard);
+        partitions.iter().find(on).unwrap().uid
+    });
+    hubs[0].publish(Arc::new(view));
+    // To this shard itself, over the ring, and nowhere, which comes back.
+    hubs[0].bury(burial(to[0]));
+    assert_eq!(hubs[0].storage.ops.borrow().len(), 1);
+    hubs[0].bury(burial(to[1]));
+    assert_eq!(hubs[0].storage.ops.borrow().len(), 1);
+    assert_eq!(hubs[0].burials.borrow().0.iter().flatten().count(), 2);
+    hubs[0].bury(burial(P));
+    assert_eq!(hubs[0].storage.ops.borrow().len(), 2, "it was not written");
+    assert_eq!(hubs[0].burials.borrow().0.iter().flatten().count(), 2);
 }
 
 #[test]

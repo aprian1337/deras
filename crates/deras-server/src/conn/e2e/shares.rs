@@ -159,10 +159,66 @@ fn a_subscription_is_created_changed_described_and_deleted() {
     for _ in 0..2 {
         client.send(Flags::EMPTY, &delete, &[]);
         client.run();
-        assert_eq!(client.one().code(), ErrorCode::NONE, "a retry too");
+        let got = client.one();
+        assert_eq!(got.code(), ErrorCode::NONE, "a retry too");
+        assert_eq!(got.header.api_key, ApiKey::DELETE_SUBSCRIPTION);
     }
     let gone = describe(&mut client, "work");
     assert_eq!(gone.code(), ErrorCode::UNKNOWN_SUBSCRIPTION);
+}
+
+#[test]
+fn every_mode_and_start_is_kept() {
+    let mut client = client_on(0, limits());
+    let (stream, _) = client.create("orders", "orders.>", 1);
+    let starts = [
+        SubscriptionStart::Earliest,
+        SubscriptionStart::Latest,
+        SubscriptionStart::Timestamp(7),
+    ];
+    for (n, &mode) in SubscriptionMode::ALL.iter().enumerate() {
+        let start = starts[n % starts.len()];
+        let name = format!("work-{n}");
+        let request = CreateSubscriptionRequest::new(
+            stream,
+            &name,
+            mode,
+            None,
+            start,
+            List::default(),
+            RequestToken::new(n as u128 + 1),
+        );
+        client.send(Flags::EMPTY, &request, &[]);
+        client.run();
+        let got = client.one();
+        let Response::CreateSubscription(created) = got.response() else {
+            panic!("{got:?}");
+        };
+        let created = created.subscription.unwrap();
+        assert_eq!((created.mode, created.start), (mode, start));
+    }
+}
+
+#[test]
+fn every_verdict_is_taken() {
+    let mut client = client_on(0, limits());
+    let (stream, parts) = client.create("orders", "orders.>", 1);
+    let uid = created(&client.subscribe_to(stream, "work", SubscriptionMode::Failover, &[]));
+    let verdicts = [
+        Verdict::Touch(Some(1000)),
+        Verdict::Nack(Some(5)),
+        Verdict::Release,
+        Verdict::AckThrough,
+        Verdict::Reject(None),
+    ];
+    // Nothing is out, so each is told so, and none is refused as unknown.
+    for verdict in verdicts {
+        let settlement = Settlement::new(Offset::ZERO, 1, 1, verdict);
+        client.settle(Flags::EMPTY, (parts[0], uid), &[settlement], None);
+        client.run();
+        let code = client.one().response().status().code;
+        assert_eq!(code, ErrorCode::LOCK_LOST, "{verdict:?}");
+    }
 }
 
 #[test]
@@ -377,6 +433,42 @@ fn rejected_messages_arrive_in_the_dead_letter_stream() {
     };
     let part = refused.partitions.iter().next().unwrap();
     assert_eq!(part.error_code, ErrorCode::SUBJECT_NOT_CAPTURED);
+}
+
+#[test]
+fn dead_letters_of_several_partitions_go_out_side_by_side() {
+    let mut client = client_on(0, limits());
+    let (stream, parts) = client.create("orders", "orders.>", 4);
+    let uid = created(&client.subscribe_to(stream, "work", SubscriptionMode::Shared, &[]));
+    let dead = client.node.view().named("orders.dlq").unwrap().partitions[0].uid;
+    let here = ShardId::new(0);
+    let here: Vec<_> = parts
+        .into_iter()
+        .filter(|&part| client.shard_of(part) == here)
+        .collect();
+    assert_eq!(here.len(), 2);
+    for &part in &here {
+        client.consume(part, uid, 10);
+        client.produce(part, &[orders(part, 1)]);
+    }
+    client.run();
+    client.take();
+    let reject = Settlement::new(Offset::ZERO, 1, 1, Verdict::Reject(None));
+    for &part in &here {
+        client.settle(Flags::EMPTY, (part, uid), &[reject], None);
+    }
+    client.run();
+    client.take();
+    let list = ListSubscriptionsRequest::new(StreamRef::Name("orders"));
+    client.send(Flags::EMPTY, &list, &[]);
+    let got = client.one();
+    let Response::ListSubscriptions(listed) = got.response() else {
+        panic!("{got:?}");
+    };
+    assert_eq!(listed.subscriptions.iter().next().unwrap().backlog, 0);
+    client.fetch(dead, Position::Earliest, 0);
+    client.run();
+    assert_eq!(fetched(&client.one()).1, Offset::new(2));
 }
 
 #[test]

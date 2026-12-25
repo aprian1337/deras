@@ -18,7 +18,7 @@ use deras_proto::{Offset, PartitionUid};
 use deras_storage::PartitionLog;
 
 use super::stretch::Found;
-use super::{Burial, Member, Shard};
+use super::{Burial, Member, Shard, past};
 use crate::engine::budget::{Claim, Share};
 use crate::engine::data::{Done, Failure, SubscriptionId, room_for};
 use crate::engine::error::storage_failure;
@@ -274,13 +274,13 @@ impl<R: Clone> Member<R> {
                 Found::Later => return,
                 Found::Damaged(damage) => {
                     self.lose(first, &damage);
-                    drop_below(&mut seat.out, damage.resume.get().max(first + 1));
+                    drop_below(&mut seat.out, past(first, damage.resume));
                     (delivered.lost, delivered.damaged) = (true, true);
                 }
                 Found::Gone => {
                     // Retention took it; the group hears of it in the next
                     // step.
-                    drop_below(&mut seat.out, log.start_offset().get().max(first + 1));
+                    drop_below(&mut seat.out, past(first, log.start_offset()));
                     delivered.lost = true;
                 }
                 Found::Failed(error) => {
@@ -309,11 +309,11 @@ impl<R: Clone> Member<R> {
                 base: out.range.base,
                 last: out.range.last.min(last),
             };
-            if out.range.last > last {
-                let rest = Range {
-                    base: last + 1,
-                    last: out.range.last,
-                };
+            let rest = Range {
+                base: last + 1,
+                last: out.range.last,
+            };
+            if rest.base <= rest.last {
                 let at = seat.out.partition_point(|o| o.range.base <= rest.base);
                 seat.out.insert(at, Out { range: rest, ..out });
             }
@@ -370,10 +370,7 @@ impl<R: Clone> Member<R> {
         }
         self.bury_at = None;
         let index = stream.index_of(log.partition()).unwrap_or(0);
-        let Some(&to) = stream
-            .dead_letters
-            .get(index % stream.dead_letters.len().max(1))
-        else {
+        let Some(to) = stream.dead_letters_of(index) else {
             // A stream with that name brings a new view, which wakes the
             // group sooner.
             self.bury_at = Some(shard.now.saturating_add(NO_STREAM_WAIT));
