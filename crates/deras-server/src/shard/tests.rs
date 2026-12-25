@@ -41,11 +41,15 @@ fn an_empty_buffer_shrinks_back() {
 }
 
 #[test]
-fn a_buffer_holding_part_of_a_frame_keeps_its_room() {
+fn a_buffer_keeps_only_the_room_of_the_frame_it_is_in() {
     let mut input = Vec::with_capacity(1 << 20);
-    input.extend_from_slice(&[0; 100]);
-    make_room(&mut input, 200);
-    assert!(input.capacity() >= 1 << 20);
+    input.extend_from_slice(&[7; 100_000]);
+    make_room(&mut input, 200_000);
+    assert_eq!(input.capacity(), 200_000, "the frame before was larger");
+    assert_eq!(input, [7; 100_000]);
+    input.truncate(60_000);
+    make_room(&mut input, 200_000);
+    assert_eq!(input.capacity(), 200_000, "most of the room is used");
 }
 
 #[test]
@@ -61,7 +65,7 @@ fn a_large_frame_grows_the_buffer_as_its_bytes_arrive() {
     input.resize(input.capacity(), 0);
     let len = input.len();
     make_room(&mut input, needed);
-    assert!(input.capacity() >= 2 * len, "{}", input.capacity());
+    assert!(input.capacity() >= 4 * len, "{}", input.capacity());
     assert!(input.capacity() < needed, "{}", input.capacity());
 }
 

@@ -857,16 +857,18 @@ fn wake_at(session: &Session) -> Instant {
 }
 
 /// Makes room in `input` to read towards `needed` bytes. The buffer grows
-/// towards a large frame as its bytes arrive, at most doubling per read,
-/// not all at once on the word of a header; an empty one shrinks back.
+/// towards a large frame as its bytes arrive, at most fourfold per read, not
+/// all at once on the word of a header, and no further than the frame. Once
+/// the frame is done it shrinks back to what is left: each connection has
+/// such a buffer, and no budget counts them.
 fn make_room(input: &mut Vec<u8>, needed: usize) {
-    if input.is_empty() {
-        input.shrink_to(READ_BUFFER);
+    if input.len() < input.capacity() / 4 {
+        input.shrink_to(READ_BUFFER.max(input.len()));
     }
     let room = needed
         .saturating_sub(input.len())
-        .min(input.len().max(READ_BUFFER));
-    input.reserve(room);
+        .min(READ_BUFFER.max(3 * input.len()));
+    input.reserve_exact(room);
 }
 
 /// A connection's timer, armed for when it next has something to do.
