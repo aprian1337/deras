@@ -84,8 +84,8 @@ pub use error::Error;
 pub use message::{IntoMessage, Message, Record};
 pub use producer::{Delivery, LostRecords, Producer, ProducerBuilder, ProducerMetrics, Receipt};
 pub use queue::{
-    FromMessage, IntoOutcome, Outcome, Queue, QueueConsumer, QueueConsumerBuilder, QueueMessage,
-    QueueMetrics, Settling, StopHandle,
+    DeadLetter, DeadLetters, FromMessage, IntoOutcome, Outcome, Queue, QueueConsumer,
+    QueueConsumerBuilder, QueueMessage, QueueMetrics, Settling, StopHandle,
 };
 pub use subscription::{
     AlterSubscription, CreateSubscription, Retry, SubscriptionInfo, SubscriptionMode,

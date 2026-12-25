@@ -147,6 +147,13 @@ impl Message {
         self
     }
 
+    /// A message with this value, or with none.
+    pub(crate) fn of(value: Option<Bytes>) -> Self {
+        let mut message = Self::new(Bytes::new());
+        message.value = value;
+        message
+    }
+
     /// The value, if it has one.
     #[must_use]
     pub fn value(&self) -> Option<&[u8]> {

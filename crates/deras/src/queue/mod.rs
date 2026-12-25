@@ -5,6 +5,7 @@
 
 mod balance;
 mod consumer;
+mod dead;
 mod desk;
 mod message;
 mod run;
@@ -13,11 +14,13 @@ mod station;
 use deras_proto::error::ErrorCode;
 
 pub use consumer::{QueueConsumer, QueueConsumerBuilder, QueueMetrics, StopHandle};
+pub use dead::{DeadLetter, DeadLetters};
 pub use message::{FromMessage, IntoOutcome, Outcome, QueueMessage, Settling};
 pub(crate) use station::Shared;
 
 use crate::Error;
 use crate::client::{Client, Stream};
+use crate::consumer::Start;
 use crate::message::IntoMessage;
 use crate::producer::Receipt;
 use crate::subscription::{Spec, SubscriptionInfo};
@@ -128,6 +131,28 @@ impl Queue {
             .admin()
             .describe_subscription(self.stream.name(), &self.subscription)
             .await
+    }
+
+    /// Drops the messages before `to` that are not done, whether they wait or
+    /// a consumer has them, and returns how many: all there are for
+    /// [`Start::Latest`], and those published before a time for
+    /// [`Start::Timestamp`]. An ack for one of them no longer counts.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Admin::purge_subscription`](crate::Admin::purge_subscription).
+    pub async fn purge(&self, to: Start) -> Result<u64, Error> {
+        self.stream
+            .client()
+            .admin()
+            .purge_subscription(self.stream.name(), &self.subscription, to)
+            .await
+    }
+
+    /// The messages the queue gave up on.
+    #[must_use]
+    pub fn dead_letters(&self) -> DeadLetters {
+        DeadLetters::new(self)
     }
 
     /// Publishes a message and waits until it is on disk, as

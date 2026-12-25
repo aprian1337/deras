@@ -134,6 +134,7 @@ fn a_subscription_is_made_with_its_dead_letter_stream_and_kept() {
     assert_eq!(dead_letter, Some(dlq.uid));
     assert_eq!((dlq.partitions.len(), dlq.subjects.len()), (1, 0));
     assert_eq!(dlq.settings.get("retention_ms"), Some("-1"));
+    assert_eq!(dlq.settings.get("keep_unread"), Some("false"));
 
     // The next one finds the stream there.
     let shared = Subscribe::new(node.orders, "shipping");

@@ -729,3 +729,120 @@ async fn a_consumer_follows_its_subscription() {
     let created = queue.consumer().max_deliveries(3).build().await.unwrap();
     assert_eq!(created.subscription().setting("max_deliveries"), Some("3"));
 }
+
+#[tokio::test]
+async fn a_queue_is_purged() {
+    let (_broker, client, queue) = jobs(3).await;
+    numbers(&queue, 0..30, 30).await;
+    let mut consumer = queue
+        .consumer()
+        .concurrency(6)
+        .max_in_flight(6)
+        .build()
+        .await
+        .unwrap();
+    let held = next(&mut consumer).await;
+    assert_eq!(queue.purge(Start::Earliest).await.unwrap(), 0);
+    assert_eq!(queue.purge(Start::Latest).await.unwrap(), 30);
+    assert_eq!(backlog(&queue).await, 0);
+    assert!(matches!(held.ack().await, Err(Error::LockLost { .. })));
+    numbers(&queue, 30..31, 1).await;
+    // Those that it had taken are not known to be gone.
+    let last = loop {
+        let message = next(&mut consumer).await;
+        if text(&message) == "30" {
+            break message;
+        }
+        assert!(message.ack().await.is_err());
+    };
+    last.ack().await.unwrap();
+    let refused = queue
+        .purge(Start::Offset(deras::Offset::ZERO))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("offset"), "{refused}");
+    let refused = client.queue("jobs").subscription("other");
+    let refused = refused.purge(Start::Latest).await.unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::UNKNOWN_SUBSCRIPTION));
+}
+
+#[tokio::test]
+async fn dead_letters_are_listed_and_given_back() {
+    let (_broker, client, queue) = jobs(2).await;
+    let other = queue.clone().subscription("other");
+    other.create().await.unwrap();
+    assert!(queue.dead_letters().list(5).await.unwrap().is_empty());
+    assert_eq!(queue.dead_letters().redrive().await.unwrap(), 0);
+    let reject = async |queue: &Queue, count: u32| {
+        let mut consumer = queue.consumer().build().await.unwrap();
+        for _ in 0..count {
+            let message = next(&mut consumer).await;
+            let why = format!("no {}", text(&message));
+            message.reject(why).await.unwrap();
+        }
+        consumer.close().await;
+    };
+    for n in 0..5_u32 {
+        let message = Message::json(&n)
+            .unwrap()
+            .key(n.to_string())
+            .header("a", "b");
+        client.stream("jobs").publish(message).await.unwrap();
+    }
+    reject(&queue, 5).await;
+    reject(&other, 5).await;
+    let dead = client.admin();
+    timeout(PATIENCE, async {
+        while dead.describe_stream("jobs.dlq").await.unwrap().partitions[0]
+            .end_offset
+            .get()
+            < 10
+        {
+            sleep(5 * MS).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let letters = queue.dead_letters().list(100).await.unwrap();
+    assert_eq!(letters.len(), 5);
+    let first = &letters[0];
+    assert_eq!(
+        (first.stream.as_str(), first.subscription.as_str()),
+        ("jobs", "jobs")
+    );
+    assert_eq!((first.deliveries, first.reason.as_str()), (1, "rejected"));
+    let value = first.record.json::<u32>().unwrap();
+    assert_eq!(first.reason_text, Some(format!("no {value}")));
+    assert_eq!(queue.dead_letters().list(2).await.unwrap().len(), 2);
+
+    // Two first, and then the rest.
+    assert_eq!(queue.dead_letters().redrive_up_to(2).await.unwrap(), 2);
+    assert_eq!(queue.dead_letters().list(100).await.unwrap().len(), 3);
+    assert_eq!(queue.dead_letters().redrive().await.unwrap(), 3);
+    assert!(queue.dead_letters().list(100).await.unwrap().is_empty());
+    assert_eq!(other.dead_letters().list(100).await.unwrap().len(), 5);
+    let mut consumer = queue.consumer().build().await.unwrap();
+    let mut back = BTreeSet::new();
+    for _ in 0..5 {
+        let message = next(&mut consumer).await;
+        let headers: Vec<_> = message.record().headers().collect();
+        assert_eq!(headers, [("a", &b"b"[..])], "as it was published");
+        assert_eq!(message.record().key(), Some(text(&message).as_bytes()));
+        back.insert(text(&message));
+        message.ack().await.unwrap();
+    }
+    assert_eq!(back.len(), 5);
+
+    other.dead_letters().dismiss().await.unwrap();
+    assert!(other.dead_letters().list(100).await.unwrap().is_empty());
+    let nobody = queue.subscription("nobody").dead_letters();
+    assert!(nobody.list(1).await.unwrap().is_empty());
+    let none = client
+        .queue("none")
+        .dead_letters()
+        .list(1)
+        .await
+        .unwrap_err();
+    assert_eq!(none.code(), Some(ErrorCode::UNKNOWN_STREAM));
+}

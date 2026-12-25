@@ -11,8 +11,8 @@ use deras_proto::api::{
     self, AlterSubscriptionRequest, AlterSubscriptionResponse, ConfigChange, ConfigEntry,
     CreateSubscriptionRequest, CreateSubscriptionResponse, DeleteSubscriptionRequest,
     DeleteSubscriptionResponse, DescribeSubscriptionRequest, DescribeSubscriptionResponse, List,
-    ListSubscriptionsRequest, ListSubscriptionsResponse, Status, StreamRef,
-    SubscriptionDescription, SubscriptionStart,
+    ListSubscriptionsRequest, ListSubscriptionsResponse, PurgeSubscriptionRequest,
+    PurgeSubscriptionResponse, Status, StreamRef, SubscriptionDescription, SubscriptionStart,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::{Offset, StreamUid, SubscriptionUid};
@@ -313,6 +313,20 @@ pub(crate) async fn describe(
         .await
 }
 
+fn wire_start(start: Start) -> Result<SubscriptionStart, Error> {
+    match start {
+        Start::Earliest => Ok(SubscriptionStart::Earliest),
+        Start::Latest => Ok(SubscriptionStart::Latest),
+        Start::Timestamp(at) => Ok(SubscriptionStart::Timestamp(to_ms(at))),
+        Start::Offset(_) => Err(ConfigError::one(
+            "start",
+            "is an offset, and a subscription has all partitions of its stream: use `Earliest`, \
+             `Latest` or a time",
+        )
+        .into()),
+    }
+}
+
 /// What a subscription is made with.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Spec {
@@ -329,20 +343,6 @@ impl Spec {
         self.settings.push((name.to_owned(), value.to_string()));
     }
 
-    fn wire_start(&self) -> Result<SubscriptionStart, Error> {
-        match self.start.unwrap_or(Start::Earliest) {
-            Start::Earliest => Ok(SubscriptionStart::Earliest),
-            Start::Latest => Ok(SubscriptionStart::Latest),
-            Start::Timestamp(at) => Ok(SubscriptionStart::Timestamp(to_ms(at))),
-            Start::Offset(_) => Err(ConfigError::one(
-                "start",
-                "is an offset, and a subscription starts on every partition at once: use \
-                 `Earliest`, `Latest` or a time",
-            )
-            .into()),
-        }
-    }
-
     /// Creates the subscription `name` of `stream`.
     pub(crate) async fn create(
         &self,
@@ -350,7 +350,7 @@ impl Spec {
         stream: &str,
         name: &str,
     ) -> Result<SubscriptionInfo, Error> {
-        let start = self.wire_start()?;
+        let start = wire_start(self.start.unwrap_or(Start::Earliest))?;
         if let Some(filter) = &self.filter {
             consumer::check_filter(filter)?;
         }
@@ -485,6 +485,42 @@ impl Admin {
         self.cluster()
             .request("ListSubscriptions", &request, read_list)
             .await
+    }
+
+    /// Drops the messages before `to` that a subscription is not done with,
+    /// whether they wait or a consumer has them, and returns how many. The
+    /// stream keeps them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Server`] with `unknown_subscription` if there is none, and
+    /// [`Error::Config`] for an offset, since every partition has its own.
+    /// On an error, some partitions may be purged and others not.
+    pub async fn purge_subscription(
+        &self,
+        stream: &str,
+        name: &str,
+        to: Start,
+    ) -> Result<u64, Error> {
+        let to = wire_start(to)?;
+        let found = self.describe_subscription(stream, name).await?;
+        let route = self.cluster().stream(stream).await?;
+        let mut purged = 0;
+        for partition in &route.partitions {
+            let request = PurgeSubscriptionRequest::new(partition.uid, found.uid, to);
+            purged += self
+                .cluster()
+                .request("PurgeSubscription", &request, |meta| {
+                    let response = match wire::response::<PurgeSubscriptionResponse<'_>>(meta)? {
+                        Ok(response) => response,
+                        Err(refusal) => return Ok(Err(refusal)),
+                    };
+                    let refusal = Refusal::from_status(&response.status);
+                    Ok(refusal.map_or(Ok(response.purged), Err))
+                })
+                .await?;
+        }
+        Ok(purged)
     }
 
     /// Deletes a subscription and what it knows of its messages, and ends
