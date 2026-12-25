@@ -15,7 +15,41 @@ keywords = ["deras", "message-broker", "streaming", "queue", "pubsub"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
+bytes.workspace = true
 deras-proto.workspace = true
+fastrand.workspace = true
+futures-core.workspace = true
+opentelemetry = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "rt",
+  "sync",
+  "time",
+] }
+toml = { workspace = true, features = ["serde"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# Only by path, so that publishing leaves it out: it holds deras-server, which
+# is not on crates.io.
+deras-embedded = { path = "../deras-embedded" }
+opentelemetry.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[features]
+default = ["opentelemetry"]
+# Sends the W3C trace context of the current OpenTelemetry span with every
+# message, once a tracer provider is installed.
+opentelemetry = ["dep:opentelemetry"]
+# Exposes the client's decoding to the `client` fuzz target in fuzz/.
+fuzzing = []
 
 [lints]
 workspace = true
