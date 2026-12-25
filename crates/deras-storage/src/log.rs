@@ -1239,9 +1239,8 @@ impl<S: Fs> PartitionLog<S> {
         segments.only_memory(false);
         let file = self.direct_of(from);
         match (read, lacking.zip(file)) {
-            (Err(StorageError::Io { source, .. }), Some((lacking, file)))
-                if source.kind() == std::io::ErrorKind::WouldBlock =>
-            {
+            // Nothing else is read from a file meanwhile, so this is why.
+            (Err(StorageError::Io { .. }), Some((lacking, file))) => {
                 out.truncate(start);
                 Ok(Err(ColdRead { file, lacking }))
             }
