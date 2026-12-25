@@ -21,8 +21,13 @@ deras-core = { path = "crates/deras-core" }
 deras-storage = { path = "crates/deras-storage" }
 deras-meta = { path = "crates/deras-meta" }
 deras-term = { path = "crates/deras-term" }
+deras-release = { path = "crates/deras-release" }
 deras-server = { path = "crates/deras-server" }
 deras = { path = "crates/deras", version = "0.0.1" }
+# TLS (ADR 0004's one exception to pure Rust), and the signature of the
+# release list.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = "1.12.2"
 crc32c = "0.6.9"
 # Lock-free bounded queues for the rings between shards; already in the tree
@@ -35,6 +40,9 @@ futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 gungraun = "0.20.1"
 insta = { version = "1.49.0", default-features = false }
+# Times on the command line. Without a time zone database: the CLI reads and
+# writes UTC.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 lz4_flex = "0.14.2"
 # The API only: the SDK reads the current span to send its trace context.
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
