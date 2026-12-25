@@ -386,6 +386,12 @@ fn a_stopping_connection_answers_everything_that_ends_in_time() {
             shard.shutdown.trigger();
             compio::time::sleep(Duration::from_millis(20)).await;
             for id in [3, 4] {
+                {
+                    let early = answer(&mut client, &mut got, 0);
+                    let early = compio::time::timeout(Duration::from_millis(20), early).await;
+                    assert!(early.is_err(), "{id} is still under way");
+                }
+                got = Vec::with_capacity(4096);
                 let ends = async {
                     shard.hub.refuse_admin().await;
                     answer(&mut client, &mut got, 0).await
@@ -393,7 +399,8 @@ fn a_stopping_connection_answers_everything_that_ends_in_time() {
                 let ended = compio::time::timeout(DRAIN_GRACE / 2, ends).await;
                 assert_eq!(ended.unwrap(), Some(id));
             }
-            assert!(closed(&mut client).await);
+            let closed = compio::time::timeout(DRAIN_GRACE / 2, closed(&mut client)).await;
+            assert!(closed.unwrap(), "nothing is left to wait for");
         });
 }
 
