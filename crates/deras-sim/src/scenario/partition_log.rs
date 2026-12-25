@@ -852,8 +852,13 @@ impl State {
 
     /// Closes cleanly, crashes, and checks that every batch survived.
     async fn finish(&mut self) -> Result<(), Violation> {
-        // A halt armed near the end can interrupt the close: recover and close again.
-        for _ in 0..3 {
+        // A halt armed near the end, or while recovering from one, can
+        // interrupt the close: recover and close again.
+        for attempt in 0..=MAX_RECOVERY_CRASHES {
+            if attempt == MAX_RECOVERY_CRASHES {
+                // The last attempt runs with no halt armed.
+                self.fs.faults().halt_after(u64::MAX);
+            }
             let Some(log) = self.log.take() else {
                 return Err(self.violation("the log is not open".into()));
             };

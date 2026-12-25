@@ -657,10 +657,12 @@ impl State {
             .ok_or_else(|| {
                 self.violation(format!("a deleted segment ended at {next}, inside a batch"))
             })?;
-        // Retention runs only when no producer waits, so every batch but
-        // those of the active segment is acknowledged: deleting up to the
-        // next offset would delete the active segment.
-        if next == self.next_offset() {
+        // The active segment stays. Usually it holds the last batches, so
+        // nothing up to the next offset goes. After a crash that kept a new
+        // segment but none of its batches it is empty, and the sealed ones
+        // before it may all go.
+        let segments = self.log()?.segment_count();
+        if next == self.next_offset() && segments != 1 {
             return Err(self.violation("retention deleted the active segment".into()));
         }
         let bytes = self.held_bytes(self.start..end);

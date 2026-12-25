@@ -161,3 +161,13 @@ fn scenario_outcomes_are_pinned() {
     seed 3: trace 856b1aead39d2e54, 728 steps, Ok(())
     ");
 }
+
+/// Seeds a nightly run found: a crash keeps a new segment but none of its
+/// batches, and retention then deletes every segment before it.
+#[test]
+fn an_empty_active_segment_outlives_all_others() {
+    for seed in [24_974_492_512, 24_975_166_059, 24_974_945_443] {
+        let run = scenario::retention(seed);
+        assert!(run.outcome.result.is_ok(), "{:?}", run.outcome.result);
+    }
+}
