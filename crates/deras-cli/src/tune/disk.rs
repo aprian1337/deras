@@ -258,10 +258,41 @@ mod tests {
         assert_eq!(per_second(5, Duration::ZERO), 5_000_000_000);
         let ms = Duration::from_millis;
         assert_eq!(median(&mut [ms(9), ms(1), ms(5)]), ms(5));
+        assert_eq!(median(&mut [5, 4, 3, 2, 1].map(ms)), ms(3));
         assert_eq!(median(&mut []), Duration::ZERO);
         let mut buffer = Aligned::random(SMALL);
         assert_eq!(buffer.get().len(), SMALL);
         assert_eq!(buffer.get().as_ptr().align_offset(SMALL), 0);
+    }
+
+    #[test]
+    fn a_rate_counts_what_was_done_and_an_error_ends_it() {
+        let done = AtomicU64::new(0);
+        let started = Instant::now();
+        let each = Duration::from_millis(20);
+        let counted = rate(each, 2, SMALL, 1000, |_, _| {
+            done.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        let least = per_second(done.into_inner() * 1000, started.elapsed());
+        assert!(counted.unwrap() >= least && least > 0);
+        let error = rate(each, 2, SMALL, 1, |_, n| match n {
+            0 => Ok(()),
+            _ => Err(io::ErrorKind::StorageFull.into()),
+        });
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_is_written_is_read_back() {
+        let place = tempfile::NamedTempFile::new().unwrap();
+        let file = open(place.path()).unwrap();
+        let (mut written, mut read) = (Aligned::random(SMALL), Aligned::random(SMALL));
+        write_at(&file, written.get(), SMALL as u64).unwrap();
+        read_at(&file, read.get(), SMALL as u64).unwrap();
+        assert_eq!(written.get(), read.get());
+        assert!(read_at(&file, read.get(), 2 * SMALL as u64).is_err());
     }
 
     #[test]

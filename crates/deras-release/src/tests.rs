@@ -97,6 +97,17 @@ fn what_is_not_a_manifest_says_so() {
 }
 
 #[test]
+fn a_list_has_a_largest_size() {
+    let key = key(1);
+    let mut text = manifest().sign(&[&key]).into_bytes();
+    text.resize(MAX_MANIFEST_BYTES, b' ');
+    assert_eq!(open(&text, &trust(&[&key])), Ok(manifest()));
+    text.push(b' ');
+    let error = open(&text, &trust(&[&key])).unwrap_err();
+    assert_eq!(error, ManifestError::Format("it is too large".into()));
+}
+
+#[test]
 fn an_older_list_is_refused_and_an_expired_one_reported() {
     let manifest = manifest();
     let at = |text: &str| text.parse::<Timestamp>().unwrap();

@@ -130,6 +130,8 @@ exclude_re = [
   'tune/mod\.rs:\d+:26: replace == with != in run',
   # The stub for systems without statvfs, which CI does not test; the real one has a test.
   'replace free_bytes -> std::io::Result<u64> with Ok\((0|1)\)',
+  # The two halves of a byte share no bit, so | and ^ join them alike.
+  'replace \| with \^ in unhex',
   # A broker that is dropped stops the same way. The rest of `stop` is the error of a node that
   # had failed, which deras-server tests where a test can make a node fail.
   'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',

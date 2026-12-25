@@ -443,6 +443,12 @@ fn records_are_written_from_lines_files_and_whole_inputs() {
         .command(&["consume", "log", "--filter", "log.*"])
         .output();
     assert_eq!(read.unwrap().stdout, b"two\nlines\xff\n\n");
+    // It ends though the last record is not among those asked for.
+    let (read, _) = dev.run(&["consume", "log", "--filter", "log"]);
+    assert_eq!(read, "v::1\n\n1\n");
+    let one = ["consume", "log", "--follow", "--filter", "log.*", "-n", "1"];
+    let read = dev.command(&one).output();
+    assert_eq!(read.unwrap().stdout, b"two\nlines\xff\n\n");
 
     let missing = directory.path().join("none").to_str().unwrap().to_owned();
     let error = dev.fails(&["produce", "log", "--file", &missing]);
