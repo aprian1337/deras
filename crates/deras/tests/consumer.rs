@@ -250,10 +250,14 @@ async fn a_slow_consumer_holds_no_more_than_its_budget() {
         .build()
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    eventually("the server sends ahead", || {
+        consumer.metrics().buffered_bytes > 0
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
     // Batches of about 15 records.
     let held = consumer.metrics().buffered_bytes;
-    assert!((1..=70 * 1100).contains(&held), "{held}");
+    assert!(held <= 70 * 1100, "{held}");
     take(&mut consumer, RECORDS).await;
 }
 

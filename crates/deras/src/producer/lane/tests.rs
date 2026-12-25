@@ -235,6 +235,16 @@ async fn work_starts_when_there_is_some_and_its_wait_is_over() {
     assert_eq!(retries(&task), 0);
     let id = task.window.iter().next().unwrap().0;
     assert!(task.window.refuse(id, Refused::Retry).is_some());
+
+    // The client sends only so many again.
+    let later = Instant::now() + 60_000 * MS;
+    let budget = &task.context.cluster.budget;
+    while budget.spend().is_ok() {}
+    task.start_work(later);
+    assert!(task.work.is_none() && task.not_before > Some(later));
+    assert_eq!(retries(&task), 0);
+    task.context.cluster.budget.earn();
+    task.not_before = None;
     task.start_work(now + 30 * MS);
     assert!(task.work.is_some());
     assert_eq!(retries(&task), 1);
@@ -267,6 +277,35 @@ async fn batches_that_fail_together_wait_once() {
     task.not_before = Some(over);
     task.back_off(least);
     assert!(task.not_before.unwrap() > over, "that one is over");
+}
+
+/// An identity no batch was numbered with may be the one the producer's
+/// partitions share, unless there is one already.
+#[tokio::test]
+async fn an_identity_that_could_not_be_had_is_asked_for_again() {
+    let (mut task, now, _broker) = task().await;
+    let gone = || Done::Identity(Err(Error::Closed));
+    let lost = || {
+        Done::Identity(Err(Error::ConnectionLost {
+            address: "n".into(),
+            reason: "gone".into(),
+        }))
+    };
+    let _delivery = publish(&task, now);
+    task.finish(lost());
+    assert!(task.fresh && task.not_before.is_some());
+    seal(&task);
+    task.fill(now);
+    task.finish(lost());
+    assert!(!task.fresh, "a batch was numbered with another");
+    task.finish(gone());
+    assert_eq!(failed(&task), 1, "that cannot get better");
+    assert!(task.window.is_empty());
+
+    let identity = new_identity(&task.context.cluster).await.unwrap();
+    task.context.identity.set(identity).unwrap();
+    task.finish(lost());
+    assert!(!task.fresh, "the shared one is there");
 }
 
 /// What a refusal says about the next attempt.

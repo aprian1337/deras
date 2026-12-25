@@ -14,7 +14,7 @@ use bytes::Bytes;
 use deras_proto::api::{Credits, Position, SubscribePush, SubscribeRequest, SubscribeResponse};
 use deras_proto::batch::{self, Decoded, Limits, MIN_BATCH_LEN, PackedRecords};
 use deras_proto::error::{ErrorClass, ErrorCode};
-use deras_proto::frame::{Flags, Kind};
+use deras_proto::frame::Kind;
 use deras_proto::{Offset, PartitionUid, StreamUid};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, sleep, timeout};
@@ -263,7 +263,12 @@ impl Follower {
                         }
                     }
                     Some(SubscriptionEvent::Lost(error)) => return error.into(),
-                    None => return Error::Closed.into(),
+                    // The answer that accepted it was its last frame.
+                    None => return Error::ConnectionLost {
+                        address: open.address().to_owned(),
+                        reason: "the server ended the subscription as it began".into(),
+                    }
+                    .into(),
                 },
                 () = self.track.changed.notified() => {
                     if let Some(grant) = self.grant()
@@ -396,16 +401,10 @@ impl Follower {
         }
         let refusal = match wire::response::<SubscribeResponse<'_>>(&frame.meta).map_err(broken)? {
             Err(refusal) => refusal,
-            Ok(response) => match Refusal::from_status(&response.status) {
-                Some(refusal) => refusal,
-                None if frame.header.flags.contains(Flags::END) => {
-                    return Err(Error::ConnectionLost {
-                        address: open.address().to_owned(),
-                        reason: "the server ended the subscription as it began".into(),
-                    }
-                    .into());
-                }
-                None => {
+            Ok(response) => {
+                if let Some(refusal) = Refusal::from_status(&response.status) {
+                    refusal
+                } else {
                     if self.next.is_none() {
                         self.next = Some(response.offset);
                         self.track
@@ -416,7 +415,7 @@ impl Follower {
                     self.credit = credit;
                     return Ok(open);
                 }
-            },
+            }
         };
         let ended = Ended::from(refusal);
         if ended.stale {
@@ -558,10 +557,12 @@ impl Follower {
         if error.code() != Some(ErrorCode::OFFSET_OUT_OF_RANGE) {
             return error;
         }
-        let requested = match (self.next, self.start) {
-            (Some(next), _) => next,
-            (None, Position::Offset(offset)) => offset,
-            _ => return error,
+        let start = match self.start {
+            Position::Offset(offset) => Some(offset),
+            _ => None,
+        };
+        let Some(requested) = self.next.or(start) else {
+            return error;
         };
         let described = admin::describe(&self.shared.cluster, &self.shared.stream).await;
         let range = described.ok().and_then(|stream| {
@@ -595,7 +596,7 @@ mod tests {
     use deras_proto::batch::{
         BatchBuilder, BatchEncoder, Compression, Link, NewRecord, Seal, set_position,
     };
-    use deras_proto::frame::{self, RequestId};
+    use deras_proto::frame::{self, Flags, RequestId};
 
     use super::*;
 

@@ -126,4 +126,7 @@ exclude_re = [
   # A time lookup stops at a readable batch or at the visible end, and no damage starts at
   # either, so < reads the same as <=.
   'replace < with <= in Reader<F>::find_time',
+  # A broker that is dropped stops the same way. The rest of `stop` is the error of a node that
+  # had failed, which deras-server tests where a test can make a node fail.
+  'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',
 ]
