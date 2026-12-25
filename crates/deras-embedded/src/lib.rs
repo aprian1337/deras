@@ -375,3 +375,19 @@ async fn off_the_runtime<T: Send + 'static>(
         Err(e) => Err(BrokerError::start(e)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_is_due_is_done_when_an_advance_returns() {
+        let broker = Broker::start().await.unwrap();
+        broker.queue("jobs").await.unwrap();
+        for _ in 0..20 {
+            broker.advance(Duration::from_secs(1)).await;
+            let node = broker.node.as_ref().unwrap();
+            assert!(node.followed(node.ahead()));
+        }
+    }
+}

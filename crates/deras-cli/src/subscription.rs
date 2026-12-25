@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
-use deras::{Client, Start, SubscriptionInfo, SubscriptionPartition, SubscriptionSummary};
+use deras::{Client, Start, SubscriptionInfo, SubscriptionSummary};
 use deras_term::json::document;
 use deras_term::{Painter, Style, Table};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::timeout;
 
 use crate::cli::{
     Purge, Subscribe, SubscriptionAlter, SubscriptionCommand, SubscriptionDelete, SubscriptionName,
@@ -237,20 +237,17 @@ async fn look(client: &Client, stream: &str, found: &SubscriptionInfo) -> Seen {
     let Ok(mut consumer) = consumer else {
         return seen;
     };
-    let until = Instant::now() + LOOK;
-    while seen.oldest.len() < waiting.len()
-        && let Ok(Ok(record)) = timeout_at(until, consumer.recv()).await
-    {
-        seen.oldest
-            .entry(record.partition())
-            .or_insert_with(|| record.timestamp());
-    }
+    let look = async {
+        while seen.oldest.len() < waiting.len()
+            && let Ok(record) = consumer.recv().await
+        {
+            seen.oldest
+                .entry(record.partition())
+                .or_insert_with(|| record.timestamp());
+        }
+    };
+    let _ = timeout(LOOK, look).await;
     seen
-}
-
-fn ready(partition: &SubscriptionPartition) -> u64 {
-    let busy = partition.in_flight + partition.waiting + partition.dying;
-    partition.backlog.saturating_sub(busy)
 }
 
 /// Consumers attached: each is to every partition.
@@ -294,7 +291,7 @@ fn text(stream: &str, found: &SubscriptionInfo, seen: &Seen, painter: Painter) -
     for partition in &found.partitions {
         partitions.row([
             partition.index.to_string(),
-            ready(partition).to_string(),
+            partition.ready().to_string(),
             partition.in_flight.to_string(),
             partition.waiting.to_string(),
             partition.dying.to_string(),
@@ -331,7 +328,7 @@ fn json(stream: &str, found: &SubscriptionInfo, seen: &Seen) -> String {
             let mut item = partitions.object();
             item.uint("partition", partition.index.into());
             item.uint("backlog", partition.backlog);
-            item.uint("ready", ready(partition));
+            item.uint("ready", partition.ready());
             item.uint("in_flight", partition.in_flight);
             item.uint("waiting", partition.waiting);
             item.uint("dying", partition.dying);

@@ -507,10 +507,10 @@ async fn watch(
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        if shared.stopping().is_some() || shared.cluster.is_closed() {
+        if shared.stopping().is_some() {
             return;
         }
-        // The next look may go better.
+        // The next look may go better, or the consumer ends.
         let Ok(now) = shared.cluster.stream(&shared.stream).await else {
             continue;
         };

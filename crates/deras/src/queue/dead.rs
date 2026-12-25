@@ -29,6 +29,8 @@ const ORIGIN: &str = "x-deras-origin-";
 
 /// Dead letters given back at a time, before the next wait for theirs.
 const AT_ONCE: usize = 256;
+/// Dead letters held at once: so many on their way, and as many read ahead.
+const MOST_HELD: u32 = 512;
 
 /// A message that a queue gave up on.
 #[derive(Clone, Debug)]
@@ -270,7 +272,7 @@ impl DeadLetters {
             // They end here, however often one is looked at.
             .dead_letter(false)
             .setting("max_deliveries", "-1")
-            .max_in_flight(u32::try_from(2 * AT_ONCE).unwrap_or(u32::MAX))
+            .max_in_flight(MOST_HELD)
             .max_in_flight_bytes(ByteSize::mib(16))
     }
 

@@ -133,6 +133,25 @@ fn a_group_asks_for_more_only_if_somebody_can_take_it() {
 }
 
 #[test]
+fn what_the_window_leaves_behind_is_counted() {
+    let config = with(|c| (c.max_in_flight, c.max_strays) = (2, 10));
+    let mut world = World::new(config, keyed(&[0; 12]));
+    world.attach(1, 2);
+    for offset in 0..12 {
+        load(&mut world, offset..offset + 1);
+        let mut handed = Vec::new();
+        world.group.fill(world.now, WALL, &mut handed);
+        world.give(offset, &handed[0]);
+        if offset > 0 {
+            world.settle(offset, offset, 1, How::Ack);
+        }
+    }
+    assert_eq!(world.group.strays(), 1);
+    world.settle(0, 0, 1, How::Ack);
+    assert_eq!(world.group.strays(), 0);
+}
+
+#[test]
 fn a_full_window_without_room_for_strays_is_read_no_further() {
     let config = with(|c| (c.max_in_flight, c.max_strays) = (2, 0));
     let mut world = World::new(config, keyed(&[0; 12]));

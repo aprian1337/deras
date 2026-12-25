@@ -259,10 +259,7 @@ impl Shared {
     /// server said so, and moves room to where messages wait.
     fn note(&self, station: &Station, held: usize, waiting: Option<u32>, confirmed: Option<u32>) {
         let mut rooms = lock(&self.rooms);
-        let Some(room) = rooms
-            .iter_mut()
-            .find(|room| room.station.uid == station.uid)
-        else {
+        let Some(room) = room_of(&mut rooms, station) else {
             return;
         };
         room.part.held = u32::try_from(held).unwrap_or(u32::MAX);
@@ -292,10 +289,8 @@ impl Shared {
     /// Notes that the server believes in no more room than `room`, if that
     /// is news.
     fn confirm(&self, station: &Station, room: u32) {
-        let is_news = lock(&self.rooms)
-            .iter()
-            .any(|other| other.station.uid == station.uid && other.part.room != room);
-        if is_news {
+        let known = room_of(&mut lock(&self.rooms), station).map(|room| room.part.room);
+        if known.is_some_and(|known| known != room) {
             let held = station.desk().len();
             self.note(station, held, None, Some(room));
         }
@@ -541,7 +536,7 @@ impl Attendant {
                 return Err(ended.error);
             }
             let delay = backoff.next(ended.after);
-            if deadline.is_some_and(|deadline| Instant::now() + delay >= deadline) {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(ended.error);
             }
             tracing::debug!(
@@ -691,10 +686,20 @@ impl Station {
     fn capacity(&self, shared: &Shared, strangers: usize) -> Credits {
         let room = self.room.load(Ordering::Relaxed);
         let records = room.saturating_sub(u32::try_from(strangers).unwrap_or(u32::MAX));
-        let part = u128::from(shared.share.bytes()) * u128::from(records)
-            / u128::from(shared.settings.max_in_flight.max(1));
-        Credits::new(records, u64::try_from(part).unwrap_or(u64::MAX).max(1))
+        credits(records, shared.settings.max_in_flight, shared.share.bytes())
     }
+}
+
+fn room_of<'a>(rooms: &'a mut [Room], station: &Station) -> Option<&'a mut Room> {
+    let mut rooms = rooms.iter_mut();
+    rooms.find(|room| room.station.uid == station.uid)
+}
+
+/// Room for `records` of the `total` a consumer may hold, with their part of
+/// its `bytes`.
+fn credits(records: u32, total: u32, bytes: u64) -> Credits {
+    let part = u128::from(bytes) * u128::from(records) / u128::from(total.max(1));
+    Credits::new(records, u64::try_from(part).unwrap_or(u64::MAX).max(1))
 }
 
 /// Reads the messages of a push: every record with how it was handed out.
@@ -766,10 +771,13 @@ async fn wind_up(shared: &Shared, station: &Station, events: &mpsc::UnboundedSen
         sleep(every).await;
     }
     // What the application still has goes back when the consumer detaches.
-    let deadline = Instant::now() + LAST_WORDS;
-    while !station.desk().is_told() && Instant::now() < deadline {
-        sleep(every).await;
-    }
+    let told = async {
+        while !station.desk().is_told() {
+            sleep(every).await;
+        }
+    };
+    // Whatever is not told by then never will be.
+    let _ = timeout(LAST_WORDS, told).await;
 }
 
 /// Tells the server what the application decided, renews locks, and changes
@@ -935,16 +943,20 @@ async fn send(
             });
         }
     };
+    Err(refused(refusal))
+}
+
+fn refused(refusal: Refusal) -> Unsettled {
     let after = refusal
         .retry_after_ms
         .map(|ms| Duration::from_millis(ms.into()));
-    Err(Unsettled {
+    Unsettled {
         retry: !matches!(refusal.code.class(), None | Some(ErrorClass::Fatal)),
         // It was refused as a whole.
         arrived: false,
         after,
         error: refusal.into_error("Settle"),
-    })
+    }
 }
 
 fn settlement(line: &Line) -> Settlement<'_> {
@@ -961,4 +973,25 @@ fn settlement(line: &Line) -> Settlement<'_> {
         }
     };
     Settlement::new(Offset::new(line.base), line.count, line.attempt, verdict)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_of_the_room_comes_with_its_part_of_the_bytes() {
+        assert_eq!(credits(25, 100, 1000), Credits::new(25, 250));
+        assert_eq!(credits(0, 100, 1000), Credits::new(0, 1));
+        assert_eq!(credits(0, 0, 1000), Credits::new(0, 1));
+    }
+
+    #[test]
+    fn a_settlement_that_can_still_work_is_sent_again() {
+        let retries = |code| refused(Refusal::new(code, None, Some(7)));
+        let busy = retries(ErrorCode::SERVER_BUSY);
+        assert!(busy.retry && !busy.arrived);
+        assert_eq!(busy.after, Some(Duration::from_millis(7)));
+        assert!(!retries(ErrorCode::UNKNOWN_SUBSCRIPTION).retry);
+    }
 }

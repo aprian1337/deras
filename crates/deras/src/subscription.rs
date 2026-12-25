@@ -140,6 +140,16 @@ pub struct SubscriptionPartition {
     pub consumers: u32,
 }
 
+impl SubscriptionPartition {
+    /// Messages that could go out now, and delayed ones that no consumer
+    /// asked for yet.
+    #[must_use]
+    pub fn ready(&self) -> u64 {
+        let busy = self.in_flight + self.waiting + self.dying;
+        self.backlog.saturating_sub(busy)
+    }
+}
+
 /// A subscription, its settings, and where it stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -198,10 +208,9 @@ impl SubscriptionInfo {
     /// asked for yet.
     #[must_use]
     pub fn ready(&self) -> u64 {
-        let busy = |p: &SubscriptionPartition| p.in_flight + p.waiting + p.dying;
         self.partitions
             .iter()
-            .map(|p| p.backlog.saturating_sub(busy(p)))
+            .map(SubscriptionPartition::ready)
             .sum()
     }
 
@@ -685,5 +694,48 @@ impl AlterSubscription {
                 },
             )
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_ready_is_what_nobody_has_and_nothing_holds_back() {
+        let mut partition = SubscriptionPartition {
+            backlog: 20,
+            in_flight: 2,
+            waiting: 3,
+            dying: 4,
+            ..SubscriptionPartition::default()
+        };
+        assert_eq!(partition.ready(), 11);
+        partition.backlog = 1;
+        assert_eq!(partition.ready(), 0, "each number is read alone");
+        let info = SubscriptionInfo {
+            name: "work".into(),
+            id: String::new(),
+            epoch: 1,
+            mode: SubscriptionMode::Shared,
+            filter: None,
+            settings: Vec::new(),
+            partitions: vec![
+                SubscriptionPartition {
+                    backlog: 20,
+                    ..partition
+                };
+                3
+            ],
+            uid: SubscriptionUid::new(1),
+            stream: StreamUid::new(1),
+        };
+        let sums = [
+            info.backlog(),
+            info.ready(),
+            info.in_flight(),
+            info.waiting(),
+        ];
+        assert_eq!(sums, [60, 33, 6, 9]);
     }
 }

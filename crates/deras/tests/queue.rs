@@ -800,6 +800,17 @@ async fn dead_letters_are_listed_and_given_back() {
     other.create().await.unwrap();
     assert!(queue.dead_letters().list(5).await.unwrap().is_empty());
     assert_eq!(queue.dead_letters().redrive().await.unwrap(), 0);
+    // One that keeps none has none, and one that is not there is an error.
+    let bare = client.queue("bare");
+    let none = bare.consumer().dead_letter(false);
+    none.build().await.unwrap().close().await;
+    assert!(bare.dead_letters().list(5).await.unwrap().is_empty());
+    let missing = client.queue("missing").dead_letters().list(5).await;
+    let missing = missing.unwrap_err();
+    assert_eq!(missing.code(), Some(ErrorCode::UNKNOWN_STREAM));
+    // Why it cannot be made, and not that it is missing.
+    let misnamed = client.queue("not a name").create().await.unwrap_err();
+    assert_eq!(misnamed.code(), Some(ErrorCode::INVALID_REQUEST));
     let reject = async |queue: &Queue, count: u32| {
         let mut consumer = queue.consumer().build().await.unwrap();
         for _ in 0..count {
@@ -922,16 +933,85 @@ async fn room_survives_connections_that_break() {
     let consumer = consumer.build().await.unwrap();
     let handle = consumer.stop_handle();
     let work = tokio::spawn(consumer.consume(|_: u32| async {}));
-    for _ in 0..30 {
-        sleep(5 * MS).await;
-        network.cut();
+    let left = async || backlog(&queue).await;
+    // Where the room is when it gets quiet differs from time to time.
+    while let before @ 1.. = left().await {
+        for _ in 0..10 {
+            sleep(5 * MS).await;
+            network.cut();
+        }
+        let progress = async {
+            while before.saturating_sub(left().await) < 20.min(before) {
+                sleep(5 * MS).await;
+            }
+        };
+        timeout(PATIENCE, progress).await.unwrap();
     }
-    let all = async {
+    handle.stop();
+    timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
+}
+
+/// The application may still settle what it has once the consumer stops, and
+/// a consumer that cannot have the queue says so at once.
+#[tokio::test]
+async fn a_consumer_that_stops_waits_for_what_is_out() {
+    let (_broker, client, queue) = jobs(1).await;
+    let alone = client.admin().create_subscription("jobs", "alone");
+    let alone = alone.mode(SubscriptionMode::Exclusive);
+    alone.create().await.unwrap();
+    numbers(&queue, 0..1, 1).await;
+    let alone = queue.clone().subscription("alone");
+    let mut consumer = alone.consumer().build().await.unwrap();
+    let message = next(&mut consumer).await;
+    let refused = timeout(Duration::from_secs(1), alone.consumer().build()).await;
+    let refused = refused.expect("it says so at once").unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::SUBSCRIPTION_IN_USE));
+    let closing = tokio::spawn(consumer.close());
+    sleep(100 * MS).await;
+    message.ack().await.unwrap();
+    timeout(PATIENCE, closing).await.unwrap().unwrap();
+    assert_eq!(backlog(&alone).await, 0);
+}
+
+/// A consumer whose connection breaks while it starts tries again.
+#[tokio::test]
+async fn a_consumer_starts_through_connections_that_break() {
+    let broker = Broker::start().await.unwrap();
+    let steady = quick(broker.address()).await;
+    queue_of(&steady, 4).await;
+    let network = Arc::new(Network::new(broker.address()).await);
+    let client = quick(network.address()).await;
+    let breaking = Arc::clone(&network);
+    let breaks = tokio::spawn(async move {
+        loop {
+            sleep(4 * MS).await;
+            breaking.cut();
+        }
+    });
+    for _ in 0..30 {
+        let consumer = client.queue("jobs").consumer().build();
+        drop(timeout(PATIENCE, consumer).await.unwrap().unwrap());
+    }
+    breaks.abort();
+}
+
+/// What a handler settled itself is not settled again when it returns.
+#[tokio::test]
+async fn a_message_is_settled_once() {
+    let (_broker, _client, queue) = jobs(1).await;
+    numbers(&queue, 0..5, 5).await;
+    let consumer = queue.consumer().build().await.unwrap();
+    let handle = consumer.stop_handle();
+    let handler = async |message: QueueMessage| message.ack().await;
+    let work = tokio::spawn(consumer.consume(handler));
+    let empty = async {
         while backlog(&queue).await > 0 {
             sleep(5 * MS).await;
         }
     };
-    timeout(PATIENCE, all).await.unwrap();
+    timeout(PATIENCE, empty).await.unwrap();
     handle.stop();
     timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
+    let metrics = handle.metrics();
+    assert_eq!((metrics.acked, metrics.lost), (5, 0));
 }

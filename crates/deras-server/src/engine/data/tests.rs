@@ -1917,6 +1917,18 @@ fn a_reader_that_takes_nothing_is_pushed_no_more_than_two_pushes() {
     assert_eq!(shard.unsent.used(), 0);
 }
 
+/// The pages on subscriptions and on memory give these.
+#[test]
+fn the_budgets_are_as_documented() {
+    let config = DataConfig::DEFAULT;
+    let budgets = [
+        config.max_unwritten_bytes,
+        config.max_unsent_bytes,
+        config.max_waiting_bytes,
+    ];
+    assert_eq!(budgets.map(|bytes| bytes >> 20), [32, 32, 64]);
+}
+
 #[test]
 fn readers_get_little_at_a_time_while_too_much_is_unsent() {
     let one = sample::batch(P, &["orders.eu"], &vec![b'v'; 30_000], WALL, None).unwrap();

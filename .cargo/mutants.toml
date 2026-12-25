@@ -171,4 +171,9 @@ exclude_re = [
   'replace (&& with \|\||< with <=) in Shares<S, R>::advance',
   # The largest batch of dead letters, to the byte.
   'replace < with <= in Member<R>::bury',
+  # Whether a warning is logged that a subscription keeps the settings it was created with.
+  'queue/consumer\.rs:\d+:\d+: replace != with == in QueueConsumerBuilder::build',
+  # A broker that answers one question about dead letters and fails the next with another error:
+  # the question after it fails the same way.
+  'replace match guard error\.code\(\) == Some\(ErrorCode::UNKNOWN_(STREAM|SUBSCRIPTION)\) with true in DeadLetters::waiting',
 ]

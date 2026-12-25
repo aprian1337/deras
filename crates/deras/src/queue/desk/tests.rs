@@ -494,26 +494,116 @@ proptest! {
     }
 }
 
-/// Acks go out in as few lines as they can, whatever order the handlers end
-/// in.
-#[test]
-fn acks_go_out_as_ranges() {
-    let now = Instant::now();
-    let mut desk: Desk<usize> = Desk::new(ms(LOCK), None, Lanes::None);
+/// A desk whose application is at work on messages `0..count`, each two
+/// offsets apart, which came at `now`.
+fn at_work(count: u64, auto_touch: Option<Duration>, now: Instant) -> (Desk<usize>, Vec<Receipt>) {
+    let mut desk = Desk::new(ms(LOCK), auto_touch, Lanes::None);
     let mut told = Vec::new();
-    let mut receipts = Vec::new();
-    for offset in 0..6 {
+    let mut take = |offset| {
         let arrival = desk.arrive((offset, 1), None, ms(LOCK), now, &mut told);
         let Arrival::New(receipt) = arrival else {
             panic!("it is new");
         };
         assert!(desk.take(receipt, now));
-        receipts.push(receipt);
-    }
+        receipt
+    };
+    let receipts = (0..count).map(&mut take).collect();
+    (desk, receipts)
+}
+
+/// Acks go out in as few lines as they can, whatever order the handlers end
+/// in, and nothing is told before it is answered.
+#[test]
+fn acks_go_out_as_ranges() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work(6, None, now);
+    let mut told = Vec::new();
+    assert!(desk.is_told());
     for at in [4, 2, 5, 0, 1, 3] {
-        assert!(desk.settle(receipts[at], Verdict::Ack, None).is_ok());
+        assert!(desk.settle(receipts[at], Verdict::Ack, Some(at)).is_ok());
     }
+    assert!(!desk.is_told());
     let lines = desk.next(now, &mut told);
     let ranges: Vec<_> = lines.iter().map(|line| (line.base, line.count)).collect();
     assert_eq!(ranges, [(0, 6)]);
+    assert!(!desk.is_told());
+    desk.answered(&[(1, 1)], &mut told);
+    assert!(desk.is_told());
+    let lost: Vec<_> = told
+        .iter()
+        .filter(|(_, fate)| *fate != Fate::Counted)
+        .collect();
+    assert_eq!(lost, [&(1, Fate::Lost { unsure: false })]);
+}
+
+#[test]
+fn acks_after_something_else_are_ranges_too() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work(5, None, now);
+    for (at, verdict) in [
+        (4, Verdict::Nack(None)),
+        (3, Verdict::Reject(None)),
+        (2, Verdict::Ack),
+        (0, Verdict::Ack),
+        (1, Verdict::Ack),
+    ] {
+        assert!(desk.settle(receipts[at], verdict, None).is_ok());
+    }
+    let lines = desk.next(now, &mut Vec::new());
+    let ranges: Vec<_> = lines.iter().map(|line| (line.base, line.count)).collect();
+    assert_eq!(ranges, [(4, 1), (3, 1), (0, 3)]);
+}
+
+#[test]
+fn what_nobody_began_goes_back_as_a_range() {
+    let now = Instant::now();
+    let mut desk: Desk<usize> = Desk::new(ms(LOCK), None, Lanes::None);
+    for offset in 0..5 {
+        desk.arrive((offset, 1), None, ms(LOCK), now, &mut Vec::new());
+    }
+    desk.release_untaken();
+    let lines = desk.next(now, &mut Vec::new());
+    let ranges: Vec<_> = lines.iter().map(|line| (line.base, line.count)).collect();
+    assert_eq!(ranges, [(0, 5)]);
+}
+
+#[test]
+fn a_request_has_only_so_many_lines() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work(2 * MAX_SETTLEMENTS as u64 + 2, None, now);
+    for receipt in receipts.iter().step_by(2) {
+        assert!(desk.settle(*receipt, Verdict::Ack, None).is_ok());
+    }
+    assert_eq!(desk.next(now, &mut Vec::new()).len(), MAX_SETTLEMENTS);
+    desk.answered(&[], &mut Vec::new());
+    assert_eq!(desk.next(now, &mut Vec::new()).len(), 1);
+}
+
+#[test]
+fn locks_are_renewed_until_one_is_lost() {
+    let now = Instant::now();
+    let (mut desk, _) = at_work(2, Some(ms(10_000)), now);
+    assert_eq!(desk.next_touch(), Some(now + ms(LOCK / 2)));
+    let touched = |desk: &mut Desk<usize>, at| {
+        let lines = desk.next(now + ms(at), &mut Vec::new());
+        lines
+            .iter()
+            .map(|line| (line.base, line.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(touched(&mut desk, LOCK / 2), [(0, 2)]);
+    desk.answered(&[(0, 1)], &mut Vec::new());
+    // The other has its lock from the renewal on.
+    assert_eq!(touched(&mut desk, LOCK / 2 + 1), []);
+    assert_eq!(touched(&mut desk, LOCK), [(1, 1)]);
+}
+
+#[test]
+fn whoever_waits_is_told_when_the_desk_is_cleared() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work(3, None, now);
+    assert!(desk.settle(receipts[0], Verdict::Ack, Some(7)).is_ok());
+    assert!(desk.touch(receipts[1], None, Some(8)).is_ok());
+    assert_eq!(desk.clear(), [7, 8]);
+    assert!(desk.is_told());
 }

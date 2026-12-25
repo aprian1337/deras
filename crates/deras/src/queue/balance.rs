@@ -113,6 +113,8 @@ mod tests {
         // Two share, and what the smaller one does not need goes on.
         let busy = [part(4, 1, 0), part(4, 4, 90), idle];
         assert_eq!(share_out(12, &busy, 0), [1, 11, 0]);
+        let busy = [part(0, 0, 6), part(0, 0, 90), part(0, 0, 1)];
+        assert_eq!(share_out(15, &busy, 0), [6, 8, 1]);
         assert_eq!(share_out(5, &[], 0), [] as [u32; 0]);
     }
 
@@ -120,12 +122,22 @@ mod tests {
     fn room_is_given_once_it_is_free() {
         let parts = [part(4, 4, 0), part(4, 4, 0)];
         assert_eq!(plan(8, &parts, 0), [], "nobody waits");
+        let parts = [part(4, 0, 0), part(2, 2, 0)];
+        assert_eq!(plan(8, &parts, 0), [], "whatever is free");
         let parts = [part(4, 0, 0), part(4, 4, 9)];
         assert_eq!(plan(8, &parts, 0), [(0, 0)], "first it is taken away");
         let parts = [part(0, 0, 0), part(4, 4, 9)];
         assert_eq!(plan(8, &parts, 0), [(1, 8)]);
         let parts = [part(2, 3, 0), part(4, 4, 9)];
         assert_eq!(plan(8, &parts, 0), [(1, 5)], "as far as it is empty");
+        let parts = [part(2, 0, 0), part(4, 4, 9)];
+        assert_eq!(plan(4, &parts, 0), [], "it has all it can get");
+        let parts = [part(1, 0, 9), part(1, 0, 9)];
+        assert_eq!(
+            plan(10, &parts, 0),
+            [(0, 5), (1, 5)],
+            "no more than its share"
+        );
     }
 
     #[test]
