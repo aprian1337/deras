@@ -233,9 +233,10 @@ pub(crate) async fn walk<F: File>(
                 // and that much is left in the file.
                 let rest = usize::try_from(available).unwrap_or(usize::MAX) - have;
                 let want = (needed - have).max(bounds.chunk.min(rest));
+                // A step that brings too little fails or brings more next time.
                 bounds
                     .source
-                    .read_exact_at(bounds.end, scratch, base + have as u64, want)
+                    .read_most_at(bounds.end, scratch, base + have as u64, want)
                     .await
                     .map_err(StorageError::io("read segment"))?;
             }

@@ -24,8 +24,8 @@ use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog,
     PendingAppends, Recovery, Retained, Retention, RetentionReason, SEAL_LEN, SEAL_MAGIC,
-    STATE_FILE_NAMES, SealError, SegmentCache, SegmentCacheConfig, StorageError, TailCache,
-    file_name,
+    STATE_FILE_NAMES, SealError, SegmentCache, SegmentCacheConfig, SegmentCacheStats, StorageError,
+    TailCache, file_name,
 };
 use support::{PARTITION, partition_fs, produced, seal_trailer, segment_cache};
 
@@ -292,9 +292,10 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
 }
 
 /// Reading every batch beside other work brings the same bytes as waiting
-/// for the file does, and the cache counts what was read.
+/// for the file does, a block at a time, and the cache counts what was read.
 #[test]
 fn cold_reads_bring_what_reads_that_wait_do() {
+    const BLOCK: usize = 4096;
     let fs = partition_fs();
     let mut tail = TailCache::new(0);
     block_on(async {
@@ -308,41 +309,59 @@ fn cold_reads_bring_what_reads_that_wait_do() {
         let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
 
         let mut config = SegmentCacheConfig::DEFAULT;
-        config.capacity_bytes = 1 << 20;
-        (config.block_bytes, config.read_bytes) = (4096, 2 * 4096);
+        config.capacity_bytes = 160 * BLOCK;
+        (config.block_bytes, config.read_bytes) = (BLOCK, BLOCK);
         config.read_ahead_bytes = 0;
         let mut segments = SegmentCache::new(config).unwrap();
+        assert_eq!(segments.cold_reads(), 16, "a tenth is for new blocks");
+        let mut other = SegmentCache::new(config).unwrap();
         let mut landing = DirectBuf::new(config.read_bytes);
         let before = fs.stats();
         let (mut out, mut next) = (Vec::new(), Offset::ZERO);
-        let (mut cold, mut blocks) = (0, 0);
+        let (mut cold, mut lacked) = (0, false);
         while next < log.committed_offset() {
             let read = log
                 .read_or_cold(next, 1 << 20, &mut out, &mut tail, &mut segments)
                 .await
                 .unwrap();
             match read {
-                Ok(read) => next = read.next_offset,
+                Ok(read) => (next, lacked) = (read.next_offset, false),
                 Err(lacking) => {
-                    // A read that is cut short brings nothing, and is made again.
-                    if cold == 0 {
+                    cold += 1;
+                    assert!(!lacked || cold <= 3, "what is in memory is read first");
+                    lacked = true;
+                    // A read that is cut short brings nothing, nor does one
+                    // for another cache, and both are made again.
+                    if cold == 1 {
                         fs.faults().short_next_read(512);
                     }
-                    cold += 1;
-                    let read = fs.stats().bytes_read;
                     let landed = lacking.run(landing).await;
-                    blocks += (fs.stats().bytes_read - read).div_ceil(4096);
-                    segments.keep_cold(&landed);
+                    let cache = if cold == 2 { &mut other } else { &mut segments };
+                    cache.keep_cold(&landed);
                     landing = landed.into_landing();
                 }
             }
         }
         assert_eq!(out, all);
+        assert_eq!(other.stats(), SegmentCacheStats::default());
         let (stats, files) = (segments.stats(), fs.stats());
         assert_eq!(files.reads - before.reads, cold);
-        assert_eq!(stats.reads, cold - 1, "all but the one cut short");
-        assert_eq!(stats.read_bytes, files.bytes_read - before.bytes_read - 512);
-        assert_eq!(stats.misses, blocks - 1);
+        assert_eq!(stats.reads, cold - 2);
+        assert_eq!(stats.misses, cold - 2, "one block each");
+        let first = BLOCK as u64;
+        assert_eq!(
+            stats.read_bytes,
+            files.bytes_read - before.bytes_read - 512 - first
+        );
+
+        // A cache too small for reads beside each other waits for the file.
+        config.read_bytes = 32 * BLOCK;
+        let mut segments = SegmentCache::new(config).unwrap();
+        assert_eq!(segments.cold_reads(), 0);
+        let read = log
+            .read_or_cold(Offset::ZERO, 1, &mut out, &mut tail, &mut segments)
+            .await;
+        assert_eq!(read.unwrap().unwrap().count, 1);
     });
 }
 
