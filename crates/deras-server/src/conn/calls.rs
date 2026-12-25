@@ -73,6 +73,7 @@ pub(super) enum Kind {
         started: bool,
     },
     Settle,
+    Purge,
 }
 
 /// One partition of a request.

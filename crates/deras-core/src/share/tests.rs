@@ -378,7 +378,7 @@ fn a_message_dies_at_its_limit_and_is_kept_until_it_is_copied() {
     world.group.buried(0);
     world.commit();
     assert_eq!(world.group.oldest(), 1);
-    assert_eq!(world.group.counts().dropped, [0, 1, 0, 0]);
+    assert_eq!(world.group.counts().dropped, [0, 1, 0, 0, 0]);
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn without_a_dead_letter_stream_the_message_is_dropped_and_counted() {
     world.settle(0, 0, 1, How::Reject(None));
     world.commit();
     assert_eq!(world.group.oldest(), 1);
-    assert_eq!(world.group.counts().dropped, [1, 0, 0, 0]);
+    assert_eq!(world.group.counts().dropped, [1, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn a_restart_at_the_last_delivery_drops_what_no_stream_takes() {
     world.fill();
     world.restart();
     assert_eq!(world.group.next_burial(), None);
-    assert_eq!(world.group.counts().dropped, [0, 1, 0, 0]);
+    assert_eq!(world.group.counts().dropped, [0, 1, 0, 0, 0]);
     world.attach(1, 1);
     assert_eq!(runs(&world.fill()), [(1, 1, 1, 1)], "the next goes out");
     assert_eq!(world.group.oldest(), 1);
@@ -646,12 +646,34 @@ fn what_retention_removes_is_counted() {
     world.commit();
     // 0, 2, 3, 4 and 5 to 9: 1 was done.
     assert_eq!((removed, world.group.oldest()), (9, 10));
-    assert_eq!(world.group.counts().dropped, [0, 0, 0, 9]);
+    assert_eq!(world.group.counts().dropped, [0, 0, 0, 9, 0]);
     assert_eq!(
         world.settle(3, 4, 1, How::Ack),
         [Range { base: 3, last: 4 }]
     );
     assert_eq!(runs(&world.fill()), [(1, 10, 14, 1)]);
+}
+
+#[test]
+fn a_purge_drops_what_waits_and_what_is_out() {
+    let mut world = World::plain(20);
+    world.attach(1, 5);
+    world.fill();
+    world.settle(0, 0, 1, How::Nack(None));
+    world.settle(1, 1, 1, How::Ack);
+    world.settle(2, 2, 1, How::Reject(None));
+    assert_eq!(world.group.purge_below(0), 0);
+    // 0, 2, 3, 4 and 5 to 19.
+    assert_eq!(world.group.purge_below(20), 19);
+    world.commit();
+    assert_eq!(world.group.oldest(), 20);
+    assert_eq!(world.group.counts().dropped, [0, 0, 0, 0, 19]);
+    assert_eq!(
+        world.settle(3, 4, 1, How::Ack),
+        [Range { base: 3, last: 4 }]
+    );
+    assert_eq!(world.fill(), []);
+    assert_eq!(world.group.purge_below(20), 0, "once is enough");
 }
 
 #[test]
@@ -665,7 +687,7 @@ fn messages_the_log_lost_are_counted_and_passed() {
     world.commit();
     // 2, 3 and 4 were out, 5 to 12 were still to come, and 1 was done.
     assert_eq!((removed, world.group.oldest()), (11, 0));
-    assert_eq!(world.group.counts().dropped, [0, 0, 0, 11]);
+    assert_eq!(world.group.counts().dropped, [0, 0, 0, 11, 0]);
     assert_eq!(world.group.remove(Range { base: 1, last: 12 }), 0);
     assert_eq!(world.group.stats().waiting, 1, "0 is before the damage");
     assert_eq!(runs(&world.fill()), [(1, 13, 17, 1)]);

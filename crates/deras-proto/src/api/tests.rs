@@ -562,7 +562,7 @@ fn every_api_is_served_at_version_0() {
     assert_eq!(
         keys,
         [
-            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
+            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
         ]
     );
     for api in SUPPORTED {
@@ -571,7 +571,7 @@ fn every_api_is_served_at_version_0() {
         assert_eq!(ApiVersions::supported(api.key), Some(*api));
     }
     assert_eq!(ApiVersions::supported(ApiKey::AUTHENTICATE), None);
-    assert_eq!(ApiVersions::supported(ApiKey::new(20)), None);
+    assert_eq!(ApiVersions::supported(ApiKey::new(21)), None);
 }
 
 #[test]
@@ -746,7 +746,7 @@ fn api_keys_print_their_names() {
     assert_eq!(ApiKey::new(500).to_string(), "api 500");
     assert_eq!(ApiKey::new(500).name(), None);
     assert_eq!(ApiKey::AUTHENTICATE.name(), Some("Authenticate"));
-    let names: Vec<_> = (0..20)
+    let names: Vec<_> = (0..21)
         .map(|key| ApiKey::new(key).name().unwrap())
         .collect();
     assert_eq!(
@@ -772,6 +772,7 @@ fn api_keys_print_their_names() {
             "ListSubscriptions",
             "Consume",
             "Settle",
+            "PurgeSubscription",
         ]
     );
 }

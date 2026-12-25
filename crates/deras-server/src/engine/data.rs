@@ -58,7 +58,8 @@ use super::error::{partition_failure, storage_failure};
 use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::share::{
-    Burial, ConsumeOp, HandedDone, Home, Reads, SettleDone, SettleOp, Shard, Shares, Stretch,
+    Burial, ConsumeOp, HandedDone, Home, PurgeOp, Reads, SettleDone, SettleOp, Shard, Shares,
+    Stretch,
 };
 use super::view::{Offsets, Standing, StreamView};
 
@@ -342,6 +343,8 @@ pub enum DataOp {
     Consume(ConsumeOp),
     /// Settle messages of a share group.
     Settle(SettleOp),
+    /// Drop messages of a share group. Answered as a settlement is.
+    Purge(PurgeOp),
     /// Detach a consumer from its share group. Never answered.
     Leave {
         /// The partition.
@@ -395,12 +398,10 @@ impl DataOp {
             Self::Watch { .. } => Some(Done::Watched { fired: false }),
             Self::Subscribe(_) => Some(Done::Subscribed(Err(failure))),
             Self::Consume(_) => Some(Done::Consuming(Err(failure))),
-            Self::Settle(op) => op.answered.then(|| {
-                Done::Settled(SettleDone {
-                    failure: Some(failure),
-                    lost: Vec::new(),
-                })
-            }),
+            Self::Settle(op) => op
+                .answered
+                .then(|| Done::Settled(SettleDone::failed(failure))),
+            Self::Purge(_) => Some(Done::Settled(SettleDone::failed(failure))),
             Self::Unwatch { .. }
             | Self::Credit { .. }
             | Self::Unsubscribe { .. }
@@ -420,6 +421,7 @@ impl DataOp {
                 | Self::Subscribe(_)
                 | Self::Consume(_)
                 | Self::Bury(_)
+                | Self::Purge(_)
                 | Self::Settle(SettleOp { answered: true, .. })
         )
     }
@@ -431,6 +433,7 @@ impl DataOp {
             Self::Produce(op) | Self::Bury(op) => op.partition,
             Self::Consume(op) => op.partition,
             Self::Settle(op) => op.partition,
+            Self::Purge(op) => op.partition,
             Self::Read(op) => op.partition,
             Self::Subscribe(op) => op.partition,
             Self::Watch { partition, .. }
@@ -1316,6 +1319,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     Box::pin(self.consume(op, reply, now, wall_ms)).await;
                 }
                 DataOp::Settle(op) => self.settle(&op, reply, now, wall_ms),
+                DataOp::Purge(op) => Box::pin(self.purge(op, reply)).await,
                 DataOp::Leave {
                     partition,
                     id,

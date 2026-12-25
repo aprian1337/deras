@@ -91,6 +91,7 @@ pub const SERVED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::LIST_SUBSCRIPTIONS, 0, 0),
     ApiVersions::new(ApiKey::CONSUME, 0, 0),
     ApiVersions::new(ApiKey::SETTLE, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_SUBSCRIPTION, 0, 0),
 ];
 
 /// The most streams one `Metadata` page may hold, so that a small request
@@ -543,8 +544,11 @@ impl Session {
             Completion::Data(Done::Consuming(result)) => self.consuming(index, result, out),
             Completion::Data(Done::Handed(handed)) => self.handed(index, *handed, out),
             Completion::Data(Done::Settled(done)) => {
-                let header = self.calls.get(index).header;
-                consume::answer_settle(out, &header, &done);
+                let slot = self.calls.get(index);
+                match slot.kind {
+                    CallKind::Purge => consume::answer_purge(out, &slot.header, &done),
+                    _ => consume::answer_settle(out, &slot.header, &done),
+                }
                 self.release(index);
             }
             Completion::Data(Done::Ended(failure)) => {
@@ -735,6 +739,7 @@ impl Session {
                 describe::list_subscriptions(out, header, list, &self.view);
             }
             Request::Consume(consume) => self.consume(header, consume, deadline, out),
+            Request::PurgeSubscription(purge) => self.purge(header, purge, deadline, out),
             // Refused above: not in SERVED.
             _ => {}
         }

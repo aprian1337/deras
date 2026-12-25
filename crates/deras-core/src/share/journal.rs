@@ -88,15 +88,18 @@ pub enum Reason {
     Expired,
     /// Retention removed it before the group was done with it.
     Removed,
+    /// Somebody purged the subscription.
+    Purged,
 }
 
 impl Reason {
     /// Every reason, by code.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Rejected,
         Self::MaxDeliveries,
         Self::Expired,
         Self::Removed,
+        Self::Purged,
     ];
 
     /// Its name in headers, metrics and answers.
@@ -107,6 +110,7 @@ impl Reason {
             Self::MaxDeliveries => "max_deliveries",
             Self::Expired => "expired",
             Self::Removed => "removed",
+            Self::Purged => "purged",
         }
     }
 
@@ -116,6 +120,7 @@ impl Reason {
             Self::MaxDeliveries => 1,
             Self::Expired => 2,
             Self::Removed => 3,
+            Self::Purged => 4,
         }
     }
 }

@@ -260,7 +260,7 @@ fn without_dead_letters_a_restart_keeps_what_can_still_be_delivered() {
     world.restart();
     let stats = world.group.stats();
     assert_eq!((stats.available, stats.waiting), (2, 1));
-    assert_eq!(world.group.counts().dropped, [0; 4]);
+    assert_eq!(world.group.counts().dropped, [0; 5]);
 }
 
 #[test]
@@ -419,7 +419,10 @@ fn changes_of_the_same_kind_join_and_others_do_not() {
 #[test]
 fn reasons_have_the_names_that_dead_letters_carry() {
     let names = Reason::ALL.map(Reason::as_str);
-    assert_eq!(names, ["rejected", "max_deliveries", "expired", "removed"]);
+    assert_eq!(
+        names,
+        ["rejected", "max_deliveries", "expired", "removed", "purged"]
+    );
 }
 
 #[test]

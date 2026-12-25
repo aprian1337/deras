@@ -67,6 +67,7 @@ Every API this build serves and its versions, as `Hello` announces them. Key 1, 
 | 17 | [`ListSubscriptions`](#listsubscriptions) | 0 | Request, Response |
 | 18 | [`Consume`](#consume) | 0 | Request, Response, Push |
 | 19 | [`Settle`](#settle) | 0 | Request, Response |
+| 20 | [`PurgeSubscription`](#purgesubscription) | 0 | Request, Response |
 
 ## Messages
 
@@ -421,6 +422,23 @@ Response `SettleResponse`, version 0. Which settlements counted: all but those l
 |---|---|---|
 | `status` | [`Status`](#status) | Success, or the error and its hints. |
 | `lost` | list of [`OffsetRange`](#offsetrange) | Messages that were settled before, or went to somebody else after their lock ran out. The status is `lock_lost` if there are any. |
+
+### PurgeSubscription
+
+Request `PurgeSubscriptionRequest`, version 0. Drops messages of a subscription on one partition, whether they wait or are out with a consumer. They stay in the stream.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `partition_uid` | `uid` | The partition. |
+| `subscription_uid` | `uid` | The subscription. |
+| `to` | [`SubscriptionStart`](#subscriptionstart) | The first message it keeps, as for a new subscription. |
+
+Response `PurgeSubscriptionResponse`, version 0. The messages are dropped, and stay so after a crash.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `status` | [`Status`](#status) | Success, or the error and its hints. |
+| `purged` | `u64` | How many messages were dropped. |
 
 ## Structures
 

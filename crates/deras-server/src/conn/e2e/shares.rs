@@ -6,8 +6,8 @@
 use deras_proto::api::{
     AlterSubscriptionRequest, ConfigChange, ConfigEntry, ConfigSource, ConsumeRequest,
     ConsumerCapacity, CreateSubscriptionRequest, DeleteSubscriptionRequest, Delivery,
-    DescribeSubscriptionRequest, ListSubscriptionsRequest, Push, SettleRequest, Settlement,
-    SubscriptionMode, SubscriptionStart, Verdict,
+    DescribeSubscriptionRequest, ListSubscriptionsRequest, PurgeSubscriptionRequest, Push,
+    SettleRequest, Settlement, SubscriptionMode, SubscriptionStart, Verdict,
 };
 
 use super::*;
@@ -311,6 +311,51 @@ fn a_consumer_takes_messages_and_settles_them_on_any_shard() {
     client.run();
     let got = client.take();
     assert_eq!(handed(&got[1]), [(4, 1, 2), (5, 20, 2)], "by batch");
+}
+
+#[test]
+fn a_subscription_is_purged_from_any_shard() {
+    let mut client = client_on(0, limits());
+    let (stream, parts) = client.create("orders", "orders.>", 2);
+    let uid = created(&client.subscribe_to(stream, "work", SubscriptionMode::Shared, &[]));
+    let purge = |client: &mut Client, partition, uid| {
+        let to = SubscriptionStart::Latest;
+        client.send(
+            Flags::EMPTY,
+            &PurgeSubscriptionRequest::new(partition, uid, to),
+            &[],
+        );
+        client.run();
+        let got = client.one();
+        let Response::PurgeSubscription(purged) = got.response() else {
+            panic!("{got:?}");
+        };
+        (purged.status.code, purged.purged)
+    };
+    for partition in parts.clone() {
+        client.produce(partition, &[orders(partition, 5)]);
+        client.run();
+        client.take();
+        assert_eq!(purge(&mut client, partition, uid), (ErrorCode::NONE, 5));
+        assert_eq!(purge(&mut client, partition, uid), (ErrorCode::NONE, 0));
+    }
+    for (partition, uid, code) in [
+        (
+            parts[0],
+            SubscriptionUid::new(99),
+            ErrorCode::UNKNOWN_SUBSCRIPTION,
+        ),
+        (PartitionUid::new(99), uid, ErrorCode::UNKNOWN_PARTITION),
+    ] {
+        let to = SubscriptionStart::Latest;
+        client.send(
+            Flags::EMPTY,
+            &PurgeSubscriptionRequest::new(partition, uid, to),
+            &[],
+        );
+        client.run();
+        assert_eq!(client.one().code(), code);
+    }
 }
 
 #[test]

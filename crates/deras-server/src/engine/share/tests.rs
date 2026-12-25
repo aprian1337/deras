@@ -333,6 +333,24 @@ impl World {
         done
     }
 
+    fn purge(&mut self, to: Start) -> Result<u64, ErrorCode> {
+        let op = PurgeOp {
+            partition: P,
+            subscription: SUB,
+            to,
+        };
+        self.submit(DataOp::Purge(op), 0);
+        let answered = |(_, done): &(u32, Done)| matches!(done, Done::Settled(_));
+        let at = self.done.iter().position(answered).unwrap();
+        let Done::Settled(answer) = self.done.remove(at).1 else {
+            unreachable!("it was just looked for");
+        };
+        match answer.failure {
+            Some(failure) => Err(failure.code),
+            None => Ok(answer.purged),
+        }
+    }
+
     fn leave(&mut self, id: u32, releases: bool) {
         let op = DataOp::Leave {
             partition: P,
@@ -962,6 +980,50 @@ fn retention_waits_for_the_groups_and_can_follow_their_acks() {
         let index = Reason::ALL.iter().position(|r| *r == Reason::Removed);
         assert_eq!(removed[index.unwrap()], start);
     }
+}
+
+#[test]
+fn a_purge_drops_the_messages_before_a_point_for_good() {
+    let mut world = World::new(vec![shared()]);
+    for now in 0..6 {
+        world.now = now * 1000;
+        world.publish(&["x"]);
+    }
+    world.consume(1, 2).unwrap();
+    assert_eq!(world.offsets(1), [0, 1]);
+    assert_eq!(world.purge(Start::Earliest), Ok(0));
+    assert_eq!(world.purge(Start::Timestamp(WALL + 3000)), Ok(3));
+    // What was out is nobody's any more, and leaves room for others.
+    assert_eq!(
+        world.settle(0, 2, 1, How::Ack),
+        [Range { base: 0, last: 1 }]
+    );
+    assert_eq!(world.offsets(1), [3, 4]);
+    assert_eq!(world.purge(Start::Latest), Ok(3));
+    assert_eq!((world.standing().oldest, world.standing().backlog), (6, 0));
+    let dropped = world.shard.shared().next().unwrap().counts.dropped;
+    assert_eq!(dropped, [0, 0, 0, 0, 6]);
+    world.crash();
+    world.publish(&["y"]);
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [6]);
+}
+
+#[test]
+fn a_purge_that_is_not_written_down_did_not_happen() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b"]);
+    let faults = world.fs.faults();
+    faults.fail_next_write(std::io::ErrorKind::StorageFull);
+    assert_eq!(world.purge(Start::Latest), Err(ErrorCode::STORAGE_FULL));
+    assert_eq!(world.purge(Start::Latest), Err(ErrorCode::STORAGE_FULL));
+    world.wait(2000);
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [0, 1]);
+    assert_eq!(world.purge(Start::Latest), Ok(2));
+    world.follow(Vec::new()).unwrap();
+    let gone = world.purge(Start::Latest);
+    assert_eq!(gone, Err(ErrorCode::UNKNOWN_SUBSCRIPTION));
 }
 
 #[test]

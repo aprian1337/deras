@@ -688,6 +688,16 @@ impl Group {
     /// Retention removed the log below `offset`: the messages there are lost
     /// to the group. Returns how many.
     pub fn remove_below(&mut self, offset: u64) -> u64 {
+        self.drop_below(offset, Reason::Removed)
+    }
+
+    /// Drops every message below `offset`, whether it waits, is out or was
+    /// never looked at. Returns how many.
+    pub fn purge_below(&mut self, offset: u64) -> u64 {
+        self.drop_below(offset, Reason::Purged)
+    }
+
+    fn drop_below(&mut self, offset: u64, reason: Reason) -> u64 {
         let unseen = offset.saturating_sub(self.end());
         let mut gone: Vec<u64> = self.strays.range(..offset).map(|(&at, _)| at).collect();
         gone.extend((self.start..offset.min(self.end())).filter(|&at| {
@@ -695,10 +705,10 @@ impl Group {
                 .is_some_and(|slot| slot.record.state != State::Done)
         }));
         for &at in &gone {
-            self.drop_one(at, Reason::Removed);
+            self.drop_one(at, reason);
         }
         self.skip_to(offset);
-        self.counts.dropped[Reason::Removed as usize] += unseen;
+        self.counts.dropped[reason as usize] += unseen;
         gone.len() as u64 + unseen
     }
 

@@ -116,7 +116,7 @@ tag  name      fields                              effect
 - A journal that cannot be read is an error that names it. The node serves the partition and refuses its subscriptions; it never starts a group over.
 - A new journal is made in `share.new/` and renamed once it is on disk, so a crash leaves either no journal or a whole one. A `share/` without files is damage, not a new group.
 - After a failed write the groups are read back from the journal, and what was about to leave is dropped. Consumers see locks run out.
-- Reasons are `acked`, `rejected`, `max_deliveries`, `expired`, and `removed` (retention took the message).
+- Reasons are `acked`, `rejected`, `max_deliveries`, `expired`, `removed` (retention took the message), and `purged` (somebody purged the subscription).
 
 ### Dead letters
 
@@ -137,7 +137,7 @@ Two stream settings join those of retention:
 
 ### Protocol
 
-Seven APIs join the table of ADR 0007: `CreateSubscription` (13), `AlterSubscription` (14), `DeleteSubscription` (15), `DescribeSubscription` (16), `ListSubscriptions` (17), `Consume` (18), which attaches and is answered with pushes, and `Settle` (19), which settles ranges, changes a consumer's capacity, and is answered only if it asks to be. A push carries the ranges handed out, each with its attempt and deliveries, the time left on their lock, and batches cut to those messages.
+Eight APIs join the table of ADR 0007: `CreateSubscription` (13), `AlterSubscription` (14), `DeleteSubscription` (15), `DescribeSubscription` (16), `ListSubscriptions` (17), `Consume` (18), which attaches and is answered with pushes, and `Settle` (19), which settles ranges, changes a consumer's capacity, and is answered only if it asks to be, and `PurgeSubscription` (20), which drops a group's messages before a point of one partition, whether they wait or are out, and leaves the stream as it is. A push carries the ranges handed out, each with its attempt and deliveries, the time left on their lock, and batches cut to those messages.
 
 ## Alternatives
 
