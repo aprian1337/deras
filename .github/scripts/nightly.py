@@ -77,8 +77,8 @@ TARGET = re.compile(r"^[a-z0-9_-]{1,64}$")
 DIGITS = re.compile(r"\d+")
 # The crash-test cells (#121): every file system with every compio driver.
 CRASH_CELLS = tuple(f"{fs}-{driver}" for fs in ("ext4", "xfs") for driver in ("io_uring", "polling"))
-CRASH_MODES = ("kill", "power-loss")
-CRASH_PASSED = re.compile(r"^deras-crash: (?P<cycles>\d+) cycles passed: (?P<acks>\d+) batches acknowledged, "
+CRASH_MODES = ("kill", "power-loss", "server-kill", "server-power-loss")
+CRASH_PASSED = re.compile(r"^deras-crash: (?P<cycles>\d+) cycles passed: (?P<acks>\d+) (?:batches|records) acknowledged, "
                           r"(?P<checked>\d+) checked after recovery, (?P<opening>\d+) kills while opening, "
                           r"(?P<torn>\d+) torn writes")
 CRASH_SEED = re.compile(r"--seed (?P<seed>\d+) --cycles (?P<cycles>\d+)")
@@ -467,11 +467,19 @@ def cmd_sim(opts):
 # crash
 
 
-def crash_run(binary, work, driver, seed, cycles, lazyfs, timeout):
-    """One deras-crash run. Returns (complete, passed cycles, failure item or None, log)."""
-    command = [binary, "run", "--work", str(work), "--driver", driver, "--seed", str(seed), "--cycles", str(cycles)]
-    if lazyfs:
+def crash_command(binary, mode, work, driver, seed, cycles, lazyfs, server):
+    """The deras-crash command of one run."""
+    target = "server" if mode.startswith("server-") else "run"
+    command = [binary, target, "--work", str(work), "--driver", driver, "--seed", str(seed), "--cycles", str(cycles)]
+    if mode.endswith("power-loss"):
         command += ["--lazyfs", lazyfs]
+    elif target == "server":
+        command += ["--server", server]
+    return command
+
+
+def crash_run(command, mode, seed, cycles, timeout):
+    """One deras-crash run. Returns (complete, passed cycles, failure item or None, log)."""
     code, text = run(command, timeout)
     lines = text.splitlines()
     if code == 0:
@@ -484,7 +492,7 @@ def crash_run(binary, work, driver, seed, cycles, lazyfs, timeout):
         return False, 0, None, text
     found = CRASH_SEED.search(text)
     item = {"seed": int(found["seed"]) if found else seed, "cycles": int(found["cycles"]) if found else cycles,
-            "mode": "power-loss" if lazyfs else "kill", "what": F.one_line(messages[-1], 500)}
+            "mode": mode, "what": F.one_line(messages[-1], 500)}
     return True, int(cycle["cycle"]), item, text
 
 
@@ -501,10 +509,15 @@ def cmd_crash(opts):
         runs.append((item["mode"], item["seed"], item["cycles"], True))
     runs.append(("kill", opts.seed, opts.kill_cycles, False))
     runs.append(("power-loss", opts.seed, opts.power_loss_cycles, False))
+    # A node reads all its records back after every crash, so several shorter runs cover more
+    # than a long one in the same time.
+    for i in range(opts.server_runs):
+        runs.append(("server-kill", opts.seed + i, opts.server_kill_cycles, False))
+        runs.append(("server-power-loss", opts.seed + i, opts.server_power_loss_cycles, False))
     for index, (mode, seed, count, replay) in enumerate(runs):
-        lazyfs = opts.lazyfs if mode == "power-loss" else None
-        done, passed, item, log = crash_run(opts.binary, work / f"{index}-{mode}", driver, seed, count, lazyfs,
-                                            opts.timeout)
+        command = crash_command(opts.binary, mode, work / f"{index}-{mode}", driver, seed, count, opts.lazyfs,
+                                opts.server)
+        done, passed, item, log = crash_run(command, mode, seed, count, opts.timeout)
         print(log, end="")
         complete = complete and done
         cycles += passed
@@ -915,7 +928,10 @@ def body_for(key, entry, history, run_url):
         fs, driver = pair.split("-", 1)
         shown = items[:MAX_CRASH_ITEMS]
         first = shown[0] if shown else {"seed": 0, "cycles": 1, "mode": "kill"}
-        lazyfs = " --lazyfs lazyfs/lazyfs/build/lazyfs" if first["mode"] == "power-loss" else ""
+        lazyfs = first["mode"].endswith("power-loss")
+        command = " ".join(crash_command("target/release/deras-crash", first["mode"], "/mnt/crash/replay", driver,
+                                         first["seed"], first["cycles"], "lazyfs/lazyfs/build/lazyfs",
+                                         "target/release/deras-server"))
         lines += [
             f"The nightly crash tests lost or corrupted acknowledged data after a crash on {fs} with the "
             f"{driver} driver. {seen}",
@@ -924,9 +940,8 @@ def body_for(key, entry, history, run_url):
             + (" (`.github/scripts/crash-setup.sh` builds LazyFS at the commit CI uses)" if lazyfs else "") + ":",
             "",
             "```sh",
-            "cargo build --release -p deras-crash",
-            f"target/release/deras-crash run --work /mnt/crash/replay --driver {driver} --seed {first['seed']} "
-            f"--cycles {first['cycles']}{lazyfs}",
+            "cargo build --release -p deras-crash -p deras-server",
+            command,
             "```",
             "",
             "| Mode | Seed | Cycles | What failed |",
@@ -1155,8 +1170,12 @@ def main(argv=None):
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--work", required=True, help="an empty directory on the cell's file system")
     p.add_argument("--lazyfs", required=True, help="the LazyFS binary, for the power-loss runs")
+    p.add_argument("--server", required=True, help="the deras-server binary, for the kill runs of a node")
     p.add_argument("--kill-cycles", type=int, default=5000)
     p.add_argument("--power-loss-cycles", type=int, default=2000)
+    p.add_argument("--server-runs", type=int, default=5, help="runs of each kind that crash a whole node")
+    p.add_argument("--server-kill-cycles", type=int, default=400)
+    p.add_argument("--server-power-loss-cycles", type=int, default=200)
     p.add_argument("--timeout", type=int, default=3600, help="seconds each run may take")
     p.add_argument("--known")
     p.add_argument("--out", required=True)

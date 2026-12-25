@@ -76,7 +76,7 @@ pub(crate) const fn offset_of(n: u64) -> Offset {
 
 /// The value of record `i` of batch `n`: mostly small, sometimes several
 /// blocks long, so batches cross block and buffer boundaries.
-fn value(n: u64, i: u64) -> Vec<u8> {
+pub(crate) fn value(n: u64, i: u64) -> Vec<u8> {
     let mut rng = SeededRng::new(n.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ i);
     let len = if rng.chance(1, 32) {
         8 << 10

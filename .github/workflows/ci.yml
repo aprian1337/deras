@@ -557,11 +557,13 @@ jobs:
         with:
           name: fuzz
 
-  # Kill-and-recover and power-loss runs of the partition log on a real file system (#121):
-  # 300 SIGKILL cycles, then 200 under LazyFS, which drops unsynced writes and tears some, on
-  # ext4 and XFS with both compio drivers. A last run with the data syncs removed must lose
-  # data, which shows the checks can see the bug they exist for. Pull requests that touch
-  # neither the storage path nor these tests skip the runs; pushes to main always run them.
+  # Kill-and-recover and power-loss runs on a real file system (#121, #184), on ext4 and XFS
+  # with both compio drivers: 300 SIGKILL cycles of the partition log, and 200 of a whole
+  # deras-server that clients of the Rust SDK publish to; then 200 and 100 power losses under
+  # LazyFS, which drops unsynced writes and tears some. The last runs leave out one kind of
+  # sync and must lose data, which shows the checks can see the bug they exist for. Pull
+  # requests that touch neither the storage path nor these tests skip the runs; pushes to main
+  # always run them.
   # The nightly runs thousands of cycles per pair (nightly.yml).
   crash:
     name: Crash tests (${{ matrix.fs }}, ${{ matrix.driver }})
@@ -587,7 +589,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          paths='^(crates/(deras-storage|deras-io|deras-proto|deras-server|deras-crash)/|Cargo\.lock$|\.github/workflows/ci\.yml$|\.github/scripts/crash-setup\.sh$)'
+          paths='^(crates/(deras|deras-storage|deras-io|deras-meta|deras-proto|deras-server|deras-crash)/|Cargo\.lock$|\.github/workflows/ci\.yml$|\.github/scripts/crash-setup\.sh$)'
           if [ "${EVENT}" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -Eq "${paths}"; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
           else
@@ -599,11 +601,11 @@ jobs:
         with:
           shared-key: crash
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.fs == 'ext4' && matrix.driver == 'io_uring' }}
-      - name: Build the crash tester
+      - name: Build the crash tester and the server
         if: steps.scope.outputs.run == 'true'
         run: >-
           python3 .github/scripts/collect.py --check "Crash tests" --parser cargo --
-          cargo build --release --locked -p deras-crash --message-format=json-diagnostic-rendered-ansi
+          cargo build --release --locked -p deras-crash -p deras-server --message-format=json-diagnostic-rendered-ansi
       - name: Build LazyFS and mount a fresh ${{ matrix.fs }}
         id: setup
         if: steps.scope.outputs.run == 'true'
@@ -621,6 +623,14 @@ jobs:
         run: >-
           python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
           target/release/deras-crash run --work /mnt/crash/kill --driver "${DRIVER}" --cycles 300
+      - name: Kill and recover deras-server, 200 cycles
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash server --work /mnt/crash/server-kill --driver "${DRIVER}" --cycles 200
+          --server target/release/deras-server
       - name: Power loss under LazyFS, 200 cycles
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
@@ -629,24 +639,38 @@ jobs:
           python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
           target/release/deras-crash run --work /mnt/crash/power-loss --driver "${DRIVER}" --cycles 200
           --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs"
-      - name: A run with the data syncs removed loses data
+      - name: Power loss of deras-server under LazyFS, 100 cycles
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           DRIVER: ${{ matrix.driver }}
         run: >-
           python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
-          target/release/deras-crash run --work /mnt/crash/proof --driver "${DRIVER}" --cycles 50
-          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" --drop-data-sync --expect-loss
+          target/release/deras-crash server --work /mnt/crash/server-power-loss --driver "${DRIVER}" --cycles 100
+          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs"
+      - name: Runs with one kind of sync removed lose data
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: |
+          failed=0
+          for target in run server; do
+            for sync in data dir; do
+              python3 .github/scripts/collect.py --check "Crash tests" --parser crash -- \
+                target/release/deras-crash "${target}" --work "/mnt/crash/proof-${target}-${sync}" \
+                --driver "${DRIVER}" --cycles 50 --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" \
+                "--drop-${sync}-sync" --expect-loss || failed=1
+            done
+          done
+          exit "${failed}"
       - name: Keep the logs of a failed run
         if: ${{ failure() && steps.scope.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crash-logs-${{ matrix.fs }}-${{ matrix.driver }}
           path: |
-            /mnt/crash/kill/
-            /mnt/crash/power-loss/root/
-            /mnt/crash/power-loss/acks.log
-            /mnt/crash/power-loss/lazyfs.log
+            /mnt/crash/*kill/
+            /mnt/crash/*power-loss/root/
+            /mnt/crash/*power-loss/*.log
           if-no-files-found: ignore
           retention-days: 14
       - name: Report findings

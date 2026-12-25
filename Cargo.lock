@@ -337,10 +337,13 @@ name = "deras-crash"
 version = "0.0.1"
 dependencies = [
  "crc32c",
+ "deras",
  "deras-io",
  "deras-proto",
+ "deras-server",
  "deras-storage",
  "rustix",
+ "tokio",
 ]
 
 [[package]]

@@ -3,8 +3,9 @@
 
 # The nightly long runs (PLAN.md 10.1 and 16.6): millions of simulation seeds, half an hour of
 # fuzzing per target, thousands of crash cycles on a real file system per file system and
-# driver, and, every Sunday, every mutant of the storage, core, and protocol crates. Pull requests run short versions of the same checks (ci.yml); these find the rare
-# bugs a few minutes cannot.
+# driver, and, every Sunday, every mutant of the storage, core, and protocol crates. Pull
+# requests run short versions of the same checks (ci.yml); these find the rare bugs a few
+# minutes cannot.
 #
 # Nothing here blocks a pull request. Instead .github/scripts/nightly.py keeps one issue per
 # distinct failure: opened the first night it fails, updated every night it fails again, and
@@ -154,9 +155,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The crash tests of ci.yml at night size (#121): 5,000 SIGKILL cycles and 2,000 power-loss
-  # cycles under LazyFS for each file system and compio driver, each pair with its own seed
-  # from tonight's date. The runs of an open issue go first. The logs of a failed run are kept
+  # The crash tests of ci.yml at night size (#121, #184), for each file system and compio
+  # driver: 5,000 SIGKILL cycles and 2,000 power-loss cycles under LazyFS of the partition log,
+  # and 2,000 and 1,000 of a whole deras-server. Each pair has its own seeds from tonight's
+  # date. The runs of an open issue go first. The logs of a failed run are kept
   # as the nightly-crash-<pair> artifact.
   crash:
     name: Crash tests (${{ matrix.cell }})
@@ -182,7 +184,7 @@ jobs:
           name: nightly-plan
           path: ${{ runner.temp }}/nightly
       - name: Build the crash tester
-        run: cargo build --release --locked -p deras-crash
+        run: cargo build --release --locked -p deras-crash -p deras-server
       - name: Build LazyFS and mount a fresh file system
         env:
           CELL: ${{ matrix.cell }}
@@ -192,8 +194,9 @@ jobs:
           CELL: ${{ matrix.cell }}
           SEED: ${{ matrix.seed }}
         run: |
-          python3 .github/scripts/nightly.py crash --binary target/release/deras-crash --cell "${CELL}" \
-            --seed "${SEED}" --work /mnt/crash/runs --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" \
+          python3 .github/scripts/nightly.py crash --binary target/release/deras-crash \
+            --server target/release/deras-server --cell "${CELL}" --seed "${SEED}" --work /mnt/crash/runs \
+            --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" \
             --known "${RUNNER_TEMP}/nightly/known.json" --out "${RUNNER_TEMP}/results/crash-${CELL}.json"
       - name: Keep the logs of a failed run
         if: ${{ failure() }}
