@@ -192,6 +192,28 @@ The full design lives in [PLAN.md](PLAN.md).
 
 ## Performance
 
+### Next to other brokers
+
+<!-- comparison: written by `cargo xtask compare publish` -->
+
+The same load on the same machine with 2 CPUs for the server, every message on the disk before it is acknowledged:
+
+| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |
+|---|---|---|---|---|
+| Deras | 578 MB/s | 2.04 million/s † | 0.4 ms | 1.6 ms |
+| Apache Kafka | 561 MB/s † | 1.50 million/s † | 4.5 ms | 17 ms |
+| Redpanda | 518 MB/s † | 1.44 million/s † | 0.7 ms | 4.9 ms |
+| Apache Pulsar | 151 MB/s † | 181 thousand/s † | 13 ms | 38 ms |
+| Apache RocketMQ | 130 MB/s | 310 thousand/s | 1.1 ms | 7.3 ms |
+| Redis Streams | 103 MB/s | 321 thousand/s | 0.7 ms | 19 ms |
+| NATS JetStream | 17 MB/s | 21 thousand/s | 0.4 ms | 14 ms |
+
+† The producers and consumers used all of their CPUs, so the server can do more than this.
+
+Where a message may be acknowledged before it is on the disk, Apache Kafka and Redpanda did more than Deras with 1 KiB messages. Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. Measured on 2026-12-25 on a small virtual machine. [Compared with other brokers](https://deras.aprian1337.dev/docs/how-it-works/comparison/) has the versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and what did better than Deras.
+
+<!-- comparison end -->
+
 ### What has been measured
 
 <!-- benchmarks: written by `cargo xtask bench publish` -->

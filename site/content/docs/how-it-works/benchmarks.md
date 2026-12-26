@@ -121,7 +121,7 @@ Milliseconds, of the run with the middle p99 of 3, with the lowest and highest p
 - **One node, one copy.** Replication, which arrives with M4, adds a round trip and a second sync.
 - **No TLS and no compression.** The first arrives with M5; the second is the producer's work and makes the disk's lighter.
 - **Minutes, not days.** Every run starts on an empty node, so nothing here shows what a full disk or a week of retention does.
-- **No other broker was measured.** The first comparison, on the same hardware with each system set up by its own guide, comes with M5.
+- **Nothing about other brokers.** [Compared with other brokers](@/docs/how-it-works/comparison.md) has those, on this machine and under a load of its own.
 
 ## Every number
 

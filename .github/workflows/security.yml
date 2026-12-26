@@ -73,11 +73,13 @@ jobs:
           # (LGPL-3.0) is used by ci.yml. sharp and its libvips builds (LGPL-3.0) are
           # an optional dependency of Astro for image processing; the site serves its
           # one picture as a file and never runs them. webpki-root-certs (Mozilla's
-          # root certificates, a data license) is in deny.toml's exceptions, and
+          # root certificates, a data license) is in deny.toml's exceptions,
+          # webpki-roots has the same certificates and is only in bench/, and
           # winx (Apache-2.0 with the LLVM exception, which this action cannot
           # list) is only for Windows.
           allow-dependencies-licenses: >-
             pkg:cargo/webpki-root-certs,
+            pkg:cargo/webpki-roots,
             pkg:cargo/winx,
             pkg:githubactions/Swatinem/rust-cache,
             pkg:npm/%40img/sharp-libvips-darwin-arm64,

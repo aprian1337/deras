@@ -256,3 +256,10 @@ starlight-toc a[aria-current='true'] { color: var(--docs-link); }
 :root[data-theme='dark'] .bench-w3 { --series: #1fa58f; }
 .bench-rate-2 polyline { stroke-dasharray: 8 5; }
 .bench-rate-3 polyline { stroke-dasharray: 1 5; }
+/* The throughput figure on the comparison page, written by `cargo xtask compare publish`: a bar
+   for each system, named beside it, and only Deras in colour. */
+.bench-bar path { fill: var(--bar); }
+.bench-bar text { font-size: 14px; fill: var(--sl-color-white); font-variant-numeric: tabular-nums; }
+.bench-bar { --bar: var(--sl-color-gray-4); }
+.bench-bar.bench-own { --bar: #1f5fa8; }
+:root[data-theme='dark'] .bench-bar.bench-own { --bar: #4a86d8; }

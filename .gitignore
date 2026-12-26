@@ -4,6 +4,7 @@
 # Build output
 /target/
 /fuzz/target/
+/bench/target/
 **/*.rs.bk
 
 # Test output: cargo mutants, and insta snapshots waiting for `cargo insta review`
