@@ -15,6 +15,7 @@ weight = 1
 | [`deras stream`](#deras-stream) | Create, list, describe, change, and delete streams |
 | [`deras queue`](#deras-queue) | Create, watch, and work with queues, whose messages are done one by one |
 | [`deras subscription`](#deras-subscription) | Create, list, describe, change, and delete the subscriptions of a stream |
+| [`deras group`](#deras-group) | List, watch, move, and delete consumer groups, which share a stream's partitions |
 | [`deras produce`](#deras-produce) | Write records to a stream |
 | [`deras consume`](#deras-consume) | Read the records of a stream |
 | [`deras tail`](#deras-tail) | Print the records of a stream as they arrive |
@@ -449,7 +450,7 @@ deras subscription create orders eu --filter 'orders.eu.>' --from latest
 
 | Option | |
 |---|---|
-| `--mode MODE` | Who may get which message: shared, key-shared, failover, or exclusive (default shared) |
+| `--mode MODE` | Who may get which message: shared, key-shared, failover, or exclusive; or group, for a consumer group (default shared) |
 | `--filter PATTERNS` | Take only messages whose subject matches, such as `orders.eu.*`; separate patterns with commas |
 | `--from WHERE` | Where it starts: earliest, latest, a time such as `2026-01-31T09:00:00Z`, or how long ago, such as 15m (default earliest) |
 | `--set NAME=VALUE` | A setting, such as `max_deliveries=5`; can be given more than once |
@@ -582,6 +583,111 @@ deras subscription delete STREAM NAME [options]
 
 It also takes the [connection options](#connection-options).
 
+## deras group
+
+List, watch, move, and delete consumer groups, which share a stream's partitions.
+
+```text
+deras group COMMAND [options]
+```
+
+```sh
+# every group, and its lag
+deras group list orders
+# who has which partition, and how far each is
+deras group describe orders billing
+```
+
+| Command | |
+|---|---|
+| [`deras group list`](#deras-group-list) | List the consumer groups of a stream, and how far behind each is |
+| [`deras group describe`](#deras-group-describe) | Show a group's members, and how far it is on each partition |
+| [`deras group reset`](#deras-group-reset) | Have a group go on from another place; its members have to be stopped |
+| [`deras group delete`](#deras-group-delete) | Delete a group and how far it got; the stream keeps the records |
+
+### deras group list
+
+List the consumer groups of a stream, and how far behind each is.
+
+```text
+deras group list STREAM [options]
+```
+
+| Argument | |
+|---|---|
+| `STREAM` | Name of the stream |
+
+It also takes the [connection options](#connection-options).
+
+### deras group describe
+
+Show a group's members, and how far it is on each partition.
+
+```text
+deras group describe STREAM NAME [options]
+```
+
+```sh
+# every group, and its lag
+deras group list orders
+# who has which partition, and how far each is
+deras group describe orders billing
+```
+
+| Argument | |
+|---|---|
+| `STREAM` | Name of the stream |
+| `NAME` | Name of the subscription |
+
+It also takes the [connection options](#connection-options).
+
+### deras group reset
+
+Have a group go on from another place; its members have to be stopped.
+
+```text
+deras group reset STREAM NAME [options]
+```
+
+```sh
+# where two hours ago is
+deras group reset orders billing --to 2h --dry-run
+# past a record that cannot be handled
+deras group reset orders billing --to 1201 --partition 3
+```
+
+| Argument | |
+|---|---|
+| `STREAM` | Name of the stream |
+| `NAME` | Name of the subscription |
+
+| Option | |
+|---|---|
+| `--to WHERE` | Where it goes on: earliest, latest, an offset, a time such as `2026-01-31T09:00:00Z`, or how long ago, such as 15m |
+| `--partition N` | Only on this partition; can be given more than once |
+| `--dry-run` | Say where it would go on, and change nothing |
+
+It also takes the [connection options](#connection-options).
+
+### deras group delete
+
+Delete a group and how far it got; the stream keeps the records.
+
+```text
+deras group delete STREAM NAME [options]
+```
+
+| Argument | |
+|---|---|
+| `STREAM` | Name of the stream |
+| `NAME` | Name of the subscription |
+
+| Option | |
+|---|---|
+| `--yes` | Delete without asking; needed when nobody is at the terminal |
+
+It also takes the [connection options](#connection-options).
+
 ## deras produce
 
 Write records to a stream.
@@ -631,6 +737,8 @@ deras consume orders
 deras consume orders --from 15m --follow
 # ten that match
 deras consume orders --filter 'orders.eu.*' -n 10
+# as a member of a consumer group
+deras consume orders --group billing
 ```
 
 | Argument | |
@@ -644,6 +752,8 @@ deras consume orders --filter 'orders.eu.*' -n 10
 | `-v, --verbose` | Print partition, offset, time, subject, and key before each value |
 | `--from WHERE` | Where to start: earliest, latest, an offset, a time such as `2026-01-31T09:00:00Z`, or how long ago, such as 15m (default earliest) |
 | `-f, --follow` | Wait for new records after the last one instead of stopping there |
+| `--group NAME` | Read as a member of this consumer group, which shares the partitions among its members and goes on where it stopped; waits for new records, and `--from` counts for a new group |
+| `--instance NAME` | Name of this member, which keeps its partitions through a restart |
 | `-n, --limit N` | Stop after this many records |
 
 It also takes the [connection options](#connection-options).

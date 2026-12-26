@@ -113,9 +113,65 @@ A consumer reads every partition of the stream, in order within each. It can sta
 
 Your code sets the pace. The node sends no more than the consumer has room for, 16 MiB unless you change it, so a slow handler holds the node back instead of filling memory. All consumers of one client share 64 MiB.
 
-## Go on after a restart
+## Share a stream between processes
 
-Until consumer groups arrive in M2, the application stores its own position. Store it with the results of the records it covers, in the same database transaction if you can, and a restart neither skips nor repeats a record:
+A consumer group shares the partitions of a stream among all processes that join it, and the node remembers how far it got:
+
+```rust
+use deras::{Client, Error, Start};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+struct Order {
+    id: u64,
+}
+
+async fn bill(order: Order) -> Result<(), std::io::Error> {
+    println!("order {}", order.id);
+    Ok(())
+}
+
+async fn work(client: &Client) -> Result<(), Error> {
+    client
+        .stream("orders")
+        .consumer()
+        .group("billing")
+        .start(Start::Earliest) // Where the group begins when it is new.
+        .stop_on(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .consume(bill)
+        .await
+}
+```
+
+The records of a partition are handled one after the other, and the partitions side by side. A record is committed after its handler returned. When it returns an error, it is called again with the same record after a wait, and the partition waits with it.
+
+`on_assign` and `on_revoke` run before the first and after the last record of a partition, to load and store what your program keeps for it. `instance_id` gives a process a name, so that a restart does not move its partitions to others and back.
+
+With a loop of your own, call `recv`, and `commit` once the work is stored:
+
+```rust
+use deras::{Client, Error};
+
+async fn in_hundreds(client: &Client) -> Result<(), Error> {
+    let mut orders = client.stream("orders").consumer().group("report").build().await?;
+    loop {
+        let mut hundred = Vec::new();
+        while hundred.len() < 100 {
+            hundred.push(orders.recv().await?);
+        }
+        // Store the hundred here.
+        orders.commit().await?;
+    }
+}
+```
+
+When a partition moves in the middle of a hundred, what was not committed goes to the member that gets it, so store results in a way that a second time does no harm. An `on_revoke` hook that stores what is there and calls `commit` on what it is given avoids that.
+
+## Keep the position yourself
+
+An application that stores its results in a database can store its position with them. Store it with the results of the records it covers, in the same database transaction, and a restart neither skips nor repeats a record:
 
 ```rust
 use deras::{Client, Error, Positions, Start};

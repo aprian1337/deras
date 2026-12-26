@@ -311,6 +311,26 @@ The same limit in bytes of batches as they travel, compressed.
 | Default | `16777216` (16 MiB) |
 | Environment | `DERAS_CONSUMER_MAX_IN_FLIGHT_BYTES` |
 
+### `consumer.commit_interval_ms`
+
+How often a member of a consumer group that runs a handler commits what the handler is done with, in milliseconds. After a crash the records of up to this long are handled again.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `1000` (1 s) |
+| Environment | `DERAS_CONSUMER_COMMIT_INTERVAL_MS` |
+
+### `consumer.shutdown_grace_ms`
+
+How long the handlers of a member of a consumer group may still run once it stops, in milliseconds. The record of one that does not finish by then is handled again.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `30000` (30 s) |
+| Environment | `DERAS_CONSUMER_SHUTDOWN_GRACE_MS` |
+
 ## Queue consumer
 
 ### `queue.concurrency`

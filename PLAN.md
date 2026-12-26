@@ -732,7 +732,7 @@ Each consumer process sets its own `concurrency` and `max_in_flight`, so two mac
 |---|---|---|
 | `group` | required | Consumer group name |
 | `start` | `latest` for a new group | `earliest`, `latest`, an offset, or a timestamp; used only when the group has no committed offset |
-| `commit` | after the handler returns, flushed every 1 s or 1,000 records | Offsets are never committed for records that were not processed (5.18 rule 7) |
+| `commit` | after the handler returns, flushed every 1 s and before a partition moves | Offsets are never committed for records that were not processed (5.18 rule 7) |
 | `fetch_max_bytes`, `fetch_max_wait` | 8 MiB, 100 ms | Size and latency trade-off of each fetch |
 | `instance_id` | none | Static membership: a restart with the same ID keeps its partitions instead of triggering a rebalance |
 | `on_assign`, `on_revoke` | none | Hooks to set up or flush per-partition state; revoke waits for the hook before handing partitions over |

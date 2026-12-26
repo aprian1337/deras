@@ -80,6 +80,8 @@ The SDK retries what can be retried: it waits longer each time, looks up again w
 | `subscription_in_use` | 62 | yes | The subscription is exclusive and has its consumer; retry when that one has left. | Stop the other consumer, or use the mode `failover`, where more can stand by. |
 | `too_many_consumers` | 63 | yes | The subscription has as many consumers as its `max_consumers` allows; retry later. | Raise the subscription's `max_consumers`, or run fewer. |
 | `lock_lost` | 64 | no | The message was settled already, or somebody else got it since: this delivery no longer counts. | Drop the result if you can: another consumer has the message, or had it. Raise the consumer's `lock` if its handlers take longer than that. |
+| `member_fenced` | 65 | no | Another member of the consumer group has the partition now, or a newer one with the same instance ID took this member's place. | Nothing, if the group was moving partitions: the other member reads on from the last commit. Otherwise give each member an instance ID of its own. |
+| `unknown_member` | 66 | no | The consumer group does not know the member, or not any more; it has to join again. | Nothing: clients join again by themselves. If it happens often, raise the group's `session_timeout_ms`. |
 
 ## Connections
 

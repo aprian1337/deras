@@ -1,7 +1,7 @@
 +++
 title = "Compared with other brokers"
 description = "Deras, Kafka, Redpanda, NATS, Pulsar, RabbitMQ, RocketMQ and Redis under the same load on one machine, with every setting."
-weight = 12
+weight = 13
 +++
 
 <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->

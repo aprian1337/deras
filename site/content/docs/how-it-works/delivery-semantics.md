@@ -46,6 +46,18 @@ Writing a message once is one half. The other is how often it is handled, and th
 
 **A plain consumer** gets each message once per run, in order, also when its connection breaks. After a restart it reads from the position your program stored. If that is stored in the same transaction as the results, each message counts exactly once. If it is stored after the work, the messages in between are handled again.
 
+**A consumer group** handles each message at least once, in the order of its partition:
+
+| What happens | How often it is handled |
+|---|---|
+| The handler returns | Once, and committed within a second |
+| The connection breaks | Once; the member goes on where it was |
+| The handler fails, or panics | Again, until it succeeds. The partition waits |
+| A partition moves to another member in order | Once; the first commits before the second begins |
+| The member's process dies | Again, from the last commit: up to `commit_interval_ms` of messages |
+| The member was silent for longer than its session | Again, by the member that has the partition now. The first one's commits are refused with `member_fenced` |
+| The node dies | What was committed, once. What was handled since, again |
+
 **A queue** delivers each message at least once and at most `max_deliveries` times:
 
 | What happens | How often it is handled |

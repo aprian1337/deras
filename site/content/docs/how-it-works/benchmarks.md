@@ -1,7 +1,7 @@
 +++
 title = "Benchmark results"
 description = "What one Deras node did under load, on which machine, and every number behind it."
-weight = 11
+weight = 12
 +++
 
 <!-- Written by `cargo xtask bench publish`. Run it again instead of editing. -->

@@ -67,9 +67,9 @@ After a restart of the node the coordinator knows no members. Members join again
 
 `Commit` names the partition, the group, the epoch, and the offset to read next. The node answers when it is in the journal, under the stream's `fsync` policy. A committed offset never goes down by a commit: a lower one is answered with the one that stands. One past the end of the log is refused.
 
-`SeekSubscription` sets the offset of a partition to a start, an offset or a time, down as well as up, and only while the partition has no owner; otherwise it answers `subscription_in_use`.
+`SeekSubscription` sets the offset of a partition to a start, an offset or a time, down as well as up, and only while nobody reads the partition; otherwise it answers `subscription_in_use`. It also takes an epoch, so that a member from before cannot commit over it. With `dry_run` it only says where the offset would be.
 
-For retention, what a group has not committed is unread, as with every subscription. So `keep_unread` and `delete_acked` mean the same for all of them. A group that has had no member for `expire_after_ms` (7 days) is deleted, so that one nobody runs any more does not hold a stream forever; `-1` keeps it. Other modes have the setting too, off by default.
+For retention, what a group has not committed is unread, as with every subscription. So `keep_unread` and `delete_acked` mean the same for all of them. A group that has had no member for `expire_after_ms` (7 days) is deleted, so that one nobody runs any more does not hold a stream forever; `-1` keeps it. Only this mode has the setting: a queue keeps its messages whether or not anybody works on it.
 
 ### The journal
 
@@ -89,12 +89,14 @@ tag  name      fields                 effect
 
 ### The SDK
 
-`stream.consumer().group("billing")` builds the same `Consumer` as without a group. It takes the partitions it is given, and `recv` returns their records. What was handled is committed:
+`stream.consumer().group("billing")` builds a `GroupConsumer`. It takes the partitions it is given, and `recv` returns their records. What was handled is committed:
 
-- `consume(handler)` commits after the handler returned, together for all partitions once a second or every 1,000 records, when a partition is given up, and on close. A record whose handler has not returned is never committed.
-- With `recv`, `consumer.commit()` commits everything returned before the last call to `recv`, and `commit_through(&record)` one partition up to a record.
-- `on_assign` and `on_revoke` are called with the partitions before the first and after the last record of each. A partition is not given up before `on_revoke` returned.
+- `consume(handler)` handles the records of a partition one after the other, and the partitions side by side. It commits after the handler returned, together for all partitions once a second, when a partition is given up, and at the end. A record whose handler has not returned is never committed. One whose handler fails is tried again, and its partition waits.
+- With `recv`, `consumer.commit()` commits everything that was returned, and `commit_through(&record)` one partition up to a record. Nothing is committed without it.
+- `on_assign` and `on_revoke` are called with the partitions before the first and after the last record of each. A partition is not given up before `on_revoke` returned. With `recv`, the call after a record says that the application is done with it.
 - When a partition was lost rather than given up, `on_revoke` says so, and its last records may be handled twice.
+
+It is a type of its own rather than a `Consumer`, so that what makes no sense in a group, such as choosing partitions or positions, does not compile.
 
 ## Alternatives
 
