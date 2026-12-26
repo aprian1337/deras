@@ -1049,5 +1049,9 @@ fn change() -> impl Strategy<Value = Change> {
                     },
                 }
             ),
+        any::<u64>().prop_map(Change::Committed),
+        any::<u64>().prop_map(Change::Owner),
+        any::<u64>().prop_map(Change::Reserved),
+        (0..i64::MAX).prop_map(Change::Idle),
     ]
 }

@@ -21,15 +21,20 @@ pub enum Mode {
     Failover,
     /// As failover, but a second consumer is refused.
     Exclusive,
+    /// A consumer group: each partition belongs to one member, in order, and
+    /// has one committed offset instead of a state for each message (ADR
+    /// 0019).
+    Group,
 }
 
 impl Mode {
     /// Every mode.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Shared,
         Self::KeyShared,
         Self::Failover,
         Self::Exclusive,
+        Self::Group,
     ];
 
     /// Its name on the wire and in commands.
@@ -40,6 +45,7 @@ impl Mode {
             Self::KeyShared => "key-shared",
             Self::Failover => "failover",
             Self::Exclusive => "exclusive",
+            Self::Group => "group",
         }
     }
 
@@ -218,6 +224,7 @@ mod tests {
                 ("key-shared", true, false),
                 ("failover", true, true),
                 ("exclusive", true, true),
+                ("group", true, false),
             ]
         );
     }

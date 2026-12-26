@@ -12,6 +12,7 @@
 //! hold, and epochs go on above every one that was used.
 
 mod assign;
+mod place;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use deras_io::Instant;
+
+pub use place::{CommitError, Fenced, Place};
 
 /// How long a member whose connection ended has to come back.
 pub const RETURN_WITHIN: Duration = Duration::from_secs(10);
@@ -28,7 +31,7 @@ pub const RETURN_WITHIN: Duration = Duration::from_secs(10);
 pub struct MemberId(pub u128);
 
 /// A partition as a member has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Owned {
     /// Its number in the stream.
     pub partition: u32,
@@ -36,8 +39,28 @@ pub struct Owned {
     pub epoch: u64,
 }
 
+/// How long the members of a group are waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Timeouts {
+    /// How long a member may be silent.
+    pub session: Duration,
+    /// How long a member may take to give up a partition.
+    pub rebalance: Duration,
+    /// How long the group stays without a member, or `None` for ever.
+    pub expire_after: Option<Duration>,
+}
+
+impl Timeouts {
+    /// The defaults of ADR 0019.
+    pub const DEFAULT: Self = Self {
+        session: Duration::from_secs(30),
+        rebalance: Duration::from_mins(1),
+        expire_after: Some(Duration::from_hours(7 * 24)),
+    };
+}
+
 /// What can be set of a group's members.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Settings {
     /// How long a member may be silent.
     pub session_timeout: Duration,
@@ -66,7 +89,7 @@ pub struct Report<'a> {
     pub holds: &'a [Owned],
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Member {
     instance: Option<Box<str>>,
     /// Goes up with each member that joins, for a stable order.
@@ -78,14 +101,14 @@ struct Member {
 }
 
 /// Where a partition is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct Slot {
     /// The newest epoch it was given out with, as far as is known.
     epoch: u64,
     holder: Holder,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Holder {
     #[default]
     Nobody,
@@ -113,7 +136,7 @@ impl Slot {
 }
 
 /// Decides which member of a group has which partition.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Coordinator {
     settings: Settings,
     members: BTreeMap<MemberId, Member>,
@@ -333,6 +356,24 @@ impl Coordinator {
     #[must_use]
     pub fn owner(&self, partition: u32) -> Option<MemberId> {
         self.slots.get(partition as usize)?.owner()
+    }
+
+    /// Whether members from before a restart may still come back.
+    #[must_use]
+    pub const fn is_recovering(&self) -> bool {
+        self.recovering.is_some()
+    }
+
+    /// Whether it is a member.
+    #[must_use]
+    pub fn has(&self, id: MemberId) -> bool {
+        self.members.contains_key(&id)
+    }
+
+    /// How many members the group has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.members.len()
     }
 
     /// Whether the group has no member.

@@ -12,6 +12,12 @@ const SETTINGS: Settings = Settings {
     max_members: None,
 };
 
+#[test]
+fn an_idle_consumer_group_goes_after_a_week() {
+    let week = Duration::from_hours(168);
+    assert_eq!(Timeouts::DEFAULT.expire_after, Some(week));
+}
+
 fn at(seconds: u64) -> Instant {
     Instant::ZERO.saturating_add(Duration::from_secs(seconds))
 }
@@ -176,7 +182,7 @@ fn an_instance_that_restarts_gets_its_partitions_back() {
     group.take_changed();
     group.join(id(3), Some("b"), &[], at(20)).unwrap();
     assert_eq!(group.take_replaced(), [id(2)]);
-    assert!(group.take_replaced().is_empty());
+    assert_eq!(group.take_replaced(), []);
     assert_eq!(partitions(&group, 3), had);
     // The other one noticed nothing.
     assert_eq!(group.take_changed(), [id(3)].into());
@@ -231,14 +237,27 @@ fn after_a_restart_members_keep_what_they_had() {
 }
 
 #[test]
+fn members_are_listed_as_they_came() {
+    let mut group = Coordinator::new(SETTINGS, 1, 1);
+    for n in [2, 3, 1] {
+        group.join(id(n), None, &[], at(0)).unwrap();
+    }
+    let members: Vec<_> = group.members().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(members, [id(2), id(3), id(1)]);
+}
+
+#[test]
 fn the_wait_after_a_restart_ends_once_all_is_claimed() {
     let mut group = Coordinator::recovering(SETTINGS, 1, 1000, at(0));
     let held = Owned {
         partition: 0,
         epoch: 7,
     };
+    assert!(group.is_recovering() && group.is_empty());
     group.join(id(1), None, &[held], at(1)).unwrap();
     assert_eq!(group.next_deadline(), Some(at(31)));
+    assert!(!group.is_recovering());
+    assert_eq!(group.len(), 1);
 }
 
 #[test]
