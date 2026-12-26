@@ -12,7 +12,8 @@ use deras_proto::api::{
     CreateSubscriptionRequest, CreateSubscriptionResponse, DeleteSubscriptionRequest,
     DeleteSubscriptionResponse, DescribeSubscriptionRequest, DescribeSubscriptionResponse, List,
     ListSubscriptionsRequest, ListSubscriptionsResponse, PurgeSubscriptionRequest,
-    PurgeSubscriptionResponse, Status, StreamRef, SubscriptionDescription, SubscriptionStart,
+    PurgeSubscriptionResponse, SeekSubscriptionRequest, SeekSubscriptionResponse, Status,
+    StreamRef, SubscriptionDescription, SubscriptionStart,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::{Offset, StreamUid, SubscriptionUid};
@@ -42,6 +43,11 @@ pub enum SubscriptionMode {
     Failover,
     /// As `Failover`, but a second consumer is refused.
     Exclusive,
+    /// A consumer group: the partitions are shared among its members, each
+    /// goes out as a stream to one of them, and what is done is committed as
+    /// one offset per partition. See
+    /// [`GroupConsumer`](crate::GroupConsumer).
+    Group,
 }
 
 impl SubscriptionMode {
@@ -51,6 +57,7 @@ impl SubscriptionMode {
             Self::KeyShared => api::SubscriptionMode::KeyShared,
             Self::Failover => api::SubscriptionMode::Failover,
             Self::Exclusive => api::SubscriptionMode::Exclusive,
+            Self::Group => api::SubscriptionMode::Group,
         }
     }
 
@@ -60,6 +67,7 @@ impl SubscriptionMode {
             api::SubscriptionMode::KeyShared => Some(Self::KeyShared),
             api::SubscriptionMode::Failover => Some(Self::Failover),
             api::SubscriptionMode::Exclusive => Some(Self::Exclusive),
+            api::SubscriptionMode::Group => Some(Self::Group),
             _ => None,
         }
     }
@@ -72,6 +80,7 @@ impl fmt::Display for SubscriptionMode {
             Self::KeyShared => "key-shared",
             Self::Failover => "failover",
             Self::Exclusive => "exclusive",
+            Self::Group => "group",
         })
     }
 }
@@ -150,6 +159,32 @@ impl SubscriptionPartition {
     }
 }
 
+/// A member of a consumer group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct GroupMember {
+    /// The ID it made up when it started, as 32 hexadecimal digits.
+    pub id: String,
+    /// The name it keeps through every restart, if it has one.
+    pub instance_id: Option<String>,
+    /// The partitions it has, in order.
+    pub partitions: Vec<u32>,
+}
+
+/// How far a consumer group is moved on one partition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Moved {
+    /// The partition.
+    pub index: u32,
+    /// The offset the group would have read next.
+    #[serde(serialize_with = "number")]
+    pub from: Offset,
+    /// The offset it reads next now.
+    #[serde(serialize_with = "number")]
+    pub to: Offset,
+}
+
 /// A subscription, its settings, and where it stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -169,6 +204,9 @@ pub struct SubscriptionInfo {
     pub settings: Vec<Setting>,
     /// Where it stands on each partition, in order.
     pub partitions: Vec<SubscriptionPartition>,
+    /// The members of a consumer group, in the order they joined; empty with
+    /// any other mode.
+    pub members: Vec<GroupMember>,
     #[serde(skip)]
     pub(crate) uid: SubscriptionUid,
     #[serde(skip)]
@@ -214,6 +252,20 @@ impl SubscriptionInfo {
             .sum()
     }
 
+    /// Warns the operator of settings that were asked for and that the
+    /// subscription, which was there already, does not have.
+    pub(crate) fn warn_of_others(&self, spec: &Spec, stream: &str) {
+        for (setting, value) in &spec.settings {
+            let has = self.setting(setting);
+            if has.is_some_and(|has| has != value) {
+                tracing::warn!(
+                    %stream, subscription = %self.name, setting, wanted = %value, has,
+                    "the subscription keeps a setting it was created with"
+                );
+            }
+        }
+    }
+
     fn read(description: &SubscriptionDescription<'_>) -> Result<Self, String> {
         Ok(Self {
             name: description.name.to_owned(),
@@ -239,6 +291,15 @@ impl SubscriptionInfo {
                     waiting: p.waiting,
                     dying: p.dying,
                     consumers: p.consumers,
+                })
+                .collect(),
+            members: description
+                .members
+                .iter()
+                .map(|member| GroupMember {
+                    id: member.member_id.to_string(),
+                    instance_id: member.instance_id.map(str::to_owned),
+                    partitions: member.partitions.iter().collect(),
                 })
                 .collect(),
         })
@@ -536,6 +597,46 @@ impl Admin {
         Ok(purged)
     }
 
+    /// Has a consumer group read on from `to`, further back or further ahead,
+    /// on every partition unless told otherwise. Its members have to be
+    /// stopped.
+    ///
+    /// ```
+    /// use deras::{Start, SubscriptionMode};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let broker = deras_embedded::Broker::start().await?;
+    /// # broker.stream("orders").await?;
+    /// # let client = broker.client().await?;
+    /// # client.stream("orders").publish(&1).await?;
+    /// let admin = client.admin();
+    /// admin
+    ///     .create_subscription("orders", "billing")
+    ///     .mode(SubscriptionMode::Group)
+    ///     .create()
+    ///     .await?;
+    /// let moved = admin.seek_subscription("orders", "billing", Start::Latest).apply().await?;
+    /// assert_eq!((moved[0].from.get(), moved[0].to.get()), (0, 1));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn seek_subscription(
+        &self,
+        stream: impl Into<String>,
+        name: impl Into<String>,
+        to: Start,
+    ) -> SeekSubscription {
+        SeekSubscription {
+            admin: self.clone(),
+            stream: stream.into(),
+            name: name.into(),
+            to,
+            partitions: None,
+            dry_run: false,
+        }
+    }
+
     /// Deletes a subscription and what it knows of its messages, and ends
     /// its consumers. The stream keeps the messages.
     ///
@@ -697,6 +798,79 @@ impl AlterSubscription {
     }
 }
 
+/// Another place for a consumer group to go on from.
+#[derive(Debug)]
+#[must_use = "nothing moves until `apply`"]
+pub struct SeekSubscription {
+    admin: Admin,
+    stream: String,
+    name: String,
+    to: Start,
+    partitions: Option<Vec<u32>>,
+    dry_run: bool,
+}
+
+impl SeekSubscription {
+    /// Moves the group on these partitions only, such as past a record that
+    /// it cannot handle.
+    pub fn partitions(mut self, partitions: impl IntoIterator<Item = u32>) -> Self {
+        self.partitions = Some(partitions.into_iter().collect());
+        self
+    }
+
+    /// Whether to only say where the group would go on.
+    pub const fn dry_run(mut self, on: bool) -> Self {
+        self.dry_run = on;
+        self
+    }
+
+    /// Moves the group, and returns from where to where on each partition.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Server`] with `subscription_in_use` while a member reads a
+    /// partition, with `offset_out_of_range` for an offset that a partition
+    /// does not have, and with `unknown_subscription` if there is no such
+    /// group. On an error, some partitions may be moved and others not.
+    pub async fn apply(self) -> Result<Vec<Moved>, Error> {
+        let cluster = self.admin.cluster();
+        let found = describe(cluster, &self.stream, &self.name).await?;
+        let route = cluster.stream(&self.stream).await?;
+        let partitions = consumer::wanted(&route, self.partitions.as_deref())?;
+        let mut moved = Vec::with_capacity(partitions.len());
+        for partition in partitions {
+            let request = SeekSubscriptionRequest::new(
+                partition.uid,
+                found.uid,
+                self.to.position(),
+                self.dry_run,
+            );
+            let read = |meta: &[u8]| {
+                let answer = wire::response::<SeekSubscriptionResponse<'_>>(meta)?;
+                let answer = answer.and_then(|response| {
+                    let moved = Moved {
+                        index: partition.index,
+                        from: response.before,
+                        to: response.offset,
+                    };
+                    Refusal::from_status(&response.status).map_or(Ok(moved), Err)
+                });
+                Ok(match answer {
+                    // Whoever asks has to stop the member: waiting for it to
+                    // go would only keep them from knowing.
+                    Err(refusal) if refusal.code == ErrorCode::SUBSCRIPTION_IN_USE => {
+                        Ok(Err(refusal))
+                    }
+                    answer => answer.map(Ok),
+                })
+            };
+            let answer = cluster.request("SeekSubscription", &request, read).await?;
+            moved.push(answer.map_err(|refusal| refusal.into_error("SeekSubscription"))?);
+        }
+        Ok(moved)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,6 +894,7 @@ mod tests {
             mode: SubscriptionMode::Shared,
             filter: None,
             settings: Vec::new(),
+            members: Vec::new(),
             partitions: vec![
                 SubscriptionPartition {
                     backlog: 20,

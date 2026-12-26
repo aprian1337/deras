@@ -20,7 +20,7 @@ use crate::Error;
 use crate::client::Client;
 use crate::cluster::StreamRoute;
 use crate::config::{
-    AckMode, ByteSize, EffectiveConfig, Layers, OnDecodeError, QueueConfig, millis,
+    AckMode, ByteSize, ConfigError, EffectiveConfig, Layers, OnDecodeError, QueueConfig, millis,
 };
 use crate::consumer::{Share, Start};
 use crate::subscription::{Retry, Spec, SubscriptionInfo, SubscriptionMode};
@@ -417,15 +417,7 @@ impl QueueConsumerBuilder {
         } else {
             crate::subscription::describe(&cluster, &stream, &name).await?
         };
-        for (setting, value) in &self.spec.settings {
-            let has = subscription.setting(setting);
-            if has.is_some_and(|has| has != value) {
-                tracing::warn!(
-                    %stream, subscription = %name, setting, wanted = %value, has,
-                    "the subscription keeps a setting it was created with"
-                );
-            }
-        }
+        subscription.warn_of_others(&self.spec, &stream);
         let route = cluster.stream(&stream).await?;
         let deadline = Instant::now() + cluster.settings.request_timeout;
         let share = Share::new(
@@ -437,6 +429,16 @@ impl QueueConsumerBuilder {
             SubscriptionMode::Shared => Lanes::None,
             SubscriptionMode::KeyShared => Lanes::Keys,
             SubscriptionMode::Failover | SubscriptionMode::Exclusive => Lanes::Partition,
+            SubscriptionMode::Group => {
+                return Err(ConfigError::one(
+                    "subscription",
+                    format!(
+                        "is `{name}`, which is a consumer group of {stream}: read it with \
+                         `client.consumer({stream:?}).group({name:?})`"
+                    ),
+                )
+                .into());
+            }
         };
         let shared = Arc::new(Shared::new(
             cluster,

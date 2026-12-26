@@ -13,10 +13,11 @@
 use bytes::Bytes;
 use deras_proto::PartitionUid;
 use deras_proto::api::{
-    AlterStreamResponse, AlterSubscriptionResponse, ConsumePush, ConsumeResponse,
+    AlterStreamResponse, AlterSubscriptionResponse, CommitResponse, ConsumePush, ConsumeResponse,
     CreateStreamResponse, CreateSubscriptionResponse, DeleteSubscriptionResponse,
-    DescribeStreamResponse, HelloResponse, InitProducerIdResponse, ProduceResponse,
-    PurgeSubscriptionResponse, SettleResponse, SubscribePush, SubscribeResponse,
+    DescribeStreamResponse, GroupHeartbeatResponse, HelloResponse, InitProducerIdResponse,
+    JoinGroupPush, JoinGroupResponse, ProduceResponse, PurgeSubscriptionResponse,
+    SeekSubscriptionResponse, SettleResponse, SubscribePush, SubscribeResponse,
 };
 use deras_proto::batch::{self, Decoded, Limits, MIN_BATCH_LEN};
 use deras_proto::frame::PREAMBLE;
@@ -103,6 +104,13 @@ fn answers(meta: &[u8]) {
     let _purged = wire::response::<PurgeSubscriptionResponse<'_>>(meta);
     let _deleted = wire::response::<DeleteSubscriptionResponse<'_>>(meta);
     let _attached = wire::response::<ConsumeResponse<'_>>(meta);
+    let _joined = wire::response::<JoinGroupResponse<'_>>(meta);
+    if let Ok(assigned) = wire::push::<JoinGroupPush<'_>>(meta) {
+        let _owned = assigned.partitions.iter().count();
+    }
+    let _heard = wire::response::<GroupHeartbeatResponse<'_>>(meta);
+    let _committed = wire::response::<CommitResponse<'_>>(meta);
+    let _sought = wire::response::<SeekSubscriptionResponse<'_>>(meta);
     if let Ok(Ok(settled)) = wire::response::<SettleResponse<'_>>(meta) {
         let _lost = settled.lost.iter().count();
     }

@@ -179,6 +179,8 @@ pub(crate) struct ProducerSettings {
 pub(crate) struct ConsumerSettings {
     pub(crate) max_in_flight: u32,
     pub(crate) max_in_flight_bytes: u64,
+    pub(crate) commit_interval: Duration,
+    pub(crate) shutdown_grace: Duration,
 }
 
 /// A queue consumer's options, checked.
@@ -420,10 +422,17 @@ impl Layers {
             .unwrap_or_default();
         check.range("consumer.max_in_flight", records.into(), 1, u32::MAX.into());
         check.range("consumer.max_in_flight_bytes", bytes, MIN_BYTES, u64::MAX);
+        let ms = |get: fn(&Config) -> Option<u64>| self.pick(get).unwrap_or_default();
+        let interval = ms(|c| c.consumer.commit_interval_ms);
+        check.range("consumer.commit_interval_ms", interval, 1, MAX_MS);
+        let grace = ms(|c| c.consumer.shutdown_grace_ms);
+        check.range("consumer.shutdown_grace_ms", grace, 0, MAX_MS);
         check.finish()?;
         Ok(ConsumerSettings {
             max_in_flight: records,
             max_in_flight_bytes: bytes,
+            commit_interval: Duration::from_millis(interval),
+            shutdown_grace: Duration::from_millis(grace),
         })
     }
 

@@ -36,6 +36,9 @@
 //!   when it has to send again.
 //! - [`Consumer`] reads a stream from any point, and never holds more than
 //!   its budget.
+//! - [`GroupConsumer`] shares a stream's partitions with the other members of
+//!   its group, which goes on where it stopped.
+//! - [`Queue`] hands messages out one by one, and again until they are done.
 //! - [`Admin`] creates, changes and lists streams.
 //!
 //! The SDK runs on [tokio](https://docs.rs/tokio). It retries what can be
@@ -88,7 +91,10 @@ pub use client::{Client, ClientBuilder, Stream};
 pub use config::{
     AckMode, Acks, ByteSize, Compression, OnBufferFull, OnDecodeError, Partitioner, Preset,
 };
-pub use consumer::{Consumer, ConsumerBuilder, ConsumerMetrics, Positions, Start};
+pub use consumer::{
+    Consumer, ConsumerBuilder, ConsumerMetrics, FromRecord, GroupConsumer, GroupConsumerBuilder,
+    GroupStopHandle, IntoHandled, Positions, Revoked, Start,
+};
 pub use deras_proto::Offset;
 pub use deras_proto::error::ErrorCode;
 pub use error::Error;
@@ -99,8 +105,8 @@ pub use queue::{
     QueueConsumerBuilder, QueueMessage, QueueMetrics, Settling, StopHandle,
 };
 pub use subscription::{
-    AlterSubscription, CreateSubscription, Retry, SubscriptionInfo, SubscriptionMode,
-    SubscriptionPartition, SubscriptionSummary,
+    AlterSubscription, CreateSubscription, GroupMember, Moved, Retry, SeekSubscription,
+    SubscriptionInfo, SubscriptionMode, SubscriptionPartition, SubscriptionSummary,
 };
 
 /// Locks a mutex. Its state is whole after a panic elsewhere: nothing here
