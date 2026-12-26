@@ -4,9 +4,10 @@
 //! The share groups of a shard's partitions: how a step runs them.
 
 use super::{
-    Arc, BTreeMap, Burial, ConsumeOp, Counts, Done, ErrorCode, Failure, Fs, Home, Instant, Notice,
-    PartitionUid, Partitions, Path, PurgeOp, Reads, Served, SettleDone, SettleOp, Shard, Shares,
-    Standing, StreamUid, StreamView, SubscriptionUid, in_lanes,
+    Arc, BTreeMap, Burial, CommitOp, ConsumeOp, Counts, Done, ErrorCode, Expired, Failure, Fs,
+    HeartbeatOp, Home, Instant, JoinOp, Notice, Offset, PartitionUid, Partitions, Path, PurgeOp,
+    Reads, SeekOp, Served, SettleDone, SettleOp, Shard, Shares, Standing, Starting, StreamUid,
+    StreamView, SubscribeOp, SubscriptionUid, in_lanes,
 };
 
 /// The served partitions, what of the shard their groups work with, and
@@ -49,6 +50,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             max_push: self.config.max_push_bytes as usize,
             done: &mut self.done,
             burials: &mut self.burials,
+            expired: &mut self.expired,
             now,
             wall_ms,
         };
@@ -83,6 +85,12 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// [`Buried`](super::DataOp::Buried).
     pub fn take_burials(&mut self) -> std::vec::Drain<'_, Burial> {
         self.burials.drain(..)
+    }
+
+    /// The consumer groups to delete since the last call, since they had no
+    /// member for long enough.
+    pub fn take_expired(&mut self) -> std::vec::Drain<'_, Expired> {
+        self.expired.drain(..)
     }
 
     /// What became of the messages of every subscription served.
@@ -156,6 +164,144 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.done.push((reply, Done::Settled(answer)));
     }
 
+    // ---- consumer groups ----
+
+    /// The groups of `partition`, with that of `subscription` among them if
+    /// its stream has it.
+    async fn ready(
+        &mut self,
+        partition: PartitionUid,
+        subscription: SubscriptionUid,
+        now: Instant,
+        wall_ms: i64,
+    ) -> Result<(&mut Served<S, R>, &mut Vec<(R, Done)>), Failure> {
+        let fs = self.fs.clone();
+        let (served, mut shard, _) = self.parts(now, wall_ms);
+        let served = served
+            .get_mut(&partition)
+            .ok_or_else(|| Failure::unknown(partition))?;
+        served.ready_for(subscription, &fs, &mut shard).await?;
+        Ok((served, shard.done))
+    }
+
+    /// A member comes to read a partition. It gets nothing before the
+    /// journal says that it is the owner; who read before ends now.
+    pub(super) async fn own(&mut self, op: SubscribeOp, reply: R, now: Instant, wall_ms: i64) {
+        let Some((group, epoch)) = op.group else {
+            return;
+        };
+        let max = self.config.max_subscriptions;
+        let refused = match self.ready(op.partition, group, now, wall_ms).await {
+            Err(failure) => (failure, reply),
+            Ok((served, _)) if served.subscriptions.len() >= max => (
+                Failure::busy("the partition has as many subscriptions as it takes"),
+                reply,
+            ),
+            Ok((served, done)) => {
+                let Some(shares) = &mut served.shares else {
+                    let failure = super::super::share::unknown(group);
+                    done.push((reply, Done::Subscribed(Err(failure))));
+                    return;
+                };
+                let Err(refused) = shares.own(group, epoch, Starting { op, reply }) else {
+                    let mine = |sub: &mut super::Subscription<R>| sub.group == Some(group);
+                    for before in served.subscriptions.extract_if(.., mine) {
+                        let failure = Failure::new(
+                            ErrorCode::MEMBER_FENCED,
+                            "another member of the consumer group reads the partition now",
+                        );
+                        done.push((before.reply, Done::Ended(failure)));
+                    }
+                    return;
+                };
+                refused
+            }
+        };
+        self.done
+            .push((refused.1, Done::Subscribed(Err(refused.0))));
+    }
+
+    pub(super) async fn join(&mut self, op: JoinOp, reply: R, now: Instant, wall_ms: i64) {
+        let ready = self
+            .ready(op.partition, op.subscription, now, wall_ms)
+            .await;
+        let failure = match ready {
+            Err(failure) => failure,
+            Ok((served, done)) => {
+                if let Some(shares) = &mut served.shares {
+                    shares.join(&op, reply, now, done);
+                    return;
+                }
+                super::super::share::unknown(op.subscription)
+            }
+        };
+        self.done.push((reply, Done::Joined(Err(failure))));
+    }
+
+    pub(super) fn heard(&mut self, op: &HeartbeatOp, reply: R, now: Instant) {
+        let heard = self
+            .group_of(op.partition, op.subscription)
+            .and_then(|(shares, _)| shares.heard(op, now));
+        self.done.push((reply, Done::Heard(heard)));
+    }
+
+    pub(super) fn commit_offset(&mut self, op: &CommitOp, reply: R) {
+        let failure = match self.served.get_mut(&op.partition) {
+            None => Failure::unknown(op.partition),
+            Some(served) => {
+                let end = served.committed().get();
+                if let Some(shares) = &mut served.shares {
+                    shares.commit_offset(op, end, reply, &mut self.done);
+                    return;
+                }
+                served.why_unshared(op.subscription)
+            }
+        };
+        self.done.push((reply, Done::Committed(Err(failure))));
+    }
+
+    pub(super) async fn seek(&mut self, op: SeekOp, reply: R, now: Instant, wall_ms: i64) {
+        let ready = self
+            .ready(op.partition, op.subscription, now, wall_ms)
+            .await;
+        let to = match ready {
+            Err(failure) => Err(failure),
+            Ok((served, _)) => served.point(op.to).await,
+        };
+        let served = self.served.get_mut(&op.partition);
+        let shares = served.and_then(|served| served.shares.as_mut());
+        let (failure, reply) = match (to, shares) {
+            (Err(failure), _) => (failure, reply),
+            (Ok(_), None) => (super::super::share::unknown(op.subscription), reply),
+            (Ok(to), Some(shares)) => match shares.seek(&op, to.get(), reply, &mut self.done) {
+                Ok(()) => return,
+                Err(refused) => refused,
+            },
+        };
+        self.done.push((reply, Done::Sought(Err(failure))));
+    }
+
+    /// The groups of a partition and where its log ends.
+    fn group_of(
+        &mut self,
+        partition: PartitionUid,
+        subscription: SubscriptionUid,
+    ) -> Result<(&mut Shares<S, R>, u64), Failure> {
+        let served = self
+            .served
+            .get_mut(&partition)
+            .ok_or_else(|| Failure::unknown(partition))?;
+        if served.shares.is_none() {
+            return Err(served.why_unshared(subscription));
+        }
+        let end = served.committed().get();
+        served
+            .shares
+            .as_deref_mut()
+            .map(|shares| (shares, end))
+            .ok_or_else(|| super::super::share::unknown(subscription))
+    }
+
     /// The groups of a partition, for the tests.
     #[cfg(test)]
     pub(in crate::engine) fn shares_of(
@@ -186,6 +332,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             if served.failed.is_some() {
                 continue;
             }
+            served.pass_over();
             let Some(shares) = served.shares.as_mut().filter(|shares| shares.is_due(now)) else {
                 continue;
             };
@@ -218,6 +365,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 stream: &served.stream,
             };
             Box::pin(shares.finish(home, &mut shard)).await;
+            served.start_readers(shard.done);
+            let Some(shares) = &mut served.shares else {
+                continue;
+            };
             held_back |= shares.held_back;
             let damaged = core::mem::take(&mut shares.damaged);
             if let Some(failure) = shares.failure().cloned() {
@@ -273,6 +424,38 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
         result
     }
 
+    /// Has the members read whose epochs the journal has now.
+    fn start_readers(&mut self, done: &mut Vec<(R, Done)>) {
+        let start = self.partition.log().start_offset().get();
+        let Some(shares) = &mut self.shares else {
+            return;
+        };
+        let begun: Vec<_> = shares.start(start).collect();
+        if begun.is_empty() {
+            return;
+        }
+        for (Starting { op, reply }, from) in begun {
+            match from {
+                Ok(from) => self.begin(op, reply, Offset::new(from), done),
+                Err(failure) => done.push((reply, Done::Subscribed(Err(failure)))),
+            }
+        }
+        self.update_readers();
+    }
+
+    /// Notes for each consumer group that it is done with what its filter
+    /// left out after the last message its reader got and committed.
+    fn pass_over(&mut self) {
+        let Some(shares) = &mut self.shares else {
+            return;
+        };
+        for sub in &self.subscriptions {
+            if let Some(group) = sub.group.filter(|_| sub.filter.is_some()) {
+                shares.pass(group, sub.sent.get(), sub.next.get());
+            }
+        }
+    }
+
     /// Why the partition, which has no groups, does not have that of
     /// `subscription`.
     fn why_unshared(&self, subscription: SubscriptionUid) -> Failure {
@@ -326,5 +509,20 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
             return Err(failure.clone());
         }
         self.share(fs, shard).await
+    }
+}
+
+impl<S: Fs + Clone, R> Served<S, R> {
+    /// Has the readers of consumer groups follow the newest filters and
+    /// settings.
+    pub(super) fn update_readers(&mut self) {
+        for sub in &mut self.subscriptions {
+            let view = sub.group.and_then(|group| self.stream.subscription(group));
+            if let Some(view) = view {
+                sub.filter.clone_from(&view.filter);
+                self.push |= sub.paused && !view.config.paused;
+                sub.paused = view.config.paused;
+            }
+        }
     }
 }

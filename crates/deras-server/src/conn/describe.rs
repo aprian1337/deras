@@ -13,16 +13,16 @@ use deras_meta::{Source, Start};
 use deras_proto::api::{
     AlterSubscriptionResponse, ApiKey, ConfigSource, ConfigValue, CreateStreamResponse,
     CreateSubscriptionResponse, DescribeStreamRequest, DescribeStreamResponse,
-    DescribeSubscriptionRequest, DescribeSubscriptionResponse, List, ListSubscriptionsRequest,
-    ListSubscriptionsResponse, MetadataRequest, MetadataResponse, NodeInfo, PartitionInfo,
-    PartitionMetadata, Status, StreamDescription, StreamMetadata, StreamRef,
-    SubscriptionDescription, SubscriptionMode, SubscriptionPartition, SubscriptionStart,
+    DescribeSubscriptionRequest, DescribeSubscriptionResponse, GroupMember, List,
+    ListSubscriptionsRequest, ListSubscriptionsResponse, MetadataRequest, MetadataResponse,
+    NodeInfo, PartitionInfo, PartitionMetadata, Status, StreamDescription, StreamMetadata,
+    StreamRef, SubscriptionDescription, SubscriptionMode, SubscriptionPartition, SubscriptionStart,
     SubscriptionSummary,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::Header;
 use deras_proto::subject::Pattern;
-use deras_proto::{NodeId, StreamUid, SubscriptionUid};
+use deras_proto::{MemberId, NodeId, StreamUid, SubscriptionUid};
 
 use super::{MAX_METADATA_STREAMS, Node, error, send};
 use crate::engine::{StreamView, SubscriptionView, View};
@@ -422,6 +422,22 @@ fn send_subscription(
         Start::Latest => SubscriptionStart::Latest,
         Start::Timestamp(ms) => SubscriptionStart::Timestamp(ms),
     };
+    let members = subscription.members.get();
+    let owned: Vec<_> = members
+        .iter()
+        .map(|member| List::new(&member.partitions))
+        .collect();
+    let members: Vec<_> = members
+        .iter()
+        .zip(owned)
+        .map(|(member, partitions)| {
+            GroupMember::new(
+                MemberId::new(member.id.0),
+                member.instance.as_deref(),
+                partitions,
+            )
+        })
+        .collect();
     let description = Some(SubscriptionDescription::new(
         &subscription.name,
         subscription.uid,
@@ -432,6 +448,7 @@ fn send_subscription(
         start,
         List::new(&configs),
         List::new(&partitions),
+        List::new(&members),
     ));
     match header.api_key {
         ApiKey::CREATE_SUBSCRIPTION => {
@@ -462,5 +479,6 @@ const fn mode_of(mode: Mode) -> SubscriptionMode {
         Mode::KeyShared => SubscriptionMode::KeyShared,
         Mode::Failover => SubscriptionMode::Failover,
         Mode::Exclusive => SubscriptionMode::Exclusive,
+        Mode::Group => SubscriptionMode::Group,
     }
 }

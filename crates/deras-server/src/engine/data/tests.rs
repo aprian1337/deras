@@ -456,6 +456,7 @@ fn subscribe(id: u64, position: Position, records: u32, bytes: u64) -> DataOp {
         filter: None,
         records,
         bytes,
+        group: None,
     })
 }
 
@@ -1359,7 +1360,7 @@ fn retention_by_time_follows_the_streams_newest_settings() {
     let mut settings = StreamSettings::default();
     settings.retention_ms = core::num::NonZeroU64::new(60_000);
     let changed = stream(settings);
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     for i in 0..200 {
         step(&mut shard, 3_603_000 + i * 10);
     }
@@ -1387,7 +1388,7 @@ fn segments_roll_as_often_as_the_streams_retention_needs() {
     assert_eq!(segments_after(&mut shard, 60_001), 2, "an eighth of it");
     settings.retention_ms = core::num::NonZeroU64::new(80 * 60_000);
     let changed = stream(settings);
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     assert_eq!(segments_after(&mut shard, 120_002), 2);
     assert_eq!(segments_after(&mut shard, 660_002), 3);
 }
@@ -1413,7 +1414,7 @@ fn retention_spends_the_shards_disk_budget_at_its_rate() {
     let mut settings = StreamSettings::default();
     settings.retention_bytes = core::num::NonZeroU64::new(1);
     let changed = stream(settings);
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     // Ten seconds, stepped every 10 ms: about ten removals and no more.
     for i in 1..=1_000_u64 {
         step(&mut shard, 1_000 + i * 10);
@@ -1481,7 +1482,7 @@ fn retention_waits_its_interval_after_a_pass_with_nothing_due() {
     // A week's limit: nothing is due an hour later.
     step(&mut shard, 3_600_000);
     let changed = keep_a_minute();
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     step(&mut shard, 3_600_500);
     assert!(shard.removed().is_empty(), "{:?}", shard.removed());
     step(&mut shard, 3_601_000);
@@ -1509,7 +1510,7 @@ fn the_next_deadline_counts_retention_only_where_it_can_remove() {
     unlimited.retention_ms = None;
     unlimited.retention_bytes = None;
     let unlimited = stream(unlimited);
-    shard.update_streams(|_| Some(&unlimited));
+    shard.update_streams(|_| Some(&unlimited), at(0));
     assert_eq!(shard.next_deadline(), None, "no limit: nothing to remove");
 }
 
@@ -1542,7 +1543,7 @@ fn a_failed_retention_step_is_counted_and_retention_goes_on() {
     let fs = MemFs::new();
     let mut shard = shard_with_segments(&fs, StreamSettings::default());
     let changed = keep_a_minute();
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     fs.faults()
         .fail_next_remove(std::io::ErrorKind::PermissionDenied);
     step(&mut shard, 3_600_000);
@@ -1567,7 +1568,7 @@ fn retention_leaves_a_failed_partition_alone() {
     assert!(failed.is_some(), "the failed sync is fatal");
     let segments = shard.served[&P].partition.log().segment_count();
     let changed = keep_a_minute();
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     for ms in [3_600_000, 3_601_000, 3_602_000] {
         step(&mut shard, ms);
     }
@@ -2067,6 +2068,7 @@ fn a_subscription_reads_on_after_damage_and_the_log_says_so() {
                 filter: None,
                 records: 100,
                 bytes: 1 << 20,
+                group: None,
             }),
             1,
         )

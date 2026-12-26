@@ -1,23 +1,26 @@
 +++
 title = "Subscriptions"
-description = "The two ways to read a stream, when to use which, and how several subscriptions share one stream without getting in each other's way."
+description = "The three ways to read a stream, when to use which, and how several subscriptions share one stream without getting in each other's way."
 weight = 9
 +++
 
-There are two ways to read a stream. A plain consumer reads it from a place it chooses, and keeps its own position. A subscription keeps track of every message on the node, and hands each to one of its consumers until it is done. Both read the same messages, at the same time if you like.
+There are three ways to read a stream. A plain consumer reads it from a place it chooses, and keeps its own position. A consumer group shares the partitions among its members, and the node keeps how far it got. A share group, which is what a queue uses, keeps track of every message and hands each to one of its consumers until it is done. All read the same messages, at the same time if you like.
+
+The two groups are subscriptions: they have a name on the stream, settings, and a place that the node remembers.
 
 ## Which one to use
 
-| | Plain consumer | Subscription |
-|---|---|---|
-| Who gets a message | Every consumer | One of its consumers |
-| Who knows what is done | Your program, by the position it stores | The node, message by message |
-| When handling one fails | Your program decides whether to stop or go on | It comes back after a wait, and the others go on |
-| Order | Every partition in order | By mode: none, by key, or by partition |
-| Reading again | From any offset or time | Purge or publish again |
-| Good for | Projections, analytics, replication, tailing | Work: emails, payments, builds, webhooks |
+| | Plain consumer | Consumer group | Share group |
+|---|---|---|---|
+| Who gets a message | Every consumer | The member that has its partition | Any of its consumers |
+| Who knows what is done | Your program, by the position it stores | The node, one offset per partition | The node, message by message |
+| When handling one fails | Your program decides whether to stop or go on | It is tried again, and its partition waits | It comes back after a wait, and the others go on |
+| Order | Every partition in order | Every partition in order | By mode: none, by key, or by partition |
+| Reading again | From any offset or time | Reset the group to any offset or time | Publish again |
+| How many work at once | One | As many as there are partitions | As many as you start |
+| Good for | Tailing, replication, a position stored with the results | Projections, analytics, stream processing | Work: emails, payments, builds, webhooks |
 
-Ask what a failure means. If the ninth message must not be handled before the eighth is, read the stream in order. If the eighth can wait while the ninth goes ahead, use a subscription.
+Ask what a failure means. If the ninth message must not be handled before the eighth is, read the stream in order, with a consumer group. If the eighth can wait while the ninth goes ahead, use a share group.
 
 ## Several on one stream
 
@@ -52,8 +55,9 @@ The mode is chosen when the subscription is created and stays.
 - **`key-shared`** keeps messages of the same key in order. A failing message holds up the later ones of its key, and no others.
 - **`failover`** keeps every partition in order. One consumer handles it, and another stands by to take over.
 - **`exclusive`** does the same and refuses a second consumer.
+- **`group`** makes it a consumer group. Its members share the partitions, and each partition goes out as a stream, in whole batches, without a word about each message. It is the fastest way to work through a stream in order. [Consumer groups](@/docs/how-it-works/consumer-groups.md) has the details.
 
-More order means less at once. In `key-shared` the number of busy keys is the most that can run side by side, and in the last two it is the number of partitions. More about how each works is in [Queues](@/docs/how-it-works/queues.md#order).
+More order means less at once. In `key-shared` the number of busy keys is the most that can run side by side, and in the last three it is the number of partitions. More about how each works is in [Queues](@/docs/how-it-works/queues.md#order).
 
 ## Pause, change, purge, delete
 
@@ -61,7 +65,7 @@ All of these work while consumers are connected:
 
 - **Pause** hands out nothing until it is resumed. Consumers stay connected, and what they hold can still be settled.
 - **Change** a setting or the filter, and it applies at once. A new filter applies to messages the subscription has not looked at.
-- **Purge** drops what is not done, up to a time or all of it. The messages stay in the stream for others.
+- **Purge** drops what is not done, up to a time or all of it. The messages stay in the stream for others. A consumer group is moved with `deras group reset` instead, forward or back.
 - **Delete** forgets the subscription and what it knew. Its consumers end with `unknown_subscription`.
 
 [Commands](@/docs/reference/commands.md) has each of them, and every setting is in the [subscriptions reference](@/docs/reference/subscriptions.md).

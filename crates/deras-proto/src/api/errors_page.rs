@@ -209,6 +209,16 @@ const SECTIONS: &[Section] = &[
                 "Drop the result if you can: another consumer has the message, or had it. Raise \
                  the consumer's `lock` if its handlers take longer than that.",
             ),
+            (
+                ErrorCode::MEMBER_FENCED,
+                "Nothing, if the group was moving partitions: the other member reads on from the \
+                 last commit. Otherwise give each member an instance ID of its own.",
+            ),
+            (
+                ErrorCode::UNKNOWN_MEMBER,
+                "Nothing: clients join again by themselves. If it happens often, raise the \
+                 group's `session_timeout_ms`.",
+            ),
         ],
     ),
     (

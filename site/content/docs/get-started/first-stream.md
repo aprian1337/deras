@@ -132,6 +132,85 @@ read 1 record from payments
 
 The node applies the filter, so what does not match is never sent. [Subjects and streams](@/docs/how-it-works/subjects-and-streams.md) has the patterns.
 
+## Let the node remember where you are
+
+So far each command started where it was told. A program that works through a stream wants to go on where it stopped. That is what a consumer group is for: the node keeps its place.
+
+```sh
+deras consume payments --group billing -n 7
+```
+
+```text
+joined group billing of payments; Ctrl-C stops
+got partitions 0, 1, 2
+{"amount":10}
+{"amount":7}
+{"amount":3}
+{"amount":40}
+{"amount":99}
+{"amount":25}
+{"amount":12}
+gave up partitions 0, 1, 2
+```
+
+It printed all seven payments and stopped, since `-n 7` was all it should read. Write one more, and read again as the same group:
+
+```sh
+deras produce payments '{"amount":5}' --key bo --subject payments.card
+deras consume payments --group billing -n 1
+```
+
+```text
+wrote 1 record to payments
+joined group billing of payments; Ctrl-C stops
+got partitions 0, 1, 2
+{"amount":5}
+gave up partitions 0, 1, 2
+```
+
+Only the new one came. Another group, with another name, would start at the beginning and get all eight.
+
+## Share the work
+
+A group can have several members, and each partition goes to one of them. Start two in the background, each with a name:
+
+```sh
+deras -q consume payments --group billing --instance one > one.txt &
+one=$!
+sleep 1
+deras -q consume payments --group billing --instance two > two.txt &
+two=$!
+sleep 2
+deras produce payments --file payments.txt --key-separator : --subject payments.card
+sleep 1
+deras group describe payments billing
+kill $one $two
+wait
+```
+
+```text
+wrote 6 records to payments
+group    billing
+stream   payments
+id       add0143ae246bb573c55761de98ee50f
+filter   >
+members  2
+lag      0
+
+Members:
+  member    instance  partitions
+  72d0da2a  one       0, 1
+  372b96a6  two       2
+
+Partitions:
+  partition  committed  end  lag  member
+  0          5          5    0    one
+  1          9          9    0    one
+  2          0          0    0    two
+```
+
+The first had all three partitions until the second came, and gave one up. When a member stops, the others take its partitions and go on from what it committed. So a stream is read as fast as you need by starting more members, up to one for each partition, and every customer's payments still come in order. [Consumer groups](@/docs/how-it-works/consumer-groups.md) explains how partitions move.
+
 ## Change it, and clean up
 
 Settings change while the stream is in use:
@@ -142,7 +221,7 @@ deras stream alter payments --set retention_ms=86400000
 
 ```text
 stream    payments
-id        775fbd445c3f25536adf1b8b86d9f8fc
+id        981a9e5077223779a22fae146e058fc6
 subjects  payments.>
 
 Settings:
@@ -156,8 +235,8 @@ Settings:
 
 Partitions:
   partition  first offset  next offset  records
-  0          0             2            2
-  1          0             5            5
+  0          0             5            5
+  1          0             9            9
   2          0             0            0
 ```
 

@@ -959,6 +959,7 @@ name = "deras-models"
 version = "0.0.1"
 dependencies = [
  "deras-core",
+ "deras-io",
  "stateright",
 ]
 

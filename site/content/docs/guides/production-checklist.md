@@ -31,7 +31,7 @@ Deras is before 0.1.0, the first release that promises compatibility. Until then
 ## The clients
 
 - [ ] **Errors are handled.** The SDK retries what can be retried; what reaches your code needs a decision. A producer's `on_error` is set wherever you use `send`.
-- [ ] **Consumers store their positions with their results,** and can take a message twice. See [Go on after a restart](@/docs/guides/rust-sdk.md#go-on-after-a-restart).
+- [ ] **Consumers survive a restart.** A [consumer group](@/docs/guides/rust-sdk.md#share-a-stream-between-processes) goes on after what it committed, and can handle a record twice; a consumer that [keeps the position itself](@/docs/guides/rust-sdk.md#keep-the-position-yourself) stores it with its results.
 - [ ] **A slow reader has been tried.** It must cost only itself: the node keeps its memory and the producers keep their pace.
 
 ## Day two

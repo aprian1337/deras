@@ -123,6 +123,18 @@ pub(crate) struct Load {
     tasks: JoinSet<()>,
 }
 
+/// Connects a client that is patient with a node that is down.
+pub(crate) async fn connect(url: &str) -> Result<Client, Failure> {
+    Client::builder(url)
+        .environment(false)
+        .request_timeout(Duration::from_secs(20))
+        // The node is back within milliseconds.
+        .reconnect_backoff(Duration::from_millis(2), Duration::from_millis(50))
+        .connect()
+        .await
+        .map_err(|e| Failure::Harness(format!("the client does not connect: {e}")))
+}
+
 impl Load {
     /// Connects, makes the streams, and gets ready to publish.
     pub(crate) async fn start(url: &str, acks: &Path) -> Result<Self, Failure> {
@@ -132,14 +144,7 @@ impl Load {
             .append(true)
             .open(acks)
             .map_err(|e| format!("the acknowledgement log cannot be opened: {e}"))?;
-        let client = Client::builder(url)
-            .environment(false)
-            .request_timeout(Duration::from_secs(20))
-            // The node is back within milliseconds.
-            .reconnect_backoff(Duration::from_millis(2), Duration::from_millis(50))
-            .connect()
-            .await
-            .map_err(|e| failed("the client does not connect", &e))?;
+        let client = connect(url).await?;
         let shared = Arc::new(Shared {
             open: watch::Sender::new(false),
             acks: AtomicU64::new(0),

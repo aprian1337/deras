@@ -18,6 +18,7 @@ Commands:
   stream        create, list, describe, change, and delete streams
   queue         create, watch, and work with queues, whose messages are done one by one
   subscription  create, list, describe, change, and delete the subscriptions of a stream
+  group         list, watch, move, and delete consumer groups, which share a stream's partitions
   produce       write records to a stream
   consume       read the records of a stream
   tail          print the records of a stream as they arrive

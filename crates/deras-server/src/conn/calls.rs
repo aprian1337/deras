@@ -74,6 +74,25 @@ pub(super) enum Kind {
     },
     Settle,
     Purge,
+    /// A member of a consumer group.
+    Join {
+        partition: PartitionUid,
+        /// As for a subscription.
+        started: bool,
+    },
+    Heartbeat,
+    Commit,
+    Seek,
+}
+
+impl Kind {
+    /// Whether the request goes on until one side ends it.
+    const fn stays(&self) -> bool {
+        matches!(
+            self,
+            Self::Subscribe { .. } | Self::Consume { .. } | Self::Join { .. }
+        )
+    }
 }
 
 /// One partition of a request.
@@ -167,6 +186,7 @@ impl Slot {
             Kind::Free
                 | Kind::Subscribe { started: true, .. }
                 | Kind::Consume { started: true, .. }
+                | Kind::Join { started: true, .. }
         )
     }
 }
@@ -266,11 +286,7 @@ impl Slots {
 
     /// Whether a subscription is live, which keeps its connection open.
     pub(super) fn has_subscription(&self) -> bool {
-        self.live > 0
-            && self
-                .all
-                .iter()
-                .any(|slot| matches!(slot.kind, Kind::Subscribe { .. } | Kind::Consume { .. }))
+        self.live > 0 && self.all.iter().any(|slot| slot.kind.stays())
     }
 
     /// The earliest deadline that still holds.
@@ -305,12 +321,7 @@ impl Slots {
             .iter()
             .enumerate()
             .filter(|(_, slot)| {
-                matches!(
-                    slot.kind,
-                    Kind::Subscribe { .. }
-                        | Kind::Consume { .. }
-                        | Kind::Fetch { watching: true, .. }
-                )
+                slot.kind.stays() || matches!(slot.kind, Kind::Fetch { watching: true, .. })
             })
             .map(|(index, _)| index)
             .collect()

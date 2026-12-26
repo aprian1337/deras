@@ -34,8 +34,8 @@ use crate::conn::{
 };
 use crate::engine::admin::{self, Shards};
 use crate::engine::{
-    self, Budget, Burial, DataConfig, DataOp, Done, Failure, Meta, OpenPartition, Partitions, Pool,
-    StreamView, View,
+    self, Budget, Burial, DataConfig, DataOp, Done, Expired, Failure, Meta, OpenPartition,
+    Partitions, Pool, StreamView, View,
 };
 use crate::log;
 use crate::ring::{Lane, Port};
@@ -156,6 +156,11 @@ impl Burials {
 }
 
 impl ConnId {
+    /// Whoever nobody answers.
+    const NOBODY: Self = Self {
+        index: u32::MAX - 1,
+        generation: 0,
+    };
     /// The index that says that the answer is not for a connection, but for
     /// the dead letter whose number is the generation.
     const BURIALS: u32 = u32::MAX;
@@ -516,19 +521,11 @@ impl Hub {
                 let done = refused?.refused(engine::busy())?;
                 Some((work.call, Completion::Data(done)))
             }
-            (_, WorkOp::Admin(request)) => {
-                let refused = if self.index == 0 {
-                    self.queue_admin(request, reply).is_err()
-                } else {
-                    self.forward(0, true, Box::new(Envelope::Admin { reply, request }))
-                        .is_err()
-                };
-                refused.then(|| {
-                    let failure =
-                        Failure::busy("the metadata shard has as many changes queued as it takes");
-                    (work.call, Completion::Admin(AdminDone::Failed(failure)))
-                })
-            }
+            (_, WorkOp::Admin(request)) => self.route_admin(request, reply).is_err().then(|| {
+                let failure =
+                    Failure::busy("the metadata shard has as many changes queued as it takes");
+                (work.call, Completion::Admin(AdminDone::Failed(failure)))
+            }),
             // Sessions send data work to the shard that serves it.
             (Target::Meta, WorkOp::Data(_)) => None,
         }
@@ -553,6 +550,15 @@ impl Hub {
         drop(ops);
         self.storage.wake();
         Ok(())
+    }
+
+    /// Sends a change to the metadata shard, unless its queue is full.
+    fn route_admin(&self, request: AdminRequest, reply: Reply) -> Result<(), ()> {
+        if self.index == 0 {
+            return self.queue_admin(request, reply).map_err(drop);
+        }
+        let envelope = Box::new(Envelope::Admin { reply, request });
+        self.forward(0, true, envelope).map_err(drop)
     }
 
     fn queue_admin(&self, request: AdminRequest, reply: Reply) -> Result<(), AdminRequest> {
@@ -641,6 +647,24 @@ impl Hub {
         if refused {
             self.buried(conn, false);
         }
+    }
+
+    /// Has the metadata shard delete a consumer group that was idle for long
+    /// enough. If it cannot now, the group asks again.
+    fn expire(&self, expired: &Expired) {
+        let Some(request) = expired.delete(&self.view()) else {
+            return;
+        };
+        log::line(&format!(
+            "deleting consumer group {}: it had no member for as long as its expire_after_ms says",
+            expired.subscription
+        ));
+        let reply = Reply {
+            shard: self.index,
+            conn: ConnId::NOBODY,
+            call: CallRef::NONE,
+        };
+        let _ = self.route_admin(request, reply);
     }
 
     /// Tells the partition a dead letter is of whether it is written.
@@ -881,6 +905,9 @@ fn answer_all<S: Fs + Clone>(hub: &Hub, data: &mut Partitions<S, Reply>) {
     for burial in burials {
         hub.bury(burial);
     }
+    for expired in data.take_expired() {
+        hub.expire(&expired);
+    }
     log_notices(data);
     for event in data.take_space_events() {
         log_space(&event);
@@ -938,7 +965,7 @@ async fn apply<S: Fs + Clone>(
             failure
         }
         Control::Publish(view) => {
-            data.update_streams(|uid| view.route(uid).map(|route| &route.stream));
+            data.update_streams(|uid| view.route(uid).map(|route| &route.stream), now);
             hub.publish(view);
             None
         }

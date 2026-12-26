@@ -14,6 +14,7 @@ use crate::{NetFaults, Sim, SimNode, TraceHash};
 
 mod checks;
 mod cold_reads;
+mod consumer_groups;
 mod disk_full;
 mod idempotent_producer;
 mod partition_log;
@@ -24,6 +25,9 @@ mod storage_faults;
 mod stream_catalog;
 
 pub use cold_reads::{ReplayOutcome, ReplayPlant, ReplayTally, cold_reads, cold_reads_with};
+pub use consumer_groups::{
+    GroupOutcome, GroupPlant, GroupTally, consumer_groups, consumer_groups_with,
+};
 pub use disk_full::{DiskOutcome, DiskPlant, DiskTally, disk_full, disk_full_with};
 pub use idempotent_producer::{
     ProducerOutcome, ProducerPlant, ProducerTally, idempotent_producer, idempotent_producer_with,

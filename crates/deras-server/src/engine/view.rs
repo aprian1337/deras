@@ -9,10 +9,11 @@
 //! only part that moves between snapshots is each partition's [`Offsets`],
 //! which the owning shard updates as it commits.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use deras_core::members::{MemberId, Timeouts};
 use deras_core::share::GroupConfig;
 use deras_core::subject::SubjectFilter;
 use deras_meta::{
@@ -116,6 +117,35 @@ impl Standings {
     }
 }
 
+/// A member of a consumer group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberView {
+    /// Its name for itself.
+    pub id: MemberId,
+    /// What it calls itself through every restart.
+    pub instance: Option<Box<str>>,
+    /// The indexes of the partitions it has.
+    pub partitions: Vec<u32>,
+}
+
+/// The members of a consumer group, written by the shard that coordinates it
+/// and read by any shard that describes it.
+#[derive(Debug, Default)]
+pub struct Members(Mutex<Arc<[MemberView]>>);
+
+impl Members {
+    /// Records who is there now.
+    pub fn set(&self, members: Vec<MemberView>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = members.into();
+    }
+
+    /// Who was there when the shard last said so, in the order they joined.
+    #[must_use]
+    pub fn get(&self) -> Arc<[MemberView]> {
+        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 /// One subscription of a stream, as every shard sees it.
 #[derive(Debug)]
 pub struct SubscriptionView {
@@ -133,16 +163,21 @@ pub struct SubscriptionView {
     pub explicit: Explicit<OfSubscription>,
     /// What its groups work by.
     pub config: GroupConfig,
+    /// How long a consumer group waits for its members.
+    pub timeouts: Timeouts,
     /// Where it stands on each partition, by index.
     pub standings: Vec<Arc<Standings>>,
+    /// Who is in it, if it is a consumer group.
+    pub members: Arc<Members>,
 }
 
 impl SubscriptionView {
     fn new(
         meta: &SubscriptionMeta,
         partitions: &[PartitionView],
-        standings: &mut HashMap<(SubscriptionUid, PartitionUid), Arc<Standings>>,
+        published: &mut Published,
     ) -> Self {
+        let standings = &mut published.standings;
         Self {
             uid: meta.uid,
             name: meta.name.as_str().to_owned(),
@@ -151,12 +186,14 @@ impl SubscriptionView {
             start: meta.start,
             explicit: meta.settings.clone(),
             config: meta.config(),
+            timeouts: meta.timeouts(),
             standings: partitions
                 .iter()
                 .map(|partition| {
                     Arc::clone(standings.entry((meta.uid, partition.uid)).or_default())
                 })
                 .collect(),
+            members: Arc::clone(published.members.entry(meta.uid).or_default()),
         }
     }
 }
@@ -167,6 +204,7 @@ impl SubscriptionView {
 pub struct Published {
     offsets: HashMap<PartitionUid, Arc<Offsets>>,
     standings: HashMap<(SubscriptionUid, PartitionUid), Arc<Standings>>,
+    members: HashMap<SubscriptionUid, Arc<Members>>,
 }
 
 impl Published {
@@ -177,6 +215,9 @@ impl Published {
             view.route(partition)
                 .is_some_and(|route| route.stream.subscription(subscription).is_some())
         });
+        let there = view.streams().flat_map(|stream| &stream.subscriptions);
+        let there: HashSet<_> = there.map(|subscription| subscription.uid).collect();
+        self.members.retain(|uid, _| there.contains(uid));
     }
 }
 
@@ -333,10 +374,7 @@ impl View {
                 subscriptions: meta
                     .subscriptions
                     .iter()
-                    .map(|sub| {
-                        let standings = &mut published.standings;
-                        Arc::new(SubscriptionView::new(sub, &partitions, standings))
-                    })
+                    .map(|sub| Arc::new(SubscriptionView::new(sub, &partitions, published)))
                     .collect(),
                 dead_letters: dead_letters
                     .get(meta.name.as_str())

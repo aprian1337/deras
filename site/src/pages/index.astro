@@ -68,7 +68,7 @@ const ways = [
 
 const modes = [
   { name: 'Stream', text: 'In order from any offset, as often as you like', when: '0.0.2' },
-  { name: 'Consumer group', text: 'Partitions split across members, each commits its offset', when: 'M2' },
+  { name: 'Consumer group', text: 'Partitions split across members, each commits its offset', when: '0.0.2' },
   { name: 'Share group', text: 'Each record to one worker, with acks, retries and dead letters', when: '0.0.2' },
   { name: 'Key-shared', text: 'A queue that keeps each key in order on one worker at a time', when: '0.0.2' },
   { name: 'Failover', text: 'One active reader, a standby that takes over', when: '0.0.2' },

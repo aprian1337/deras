@@ -61,6 +61,10 @@ pub(crate) fn examples(path: &str) -> &'static [(&'static str, &'static str)] {
                 "deras consume orders --filter 'orders.eu.*' -n 10",
                 "ten that match",
             ),
+            (
+                "deras consume orders --group billing",
+                "as a member of a consumer group",
+            ),
         ],
         "deras tail" => &[
             ("deras tail orders", "the last ten, and on"),
@@ -137,6 +141,29 @@ fn queue_examples(path: &str) -> &'static [(&'static str, &'static str)] {
             (
                 "deras subscription alter orders billing --reset retry",
                 "back to the default",
+            ),
+        ],
+        _ => group_examples(path),
+    }
+}
+
+fn group_examples(path: &str) -> &'static [(&'static str, &'static str)] {
+    match path {
+        "deras group" | "deras group describe" => &[
+            ("deras group list orders", "every group, and its lag"),
+            (
+                "deras group describe orders billing",
+                "who has which partition, and how far each is",
+            ),
+        ],
+        "deras group reset" => &[
+            (
+                "deras group reset orders billing --to 2h --dry-run",
+                "where two hours ago is",
+            ),
+            (
+                "deras group reset orders billing --to 1201 --partition 3",
+                "past a record that cannot be handled",
             ),
         ],
         _ => &[],

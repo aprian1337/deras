@@ -3,7 +3,7 @@ title = "Deras documentation"
 description = "What Deras is, how it works, and how to build, run and test it."
 +++
 
-Deras is an open source message broker written in Rust. Every message is written once to a durable, partitioned log, and streams, consumer groups and queues all read that same log. Today it runs as a single node with streams, queues, a Rust SDK and a command line. Consumer groups are next, in M2.
+Deras is an open source message broker written in Rust. Every message is written once to a durable, partitioned log, and streams, consumer groups and queues all read that same log. Today it runs as a single node with streams, consumer groups, queues, a Rust SDK and a command line.
 
 These docs grow with the code. A page that describes something not built yet says so at the top and names the milestone that builds it.
 

@@ -216,6 +216,14 @@ options! {
         max_in_flight: u32 = Some(100_000);
         /// The same limit in bytes of batches as they travel, compressed.
         max_in_flight_bytes: u64 = Some(16 * 1024 * 1024);
+        /// How often a member of a consumer group that runs a handler commits
+        /// what the handler is done with, in milliseconds. After a crash the
+        /// records of up to this long are handled again.
+        commit_interval_ms: u64 = Some(1_000);
+        /// How long the handlers of a member of a consumer group may still
+        /// run once it stops, in milliseconds. The record of one that does
+        /// not finish by then is handled again.
+        shutdown_grace_ms: u64 = Some(30_000);
     }
     queue {
         /// Handlers that run at the same time in one consumer.

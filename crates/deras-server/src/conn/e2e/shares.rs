@@ -13,7 +13,7 @@ use deras_proto::api::{
 use super::*;
 
 impl Client {
-    fn subscribe_to(
+    pub(super) fn subscribe_to(
         &mut self,
         stream: StreamUid,
         name: &str,
@@ -67,7 +67,7 @@ impl Client {
     }
 }
 
-fn created(got: &Got) -> SubscriptionUid {
+pub(super) fn created(got: &Got) -> SubscriptionUid {
     let Response::CreateSubscription(created) = got.response() else {
         panic!("{got:?}");
     };

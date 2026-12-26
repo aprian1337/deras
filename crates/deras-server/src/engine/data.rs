@@ -58,8 +58,8 @@ use super::error::{partition_failure, storage_failure};
 use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::share::{
-    Burial, ConsumeOp, HandedDone, Home, PurgeOp, Reads, SettleDone, SettleOp, Shard, Shares,
-    Stretch,
+    Assignment, Burial, CommitOp, ConsumeOp, Expired, HandedDone, HeartbeatOp, Home, JoinOp,
+    PurgeOp, Reads, SeekOp, SettleDone, SettleOp, Shard, Shares, Sought, Starting, Stretch,
 };
 use super::view::{Offsets, Standing, StreamView};
 
@@ -297,6 +297,10 @@ pub struct SubscribeOp {
     pub records: u32,
     /// Bytes the consumer grants at the start.
     pub bytes: u64,
+    /// The consumer group that the consumer reads for, and the epoch it has
+    /// the partition with. The group says where it starts and what it
+    /// takes.
+    pub group: Option<(SubscriptionUid, u64)>,
 }
 
 /// Work for a shard's partitions.
@@ -361,6 +365,23 @@ pub enum DataOp {
         /// its locks run out.
         releases: bool,
     },
+    /// Have a member join a consumer group. Its assignments follow the
+    /// answer.
+    Join(JoinOp),
+    /// Take a member's word that it is there.
+    Heartbeat(HeartbeatOp),
+    /// End a member's [`Join`](Self::Join). Never answered.
+    Part {
+        /// The partition.
+        partition: PartitionUid,
+        /// Whom the assignments went to.
+        id: SubscriptionId,
+    },
+    /// Commit an offset of a consumer group.
+    Commit(CommitOp),
+    /// Have a consumer group read on from another point. Answered as a
+    /// commit is.
+    Seek(SeekOp),
     /// Append a [`Burial`] to the dead-letter stream, which takes what no
     /// producer may send it. Answered as a produce.
     Bury(ProduceOp),
@@ -408,7 +429,12 @@ impl DataOp {
                 .answered
                 .then(|| Done::Settled(SettleDone::failed(failure))),
             Self::Purge(_) => Some(Done::Settled(SettleDone::failed(failure))),
-            Self::Unwatch { .. }
+            Self::Join(_) => Some(Done::Joined(Err(failure))),
+            Self::Heartbeat(_) => Some(Done::Heard(Err(failure))),
+            Self::Commit(_) => Some(Done::Committed(Err(failure))),
+            Self::Seek(_) => Some(Done::Sought(Err(failure))),
+            Self::Part { .. }
+            | Self::Unwatch { .. }
             | Self::Credit { .. }
             | Self::Unsubscribe { .. }
             | Self::Leave { .. }
@@ -416,19 +442,22 @@ impl DataOp {
         }
     }
 
-    /// Whether a full queue may refuse it: work that frees resources never is.
+    /// Whether it is answered, and so whether a full queue may refuse it:
+    /// work that frees resources, which nobody hears back from, never is.
     #[must_use]
     pub const fn refusable(&self) -> bool {
-        matches!(
+        !matches!(
             self,
-            Self::Produce(_)
-                | Self::Read(_)
-                | Self::Watch { .. }
-                | Self::Subscribe(_)
-                | Self::Consume(_)
-                | Self::Bury(_)
-                | Self::Purge(_)
-                | Self::Settle(SettleOp { answered: true, .. })
+            Self::Unwatch { .. }
+                | Self::Credit { .. }
+                | Self::Unsubscribe { .. }
+                | Self::Leave { .. }
+                | Self::Part { .. }
+                | Self::Buried { .. }
+                | Self::Settle(SettleOp {
+                    answered: false,
+                    ..
+                })
         )
     }
 
@@ -440,6 +469,10 @@ impl DataOp {
             Self::Consume(op) => op.partition,
             Self::Settle(op) => op.partition,
             Self::Purge(op) => op.partition,
+            Self::Seek(op) => op.partition,
+            Self::Join(op) => op.partition,
+            Self::Heartbeat(op) => op.partition,
+            Self::Commit(op) => op.partition,
             Self::Read(op) => op.partition,
             Self::Subscribe(op) => op.partition,
             Self::Watch { partition, .. }
@@ -447,6 +480,7 @@ impl DataOp {
             | Self::Credit { partition, .. }
             | Self::Unsubscribe { partition, .. }
             | Self::Leave { partition, .. }
+            | Self::Part { partition, .. }
             | Self::Buried { partition, .. } => *partition,
         }
     }
@@ -533,6 +567,16 @@ pub enum Done {
     Handed(Box<HandedDone>),
     /// What was settled is written down.
     Settled(SettleDone),
+    /// A member of a consumer group is in, and may be silent for this long.
+    Joined(Result<core::time::Duration, Failure>),
+    /// What a member has now.
+    Assigned(Assignment),
+    /// A member's word was taken.
+    Heard(Result<(), Failure>),
+    /// The offset that is committed now.
+    Committed(Result<u64, Failure>),
+    /// A consumer group reads on from another offset.
+    Sought(Result<Sought, Failure>),
 }
 
 /// Segments and bytes retention removed from one stream's partitions on a
@@ -634,6 +678,12 @@ struct Subscription<R> {
     unsent: Share,
     /// How much the last push brought, as a guess at the next.
     typical: usize,
+    /// The consumer group it reads for.
+    group: Option<SubscriptionUid>,
+    /// The offset after the last batch pushed.
+    sent: Offset,
+    /// Whether the group rests.
+    paused: bool,
     /// Reads made for the next push that found blocks lacking.
     tries: u8,
 }
@@ -668,7 +718,7 @@ impl<R> Subscription<R> {
     }
 
     const fn has_credit(&self) -> bool {
-        self.records > 0 && self.bytes > 0
+        self.records > 0 && self.bytes > 0 && !self.paused
     }
 }
 
@@ -705,6 +755,52 @@ struct Served<S: Fs + Clone, R> {
     /// Segments the log had rolled when retention last looked: a new one
     /// may take the partition past its size limit.
     rolls: u64,
+}
+
+impl<S: Fs + Clone, R: Clone> Served<S, R> {
+    /// Forgets the subscriptions that ended, which are answered already.
+    fn forget_ended(&mut self, now: Instant) {
+        for ended in self.subscriptions.extract_if(.., |sub| sub.has_ended()) {
+            if let Some(shares) = self.shares.as_mut().filter(|_| ended.group.is_some()) {
+                shares.part(ended.id, now);
+            }
+        }
+    }
+
+    /// The offset a position stands for, if the partition has it or ends
+    /// with it.
+    async fn point(&mut self, position: Position) -> Result<Offset, Failure> {
+        let at = resolve(&mut self.partition, position).await;
+        let at = at.map_err(|error| storage_failure(&error))?;
+        let (start, end) = (self.start(), self.committed());
+        if at < start || at > end {
+            return Err(Failure::new(
+                ErrorCode::OFFSET_OUT_OF_RANGE,
+                format!("offset {at} is outside the partition's offsets, from {start} to {end}"),
+            ));
+        }
+        Ok(at)
+    }
+
+    /// Pushes to the reader of `op` from now on, beginning at `from`.
+    fn begin(&mut self, op: SubscribeOp, reply: R, from: Offset, done: &mut Vec<(R, Done)>) {
+        done.push((reply.clone(), Done::Subscribed(Ok(from))));
+        self.subscriptions.push(Subscription {
+            id: op.id,
+            reply,
+            next: from,
+            records: i64::from(op.records),
+            bytes: i64::try_from(op.bytes).unwrap_or(i64::MAX),
+            filter: op.filter,
+            unsent: Share::default(),
+            typical: 0,
+            group: op.group.map(|(group, _)| group),
+            sent: from,
+            paused: false,
+            tries: 0,
+        });
+        self.push = true;
+    }
 }
 
 impl<S: Fs + Clone, R> Served<S, R> {
@@ -893,6 +989,10 @@ pub struct Partitions<S: Fs + Clone, R> {
     no_tail: TailCache,
     /// Dead letters for the driver to bring to their streams.
     burials: Vec<Burial>,
+    /// Consumer groups for the driver to delete.
+    expired: Vec<Expired>,
+    /// Partitions that just failed, and nobody was told yet.
+    failures: Vec<PartitionUid>,
     /// Admits writes while the data disk has room above its reserve.
     space: SpaceGuard,
     /// Changes in whether writes are admitted, for the driver to log.
@@ -955,6 +1055,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             stretch: Stretch::default(),
             no_tail: TailCache::new(0),
             burials: Vec::new(),
+            expired: Vec::new(),
+            failures: Vec::new(),
             space,
             space_events: Vec::new(),
             space_unreadable: false,
@@ -1218,14 +1320,16 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     pub fn update_streams<'a>(
         &mut self,
         streams: impl Fn(PartitionUid) -> Option<&'a Arc<StreamView>>,
+        now: Instant,
     ) {
         for (uid, served) in &mut self.served {
             if let Some(stream) = streams(*uid) {
                 served.stream = Arc::clone(stream);
                 roll_for_retention(served);
                 if let Some(shares) = &mut served.shares {
-                    shares.update(stream);
+                    shares.update(stream, now);
                 }
+                served.update_readers();
             }
         }
     }
@@ -1254,7 +1358,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             || (self.held_back && self.unsent.changed())
             || self.served.values().any(|served| {
                 let shares = served.shares.as_ref();
-                served.push || shares.is_some_and(|shares| shares.active || shares.deliver)
+                served.push || shares.is_some_and(|shares| shares.has_work())
             })
             || self.next_deadline().is_some_and(|at| at <= now)
     }
@@ -1329,6 +1433,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 }
                 DataOp::Settle(op) => self.settle(&op, reply, now, wall_ms),
                 DataOp::Purge(op) => Box::pin(self.purge(op, reply)).await,
+                DataOp::Join(op) => Box::pin(self.join(op, reply, now, wall_ms)).await,
+                DataOp::Heartbeat(op) => self.heard(&op, reply, now),
+                DataOp::Commit(op) => self.commit_offset(&op, reply),
+                DataOp::Seek(op) => Box::pin(self.seek(op, reply, now, wall_ms)).await,
+                DataOp::Part { partition, id } => {
+                    if let Some(shares) = self.shares(partition) {
+                        shares.part(id, now);
+                    }
+                }
                 DataOp::Leave {
                     partition,
                     id,
@@ -1355,17 +1468,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     until,
                     id,
                 } => self.watch(partition, offset, until, id, reply),
-                DataOp::Unwatch { partition, id } => {
-                    // The watch is answered as if it timed out, so that
-                    // every watch is answered exactly once: a forwarded one
-                    // holds its place on the ring until then.
-                    if let Some(served) = self.served.get_mut(&partition)
-                        && let Some(at) = served.watches.iter().position(|w| w.id == id)
-                    {
-                        let watch = served.watches.swap_remove(at);
-                        self.done
-                            .push((watch.reply, Done::Watched { fired: false }));
-                    }
+                DataOp::Unwatch { partition, id } => self.unwatch(partition, id),
+                DataOp::Subscribe(op) if op.group.is_some() => {
+                    Box::pin(self.own(op, reply, now, wall_ms)).await;
                 }
                 DataOp::Subscribe(op) => self.subscribe(op, reply).await,
                 DataOp::Credit {
@@ -1387,14 +1492,18 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 DataOp::Unsubscribe { partition, id } => {
                     if let Some(served) = self.served.get_mut(&partition) {
                         served.subscriptions.retain(|sub| sub.id != id);
+                        if let Some(shares) = &mut served.shares {
+                            shares.part(id, now);
+                        }
                     }
                 }
             }
         }
         self.advance(now, wall_ms).await;
         self.commit(now).await;
+        self.tell_failures();
         self.let_go();
-        self.push().await;
+        self.push(now).await;
         self.finish(now, wall_ms).await;
         // Reads started above reach the file system when first polled.
         self.land().await;
@@ -1411,6 +1520,18 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         if self.scrub.takes_turn(busy, self.space.is_full(), now) {
             // Boxed, so that every step is not as large as this one.
             Box::pin(self.scrub(now)).await;
+        }
+    }
+
+    /// Answers a watch as if it timed out, so that every watch is answered
+    /// exactly once: a forwarded one holds its place on the ring until then.
+    fn unwatch(&mut self, partition: PartitionUid, id: u64) {
+        if let Some(served) = self.served.get_mut(&partition)
+            && let Some(at) = served.watches.iter().position(|w| w.id == id)
+        {
+            let watch = served.watches.swap_remove(at);
+            self.done
+                .push((watch.reply, Done::Watched { fired: false }));
         }
     }
 
@@ -1568,14 +1689,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     // A failed directory sync is fatal for the partition
                     // (rule 7), like a failed sync of its log.
                     let failure = storage_failure(&error);
-                    served.failed = Some(failure.clone());
-                    let mut served = self.served.remove(&uid);
-                    if let Some(served) = served.as_mut() {
-                        self.fail_all(served, &failure);
-                    }
-                    if let Some(served) = served {
-                        self.served.insert(uid, served);
-                    }
+                    served.failed = Some(failure);
+                    self.failures.push(uid);
+                    self.tell_failures();
                 } else {
                     self.retention.errors += 1;
                 }
@@ -1654,6 +1770,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
         let failure = failure.map(|(failure, _)| failure);
         let start = served.start();
+        if served.failed.is_some() {
+            self.failures.push(op.partition);
+        }
         if failure
             .as_ref()
             .is_some_and(|failure| failure.code == ErrorCode::STORAGE_FULL)
@@ -1859,40 +1978,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             ));
             return;
         }
-        let from = match resolve(&mut served.partition, op.position).await {
-            Ok(from) => from,
-            Err(error) => {
-                self.done
-                    .push((reply, Done::Subscribed(Err(storage_failure(&error)))));
-                return;
-            }
-        };
-        let (start, end) = (served.start(), served.committed());
-        if from < start || from > end {
-            self.done.push((
-                reply,
-                Done::Subscribed(Err(Failure::new(
-                    ErrorCode::OFFSET_OUT_OF_RANGE,
-                    format!(
-                        "offset {from} is outside the partition's offsets, from {start} to {end}"
-                    ),
-                ))),
-            ));
-            return;
+        match served.point(op.position).await {
+            Ok(from) => served.begin(op, reply, from, &mut self.done),
+            Err(failure) => self.done.push((reply, Done::Subscribed(Err(failure)))),
         }
-        self.done.push((reply.clone(), Done::Subscribed(Ok(from))));
-        served.subscriptions.push(Subscription {
-            id: op.id,
-            reply,
-            next: from,
-            records: i64::from(op.records),
-            bytes: i64::try_from(op.bytes).unwrap_or(i64::MAX),
-            filter: op.filter,
-            unsent: Share::default(),
-            typical: 0,
-            tries: 0,
-        });
-        served.push = true;
     }
 
     /// Commits every partition appended to, or due a sync, and answers
@@ -1912,7 +2001,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
             (None, _) => {}
         }
-        for served in self.served.values_mut() {
+        for (&uid, served) in &mut self.served {
             let Some(result) = served.committed.take() else {
                 continue;
             };
@@ -1932,10 +2021,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     {
                         answer_discarded(served, *from, &failure, &mut self.done);
                     } else if fails_partition(&error) {
-                        served.failed = Some(failure.clone());
                         // Rule 7: a failed sync is fatal for the partition.
-                        let failure = served.failed.clone().unwrap_or(failure);
-                        drain_waiters(served, &failure, &mut self.done);
+                        served.failed = Some(failure);
+                        self.failures.push(uid);
                         continue;
                     }
                 }
@@ -1983,7 +2071,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
 
     /// Pushes to each subscription with credits and batches to send, one
     /// push each per step so that no subscription keeps the shard busy.
-    async fn push(&mut self) {
+    async fn push(&mut self, now: Instant) {
         let max_push = self.config.max_push_bytes as usize;
         for (&uid, served) in &mut self.served {
             if !served.push {
@@ -2026,8 +2114,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                         // The consumer reads on after the damaged range, and
                         // sees from the offsets that some are missing.
                         self.pool.give(out);
-                        damaged = true;
-                        (sub.next, served.push) = (damage.resume, true);
+                        (sub.next, served.push, damaged) = (damage.resume, true, true);
                         continue;
                     }
                     Err(error) => {
@@ -2047,9 +2134,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 let count;
                 (sub.next, count) = within_credit(target, uid, sub.records)
                     .unwrap_or((read.next_offset, read.count));
-                let mut batch_count = u32::try_from(count).unwrap_or(u32::MAX);
+                let mut pushed = (u32::try_from(count).unwrap_or(u32::MAX), sub.next);
                 if let Some(filter) = &sub.filter {
-                    match filter_batches(
+                    match filter_push(
                         filter,
                         &self.unfiltered,
                         uid,
@@ -2057,7 +2144,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                         &mut self.filter_buffers,
                         &mut out,
                     ) {
-                        Ok(count) => batch_count = count,
+                        Ok(left) => pushed = left,
                         Err(failure) => {
                             self.pool.give(out);
                             self.done.push(sub.end(failure));
@@ -2065,14 +2152,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                         }
                     }
                 }
+                let (batch_count, end) = pushed;
                 if batch_count == 0 {
                     self.pool.give(out);
                 } else {
+                    sub.sent = end;
                     sub.spend(&out);
                     let out = self.pool.fit(out);
-                    let claim = self.unsent.claim_for(Some(&sub.unsent), out.capacity());
                     let push = PushDone {
-                        claim,
+                        claim: self.unsent.claim_for(Some(&sub.unsent), out.capacity()),
                         partition: uid,
                         batch_count,
                         high_watermark: committed,
@@ -2084,8 +2172,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 // again, and stops at the end or the credit.
                 served.push = true;
             }
-            // A subscription that ended is answered; forget it.
-            served.subscriptions.retain(|sub| !sub.has_ended());
+            served.forget_ended(now);
             if damaged {
                 served.report_damage(&mut self.notices);
             }
@@ -2123,6 +2210,20 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 break;
             }
             self.expiries.pop();
+        }
+    }
+
+    /// Ends whatever waits for a partition that failed: until the node
+    /// restarts, nothing will come.
+    fn tell_failures(&mut self) {
+        for uid in core::mem::take(&mut self.failures) {
+            let Some(mut served) = self.served.remove(&uid) else {
+                continue;
+            };
+            if let Some(failure) = served.failed.clone() {
+                self.fail_all(&mut served, &failure);
+            }
+            self.served.insert(uid, served);
         }
     }
 
@@ -2489,6 +2590,26 @@ fn filter_batches(
         rest = &rest[len..];
     }
     Ok(count)
+}
+
+/// As [`filter_batches`], and returns the offset after the last batch in
+/// `out` as well: a member of a consumer group commits no further.
+fn filter_push(
+    filter: &SubjectFilter,
+    stored: &[u8],
+    partition: PartitionUid,
+    scratch: &mut Vec<u8>,
+    buffers: &mut FilterBuffers,
+    out: &mut Vec<u8>,
+) -> Result<(u32, Offset), Failure> {
+    let count = filter_batches(filter, stored, partition, scratch, buffers, out)?;
+    let (mut end, mut rest) = (Offset::ZERO, out.as_slice());
+    while let Ok(Decoded::Batch(view, len)) = batch::decode(rest, partition, &Limits::DEFAULT) {
+        let last = u64::try_from(view.last_offset_delta()).unwrap_or(0);
+        end = Offset::new(view.base_offset().get() + last + 1);
+        rest = &rest[len..];
+    }
+    Ok((count, end))
 }
 
 /// The records in the batches of `data`, read from each batch's body.

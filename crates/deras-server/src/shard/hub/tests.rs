@@ -16,7 +16,9 @@ use deras_storage::LogConfig;
 use super::*;
 use crate::conn::{Limits, Node};
 
-use crate::engine::{OpenPartition, PartitionView, Published, StreamView, SubscriptionId};
+use crate::engine::{
+    CommitOp, OpenPartition, PartitionView, Published, StreamView, SubscriptionId,
+};
 use crate::ring;
 
 const P: PartitionUid = PartitionUid::new(7);
@@ -103,6 +105,7 @@ fn the_admin_queue_holds_its_limit() {
     let hub = hubs(1, 32, 4).remove(0);
     let (conn, _) = hub.open();
     let request = || AdminRequest {
+        only: None,
         api_key: ApiKey::CREATE_STREAM,
         api_version: 0,
         meta: Vec::new(),
@@ -183,6 +186,34 @@ fn answered_calls_free_their_room_on_the_ring() {
     }
     assert_eq!(mail(&here, conn), 3 * here.ring.capacity());
     assert_eq!(here.outstanding[1].get(), 0);
+}
+
+#[test]
+fn who_nobody_answers_is_no_dead_letter() {
+    assert_ne!(ConnId::NOBODY.index, ConnId::BURIALS);
+}
+
+/// Whatever has an answer is counted, or the answer comes for nothing.
+#[test]
+fn a_commit_is_answered_across_shards() {
+    let [here, there] = &hubs(2, 2, 8)[..] else {
+        unreachable!("two were asked for");
+    };
+    let commit = CommitOp {
+        partition: P,
+        subscription: deras_proto::SubscriptionUid::new(1),
+        epoch: 1,
+        offset: 1,
+    };
+    let (conn, _) = here.open();
+    here.forward_data(1, DataOp::Commit(commit), reply(0, conn))
+        .unwrap();
+    assert_eq!(here.outstanding[1].get(), 1);
+    there.answer(reply(0, conn), Completion::Data(Done::Committed(Ok(1))));
+    let (lane, from, envelope) = here.ring.try_recv().expect("the answer came back");
+    here.take(lane, from, *envelope);
+    assert_eq!(here.outstanding[1].get(), 0);
+    assert_eq!(mail(here, conn), 1);
 }
 
 #[test]

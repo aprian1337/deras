@@ -446,6 +446,7 @@ fn mode_of(mode: SubscriptionMode) -> Result<Mode, Failure> {
         SubscriptionMode::KeyShared => Ok(Mode::KeyShared),
         SubscriptionMode::Failover => Ok(Mode::Failover),
         SubscriptionMode::Exclusive => Ok(Mode::Exclusive),
+        SubscriptionMode::Group => Ok(Mode::Group),
         _ => Err(unknown_to_node("the mode")),
     }
 }

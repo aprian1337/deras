@@ -5,6 +5,7 @@
 
 mod budget;
 mod follow;
+mod group;
 mod positions;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -26,6 +27,10 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 
 pub(crate) use budget::ClientBudget;
+pub(crate) use group::Group;
+pub use group::{
+    FromRecord, GroupConsumer, GroupConsumerBuilder, GroupStopHandle, IntoHandled, Revoked,
+};
 pub use positions::Positions;
 
 use crate::Error;
@@ -56,7 +61,7 @@ pub enum Start {
 }
 
 impl Start {
-    fn position(self) -> Position {
+    pub(crate) fn position(self) -> Position {
         match self {
             Self::Earliest => Position::Earliest,
             Self::Latest => Position::Latest,
@@ -76,7 +81,9 @@ impl Start {
 /// A consumer does not store its position on the server: the application
 /// keeps [`positions`](Self::positions) wherever it keeps its results, and
 /// gives them back with [`ConsumerBuilder::positions`] when it starts again.
-/// Several consumers of one stream each read all of it.
+/// Several consumers of one stream each read all of it. For consumers that
+/// share the partitions and whose positions the server keeps, see
+/// [`ConsumerBuilder::group`].
 ///
 /// ```
 /// use deras::{Client, Start};
@@ -112,12 +119,20 @@ pub struct Consumer {
     /// The records of the batch being read, and what is given back once
     /// they are.
     records: VecDeque<Record>,
-    reading: Option<(Arc<Track>, Amount)>,
+    reading: Option<Reading>,
     /// Partitions still being read.
     live: usize,
     /// Why the last one stopped, once none is.
     failed: Option<Error>,
     effective: EffectiveConfig,
+}
+
+/// The batch being read.
+struct Reading {
+    track: Arc<Track>,
+    /// The offset after it.
+    end: Offset,
+    amount: Amount,
 }
 
 impl fmt::Debug for Consumer {
@@ -173,15 +188,9 @@ impl Consumer {
 
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<Record, Error>> {
         loop {
-            if let Some(record) = self.records.pop_front() {
-                if let Some((track, _)) = &self.reading {
-                    let next = record.offset().get().saturating_add(1);
-                    track.position.store(next, Ordering::Relaxed);
-                }
-                self.shared.metrics.records.fetch_add(1, Ordering::Relaxed);
+            if let Some(record) = self.next_read() {
                 return Poll::Ready(Ok(record));
             }
-            self.give_back();
             if self.live == 0 {
                 return Poll::Ready(Err(self.failed.clone().unwrap_or(Error::Closed)));
             }
@@ -209,26 +218,44 @@ impl Consumer {
         }
     }
 
-    /// Lets the server send as much again as the batch just read took.
-    fn give_back(&mut self) {
-        if let Some((track, amount)) = self.reading.take() {
-            track.give_back(amount);
+    /// The next record of the batch being read. After the last one the
+    /// server may send as much again as the batch took.
+    fn next_read(&mut self) -> Option<Record> {
+        if let Some(record) = self.records.pop_front() {
+            if let Some(reading) = &self.reading {
+                let next = record.offset().get().saturating_add(1);
+                reading.track.done_until(next);
+            }
+            self.shared.metrics.records.fetch_add(1, Ordering::Relaxed);
+            return Some(record);
         }
+        if let Some(reading) = self.reading.take() {
+            reading.track.done_until(reading.end.get());
+            reading.track.give_back(reading.amount);
+        }
+        None
+    }
+
+    /// Forgets a partition that is somebody else's, and its records that the
+    /// application did not get.
+    fn give_up(&mut self, track: &Arc<Track>) {
+        if let Some(reading) = &self.reading
+            && Arc::ptr_eq(&reading.track, track)
+        {
+            self.records.clear();
+            self.reading = None;
+        }
+        self.tracks.retain(|_, other| !Arc::ptr_eq(other, track));
     }
 
     /// Unpacks a batch into its records.
     fn open(&mut self, chunk: &Chunk) -> Result<(), Error> {
-        self.reading = Some((Arc::clone(&chunk.track), chunk.amount));
-        unpack(chunk, &mut self.records).map_err(|message| {
-            self.records.clear();
-            Error::Protocol {
-                address: format!("partition {} of {}", chunk.track.index, self.shared.stream),
-                message: format!(
-                    "the batch at offset {} is damaged: {message}",
-                    chunk.place.base_offset
-                ),
-            }
-        })
+        self.reading = Some(Reading {
+            track: Arc::clone(&chunk.track),
+            end: chunk.end,
+            amount: chunk.amount,
+        });
+        unpack(&self.shared.stream, chunk, &mut self.records).inspect_err(|_| self.records.clear())
     }
 
     /// The offset of the next record to read of every partition, up to the
@@ -295,9 +322,16 @@ impl futures_core::Stream for Consumer {
 }
 
 /// Reads the records of a chunk that the application has not had.
-fn unpack(chunk: &Chunk, records: &mut VecDeque<Record>) -> Result<(), String> {
+fn unpack(stream: &str, chunk: &Chunk, records: &mut VecDeque<Record>) -> Result<(), Error> {
     records_in(chunk.packed, &chunk.raw, &chunk.place, &mut |record| {
         records.push_back(record);
+    })
+    .map_err(|message| Error::Protocol {
+        address: format!("partition {} of {stream}", chunk.track.index),
+        message: format!(
+            "the batch at offset {} is damaged: {message}",
+            chunk.place.base_offset
+        ),
     })
 }
 
@@ -393,6 +427,14 @@ impl ConsumerBuilder {
     pub fn partitions(mut self, partitions: impl IntoIterator<Item = u32>) -> Self {
         self.partitions = Some(partitions.into_iter().collect());
         self
+    }
+
+    /// Reads as a member of the consumer group `name`, which shares the
+    /// stream's partitions among its members and goes on where it stopped.
+    /// The server creates it when its first member comes. See
+    /// [`GroupConsumer`].
+    pub fn group(self, name: impl Into<String>) -> GroupConsumerBuilder {
+        GroupConsumerBuilder::new(self, name.into())
     }
 
     /// Reads only records whose subject matches one of these patterns,
@@ -517,7 +559,7 @@ pub(crate) fn check_filter(filter: &str) -> Result<(), Error> {
 }
 
 /// The partitions to read: all, or those asked for.
-fn wanted(
+pub(crate) fn wanted(
     route: &StreamRoute,
     asked: Option<&[u32]>,
 ) -> Result<Vec<crate::cluster::PartitionRoute>, Error> {

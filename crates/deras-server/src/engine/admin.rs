@@ -136,6 +136,16 @@ async fn change_subscription<S: Fs + Clone>(
             }
             _ => {
                 let delete = DeleteSubscriptionRequest::decode(bytes).map_err(malformed)?;
+                if let Some(only) = request.only {
+                    let stream = meta.view().stream(delete.stream_uid);
+                    let there = stream.and_then(|s| s.subscription_named(delete.name));
+                    if there.map(|there| (there.uid, there.epoch)) != Some(only) {
+                        return Err(Failure::new(
+                            ErrorCode::UNKNOWN_SUBSCRIPTION,
+                            "the consumer group is not the one that was idle any more",
+                        ));
+                    }
+                }
                 Ok((meta.unsubscribe(&delete).await?, None))
             }
         }

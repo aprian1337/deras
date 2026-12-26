@@ -12,7 +12,7 @@ use crate::api::{
 };
 use crate::frame::RequestId;
 use crate::wire::{EnumShape, Field, Reader, Wire, wire_struct};
-use crate::{Offset, PartitionUid, RequestToken, StreamUid, SubscriptionUid};
+use crate::{MemberId, Offset, PartitionUid, RequestToken, StreamUid, SubscriptionUid};
 
 wire_enum! {
     /// Who may get which message of a subscription.
@@ -27,6 +27,9 @@ wire_enum! {
         Failover = 2,
         /// As `Failover`, but a second consumer is refused.
         Exclusive = 3,
+        /// A consumer group: each partition belongs to one member, and has a
+        /// committed offset.
+        Group = 4,
     }
 }
 
@@ -86,7 +89,8 @@ wire_struct! {
         pub partition_uid: PartitionUid,
         /// Its index in the stream.
         pub index: u32,
-        /// The oldest message that is not done; every one before it is.
+        /// The oldest message that is not done; every one before it is. For a
+        /// consumer group, its committed offset.
         pub oldest_offset: Offset,
         /// Messages that are not done, those it has not looked at included.
         pub backlog: u64,
@@ -98,6 +102,18 @@ wire_struct! {
         pub dying: u64,
         /// Consumers attached.
         pub consumers: u32,
+    }
+}
+
+wire_struct! {
+    /// A member of a consumer group.
+    pub struct GroupMember<'a> {
+        /// The ID it made up when it started.
+        pub member_id: MemberId,
+        /// What it calls itself through every restart, if it has a name.
+        pub instance_id: Option<&'a str>,
+        /// The indexes of the partitions it has.
+        pub partitions: List<'a, u32>,
     }
 }
 
@@ -122,6 +138,8 @@ wire_struct! {
         pub configs: List<'a, ConfigValue<'a>>,
         /// Where it stands on each partition, in index order.
         pub partitions: List<'a, SubscriptionPartition>,
+        /// The members of a consumer group, in the order they joined.
+        pub members: List<'a, GroupMember<'a>>,
     }
 }
 

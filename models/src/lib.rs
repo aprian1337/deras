@@ -8,4 +8,5 @@
 //! A model shares the transitions with the code it stands for where it can,
 //! so that a check covers the code and not a retelling of it.
 
+pub mod consumer_group;
 pub mod share_group;

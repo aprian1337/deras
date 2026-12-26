@@ -23,13 +23,17 @@ use super::meta::{Meta, MetaConfig, MetaError};
 use super::pool::Pool;
 use super::share::Burial;
 use super::view::{StreamView, View};
-use crate::conn::{CallRef, Completion, Session, Target, WorkOp};
+use crate::conn::{AdminDone, AdminRequest, CallRef, Completion, Session, Target, WorkOp};
 
 /// Which session an answer goes to, and where in it.
 pub type Reply = (usize, CallRef);
 
 /// The session a burial is answered to, less its number: past every session.
 const BURIALS: usize = 0x4000_0000;
+
+/// Far more rounds than work at one moment takes: past them, a shard is busy
+/// with nothing.
+const MAX_ROUNDS: u32 = 1_000_000;
 
 /// Why a [`Local`] node cannot open.
 #[derive(Debug, thiserror::Error)]
@@ -127,6 +131,10 @@ impl<S: Fs + Clone> Local<S> {
     /// Runs the work every session queued, and every shard's steps, until
     /// nothing more can run at `now`: answers go to `outs`, one per
     /// session. Returns whether anything ran.
+    ///
+    /// # Panics
+    ///
+    /// If a shard always has work and never gets done.
     pub async fn run(
         &mut self,
         sessions: &mut [Session],
@@ -135,7 +143,10 @@ impl<S: Fs + Clone> Local<S> {
         wall_ms: i64,
     ) -> bool {
         let mut ran = false;
+        let mut rounds = 0_u32;
         loop {
+            rounds += 1;
+            assert!(rounds < MAX_ROUNDS, "the shards never rest");
             let mut busy = false;
             for index in 0..sessions.len() {
                 let work: Vec<_> = sessions[index].take_work().collect();
@@ -158,23 +169,7 @@ impl<S: Fs + Clone> Local<S> {
                             }
                         }
                         (_, WorkOp::Admin(request)) => {
-                            let mut shards = LocalShards {
-                                shards: &mut self.shards,
-                                view: None,
-                                wall_ms,
-                                now,
-                            };
-                            let done = admin::run(
-                                &mut self.meta,
-                                &request,
-                                &mut self.rng,
-                                wall_ms,
-                                &mut shards,
-                            )
-                            .await;
-                            if let Some(view) = shards.view.take() {
-                                self.publish(view, sessions);
-                            }
+                            let done = self.change(&request, sessions, now, wall_ms).await;
                             sessions[index].pool().give(request.meta);
                             sessions[index].complete(
                                 now,
@@ -188,6 +183,7 @@ impl<S: Fs + Clone> Local<S> {
                 }
             }
             let mut buried = Vec::new();
+            let mut expired = Vec::new();
             let mut answered = Vec::new();
             for shard in &mut self.shards {
                 if shard.has_work(now) {
@@ -201,6 +197,7 @@ impl<S: Fs + Clone> Local<S> {
                     busy = true;
                     buried.push(burial);
                 }
+                expired.extend(shard.take_expired());
                 for ((session, call), done) in done {
                     if let Some(number) = session.checked_sub(BURIALS) {
                         answered.push((number, done));
@@ -215,6 +212,12 @@ impl<S: Fs + Clone> Local<S> {
             for (number, done) in answered {
                 self.buried(number, &done);
             }
+            for expired in expired {
+                busy = true;
+                if let Some(request) = expired.delete(&self.view) {
+                    self.change(&request, sessions, now, wall_ms).await;
+                }
+            }
             if !busy {
                 let Some(shard) = self.shards.iter_mut().find(|shard| shard.reads_files()) else {
                     return ran;
@@ -223,6 +226,28 @@ impl<S: Fs + Clone> Local<S> {
             }
             ran = true;
         }
+    }
+
+    /// Runs a change, and has everyone see what came of it.
+    async fn change(
+        &mut self,
+        request: &AdminRequest,
+        sessions: &mut [Session],
+        now: Instant,
+        wall_ms: i64,
+    ) -> AdminDone {
+        let mut shards = LocalShards {
+            shards: &mut self.shards,
+            view: None,
+            wall_ms,
+            now,
+        };
+        let rng = &mut self.rng;
+        let done = admin::run(&mut self.meta, request, rng, wall_ms, &mut shards).await;
+        if let Some(view) = shards.view.take() {
+            self.publish(view, sessions, now);
+        }
+        done
     }
 
     /// When a shard next has work even if nothing is sent.
@@ -285,12 +310,12 @@ impl<S: Fs + Clone> Local<S> {
         }
     }
 
-    fn publish(&mut self, view: Arc<View>, sessions: &mut [Session]) {
+    fn publish(&mut self, view: Arc<View>, sessions: &mut [Session], now: Instant) {
         for session in sessions {
             session.set_view(Arc::clone(&view));
         }
         for shard in &mut self.shards {
-            shard.update_streams(|uid| view.route(uid).map(|route| &route.stream));
+            shard.update_streams(|uid| view.route(uid).map(|route| &route.stream), now);
         }
         self.view = view;
     }

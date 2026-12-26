@@ -14,6 +14,7 @@ publish = false
 
 [dependencies]
 deras-core.workspace = true
+deras-io.workspace = true
 stateright.workspace = true
 
 [lints]

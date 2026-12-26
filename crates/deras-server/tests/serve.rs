@@ -405,7 +405,13 @@ fn a_request_on_the_wrong_shard_is_forwarded_once_and_answered() {
     let id = on_zero.send(
         Flags::EMPTY,
         0,
-        &SubscribeRequest::new(remote, Position::Earliest, None, Credits::new(1, 1 << 20)),
+        &SubscribeRequest::new(
+            remote,
+            Position::Earliest,
+            None,
+            Credits::new(1, 1 << 20),
+            None,
+        ),
         &[],
     );
     let got = on_zero.read();
@@ -516,7 +522,7 @@ fn a_subscription_pushes_records_within_its_credits_until_cancelled() {
     let id = consumer.send(
         Flags::EMPTY,
         0,
-        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(2, 1 << 20)),
+        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(2, 1 << 20), None),
         &[],
     );
     let first = consumer.read();
@@ -894,7 +900,13 @@ fn a_backlog_larger_than_one_push_is_pushed_in_turn() {
     consumer.send(
         Flags::EMPTY,
         0,
-        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(1 << 20, 1 << 30)),
+        &SubscribeRequest::new(
+            p,
+            Position::Earliest,
+            None,
+            Credits::new(1 << 20, 1 << 30),
+            None,
+        ),
         &[],
     );
     assert_eq!(consumer.read().header.kind, Kind::Response);

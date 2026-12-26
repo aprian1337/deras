@@ -203,6 +203,15 @@ pub enum Change {
         /// Each of them.
         entry: Entry,
     },
+    /// A consumer group reads on from this offset.
+    Committed(u64),
+    /// Nothing that an owner says with an epoch below this one counts.
+    Owner(u64),
+    /// Epochs below this one may be in use. Only in the first partition.
+    Reserved(u64),
+    /// A consumer group has no member since then, in milliseconds since the
+    /// Unix epoch, or has some, with 0. Only in the first partition.
+    Idle(i64),
 }
 
 impl Change {
@@ -274,6 +283,10 @@ mod tag {
     pub(super) const SNAPSHOT: u64 = 10;
     pub(super) const MESSAGE: u64 = 11;
     pub(super) const ABOUT: u64 = 12;
+    pub(super) const COMMITTED: u64 = 13;
+    pub(super) const OWNER: u64 = 14;
+    pub(super) const RESERVED: u64 = 15;
+    pub(super) const IDLE: u64 = 16;
 }
 
 /// A journal record that does not read.
@@ -386,6 +399,22 @@ impl<'a> Writer<'a> {
                 self.put(entry.key);
                 self.put(entry.expires_ms.unsigned_abs());
                 self.reason(entry.reason, entry.text.as_deref());
+            }
+            Change::Committed(offset) => {
+                self.put(tag::COMMITTED);
+                self.put(*offset);
+            }
+            Change::Owner(epoch) => {
+                self.put(tag::OWNER);
+                self.put(*epoch);
+            }
+            Change::Reserved(epoch) => {
+                self.put(tag::RESERVED);
+                self.put(*epoch);
+            }
+            Change::Idle(since_ms) => {
+                self.put(tag::IDLE);
+                self.put(since_ms.unsigned_abs());
             }
         }
     }
@@ -577,6 +606,10 @@ impl Reader<'_> {
                 reason: self.reason()?,
             },
             tag::START => Change::Start(self.take()?),
+            tag::COMMITTED => Change::Committed(self.take()?),
+            tag::OWNER => Change::Owner(self.take()?),
+            tag::RESERVED => Change::Reserved(self.take()?),
+            tag::IDLE => Change::Idle(self.time()?),
             tag::MESSAGE => {
                 let range = self.range()?;
                 let state = match self.byte()? {
@@ -625,6 +658,9 @@ const MAX_ENTRIES: usize = 1 << 20;
 pub struct Image {
     start: u64,
     entries: BTreeMap<u64, Entry>,
+    owner: u64,
+    reserved: u64,
+    idle_since_ms: i64,
 }
 
 impl Image {
@@ -632,6 +668,27 @@ impl Image {
     #[must_use]
     pub const fn start(&self) -> u64 {
         self.start
+    }
+
+    /// The newest epoch that an owner of the partition came with, in a
+    /// consumer group.
+    #[must_use]
+    pub const fn owner(&self) -> u64 {
+        self.owner
+    }
+
+    /// Epochs of a consumer group below this one may be in use, or 0 if none
+    /// ever was.
+    #[must_use]
+    pub const fn reserved(&self) -> u64 {
+        self.reserved
+    }
+
+    /// Since when a consumer group has had no member, in milliseconds since
+    /// the Unix epoch, or 0.
+    #[must_use]
+    pub const fn idle_since_ms(&self) -> i64 {
+        self.idle_since_ms
     }
 
     /// The messages known of, by offset.
@@ -716,6 +773,18 @@ impl Image {
                     self.entries.insert(offset, entry.clone());
                 }
             }
+            Change::Committed(offset) => self.start = *offset,
+            Change::Owner(epoch) | Change::Reserved(epoch) => {
+                let known = match change {
+                    Change::Owner(_) => &mut self.owner,
+                    _ => &mut self.reserved,
+                };
+                if *epoch < *known {
+                    return Err("an epoch goes backwards");
+                }
+                *known = *epoch;
+            }
+            Change::Idle(since_ms) => self.idle_since_ms = *since_ms,
         }
         Ok(())
     }
@@ -723,7 +792,7 @@ impl Image {
     fn at(start: u64) -> Self {
         Self {
             start,
-            entries: BTreeMap::new(),
+            ..Self::default()
         }
     }
 

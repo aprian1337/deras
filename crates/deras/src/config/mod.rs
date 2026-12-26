@@ -49,7 +49,9 @@ pub(crate) use options::millis;
 pub use options::{
     Config, ConsumerConfig, EffectiveConfig, EffectiveOption, ProducerConfig, QueueConfig,
 };
-pub(crate) use resolve::{ClientSettings, Layers, ProducerSettings, QueueSettings};
+pub(crate) use resolve::{
+    ClientSettings, ConsumerSettings, Layers, ProducerSettings, QueueSettings,
+};
 
 /// When a produced record counts as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

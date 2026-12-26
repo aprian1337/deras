@@ -34,8 +34,8 @@ seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
 seed 7: stream catalog: 239 steps, trace 979088fe9a2bd3a6
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
-seed 7: serving: 406 steps, trace f6ce3181df4b2f78
-seed 7: share groups: 350 steps, trace 7d77c4eecad74c48
+seed 7: serving: 406 steps, trace 149818037e3c7b40
+seed 7: share groups: 350 steps, trace 17dc5c2ac8c20a30
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
 all invariants held
 ```
@@ -52,6 +52,7 @@ Each seed runs every scenario.
 - **Stream catalog:** requests create, change, and delete streams, with bad settings and stale epochs among them, while the disk halts partway through a change and the node crashes, sometimes again while it recovers. After each restart the streams are as before the interrupted request or as after it, a retry with the request's token acts at most once, the directories on disk match the streams, and a directory the node never made is moved aside with what it holds, never deleted.
 - **Serving:** clients talk to a node of two shards in the native protocol, through the server's own sessions and engines. Producers keep up to five batches in flight, often through the shard that does not serve their partition, and fetchers wait at the end of each partition for new records. Bytes reach either side in pieces, connections are cut with requests and answers on the wire, and the node crashes. Every request is answered once, a request on the wrong shard names the right one, an offset once read always holds the same batch, every acknowledged batch survives each crash at its offsets, and each producer's retries leave its batches in the log once each, in order.
 - **Share groups:** consumers of two subscriptions with random modes take messages one by one through the same sessions. They ack, reject, give back and touch what they get, forget about it, settle it late, leave in order and are cut off, while the node loses power between steps and in the middle of a write, with any of the blocks it had not synced on the disk or not. No message goes out after its ack was confirmed, nobody gets one while another has it, none is delivered more often than `max_deliveries`, messages of a key go to one consumer in order, and none goes out before its time or past its time to live. At the end every message was acked, or is gone for a reason that was counted, with a copy in the dead-letter stream where one is due.
+- **Consumer groups:** up to five members of a group read the partitions of a stream together. They handle records at their own pace, commit now and then, leave, crash and come back, some under the name they had, and hang for up to three sessions, while their connections break and the node loses power between steps and in the middle of a write. A partition is given to one member per epoch, and epochs only go up, across crashes. Once a member attached with an epoch, nobody with a lower one gets a record or commits. A member starts at or after the last offset that was confirmed, and never past a record that nobody handled. At the end every member has its share of the partitions, every record was handled, and all of it is committed.
 
 Each scenario also runs with bugs planted on purpose, and a test checks that the scenario catches every one, so a check that stops checking shows up as a failing test.
 

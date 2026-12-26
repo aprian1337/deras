@@ -91,7 +91,7 @@ fn changes(seed: u64) -> (Vec<Change>, Catalog) {
                 match (kind, current.map(|s| s.epoch)) {
                     (3, _) | (_, None) => {
                         let mut request = Subscribe::new(uid, name);
-                        request.mode = Mode::ALL[index(&mut rng, 4)];
+                        request.mode = Mode::ALL[index(&mut rng, Mode::ALL.len())];
                         request.start = [Start::Earliest, Start::Latest, Start::Timestamp(-5)]
                             [index(&mut rng, 3)];
                         request.filter = filter;

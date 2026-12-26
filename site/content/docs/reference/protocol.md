@@ -68,6 +68,10 @@ Every API this build serves and its versions, as `Hello` announces them. Key 1, 
 | 18 | [`Consume`](#consume) | 0 | Request, Response, Push |
 | 19 | [`Settle`](#settle) | 0 | Request, Response |
 | 20 | [`PurgeSubscription`](#purgesubscription) | 0 | Request, Response |
+| 21 | [`JoinGroup`](#joingroup) | 0 | Request, Response, Push |
+| 22 | [`GroupHeartbeat`](#groupheartbeat) | 0 | Request, Response |
+| 23 | [`Commit`](#commit) | 0 | Request, Response |
+| 24 | [`SeekSubscription`](#seeksubscription) | 0 | Request, Response |
 
 ## Messages
 
@@ -249,6 +253,7 @@ Request `SubscribeRequest`, version 0. Starts a subscription to one partition. T
 | `position` | [`Position`](#position) | Where to start. |
 | `filter` | optional `string` | A subject filter, as in `Fetch`: subject patterns separated by commas. `None` pushes every batch. |
 | `credit` | [`Credits`](#credits) | The first credits. |
+| `group` | optional [`GroupRead`](#groupread) | The consumer group to read for, by the member that has the partition. It starts at the group's committed offset and takes what the group's filter does, whatever `position` and `filter` say. |
 
 Response `SubscribeResponse`, version 0. Accepts or ends a subscription. The first response, without `end`, gives where it starts; the last, with `end`, where it stopped.
 
@@ -440,6 +445,88 @@ Response `PurgeSubscriptionResponse`, version 0. The messages are dropped, and s
 | `status` | [`Status`](#status) | Success, or the error and its hints. |
 | `purged` | `u64` | How many messages were dropped. |
 
+### JoinGroup
+
+Request `JoinGroupRequest`, version 0. Joins a consumer group. The stream's first partition coordinates its groups, so the request goes to the shard of that one. The server pushes the member's partitions as `JoinGroupPush` frames with this request's ID whenever they change, and ends the request with a response that sets `end`.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `partition_uid` | `uid` | The stream's first partition. |
+| `subscription_uid` | `uid` | The group. |
+| `member_id` | `uid` | The member: 16 random bytes that it keeps while it runs. |
+| `instance_id` | optional `string` | A name that stays the same when the member is started again. The new one takes the place and the partitions of the old one. |
+| `holds` | list of [`OwnedPartition`](#ownedpartition) | The partitions it has from before it lost its connection. |
+
+Response `JoinGroupResponse`, version 0. Takes in a member, or ends its request. The first response, without `end`, is followed by its partitions; the last, with `end`, says why it is out.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `status` | [`Status`](#status) | Success, or the error and its hints. |
+| `session_timeout_ms` | `u32` | How long the member may be silent before it is out. |
+
+Push `JoinGroupPush`, version 0. The partitions a member has from now on. It gives up the others and says so with a `GroupHeartbeat`.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `assignment` | `u64` | The number of this assignment, which goes up with each change. |
+| `partitions` | list of [`OwnedPartition`](#ownedpartition) | The partitions, by index. |
+
+### GroupHeartbeat
+
+Request `GroupHeartbeatRequest`, version 0. Says that a member is there, and what it holds: every third of the session timeout, and at once when it gave up a partition.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `partition_uid` | `uid` | The stream's first partition. |
+| `subscription_uid` | `uid` | The group. |
+| `member_id` | `uid` | The member. |
+| `assignment` | `u64` | The newest assignment it saw, or 0. |
+| `holds` | list of [`OwnedPartition`](#ownedpartition) | The partitions it has not given up. |
+| `leaves` | `bool` | Whether it is about to go. |
+
+Response `GroupHeartbeatResponse`, version 0. The answer to `GroupHeartbeat`.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `status` | [`Status`](#status) | Success, or the error and its hints. |
+
+### Commit
+
+Request `CommitRequest`, version 0. Commits how far a consumer group got on one partition.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `partition_uid` | `uid` | The partition. |
+| `subscription_uid` | `uid` | The group. |
+| `epoch` | `u64` | The epoch the member has the partition with. |
+| `offset` | `u64` | The offset to read next: the one after the last record that is done. |
+
+Response `CommitResponse`, version 0. The offset is committed, and stays so after a crash.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `status` | [`Status`](#status) | Success, or the error and its hints. |
+| `offset` | `u64` | The offset committed now: a higher one than asked for, if that was committed before. |
+
+### SeekSubscription
+
+Request `SeekSubscriptionRequest`, version 0. Has a consumer group read on from another point of one partition, which no member may be reading.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `partition_uid` | `uid` | The partition. |
+| `subscription_uid` | `uid` | The group. |
+| `to` | [`Position`](#position) | Where to go on. |
+| `dry_run` | `bool` | Whether to only answer with where that is. |
+
+Response `SeekSubscriptionResponse`, version 0. The group reads on from there.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `status` | [`Status`](#status) | Success, or the error and its hints. |
+| `before` | `u64` | The offset it would have read next. |
+| `offset` | `u64` | The offset it reads next, or would with `dry_run`. |
+
 ## Structures
 
 The structures that messages contain, in the order they first appear.
@@ -572,6 +659,15 @@ How much more the server may push. A push may overshoot by up to one batch.
 | `records` | `u32` | Records. |
 | `bytes` | `u64` | Bytes of batches. |
 
+### GroupRead
+
+The consumer group a `Subscribe` reads for.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `subscription_uid` | `uid` | The group. |
+| `epoch` | `u64` | The epoch the member has the partition with. |
+
 ### ProducerIdentity
 
 A producer's ID and epoch.
@@ -596,6 +692,7 @@ A subscription, its configuration, and where it stands.
 | `start` | [`SubscriptionStart`](#subscriptionstart) | Where it began. |
 | `configs` | list of [`ConfigValue`](#configvalue) | Every setting in effect. |
 | `partitions` | list of [`SubscriptionPartition`](#subscriptionpartition) | Where it stands on each partition, in index order. |
+| `members` | list of [`GroupMember`](#groupmember) | The members of a consumer group, in the order they joined. |
 
 ### SubscriptionSummary
 
@@ -651,6 +748,15 @@ Messages next to each other.
 | `base_offset` | `u64` | The first one's offset. |
 | `count` | `u32` | How many follow each other from there. |
 
+### OwnedPartition
+
+A partition that a member of a consumer group has.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `index` | `u32` | Its index in the stream. |
+| `epoch` | `u64` | The epoch the member has it with. Whoever gets it next has a higher one, and then this one counts no more. |
+
 ### PartitionMetadata
 
 One partition and who leads it.
@@ -693,12 +799,22 @@ Where a subscription stands on one partition.
 |---|---|---|
 | `partition_uid` | `uid` | The partition. |
 | `index` | `u32` | Its index in the stream. |
-| `oldest_offset` | `u64` | The oldest message that is not done; every one before it is. |
+| `oldest_offset` | `u64` | The oldest message that is not done; every one before it is. For a consumer group, its committed offset. |
 | `backlog` | `u64` | Messages that are not done, those it has not looked at included. |
 | `in_flight` | `u64` | Messages out with consumers. |
 | `waiting` | `u64` | Messages that wait for a time: delayed, or after a failed delivery. |
 | `dying` | `u64` | Messages on their way to the dead-letter stream. |
 | `consumers` | `u32` | Consumers attached. |
+
+### GroupMember
+
+A member of a consumer group.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `member_id` | `uid` | The ID it made up when it started. |
+| `instance_id` | optional `string` | What it calls itself through every restart, if it has a name. |
+| `partitions` | list of `u32` | The indexes of the partitions it has. |
 
 ## Enumerations
 
@@ -734,6 +850,7 @@ Where a subscription stands on one partition.
 | 1 | `KeyShared` | nothing | Messages with the same key go out in order, to one consumer at a time. |
 | 2 | `Failover` | nothing | Each partition goes out in order to one consumer; the others stand by. |
 | 3 | `Exclusive` | nothing | As `Failover`, but a second consumer is refused. |
+| 4 | `Group` | nothing | A consumer group: each partition belongs to one member, and has a committed offset. |
 
 ### SubscriptionStart
 
@@ -812,3 +929,5 @@ Every response carries a code, and `Produce` and `Metadata` one per partition or
 | 62 | `subscription_in_use` | `retryable` | The subscription is exclusive and has its consumer; retry when that one has left. |
 | 63 | `too_many_consumers` | `throttled` | The subscription has as many consumers as its `max_consumers` allows; retry later. |
 | 64 | `lock_lost` | `fatal` | The message was settled already, or somebody else got it since: this delivery no longer counts. |
+| 65 | `member_fenced` | `fatal` | Another member of the consumer group has the partition now, or a newer one with the same instance ID took this member's place. |
+| 66 | `unknown_member` | `fatal` | The consumer group does not know the member, or not any more; it has to join again. |

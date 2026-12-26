@@ -36,7 +36,7 @@ Order is the order of arrival at the node. Two programs that write the same key 
 
 ## How many partitions
 
-A partition's share of the work can be read by one member of a consumer group at a time, so the count is the most readers that can share a stream in order, once groups arrive in M2. It is also how the work spreads over cores: a stream with one partition is served by one shard, however many the node has.
+A partition's share of the work can be read by one member of a consumer group at a time, so the count is the most readers that can share a stream in order. It is also how the work spreads over cores: a stream with one partition is served by one shard, however many the node has.
 
 - **Start with the number of cores you expect to need**, on the busiest side: the node's, or the readers'.
 - **Leave room to grow.** Partitions can be added but not removed, and adding them moves some keys to another partition. Messages already written stay where they are, so a moved key's old and new messages are in two partitions, with no order between them.

@@ -437,6 +437,7 @@ fn values_the_protocol_does_not_define_are_out_of_range() {
         Position::Latest,
         None,
         Credits::new(0, 0),
+        None,
     ));
     meta[16] = 4;
     assert_eq!(
@@ -562,7 +563,7 @@ fn every_api_is_served_at_version_0() {
     assert_eq!(
         keys,
         [
-            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
         ]
     );
     for api in SUPPORTED {
@@ -571,7 +572,7 @@ fn every_api_is_served_at_version_0() {
         assert_eq!(ApiVersions::supported(api.key), Some(*api));
     }
     assert_eq!(ApiVersions::supported(ApiKey::AUTHENTICATE), None);
-    assert_eq!(ApiVersions::supported(ApiKey::new(21)), None);
+    assert_eq!(ApiVersions::supported(ApiKey::new(25)), None);
 }
 
 #[test]
@@ -579,7 +580,7 @@ fn every_message_type_names_a_served_api() {
     for (key, kind, _) in messages() {
         assert!(ApiVersions::supported(key).is_some(), "{key} {kind:?}");
     }
-    // Every API but Credit answers; only Subscribe and Consume push.
+    // Every API but Credit answers; only Subscribe, Consume and JoinGroup push.
     let of_kind = |wanted: Kind| -> Vec<ApiKey> {
         messages()
             .into_iter()
@@ -591,7 +592,8 @@ fn every_message_type_names_a_served_api() {
     assert_eq!(of_kind(Kind::Request), answered);
     answered.retain(|key| *key != ApiKey::CREDIT);
     assert_eq!(of_kind(Kind::Response), answered);
-    assert_eq!(of_kind(Kind::Push), [ApiKey::SUBSCRIBE, ApiKey::CONSUME]);
+    let pushed = [ApiKey::SUBSCRIBE, ApiKey::CONSUME, ApiKey::JOIN_GROUP];
+    assert_eq!(of_kind(Kind::Push), pushed);
 }
 
 #[test]
@@ -746,7 +748,7 @@ fn api_keys_print_their_names() {
     assert_eq!(ApiKey::new(500).to_string(), "api 500");
     assert_eq!(ApiKey::new(500).name(), None);
     assert_eq!(ApiKey::AUTHENTICATE.name(), Some("Authenticate"));
-    let names: Vec<_> = (0..21)
+    let names: Vec<_> = (0..25)
         .map(|key| ApiKey::new(key).name().unwrap())
         .collect();
     assert_eq!(
@@ -773,6 +775,10 @@ fn api_keys_print_their_names() {
             "Consume",
             "Settle",
             "PurgeSubscription",
+            "JoinGroup",
+            "GroupHeartbeat",
+            "Commit",
+            "SeekSubscription",
         ]
     );
 }
@@ -1244,7 +1250,7 @@ proptest! {
     ) {
         let mut meta = Vec::new();
         round_trip(
-            SubscribeRequest::new(PartitionUid::new(partition), position, filter.as_deref(), credit),
+            SubscribeRequest::new(PartitionUid::new(partition), position, filter.as_deref(), credit, None),
             &mut meta,
         );
         let mut meta = Vec::new();

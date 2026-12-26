@@ -93,7 +93,10 @@ fn steady(text: &str) -> Vec<String> {
                     } else if digits > 0 && digits + 1 == part.len() && part.ends_with('s') {
                         // How many seconds ago something was.
                         "AGE"
-                    } else if part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    } else if matches!(part.len(), 8 | 32)
+                        && digits > 0
+                        && part.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
                         "ID"
                     } else {
                         part

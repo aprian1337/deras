@@ -108,7 +108,7 @@ fn announce(args: &Dev, broker: &Broker, out: Out) -> Outcome {
 }
 
 /// Waits for Ctrl-C, or for SIGTERM from whatever runs this.
-async fn stopped() {
+pub(crate) async fn stopped() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

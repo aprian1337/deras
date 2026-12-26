@@ -17,7 +17,7 @@ use crate::cluster::Cluster;
 use crate::config::{
     ByteSize, Config, ConsumerConfig, EffectiveConfig, Layers, Preset, ProducerConfig, millis,
 };
-use crate::consumer::{ClientBudget, ConsumerBuilder};
+use crate::consumer::{ClientBudget, ConsumerBuilder, Group};
 use crate::message::IntoMessage;
 use crate::producer::{Inner as ProducerInner, Producer, ProducerBuilder, Receipt};
 use crate::queue::{Queue, Shared as QueueShared};
@@ -59,6 +59,8 @@ struct Inner {
     producers: Mutex<Vec<Weak<ProducerInner>>>,
     /// The consumers of queues, to stop on close; `None` from then on.
     queues: Mutex<Option<Vec<Weak<QueueShared>>>>,
+    /// The members of consumer groups, likewise.
+    groups: Mutex<Option<Vec<Weak<Group>>>>,
 }
 
 impl fmt::Debug for Client {
@@ -129,8 +131,8 @@ impl Client {
         &self.inner.effective
     }
 
-    /// Stops the consumers of queues, each within its
-    /// `queue.shutdown_grace_ms`, sends what every producer has buffered,
+    /// Stops the consumers of queues and the members of consumer groups, each
+    /// within its grace period, sends what every producer has buffered,
     /// waits until it is confirmed, and closes the connections, for every
     /// clone. Consumers of streams stop at once.
     ///
@@ -145,11 +147,23 @@ impl Client {
             .into_iter()
             .filter_map(|queue| queue.upgrade())
             .collect();
+        let groups: Vec<_> = lock(&self.inner.groups)
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|group| group.upgrade())
+            .collect();
         for queue in &queues {
             queue.stop();
         }
+        for group in &groups {
+            group.stop();
+        }
         for queue in queues {
             queue.ended().await;
+        }
+        for group in groups {
+            group.ended().await;
         }
         let producers: Vec<_> = lock(&self.inner.producers)
             .drain(..)
@@ -171,6 +185,16 @@ impl Client {
         let queues = queues.as_mut().ok_or(Error::Closed)?;
         queues.retain(|other| other.strong_count() > 0);
         queues.push(Arc::downgrade(queue));
+        Ok(())
+    }
+
+    /// As [`adopt_queue`](Self::adopt_queue), for a member of a consumer
+    /// group.
+    pub(crate) fn adopt_group(&self, group: &Arc<Group>) -> Result<(), Error> {
+        let mut groups = lock(&self.inner.groups);
+        let groups = groups.as_mut().ok_or(Error::Closed)?;
+        groups.retain(|other| other.strong_count() > 0);
+        groups.push(Arc::downgrade(group));
         Ok(())
     }
 
@@ -411,6 +435,7 @@ impl ClientBuilder {
                 defaults: Mutex::default(),
                 producers: Mutex::default(),
                 queues: Mutex::new(Some(Vec::new())),
+                groups: Mutex::new(Some(Vec::new())),
             }),
         })
     }

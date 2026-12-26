@@ -36,6 +36,7 @@ mod consume;
 mod describe;
 #[cfg(test)]
 mod e2e;
+mod group;
 #[cfg(test)]
 mod tests;
 
@@ -92,6 +93,10 @@ pub const SERVED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::CONSUME, 0, 0),
     ApiVersions::new(ApiKey::SETTLE, 0, 0),
     ApiVersions::new(ApiKey::PURGE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::JOIN_GROUP, 0, 0),
+    ApiVersions::new(ApiKey::GROUP_HEARTBEAT, 0, 0),
+    ApiVersions::new(ApiKey::COMMIT, 0, 0),
+    ApiVersions::new(ApiKey::SEEK_SUBSCRIPTION, 0, 0),
 ];
 
 /// The most streams one `Metadata` page may hold, so that a small request
@@ -202,6 +207,9 @@ pub struct AdminRequest {
     pub api_version: u16,
     /// The request's `meta`.
     pub meta: Vec<u8>,
+    /// The subscription that the node itself deletes, and its epoch: it does
+    /// so only while the name is that of this one, unchanged.
+    pub only: Option<(SubscriptionUid, u64)>,
 }
 
 /// What a request needs done, and where.
@@ -551,6 +559,11 @@ impl Session {
                 }
                 self.release(index);
             }
+            Completion::Data(Done::Joined(result)) => self.joined(index, result, out),
+            Completion::Data(Done::Assigned(assignment)) => self.assigned(index, &assignment, out),
+            Completion::Data(Done::Heard(result)) => self.heard(index, result, out),
+            Completion::Data(Done::Committed(result)) => self.committed(index, result, out),
+            Completion::Data(Done::Sought(result)) => self.sought(index, result, out),
             Completion::Data(Done::Ended(failure)) => {
                 let header = self.calls.get(index).header;
                 send_failure(out, &header, &failure);
@@ -740,6 +753,12 @@ impl Session {
             }
             Request::Consume(consume) => self.consume(header, consume, deadline, out),
             Request::PurgeSubscription(purge) => self.purge(header, purge, deadline, out),
+            Request::JoinGroup(join) => self.join(header, join, deadline, out),
+            Request::GroupHeartbeat(heartbeat) => {
+                self.heartbeat(header, heartbeat, deadline, out);
+            }
+            Request::Commit(commit) => self.commit(header, commit, deadline, out),
+            Request::SeekSubscription(seek) => self.seek(header, seek, deadline, out),
             // Refused above: not in SERVED.
             _ => {}
         }
@@ -826,6 +845,7 @@ impl Session {
             call,
             target: Target::Meta,
             op: WorkOp::Admin(AdminRequest {
+                only: None,
                 api_key: header.api_key,
                 api_version: header.api_version,
                 meta: copy,
@@ -1383,6 +1403,9 @@ impl Session {
                 filter,
                 records: request.credit.records,
                 bytes: request.credit.bytes,
+                group: request
+                    .group
+                    .map(|read| (read.subscription_uid, read.epoch)),
             })),
         });
     }
@@ -1465,6 +1488,7 @@ impl Session {
             });
         }
         self.leave(index, releases);
+        self.part(index);
         self.release(index);
     }
 

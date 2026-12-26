@@ -35,14 +35,17 @@ Settings can change at any time, and apply at once.
 |---|---|---|---|
 | `dead_letter` | `true` | `true` or `false` | Copy a message that is rejected or out of deliveries to the stream `<stream>.dlq` before it is dropped. With `false` it is only dropped, and counted. |
 | `dead_letter_expired` | `false` | `true` or `false` | Copy a message there too when its time to live ends before anyone handled it. |
+| `expire_after_ms` | `604800000` | A whole number of milliseconds from 1000 to 31536000000, or -1 to keep it | Delete a consumer group that has had no member for this long, so that it holds no messages for nobody. Only for the mode `group`. |
 | `lock_max_ms` | `43200000` | A whole number of milliseconds from 1 to 86400000 | The longest lock a consumer can ask for. |
 | `lock_min_ms` | `1000` | A whole number of milliseconds from 1 to 86400000 | The shortest lock a consumer gets, whatever it asks for. |
-| `max_consumers` | `-1` | A whole number from 1 to 1000000, or -1 for no limit | How many consumers can be attached to a partition at once. |
+| `max_consumers` | `-1` | A whole number from 1 to 1000000, or -1 for no limit | How many consumers can be attached to a partition at once, or how many members a consumer group can have. |
 | `max_deliveries` | `10` | A whole number from 1 to 1000000, or -1 for no limit | How often a message is delivered before it goes to the dead-letter stream. |
 | `max_in_flight` | `2000` | A whole number from 1 to 100000 | How many messages of each partition are out with consumers at once. |
 | `max_in_flight_per_consumer` | `1000` | A whole number from 1 to 100000 | How many of them one consumer can have, whatever it asks for. |
 | `paused` | `false` | `true` or `false` | Hand nothing out for now. What is out can still be settled. |
+| `rebalance_timeout_ms` | `60000` | A whole number of milliseconds from 1 to 86400000 | How long a member of a consumer group can take to finish its work on a partition that moves to another. Only for the mode `group`. |
 | `retry` | `exponential:1000:300000` | `exponential:<first ms>:<longest ms>`, or `schedule:<ms>,<ms>,…` with 1 to 16 waits, each at most 7776000000 milliseconds | How long a message waits after a failed delivery: twice as long after each, with jitter, or the waits listed, the last of which repeats. |
+| `session_timeout_ms` | `30000` | A whole number of milliseconds from 1 to 86400000 | How long a member of a consumer group can be silent before its partitions go to others. Only for the mode `group`. |
 
 A request that gets a setting wrong is refused as a whole, with a message that names the setting and what it takes:
 

@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use deras_proto::api::{Credits, Position, SubscribePush, SubscribeRequest, SubscribeResponse};
+use deras_proto::api::{
+    Credits, GroupRead, Position, SubscribePush, SubscribeRequest, SubscribeResponse,
+};
 use deras_proto::batch::{self, Decoded, Limits, MIN_BATCH_LEN, PackedRecords};
 use deras_proto::error::{ErrorClass, ErrorCode};
 use deras_proto::frame::Kind;
 use deras_proto::{Offset, PartitionUid, StreamUid};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 
 use super::Place;
@@ -67,10 +69,13 @@ pub(super) struct Track {
     /// What was received and not returned.
     held: AtomicU64,
     changed: Notify,
+    /// Whether another member of the group gets the partition: what came of
+    /// it and was not begun is not for the application any more.
+    closed: watch::Sender<bool>,
 }
 
 impl Track {
-    pub(super) const fn new(index: u32) -> Self {
+    pub(super) fn new(index: u32) -> Self {
         Self {
             index,
             position: AtomicU64::new(0),
@@ -80,8 +85,28 @@ impl Track {
                 bytes: 0,
             }),
             held: AtomicU64::new(0),
-            changed: Notify::const_new(),
+            changed: Notify::new(),
+            closed: watch::Sender::new(false),
         }
+    }
+
+    pub(super) fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    /// Resolves once it is closed.
+    pub(super) async fn closing(&self) {
+        // The sender lives as long as this does.
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
+    }
+
+    /// The application is done with everything before `offset`.
+    pub(super) fn done_until(&self, offset: u64) {
+        self.position.fetch_max(offset, Ordering::Relaxed);
     }
 
     /// The application is done with this much: the server may send as much
@@ -117,6 +142,9 @@ pub(super) struct Chunk {
     pub(super) raw: Bytes,
     pub(super) packed: PackedRecords,
     pub(super) place: Place,
+    /// The offset after its last record, whether or not that is in it: a
+    /// filter leaves some out.
+    pub(super) end: Offset,
     pub(super) amount: Amount,
 }
 
@@ -181,6 +209,9 @@ pub(super) struct Follower {
     events: mpsc::UnboundedSender<Event>,
     /// Knowledge of the stream up to this generation was found wrong.
     stale: u64,
+    /// The consumer group it reads for. The server starts it where the group
+    /// is, and records that came before are left out.
+    group: Option<GroupRead>,
 }
 
 impl Follower {
@@ -201,7 +232,21 @@ impl Follower {
             credit: Amount::default(),
             events,
             stale: 0,
+            group: None,
         }
+    }
+
+    /// As [`new`](Self::new), for a member of a consumer group.
+    pub(super) fn for_group(
+        shared: Arc<Shared>,
+        track: Arc<Track>,
+        partition: PartitionUid,
+        group: GroupRead,
+        events: mpsc::UnboundedSender<Event>,
+    ) -> Self {
+        let mut follower = Self::new(shared, track, partition, Position::Earliest, events);
+        follower.group = Some(group);
+        follower
     }
 
     /// Starts the subscription, trying again until `deadline`. The start is
@@ -225,7 +270,8 @@ impl Follower {
         }
     }
 
-    async fn follow(&mut self, mut subscription: Option<Subscription>) -> Error {
+    /// Reads until the partition cannot be read any more, and says why.
+    pub(super) async fn follow(&mut self, mut subscription: Option<Subscription>) -> Error {
         loop {
             let mut open = match subscription.take() {
                 Some(open) => open,
@@ -365,6 +411,7 @@ impl Follower {
             self.next.map_or(self.start, Position::Offset),
             filter.as_deref(),
             credits(credit),
+            self.group,
         );
         let limit = cluster.settings.request_timeout;
         let mut open = conn.subscribe(&request).await?;
@@ -494,6 +541,7 @@ impl Follower {
                         .then(|| view.max_timestamp()),
                     from,
                 },
+                end: Offset::new(last),
                 amount: Amount {
                     records: i64::from(records),
                     bytes: i64::try_from(len).unwrap_or(i64::MAX),
