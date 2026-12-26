@@ -1005,10 +1005,14 @@ Benchmarks are a product feature. They live in `bench/`, run from one command, a
 | **Apache Pulsar** | Brokers + BookKeeper, vendor-recommended settings |
 | **RabbitMQ** | Quorum queues for queue workloads, Streams for streaming workloads |
 | **NATS JetStream** | File storage, R3 for replicated runs |
+| **Apache RocketMQ** | Vendor defaults, with `SYNC_FLUSH` and `ASYNC_FLUSH` |
+| **Redis** | Streams with the append-only file; Pub/Sub apart, because it keeps nothing |
 | **Apache Iggy** | Latest release, recommended settings (thread-per-core on compio since 0.6, the closest architectural peer) |
 | **Kafka share groups** | For queue workloads, compared against Deras share groups, using the first release where share groups are production-ready (early access in 4.0, preview in 4.1) |
 
-Exact versions are pinned in `bench/versions.toml` per run and always use the latest stable release at the time of the run. Vendors are invited to review configs before publication, and results are re-run when they propose fixes.
+The comparison grows with the product. Streaming on one node comes first, in M2, with `cargo xtask compare` on one machine: it shows how the engines compare without replicas, and says so. Work queues follow at the end of M2, and three nodes with three copies, on the reference hardware of 9.5, in M4.
+
+Exact versions are pinned in `bench/src/` per run and always use the latest stable release at the time of the run. Vendors are invited to review configs before publication, and results are re-run when they propose fixes.
 
 ### 9.2 Fairness rules
 
@@ -1047,7 +1051,7 @@ Throughput (MB/s and msg/s), latency p50/p90/p99/p99.9/p99.99/max for publish-to
 
 - **Cloud reference**: 3 broker nodes with local NVMe (AWS `i4i.4xlarge` class, 16 vCPU, 128 GiB, 25 Gbps) in one availability zone, plus a three-zone variant; 4 client nodes (compute-optimized, 25 Gbps+). Provisioned by `cargo xtask bench provision` with infrastructure definitions in `bench/infra/`.
 - **Bare metal reference**: one documented machine for single-node runs, to remove cloud noise.
-- **Laptop profile**: a small, quick configuration so contributors can sanity-check locally (results never published as comparisons).
+- **Laptop profile**: a small, quick configuration so contributors can sanity-check locally (results never published as comparisons, except the single-node one of 9.1, which says what machine it was).
 
 ### 9.6 Harness
 

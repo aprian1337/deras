@@ -375,8 +375,8 @@ const LIMITS: &str = "\n## What these numbers do not say\n\n\
     the disk's lighter.\n\
     - **Minutes, not days.** Every run starts on an empty node, so nothing here shows what a full disk or \
     a week of retention does.\n\
-    - **No other broker was measured.** The first comparison, on the same hardware with each system set up \
-    by its own guide, comes with M5.\n";
+    - **Nothing about other brokers.** [Compared with other brokers](@/docs/how-it-works/comparison.md) has \
+    those, on this machine and under a load of its own.\n";
 
 /// One line of the figure: what each run is, and its latency at 50, 90, 99,
 /// 99.9 and 99.99 percent, in milliseconds.

@@ -17,6 +17,20 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+  # The clients of other brokers, for the comparison with them. One pull request a month.
+  - package-ecosystem: cargo
+    directory: /bench
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    labels: [area/bench, area/dependencies, kind/maintenance]
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      compare:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

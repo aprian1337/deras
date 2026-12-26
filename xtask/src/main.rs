@@ -14,7 +14,7 @@ mod budgets;
 mod checks;
 
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// One step of a task: a description and the cargo arguments it runs.
@@ -61,6 +61,7 @@ fn main() -> ExitCode {
         Some("site") => site(&args[1..]),
         Some("budgets") => budgets(&args[1..]),
         Some("bench") => bench(&args[1..]),
+        Some("compare") => compare(&args[1..]),
         Some("help") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -75,7 +76,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] | bench show DIR | bench publish DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] | bench show DIR | bench publish DIR\n  compare    measure a release node and other brokers under the same load (needs Docker): compare run [SYSTEM] | compare show DIR | compare publish DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
     );
 }
 
@@ -108,34 +109,61 @@ fn sim(args: &[String]) -> ExitCode {
 
 /// Builds a release node and `deras-bench`, and passes the arguments to the latter.
 fn bench(args: &[String]) -> ExitCode {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = root();
+    if !release(&root, &["-p", "deras-cli", "-p", "deras-bench"]) {
+        return ExitCode::FAILURE;
+    }
+    let program = target(&root).join("release/deras-bench");
+    measure(&program, args, &root)
+}
+
+/// Builds a release node and `bench/`, which measures it and other brokers, and passes the
+/// arguments to the latter.
+fn compare(args: &[String]) -> ExitCode {
+    let root = root();
+    let bench = root.join("bench");
+    let manifest = bench.join("Cargo.toml");
+    let manifest = manifest.to_string_lossy();
+    if !release(&root, &["-p", "deras-cli"]) || !release(&root, &["--manifest-path", &manifest]) {
+        return ExitCode::FAILURE;
+    }
+    let program = target(&bench).join("release/deras-compare");
+    measure(&program, args, &root)
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn target(workspace: &Path) -> PathBuf {
+    env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace.join("target"), Into::into)
+}
+
+fn release(root: &Path, what: &[&str]) -> bool {
     let cargo = env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
     let build = Command::new(cargo)
         .args(["build", "--release", "--locked"])
-        .args(["-p", "deras-cli", "-p", "deras-bench"])
-        .env("DERAS_BENCH_COMMIT", commit(&root))
-        .current_dir(&root)
+        .args(what)
+        .env("DERAS_BENCH_COMMIT", commit(root))
+        .current_dir(root)
         .status();
-    match build {
-        Ok(status) if status.success() => {}
-        Ok(_) => return ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("could not run cargo: {error}");
-            return ExitCode::FAILURE;
-        }
-    }
-    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), Into::into);
-    let release = target.join("release");
-    let mut run = Command::new(release.join("deras-bench"));
+    build
+        .inspect_err(|error| eprintln!("could not run cargo: {error}"))
+        .is_ok_and(|status| status.success())
+}
+
+/// Runs a program that measures the node just built.
+fn measure(program: &Path, args: &[String], root: &Path) -> ExitCode {
+    let mut run = Command::new(program);
     run.args(args);
     if args.first().is_some_and(|task| task == "run") {
-        run.arg("--deras").arg(release.join("deras"));
+        run.arg("--deras").arg(target(root).join("release/deras"));
     }
     match run.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("could not start deras-bench: {error}");
+            eprintln!("could not start {}: {error}", program.display());
             ExitCode::FAILURE
         }
     }
