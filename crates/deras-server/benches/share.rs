@@ -25,6 +25,7 @@ use std::hint::black_box;
 use std::path::Path;
 use std::sync::Arc;
 
+use deras_core::members::Timeouts;
 use deras_core::share::journal::Range;
 use deras_core::share::{GroupConfig, How, Settlement};
 use deras_io::mem::{MemFs, block_on};
@@ -84,7 +85,9 @@ fn stream(count: u64) -> Arc<StreamView> {
         start: Start::Earliest,
         explicit: Explicit::default(),
         config: GroupConfig::DEFAULT,
+        timeouts: Timeouts::DEFAULT,
         standings: vec![Arc::new(Standings::default())],
+        members: Arc::default(),
     };
     Arc::new(StreamView {
         uid: StreamUid::new(1),

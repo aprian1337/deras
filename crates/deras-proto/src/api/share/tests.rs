@@ -92,12 +92,12 @@ fn values_the_protocol_does_not_define_are_out_of_range() {
             value: 3
         })
     );
-    meta[17] = 4;
+    meta[17] = 5;
     assert_eq!(
         CreateSubscriptionRequest::decode(&meta),
         Err(MessageError::OutOfRange {
             field: "CreateSubscriptionRequest.mode",
-            value: 4
+            value: 5
         })
     );
 }
@@ -235,10 +235,17 @@ proptest! {
         start in start(),
         settings in vec((text(), text(), select(ConfigSource::ALL)), 0..3),
         partitions in vec(partition(), 0..3),
+        members in vec((any::<u128>(), option::of(text()), vec(any::<u32>(), 0..3)), 0..3),
     ) {
         let configs: Vec<_> = settings
             .iter()
             .map(|(name, value, source)| ConfigValue::new(name, value, *source))
+            .collect();
+        let members: Vec<_> = members
+            .iter()
+            .map(|(id, instance, has)| {
+                GroupMember::new(MemberId::new(*id), instance.as_deref(), List::new(has))
+            })
             .collect();
         let uid = SubscriptionUid::new(ids.0);
         let description = SubscriptionDescription::new(
@@ -251,6 +258,7 @@ proptest! {
             start,
             List::new(&configs),
             List::new(&partitions),
+            List::new(&members),
         );
         check_descriptions(&status_spec, found.then_some(description));
         let summaries: Vec<_> = partitions

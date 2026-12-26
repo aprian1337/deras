@@ -304,6 +304,12 @@ uid! {
 }
 
 uid! {
+    /// A member of a consumer group: a random value that it makes up when it
+    /// starts and keeps until it ends.
+    MemberId, "0x3e3b"
+}
+
+uid! {
     /// A random value a client picks for one admin change and sends again
     /// with every retry of it, so a retry after a lost response does not act
     /// twice (PLAN 16.4).

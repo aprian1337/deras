@@ -45,6 +45,7 @@ pub use crate::wire::{Iter, List};
 #[cfg(test)]
 mod errors_page;
 mod fetch;
+mod group;
 mod handshake;
 mod metadata;
 mod produce;
@@ -58,6 +59,11 @@ mod subscribe;
 mod tests;
 
 pub use fetch::{FetchPartition, FetchPartitionResponse, FetchRequest, FetchResponse, Position};
+pub use group::{
+    CommitRequest, CommitResponse, GroupHeartbeatRequest, GroupHeartbeatResponse, GroupRead,
+    JoinGroupPush, JoinGroupRequest, JoinGroupResponse, OwnedPartition, SeekSubscriptionRequest,
+    SeekSubscriptionResponse,
+};
 pub use handshake::{HelloRequest, HelloResponse, PingRequest, PingResponse};
 pub use metadata::{
     MetadataRequest, MetadataResponse, NodeInfo, PartitionMetadata, StreamMetadata,
@@ -73,10 +79,10 @@ pub use share::{
     AlterSubscriptionRequest, AlterSubscriptionResponse, ConsumePush, ConsumeRequest,
     ConsumeResponse, ConsumerCapacity, CreateSubscriptionRequest, CreateSubscriptionResponse,
     DeleteSubscriptionRequest, DeleteSubscriptionResponse, Delivery, DescribeSubscriptionRequest,
-    DescribeSubscriptionResponse, ListSubscriptionsRequest, ListSubscriptionsResponse, OffsetRange,
-    PurgeSubscriptionRequest, PurgeSubscriptionResponse, SettleRequest, SettleResponse, Settlement,
-    SubscriptionDescription, SubscriptionMode, SubscriptionPartition, SubscriptionStart,
-    SubscriptionSummary, Verdict,
+    DescribeSubscriptionResponse, GroupMember, ListSubscriptionsRequest, ListSubscriptionsResponse,
+    OffsetRange, PurgeSubscriptionRequest, PurgeSubscriptionResponse, SettleRequest,
+    SettleResponse, Settlement, SubscriptionDescription, SubscriptionMode, SubscriptionPartition,
+    SubscriptionStart, SubscriptionSummary, Verdict,
 };
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
@@ -150,6 +156,14 @@ api_keys! {
     SETTLE = 19, "Settle";
     /// Drops messages of a subscription that are not done.
     PURGE_SUBSCRIPTION = 20, "PurgeSubscription";
+    /// Joins a consumer group and learns which partitions to read.
+    JOIN_GROUP = 21, "JoinGroup";
+    /// Says that a member of a group is there, and what it holds.
+    GROUP_HEARTBEAT = 22, "GroupHeartbeat";
+    /// Commits how far a consumer group got on a partition.
+    COMMIT = 23, "Commit";
+    /// Has a consumer group read on from another point.
+    SEEK_SUBSCRIPTION = 24, "SeekSubscription";
 }
 
 impl ApiKey {
@@ -211,6 +225,10 @@ pub const SUPPORTED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::CONSUME, 0, 0),
     ApiVersions::new(ApiKey::SETTLE, 0, 0),
     ApiVersions::new(ApiKey::PURGE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::JOIN_GROUP, 0, 0),
+    ApiVersions::new(ApiKey::GROUP_HEARTBEAT, 0, 0),
+    ApiVersions::new(ApiKey::COMMIT, 0, 0),
+    ApiVersions::new(ApiKey::SEEK_SUBSCRIPTION, 0, 0),
 ];
 
 impl ApiVersions {
@@ -991,6 +1009,10 @@ dispatch! {
         Consume(ConsumeRequest),
         Settle(SettleRequest<'a>),
         PurgeSubscription(PurgeSubscriptionRequest),
+        JoinGroup(JoinGroupRequest<'a>),
+        GroupHeartbeat(GroupHeartbeatRequest<'a>),
+        Commit(CommitRequest),
+        SeekSubscription(SeekSubscriptionRequest),
     }
     responses {
         Hello(HelloResponse<'a>),
@@ -1012,10 +1034,15 @@ dispatch! {
         Consume(ConsumeResponse<'a>),
         Settle(SettleResponse<'a>),
         PurgeSubscription(PurgeSubscriptionResponse<'a>),
+        JoinGroup(JoinGroupResponse<'a>),
+        GroupHeartbeat(GroupHeartbeatResponse<'a>),
+        Commit(CommitResponse<'a>),
+        SeekSubscription(SeekSubscriptionResponse<'a>),
     }
     pushes {
         Subscribe(SubscribePush),
         Consume(ConsumePush<'a>),
+        JoinGroup(JoinGroupPush<'a>),
     }
 }
 
@@ -1044,7 +1071,11 @@ impl Request<'_> {
             | Self::DescribeSubscription(_)
             | Self::ListSubscriptions(_)
             | Self::Consume(_)
-            | Self::PurgeSubscription(_) => false,
+            | Self::PurgeSubscription(_)
+            | Self::JoinGroup(_)
+            | Self::GroupHeartbeat(_)
+            | Self::Commit(_)
+            | Self::SeekSubscription(_) => false,
         }
     }
 }

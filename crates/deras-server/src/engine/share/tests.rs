@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
+use deras_core::members::Timeouts;
 use deras_core::share::Retry;
 use deras_core::share::journal::Reason;
 use deras_io::mem::{MemFs, block_on};
@@ -23,6 +24,8 @@ use crate::engine::data::{DataConfig, DataOp, OpenPartition, Partitions, Produce
 use crate::engine::view::{Offsets, PartitionView, Standings};
 use share::GroupConfig;
 use share::Settlement;
+
+mod team;
 
 const P: PartitionUid = PartitionUid::new(0x88);
 const DLQ: PartitionUid = PartitionUid::new(0x99);
@@ -50,7 +53,9 @@ fn subscription(uid: SubscriptionUid, config: GroupConfig) -> SubscriptionView {
         start: Start::Earliest,
         explicit: Explicit::default(),
         config,
+        timeouts: Timeouts::DEFAULT,
         standings: vec![Arc::new(Standings::default())],
+        members: Arc::default(),
     }
 }
 
@@ -101,6 +106,8 @@ struct World {
     shard: Partitions<MemFs, u32>,
     stream: Arc<StreamView>,
     now: u64,
+    /// Of the messages published.
+    subject: &'static str,
     config: DataConfig,
     done: Vec<(u32, Done)>,
 }
@@ -134,6 +141,7 @@ impl World {
             shard,
             stream: stream(settings, subscriptions),
             now: 0,
+            subject: "orders.eu",
             config,
             done: Vec::new(),
         };
@@ -203,13 +211,22 @@ impl World {
         self.publish_as(values, None, &[]);
     }
 
-    /// One batch with a message for each value.
     fn publish_as(&mut self, values: &[&str], key: Option<&str>, more: &[Header<'_>]) {
+        assert_eq!(self.try_publish(values, key, more), None);
+    }
+
+    /// One batch with a message for each value.
+    fn try_publish(
+        &mut self,
+        values: &[&str],
+        key: Option<&str>,
+        more: &[Header<'_>],
+    ) -> Option<Failure> {
         let mut builder = BatchBuilder::new();
         for value in values {
             let headers = [Header {
                 key: batch::reserved::SUBJECT,
-                value: Some(b"orders.eu"),
+                value: Some(self.subject.as_bytes()),
             }];
             let record = NewRecord {
                 timestamp_ms: self.wall(),
@@ -235,19 +252,12 @@ impl World {
             }),
             99,
         );
-        let answer = self.done.pop();
-        // Its answer comes before what it wakes, so look for it.
-        let mut others = Vec::new();
-        let mut answer = answer;
-        while let Some((reply, done)) = answer.take() {
-            if let Done::Produced(done) = &done {
-                assert_eq!(done.failure, None);
-                break;
-            }
-            others.push((reply, done));
-            answer = self.done.pop();
+        let answer = |(_, done): &(u32, Done)| matches!(done, Done::Produced(_));
+        let at = self.done.iter().position(answer).unwrap();
+        match self.done.remove(at).1 {
+            Done::Produced(done) => done.failure,
+            _ => unreachable!("it was just looked for"),
         }
-        self.done.extend(others.into_iter().rev());
     }
 
     /// Attaches a consumer that locks for ten seconds.
@@ -667,7 +677,9 @@ fn without_a_dead_letter_stream_dying_messages_wait_for_one() {
     let mut view = Arc::into_inner(stream(StreamSettings::default(), vec![shared()])).unwrap();
     view.dead_letters.clear();
     let view = Arc::new(view);
-    world.shard.update_streams(|_| Some(&view));
+    world
+        .shard
+        .update_streams(|_| Some(&view), Instant::from_nanos(world.now * 1_000_000));
     world.publish(&["a"]);
     world.consume(1, 10).unwrap();
     world.settle(0, 1, 1, How::Reject(None));
@@ -677,7 +689,9 @@ fn without_a_dead_letter_stream_dying_messages_wait_for_one() {
     let subscription = Arc::get_mut(&mut view.subscriptions[0]).unwrap();
     subscription.epoch = 2;
     let view = Arc::new(view);
-    world.shard.update_streams(|_| Some(&view));
+    world
+        .shard
+        .update_streams(|_| Some(&view), Instant::from_nanos(world.now * 1_000_000));
     world.run();
     assert_eq!(world.shard.take_burials().count(), 1, "at once");
 }
@@ -691,7 +705,9 @@ fn a_dying_message_that_retention_removes_leaves_nothing_to_do() {
     let mut view = Arc::into_inner(stream(settings, vec![shared()])).unwrap();
     view.dead_letters.clear();
     let view = Arc::new(view);
-    world.shard.update_streams(|_| Some(&view));
+    world
+        .shard
+        .update_streams(|_| Some(&view), Instant::from_nanos(world.now * 1_000_000));
     let large = "z".repeat((1 << 20) - 1000);
     world.publish(&[&large]);
     world.consume(1, 1).unwrap();
@@ -933,7 +949,9 @@ fn new_settings_apply_at_once() {
     resumed.epoch = 2;
     world.stream = stream(StreamSettings::default(), vec![resumed]);
     let view = Arc::clone(&world.stream);
-    world.shard.update_streams(|_| Some(&view));
+    world
+        .shard
+        .update_streams(|_| Some(&view), Instant::from_nanos(world.now * 1_000_000));
     world.run();
     assert_eq!(world.offsets(1), [0]);
 }

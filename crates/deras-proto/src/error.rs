@@ -180,6 +180,10 @@ codes! {
     TOO_MANY_CONSUMERS = 63, "too_many_consumers", Some(ErrorClass::Throttled);
     /// The message was settled already, or somebody else got it since: this delivery no longer counts.
     LOCK_LOST = 64, "lock_lost", Some(ErrorClass::Fatal);
+    /// Another member of the consumer group has the partition now, or a newer one with the same instance ID took this member's place.
+    MEMBER_FENCED = 65, "member_fenced", Some(ErrorClass::Fatal);
+    /// The consumer group does not know the member, or not any more; it has to join again.
+    UNKNOWN_MEMBER = 66, "unknown_member", Some(ErrorClass::Fatal);
 }
 
 impl ErrorCode {
@@ -320,6 +324,8 @@ mod tests {
             (62, "subscription_in_use", Some(Retryable)),
             (63, "too_many_consumers", Some(Throttled)),
             (64, "lock_lost", Some(Fatal)),
+            (65, "member_fenced", Some(Fatal)),
+            (66, "unknown_member", Some(Fatal)),
         ];
         assert_eq!(ErrorCode::ALL.len(), adr.len());
         for (code, &(number, name, class)) in ErrorCode::ALL.iter().zip(adr) {
@@ -333,7 +339,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_are_fatal_and_keep_their_number() {
-        for number in [17, 19, 37, 44, 65, 999, u16::MAX] {
+        for number in [17, 19, 37, 44, 67, 999, u16::MAX] {
             let code = ErrorCode::from(number);
             assert_eq!(code.name(), None);
             assert_eq!(code.meaning(), None);

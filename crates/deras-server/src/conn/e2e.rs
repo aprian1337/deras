@@ -25,6 +25,7 @@ use crate::engine::local::Local;
 use crate::engine::sample::{self, From};
 use crate::engine::{Claim, MetaConfig};
 
+mod groups;
 mod shares;
 
 const WALL: i64 = 1_700_000_000_000;
@@ -437,7 +438,7 @@ fn a_subscription_pushes_within_its_credits_and_ends_on_cancel() {
     client.take();
     let id = client.send(
         Flags::EMPTY,
-        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(1, 1 << 20)),
+        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(1, 1 << 20), None),
         &[],
     );
     client.run();
@@ -476,7 +477,7 @@ fn a_subscription_pushes_within_its_credits_and_ends_on_cancel() {
     let remote = *parts.iter().find(|q| **q != p).unwrap();
     client.send(
         Flags::EMPTY,
-        &SubscribeRequest::new(remote, Position::Earliest, None, Credits::new(1, 1)),
+        &SubscribeRequest::new(remote, Position::Earliest, None, Credits::new(1, 1), None),
         &[],
     );
     let (code, _, hint) = client.one().status();
@@ -867,7 +868,7 @@ fn deleting_a_stream_ends_its_subscriptions_and_unknowns_its_partitions() {
     assert_eq!(client.shard_of(p), ShardId::new(0));
     client.send(
         Flags::EMPTY,
-        &SubscribeRequest::new(p, Position::Latest, None, Credits::new(1, 1)),
+        &SubscribeRequest::new(p, Position::Latest, None, Credits::new(1, 1), None),
         &[],
     );
     client.run();
@@ -962,7 +963,7 @@ fn a_stopping_node_ends_what_waits_for_records_and_finishes_the_rest() {
     let mut client = client_on(0, limits());
     let (_, parts) = client.create("orders", "orders.>", 1);
     let p = parts[0];
-    let subscribe = SubscribeRequest::new(p, Position::Latest, None, Credits::new(10, 1000));
+    let subscribe = SubscribeRequest::new(p, Position::Latest, None, Credits::new(10, 1000), None);
     client.send(Flags::EMPTY, &subscribe, &[]);
     client.fetch(p, Position::Latest, 60_000);
     client.run();

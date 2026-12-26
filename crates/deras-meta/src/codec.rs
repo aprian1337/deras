@@ -473,6 +473,7 @@ fn put_subscription(subscription: &SubscriptionMeta, out: &mut Vec<u8>) {
         Mode::KeyShared => 1,
         Mode::Failover => 2,
         Mode::Exclusive => 3,
+        Mode::Group => 4,
     });
     let patterns = subscription
         .filter
@@ -694,6 +695,7 @@ impl<'a> Reader<'a> {
             1 => Mode::KeyShared,
             2 => Mode::Failover,
             3 => Mode::Exclusive,
+            4 => Mode::Group,
             _ => return Err(self.invalid("subscription mode", at)),
         };
         let at = self.pos;

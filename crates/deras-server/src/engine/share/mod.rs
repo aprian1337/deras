@@ -14,17 +14,19 @@
 mod deliver;
 mod journal;
 mod stretch;
+mod team;
 
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use deras_core::share::journal::{Change, Images, Range, Writer};
+use deras_core::share::journal::{Change, Image, Images, Range, Writer};
 use deras_core::share::{self, AttachError, Consumer, Counts, Group, Handed, How, Mode};
 use deras_core::subject::{FilterBuffers, SubjectFilter};
 use deras_io::{Fs, Instant, is_no_space};
 use deras_meta::Start;
+use deras_proto::api::Position;
 use deras_proto::batch::{Limits, RecordView, reserved::Reserved};
 use deras_proto::error::ErrorCode;
 use deras_proto::route::HashVersion;
@@ -36,8 +38,11 @@ use self::deliver::Seat;
 use self::journal::{Journal, JournalFailure, image_of};
 use self::stretch::Found;
 pub(super) use self::stretch::{Reads, Stretch};
+pub(super) use self::team::Starting;
+use self::team::Team;
+pub use self::team::{Assignment, CommitOp, Expired, HeartbeatOp, JoinOp};
 use super::budget::{Budget, Claim};
-use super::data::{DataOp, Done, Failure, SubscriptionId};
+use super::data::{DataOp, Done, Failure, SubscribeOp, SubscriptionId};
 use super::error::{DISK_FULL_RETRY_MS, storage_failure};
 use super::pool::Pool;
 use super::view::{Standing, StreamView, SubscriptionView};
@@ -101,6 +106,28 @@ pub struct PurgeOp {
     pub subscription: SubscriptionUid,
     /// The first message it keeps.
     pub to: Start,
+}
+
+/// Has a consumer group read on from another point.
+#[derive(Clone, Copy, Debug)]
+pub struct SeekOp {
+    /// The partition.
+    pub partition: PartitionUid,
+    /// The group.
+    pub subscription: SubscriptionUid,
+    /// Where it goes on.
+    pub to: Position,
+    /// Whether to only say where that is.
+    pub dry_run: bool,
+}
+
+/// How far a consumer group moved on a partition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sought {
+    /// The offset it would have read next.
+    pub before: u64,
+    /// The offset it reads next.
+    pub to: u64,
 }
 
 /// Which settlements counted, or what a purge came to.
@@ -168,6 +195,7 @@ pub(super) struct Shard<'a, R> {
     pub(super) max_push: usize,
     pub(super) done: &'a mut Vec<(R, Done)>,
     pub(super) burials: &'a mut Vec<Burial>,
+    pub(super) expired: &'a mut Vec<Expired>,
     pub(super) now: Instant,
     pub(super) wall_ms: i64,
 }
@@ -194,6 +222,27 @@ struct Member<R> {
     written: Counts,
 }
 
+/// An answer that waits for the journal.
+enum Reply {
+    Settled(SettleDone),
+    Committed(u64),
+    Sought(Sought),
+}
+
+impl Reply {
+    /// The answer, unless `failure` came in the way.
+    fn done(self, failure: Option<&Failure>) -> Done {
+        match (self, failure) {
+            (Self::Settled(done), None) => Done::Settled(done),
+            (Self::Settled(_), Some(failure)) => Done::Settled(SettleDone::failed(failure.clone())),
+            (Self::Committed(offset), None) => Done::Committed(Ok(offset)),
+            (Self::Committed(_), Some(failure)) => Done::Committed(Err(failure.clone())),
+            (Self::Sought(sought), None) => Done::Sought(Ok(sought)),
+            (Self::Sought(_), Some(failure)) => Done::Sought(Err(failure.clone())),
+        }
+    }
+}
+
 /// The share groups of one partition.
 #[expect(
     clippy::struct_excessive_bools,
@@ -204,8 +253,12 @@ pub(super) struct Shares<S: Fs, R> {
     partition: PartitionUid,
     /// Boxed, since the map allocates room for eleven at a time.
     groups: BTreeMap<SubscriptionUid, Box<Member<R>>>,
-    /// Settlements to answer once the journal has them.
-    replies: Vec<(R, SettleDone)>,
+    /// The consumer groups.
+    teams: BTreeMap<SubscriptionUid, Box<Team<R>>>,
+    /// Members that read once the journal has their epoch.
+    starting: Vec<Starting<R>>,
+    /// Answers that go once the journal has what they say.
+    replies: Vec<(R, Reply)>,
     handed: Vec<Handed>,
     value: Vec<u8>,
     /// Something changed that the next step has to look at.
@@ -248,6 +301,12 @@ impl<S: Fs + Clone, R> Shares<S, R> {
             .min()
     }
 
+    /// Whether there is something to do now.
+    pub(super) const fn has_work(&self) -> bool {
+        // Groups that failed have nothing to do ever again.
+        self.failed.is_none() && (self.active || self.deliver)
+    }
+
     /// Whether the next step has to look at the groups.
     pub(super) fn is_due(&self, now: Instant) -> bool {
         self.failed.is_none() && (self.active || self.next_at.is_some_and(|at| at <= now))
@@ -266,10 +325,9 @@ impl<S: Fs + Clone, R> Shares<S, R> {
     /// The oldest message that a group is not done with, or `None` with no
     /// group.
     pub(super) fn oldest(&self) -> Option<u64> {
-        self.groups
-            .values()
-            .map(|member| member.group.oldest())
-            .min()
+        let groups = self.groups.values().map(|member| member.group.oldest());
+        let teams = self.teams.values().map(|team| team.oldest());
+        groups.chain(teams).min()
     }
 }
 
@@ -292,6 +350,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             journal,
             partition,
             groups: BTreeMap::new(),
+            teams: BTreeMap::new(),
+            starting: Vec::new(),
             replies: Vec::new(),
             handed: Vec::new(),
             value: Vec::new(),
@@ -309,6 +369,10 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         let end = home.log.committed_offset();
         for view in &home.stream.subscriptions {
             if let Some(image) = image_of(&mut images, view.uid, end) {
+                if view.config.mode == Mode::Group {
+                    shares.enlist(view, Ok(&image), home.stream, shard.now);
+                    continue;
+                }
                 let seed = shares.seed(view.uid, shard.now);
                 let config = view.config.clone();
                 let group = Group::restore(config, image, seed, shard.now, shard.wall_ms);
@@ -332,16 +396,17 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         if let Some(failure) = &self.failed {
             return Err(failure.clone());
         }
-        self.update(home.stream);
+        self.update(home.stream, shard.now);
         let gone: Vec<_> = self
             .groups
             .keys()
+            .chain(self.teams.keys())
             .copied()
             .filter(|&uid| home.stream.subscription(uid).is_none())
             .collect();
         let mut new = Vec::new();
         for view in &home.stream.subscriptions {
-            if !self.groups.contains_key(&view.uid) {
+            if !self.has(view.uid) {
                 let start = begin(home.log, view.start).await?;
                 new.push((view, start));
             }
@@ -354,20 +419,17 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         if self.needs_snapshot {
             writer.snapshot();
         }
-        for (&uid, member) in &mut self.groups {
-            if gone.contains(&uid) {
-                if !self.needs_snapshot {
-                    writer.group(uid);
-                    writer.change(&Change::Delete);
-                }
-            } else if self.needs_snapshot {
+        if !self.needs_snapshot {
+            for &uid in &gone {
                 writer.group(uid);
-                member.group.snapshot(&mut writer);
-            } else if member.group.has_changes() {
-                writer.group(uid);
-                member.group.write_changes(&mut writer);
+                writer.change(&Change::Delete);
             }
         }
+        let (all, stays) = (self.needs_snapshot, |uid: &SubscriptionUid| {
+            !gone.contains(uid)
+        });
+        write_groups(&mut writer, all, &mut self.groups, stays);
+        write_teams(&mut writer, all, &mut self.teams, stays);
         for (view, start) in &new {
             writer.group(view.uid);
             writer.change(&Change::Create { start: *start });
@@ -377,16 +439,27 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             // Nothing was taken on: the groups are as before.
             return Err(self.lost_write(&error, shard).await);
         }
+        let deleted = |view: &SubscriptionView| {
+            Failure::new(
+                ErrorCode::UNKNOWN_SUBSCRIPTION,
+                format!("subscription {} was deleted", view.name),
+            )
+        };
         for uid in gone {
             if let Some(member) = self.groups.remove(&uid) {
-                let failure = Failure::new(
-                    ErrorCode::UNKNOWN_SUBSCRIPTION,
-                    format!("subscription {} was deleted", member.view.name),
-                );
+                let failure = deleted(&member.view);
                 member.end(&failure, shard.done);
+            }
+            if let Some(mut team) = self.teams.remove(&uid) {
+                let failure = deleted(&team.view);
+                team.end(&failure, shard.done);
             }
         }
         for (view, start) in new {
+            if view.config.mode == Mode::Group {
+                self.enlist(view, Err(start), home.stream, shard.now);
+                continue;
+            }
             let seed = self.seed(view.uid, shard.now);
             let group = Group::new(view.config.clone(), start, seed);
             self.groups
@@ -395,6 +468,20 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         self.publish(home.stream, home.log);
         self.active = true;
         Ok(())
+    }
+
+    /// Adds a consumer group, as the journal has it or beginning at an
+    /// offset.
+    fn enlist(
+        &mut self,
+        view: &Arc<SubscriptionView>,
+        from: Result<&Image, u64>,
+        stream: &StreamView,
+        now: Instant,
+    ) {
+        let is_first = stream.index_of(self.partition) == Some(0);
+        let team = Team::new(view, from, stream, is_first, now);
+        self.teams.insert(view.uid, Box::new(team));
     }
 
     /// Writes [`value`](Self::value), and a snapshot after it if one is due,
@@ -417,7 +504,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
     }
 
     /// Takes the newest settings and filters of the groups it has.
-    pub(super) fn update(&mut self, stream: &StreamView) {
+    pub(super) fn update(&mut self, stream: &StreamView, now: Instant) {
         for (uid, member) in &mut self.groups {
             let Some(view) = stream.subscription(*uid) else {
                 continue;
@@ -428,6 +515,11 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             }
             // The gauges may be others too.
             member.view = Arc::clone(view);
+        }
+        for (uid, team) in &mut self.teams {
+            if let Some(view) = stream.subscription(*uid) {
+                team.update(view, stream, now);
+            }
         }
         self.active = true;
     }
@@ -446,7 +538,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
 
     /// Whether the partition has a group for `subscription`.
     pub(super) fn has(&self, subscription: SubscriptionUid) -> bool {
-        self.groups.contains_key(&subscription)
+        self.groups.contains_key(&subscription) || self.teams.contains_key(&subscription)
     }
 
     /// Attaches a consumer, which gets messages from the next step on.
@@ -494,7 +586,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                     lost,
                     ..SettleDone::default()
                 };
-                self.replies.push((reply, answer));
+                self.replies.push((reply, Reply::Settled(answer)));
             }
             Err(failure) => done.push((reply, Done::Settled(SettleDone::failed(failure)))),
         }
@@ -561,13 +653,162 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             purged,
             ..SettleDone::default()
         };
-        self.replies.push((reply.clone(), answer));
+        self.replies.push((reply.clone(), Reply::Settled(answer)));
         Ok(())
+    }
+
+    // ---- consumer groups ----
+
+    /// A member comes to read the partition. It starts once the journal
+    /// says so, and whoever read before it has to stop now.
+    pub(super) fn own(
+        &mut self,
+        subscription: SubscriptionUid,
+        epoch: u64,
+        starting: Starting<R>,
+    ) -> Result<(), (Failure, R)> {
+        let owned = self
+            .takes_changes()
+            .and_then(|()| self.team(subscription)?.own(epoch));
+        if let Err(failure) = owned {
+            return Err((failure, starting.reply));
+        }
+        self.starting.push(starting);
+        self.active = true;
+        Ok(())
+    }
+
+    /// The members that may read now, each from its offset, or why not.
+    pub(super) fn start(
+        &mut self,
+        log_start: u64,
+    ) -> impl Iterator<Item = (Starting<R>, Result<u64, Failure>)> {
+        let starting = core::mem::take(&mut self.starting);
+        starting.into_iter().map(move |starting| {
+            let begun = starting.op.group.map_or(Ok(0), |(uid, epoch)| {
+                self.team(uid)?.begin(epoch, starting.op.id)
+            });
+            (starting, begun.map(|from| from.max(log_start)))
+        })
+    }
+
+    /// The owner of the partition commits an offset; the answer waits for
+    /// the journal.
+    pub(super) fn commit_offset(
+        &mut self,
+        op: &CommitOp,
+        end: u64,
+        reply: R,
+        done: &mut Vec<(R, Done)>,
+    ) {
+        let committed = self
+            .takes_changes()
+            .and_then(|()| self.team(op.subscription)?.commit(op, end));
+        match committed {
+            Ok(offset) => {
+                self.replies.push((reply, Reply::Committed(offset)));
+                self.active = true;
+            }
+            Err(failure) => done.push((reply, Done::Committed(Err(failure)))),
+        }
+    }
+
+    /// Has a group read on from `to`, an offset the log has or ends with. The
+    /// answer waits for the journal.
+    pub(super) fn seek(
+        &mut self,
+        op: &SeekOp,
+        to: u64,
+        reply: R,
+        done: &mut Vec<(R, Done)>,
+    ) -> Result<(), (Failure, R)> {
+        let sought = self.takes_changes().and_then(|()| {
+            let team = self.team(op.subscription)?;
+            let before = team.oldest();
+            if op.dry_run {
+                team.may_seek()?;
+            } else {
+                team.seek(to)?;
+            }
+            Ok(Sought { before, to })
+        });
+        match sought {
+            Err(failure) => return Err((failure, reply)),
+            Ok(sought) if op.dry_run => done.push((reply, Done::Sought(Ok(sought)))),
+            Ok(sought) => {
+                self.active = true;
+                self.replies.push((reply, Reply::Sought(sought)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes that a group is done with what it was not sent.
+    pub(super) fn pass(&mut self, subscription: SubscriptionUid, sent: u64, next: u64) {
+        if let Some(team) = self.teams.get_mut(&subscription) {
+            self.active |= team.pass(sent, next);
+        }
+    }
+
+    /// A member joins; its assignments follow the answer.
+    pub(super) fn join(&mut self, op: &JoinOp, reply: R, now: Instant, done: &mut Vec<(R, Done)>) {
+        let joined = match self.team(op.subscription) {
+            Ok(team) => team.join(op, reply.clone(), now, done),
+            Err(failure) => Err(failure),
+        };
+        self.active |= joined.is_ok();
+        done.push((reply, Done::Joined(joined)));
+    }
+
+    /// A member says that it is there.
+    pub(super) fn heard(&mut self, op: &HeartbeatOp, now: Instant) -> Result<(), Failure> {
+        self.team(op.subscription)?.heard(op, now)?;
+        self.active = true;
+        Ok(())
+    }
+
+    /// A member's request, for its assignments or to read, is over.
+    pub(super) fn part(&mut self, id: SubscriptionId, now: Instant) {
+        self.starting.retain(|starting| starting.op.id != id);
+        for team in self.teams.values_mut() {
+            self.active |= team.part(id, now);
+        }
+    }
+
+    fn team(&mut self, subscription: SubscriptionUid) -> Result<&mut Team<R>, Failure> {
+        if let Some(failure) = &self.failed {
+            return Err(failure.clone());
+        }
+        if let Some(member) = self.groups.get(&subscription) {
+            return Err(Failure::new(
+                ErrorCode::INVALID_REQUEST,
+                format!(
+                    "subscription {} is {} and no consumer group: consume its messages and settle \
+                     them",
+                    member.view.name,
+                    member.view.config.mode.as_str()
+                ),
+            ));
+        }
+        self.teams
+            .get_mut(&subscription)
+            .map(|team| &mut **team)
+            .ok_or_else(|| unknown(subscription))
     }
 
     fn member(&mut self, subscription: SubscriptionUid) -> Result<&mut Member<R>, Failure> {
         if let Some(failure) = &self.failed {
             return Err(failure.clone());
+        }
+        if let Some(team) = self.teams.get(&subscription) {
+            return Err(Failure::new(
+                ErrorCode::INVALID_REQUEST,
+                format!(
+                    "subscription {} is a consumer group: join it, read its partitions, and \
+                     commit offsets",
+                    team.view.name
+                ),
+            ));
         }
         self.groups
             .get_mut(&subscription)
@@ -657,6 +898,10 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             member.claim(shard.waiting);
             changed |= member.group.has_changes();
         }
+        for team in self.teams.values_mut() {
+            team.tick(shard.now, shard.wall_ms);
+            changed |= team.has_changes();
+        }
         if changed {
             self.written = self.append(shard).await.err().map(Err);
         }
@@ -666,12 +911,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         if !self.needs_snapshot {
             self.value.clear();
             let mut writer = Writer::new(&mut self.value);
-            for (&uid, member) in &mut self.groups {
-                if member.group.has_changes() {
-                    writer.group(uid);
-                    member.group.write_changes(&mut writer);
-                }
-            }
+            write_groups(&mut writer, false, &mut self.groups, |_| true);
+            write_teams(&mut writer, false, &mut self.teams, |_| true);
             let appended = self
                 .journal
                 .append(&self.value, shard.wall_ms, shard.no_tail);
@@ -681,10 +922,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             self.value.clear();
             let mut writer = Writer::new(&mut self.value);
             writer.snapshot();
-            for (&uid, member) in &mut self.groups {
-                writer.group(uid);
-                member.group.snapshot(&mut writer);
-            }
+            write_groups(&mut writer, true, &mut self.groups, |_| true);
+            write_teams(&mut writer, true, &mut self.teams, |_| true);
             self.journal
                 .append_snapshot(&self.value, shard.wall_ms, shard.no_tail)
                 .await?;
@@ -706,7 +945,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             self.lost_write(&error, shard).await;
         }
         for (reply, answer) in self.replies.drain(..) {
-            shard.done.push((reply, Done::Settled(answer)));
+            shard.done.push((reply, answer.done(None)));
         }
         if self.failed.is_some() {
             return;
@@ -731,6 +970,15 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             let buried = member.bury(home.log, home.stream, shard).await;
             self.active |= buried;
         }
+        for (&subscription, team) in &mut self.teams {
+            if team.tell(shard.now, shard.done) {
+                shard.expired.push(Expired {
+                    partition: self.partition,
+                    subscription,
+                    epoch: team.view.epoch,
+                });
+            }
+        }
         // One that fails is tried again, and if the journal takes nothing
         // more, the next write says so.
         let _ = self.journal.tidy(shard.now, shard.wall_ms).await;
@@ -743,6 +991,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                 let bury_at = member.bury_at.filter(|_| member.group.has_burials());
                 [member.group.next_deadline(), bury_at]
             })
+            .chain(self.teams.values().map(|team| team.next_deadline()))
             .flatten()
             .chain(self.rests_until)
             .min();
@@ -759,9 +1008,10 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             self.fail(&failure, shard.done);
             return failure;
         }
-        for (_, answer) in &mut self.replies {
-            *answer = SettleDone::failed(failure.clone());
+        for (reply, answer) in self.replies.drain(..) {
+            shard.done.push((reply, answer.done(Some(&failure))));
         }
+        self.refuse_starting(&failure, shard.done);
         let caches = (&mut *shard.no_tail, &mut *shard.reads.segments);
         match self.journal.replay(caches).await {
             Ok(images) => self.go_back(images, shard),
@@ -770,8 +1020,19 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         failure
     }
 
+    fn refuse_starting(&mut self, failure: &Failure, done: &mut Vec<(R, Done)>) {
+        for starting in self.starting.drain(..) {
+            done.push((starting.reply, Done::Subscribed(Err(failure.clone()))));
+        }
+    }
+
     /// Takes every group back to what the journal has of it.
     fn go_back(&mut self, mut images: Images, shard: &Shard<'_, R>) {
+        for (uid, team) in &mut self.teams {
+            if let Some(image) = images.get(*uid) {
+                team.go_back(image);
+            }
+        }
         let uids: Vec<_> = self.groups.keys().copied().collect();
         for uid in uids {
             let seed = self.seed(uid, shard.now);
@@ -805,12 +1066,15 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
     /// Stops serving the groups: every consumer learns why.
     pub(super) fn fail(&mut self, failure: &Failure, done: &mut Vec<(R, Done)>) {
         self.failed.get_or_insert_with(|| failure.clone());
-        for (reply, _) in self.replies.drain(..) {
-            let answer = SettleDone::failed(failure.clone());
-            done.push((reply, Done::Settled(answer)));
+        for (reply, answer) in self.replies.drain(..) {
+            done.push((reply, answer.done(Some(failure))));
         }
+        self.refuse_starting(failure, done);
         for member in self.groups.values_mut() {
             member.end_seats(failure, done);
+        }
+        for team in self.teams.values_mut() {
+            team.end(failure, done);
         }
     }
 
@@ -845,6 +1109,11 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                     dying: stats.dying,
                     consumers: member.group.consumers() as u64,
                 });
+            }
+        }
+        for team in self.teams.values() {
+            if let Some(standings) = team.view.standings.get(index) {
+                standings.set(team.standing(end));
             }
         }
     }
@@ -1060,6 +1329,43 @@ fn meta_of(
         deliver_at_ms: fields.deliver_at_ms.unwrap_or(0),
         expires_at_ms: fields.expires_at_ms.unwrap_or(0),
     })
+}
+
+/// Writes what the journal lacks of the share groups that `stays` is true
+/// for, or `all` of them.
+fn write_groups<R>(
+    writer: &mut Writer<'_>,
+    all: bool,
+    groups: &mut BTreeMap<SubscriptionUid, Box<Member<R>>>,
+    stays: impl Fn(&SubscriptionUid) -> bool,
+) {
+    for (&uid, member) in groups.iter_mut().filter(|(uid, _)| stays(uid)) {
+        if all {
+            writer.group(uid);
+            member.group.snapshot(writer);
+        } else if member.group.has_changes() {
+            writer.group(uid);
+            member.group.write_changes(writer);
+        }
+    }
+}
+
+/// As [`write_groups`], for the consumer groups.
+fn write_teams<R: Clone>(
+    writer: &mut Writer<'_>,
+    all: bool,
+    teams: &mut BTreeMap<SubscriptionUid, Box<Team<R>>>,
+    stays: impl Fn(&SubscriptionUid) -> bool,
+) {
+    for (&uid, team) in teams.iter_mut().filter(|(uid, _)| stays(uid)) {
+        if all {
+            writer.group(uid);
+            team.snapshot(writer);
+        } else if team.has_changes() {
+            writer.group(uid);
+            team.write_changes(writer);
+        }
+    }
 }
 
 /// The offset where a group that begins at `start` begins.
