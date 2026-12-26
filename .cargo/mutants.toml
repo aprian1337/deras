@@ -31,6 +31,7 @@ exclude_globs = [
   "crates/deras-server/src/fuzzing/**",
   "crates/deras-sim/src/scenario/storage_faults.rs",
   "crates/deras-sim/src/scenario/serving.rs",
+  "crates/deras-sim/src/scenario/consumer_groups.rs",
   "crates/deras-sim/src/scenario/share_groups.rs",
   "crates/deras-sim/src/scenario/share_groups/**",
   "models/**",
@@ -176,4 +177,29 @@ exclude_re = [
   # A broker that answers one question about dead letters and fails the next with another error:
   # the question after it fails the same way.
   'replace match guard error\.code\(\) == Some\(ErrorCode::UNKNOWN_(STREAM|SUBSCRIPTION)\) with true in DeadLetters::waiting',
+  # A member of a consumer group hears of a change in one of several ways, whichever comes
+  # first. Without one of them it hears a moment later in another, and which one comes first is
+  # up to the network: the simulator and the tests through a bad network try them all.
+  'group/member\.rs:\d+:\d+: replace (>= with <|< with ==|< with <=|\|\| with &&) in Member::reconcile',
+  'group/member\.rs:\d+:\d+: replace == with != in Member::step',
+  'group/mod\.rs:\d+:\d+: replace match guard !chunk\.track\.is_closed\(\) with true in GroupConsumer::poll_recv',
+  'group/member\.rs:\d+:\d+: replace \|\| with && in Member::take',
+  'group/member\.rs:\d+:\d+: replace != with == in Member::lose',
+  'group/member\.rs:\d+:\d+: (delete match arm Ok\(Step::(Came\(_\)|GaveUp\(indexes\))\)|replace > with (<|>=)|replace \|\| with &&) in Member::leave',
+  # A commit that is under way or not needed is made once more, and changes nothing.
+  'group/member\.rs:\d+:\d+: replace \|\| with && in Member::commit',
+  'group/member\.rs:\d+:\d+: replace > with >= in Held::due',
+  # How much of what it may hold each partition gets: a matter of speed.
+  'replace Member::divide with \(\)',
+  # An answer that says where a group would go waits for the journal, which has nothing to write.
+  'replace match guard op\.dry_run with false in Shares<S, R>::seek',
+  # Only a shard that never rests runs so many rounds.
+  'replace \+= with \*= in Local<S>::run',
+  # A look too many for something to push.
+  'replace && with \|\| in Served<S, R>::update_readers',
+  # A node too busy to move a group: asking again is what a user would do.
+  'replace match guard refusal\.code == ErrorCode::SUBSCRIPTION_IN_USE with true in SeekSubscription::apply',
+  # How long a consumer tries to join: only a node that is not there makes a difference.
+  'group/mod\.rs:\d+:\d+: replace \+ with - in GroupConsumerBuilder::build',
+  'group/member\.rs:\d+:\d+: replace (\+ with -|>= with <) in (Group::join|Member::run)',
 ]

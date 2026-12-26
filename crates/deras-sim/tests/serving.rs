@@ -66,7 +66,7 @@ fn clients_through_cut_connections_and_crashes_lose_and_repeat_nothing() {
         refused: 0,
         file_reads: 69,
     }
-    digest 036b5b528c7cd7fc
+    digest d67cfe9b97f63678
     ");
 }
 

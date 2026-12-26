@@ -16,8 +16,9 @@
 //! every record ever published must be there.
 //!
 //! Meanwhile consumers work through the stream that keeps everything, as a
-//! queue ([`queue`]).
+//! queue ([`queue`]) and as a consumer group ([`group`]).
 
+mod group;
 mod load;
 mod node;
 mod queue;
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 use deras::{Error, Offset, Positions, StreamInfo};
 use tokio::runtime::Runtime;
 
+use self::group::Group;
 use self::load::{Acked, Load, Presence, STREAMS, StreamPlan};
 use self::node::{Node, Nodes};
 use self::queue::Queue;
@@ -54,6 +56,7 @@ struct Run {
     node: Node,
     load: Load,
     queue: Queue,
+    group: Group,
     /// The first offset of each partition at the last check.
     starts: BTreeMap<(usize, u32), Offset>,
     totals: Totals,
@@ -101,6 +104,7 @@ impl Crash for Run {
             runtime,
             load,
             queue,
+            group,
             node,
             ..
         } = self;
@@ -121,11 +125,15 @@ impl Crash for Run {
         let ends = read[0]
             .iter()
             .map(|(&index, found)| (index, found.range.end));
-        runtime.block_on(queue.finish(&ends.collect()))?;
+        let ends = ends.collect();
+        let commits = runtime.block_on(async {
+            queue.finish(&ends).await?;
+            group.finish(&ends).await
+        })?;
         node.stop()?;
         Ok(format!(
-            "every record published is there once, and was acked in every subscription \
-             ({} acks counted)",
+            "every record published is there once, was acked in every subscription ({} acks \
+             counted), and was handled and committed by the consumer group ({commits} commits confirmed)",
             queue.acks()
         ))
     }
@@ -149,12 +157,14 @@ impl Run {
         let acks = options.work.join("acks.log");
         let load = runtime.block_on(Load::start(&url, &acks))?;
         let queue = runtime.block_on(Queue::start(nodes.address, STREAMS[0].name))?;
+        let group = runtime.block_on(Group::start(&url, STREAMS[0].name))?;
         Ok(Self {
             options,
             nodes,
             node,
             load,
             queue,
+            group,
             starts: BTreeMap::new(),
             totals: Totals::default(),
             runtime,
@@ -219,6 +229,7 @@ impl Run {
     fn check(&mut self) -> Result<(), Failure> {
         self.load.failure()?;
         self.queue.failure()?;
+        self.group.failure()?;
         let acks = self.load.acks();
         let read = self.runtime.block_on(async {
             streams_are_as_said(&self.load).await?;
