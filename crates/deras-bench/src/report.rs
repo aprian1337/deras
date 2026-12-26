@@ -195,7 +195,7 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
         "+++\n\
          title = \"Benchmark results\"\n\
          description = \"What one Deras node did under load, on which machine, and every number behind it.\"\n\
-         weight = 11\n\
+         weight = 12\n\
          +++\n\n\
          <!-- Written by `cargo xtask bench publish`. Run it again instead of editing. -->\n\n\
          Measured on {} with Deras {} at commit `{}`.",

@@ -80,6 +80,9 @@ pub(crate) enum Command {
     /// Create, list, describe, change, and delete the subscriptions of a stream
     #[command(subcommand)]
     Subscription(SubscriptionCommand),
+    /// List, watch, move, and delete consumer groups, which share a stream's partitions
+    #[command(subcommand)]
+    Group(GroupCommand),
     /// Write records to a stream
     Produce(Produce),
     /// Read the records of a stream
@@ -364,8 +367,9 @@ pub(crate) struct SubscriptionName {
 pub(crate) struct Subscribe {
     #[command(flatten)]
     pub(crate) subscription: SubscriptionName,
-    /// Who may get which message: shared, key-shared, failover, or exclusive
-    #[arg(long, value_name = "MODE", default_value = "shared", value_parser = mode)]
+    /// Who may get which message: shared, key-shared, failover, or exclusive; or group, for a
+    /// consumer group
+    #[arg(long, value_name = "MODE", default_value = "shared", value_parser = any_mode)]
     pub(crate) mode: SubscriptionMode,
     /// Take only messages whose subject matches, such as `orders.eu.*`; separate patterns with
     /// commas
@@ -411,6 +415,34 @@ pub(crate) struct SubscriptionDelete {
     /// Delete without asking; needed when nobody is at the terminal
     #[arg(long)]
     pub(crate) yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum GroupCommand {
+    /// List the consumer groups of a stream, and how far behind each is
+    List(Describe),
+    /// Show a group's members, and how far it is on each partition
+    Describe(SubscriptionName),
+    /// Have a group go on from another place; its members have to be stopped
+    Reset(GroupReset),
+    /// Delete a group and how far it got; the stream keeps the records
+    Delete(SubscriptionDelete),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct GroupReset {
+    #[command(flatten)]
+    pub(crate) subscription: SubscriptionName,
+    /// Where it goes on: earliest, latest, an offset, a time such as `2026-01-31T09:00:00Z`, or
+    /// how long ago, such as 15m
+    #[arg(long, value_name = "WHERE")]
+    pub(crate) to: Place,
+    /// Only on this partition; can be given more than once
+    #[arg(long = "partition", value_name = "N")]
+    pub(crate) partitions: Vec<u32>,
+    /// Say where it would go on, and change nothing
+    #[arg(long)]
+    pub(crate) dry_run: bool,
 }
 
 #[derive(Args, Debug)]
@@ -474,6 +506,13 @@ pub(crate) struct Consume {
     /// Wait for new records after the last one instead of stopping there
     #[arg(short, long)]
     pub(crate) follow: bool,
+    /// Read as a member of this consumer group, which shares the partitions among its members and
+    /// goes on where it stopped; waits for new records, and `--from` counts for a new group
+    #[arg(long, value_name = "NAME", conflicts_with = "partitions")]
+    pub(crate) group: Option<String>,
+    /// Name of this member, which keeps its partitions through a restart
+    #[arg(long, value_name = "NAME", requires = "group")]
+    pub(crate) instance: Option<String>,
     /// Stop after this many records
     #[arg(short = 'n', long, value_name = "N")]
     pub(crate) limit: Option<u64>,
@@ -541,6 +580,14 @@ fn pair(text: &str) -> Result<(String, String), String> {
     }
 }
 
+/// How a subscription hands out messages.
+fn any_mode(text: &str) -> Result<SubscriptionMode, String> {
+    match text {
+        "group" => Ok(SubscriptionMode::Group),
+        other => mode(other),
+    }
+}
+
 fn mode(text: &str) -> Result<SubscriptionMode, String> {
     [
         SubscriptionMode::Shared,
@@ -570,13 +617,19 @@ fn separator(text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{mode, pair, when};
+    use super::{any_mode, mode, pair, when};
 
     #[test]
     fn a_mode_is_one_of_four() {
         for name in ["shared", "key-shared", "failover", "exclusive"] {
             assert_eq!(mode(name).unwrap().to_string(), name);
+            assert_eq!(any_mode(name).unwrap().to_string(), name);
         }
+        assert_eq!(any_mode("group").unwrap().to_string(), "group");
+        assert!(
+            mode("group").is_err(),
+            "a queue has messages, not partitions"
+        );
         assert!(mode("Shared").is_err());
     }
 

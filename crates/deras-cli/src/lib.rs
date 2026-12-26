@@ -12,6 +12,7 @@ mod cli;
 mod connect;
 mod consume;
 mod dev;
+mod group;
 mod help;
 mod out;
 mod produce;
@@ -99,6 +100,7 @@ fn run(command: Command, out: Out) -> Outcome {
             Command::Stream(command) => stream::run(command, out).await,
             Command::Queue(command) => queue::run(command, out).await,
             Command::Subscription(command) => subscription::run(command, out).await,
+            Command::Group(command) => group::run(command, out).await,
             Command::Produce(args) => produce::run(args, out).await,
             Command::Consume(args) => consume::consume(args, out).await,
             Command::Tail(args) => consume::tail(args, out).await,

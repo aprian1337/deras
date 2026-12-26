@@ -11,6 +11,7 @@ Examples:
   deras consume orders                               everything there is
   deras consume orders --from 15m --follow           the last 15 minutes, and on
   deras consume orders --filter 'orders.eu.*' -n 10  ten that match
+  deras consume orders --group billing               as a member of a consumer group
 
 Arguments:
   STREAM  name of the stream
@@ -21,6 +22,8 @@ Options:
   -v, --verbose      print partition, offset, time, subject, and key before each value
   --from WHERE       where to start: earliest, latest, an offset, a time such as `2026-01-31T09:00:00Z`, or how long ago, such as 15m (default earliest)
   -f, --follow       wait for new records after the last one instead of stopping there
+  --group NAME       read as a member of this consumer group, which shares the partitions among its members and goes on where it stopped; waits for new records, and `--from` counts for a new group
+  --instance NAME    name of this member, which keeps its partitions through a restart
   -n, --limit N      stop after this many records
 
 Connection:

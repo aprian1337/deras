@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
-use deras::{Client, Consumer, Offset, Positions, Record, Start, Stream};
+use deras::{Client, Consumer, GroupConsumer, Offset, Positions, Record, Start, Stream};
 use deras_proto::subject::{Pattern, Subject};
 use deras_term::json::{Object, document};
 use deras_term::{Exit, Painter, Style, sanitize};
@@ -23,6 +23,9 @@ use crate::stream::count;
 use crate::time::{rfc3339, unix_ms};
 
 pub(crate) async fn consume(args: Consume, out: Out) -> Outcome {
+    if let Some(group) = &args.group {
+        return as_member(group, &args, out).await;
+    }
     let client = connect(&args.connection).await?;
     let stream = client.stream(&args.select.stream);
     let start = args.from.start(SystemTime::now());
@@ -73,6 +76,92 @@ pub(crate) async fn consume(args: Consume, out: Out) -> Outcome {
         left -= 1;
     }
     printer.end(args.follow, out)
+}
+
+/// Prints what a consumer group gives this member, and commits it.
+async fn as_member(group: &str, args: &Consume, out: Out) -> Outcome {
+    let client = connect(&args.connection).await?;
+    let stream = client.stream(&args.select.stream);
+    let told = move |what: &'static str, partitions: &[u32]| {
+        let partitions = names(partitions);
+        out.note(|p| format!("{what} {}\n", p.plain(&partitions)));
+    };
+    let mut consumer = stream
+        .consumer()
+        .group(group)
+        .start(args.from.start(SystemTime::now()))
+        .on_assign(move |partitions| async move { told("got", &partitions) })
+        .on_revoke(move |revoked| async move {
+            told("gave up", &revoked.partitions());
+        });
+    if let Some(patterns) = &args.select.filter {
+        consumer = consumer.filter(patterns);
+    }
+    if let Some(instance) = &args.instance {
+        consumer = consumer.instance_id(instance);
+    }
+    let mut consumer = consumer.build().await.map_err(|e| explain(&e))?;
+    out.note(|p| {
+        format!(
+            "joined group {} of {}; {} stops\n",
+            p.plain(group),
+            p.plain(&args.select.stream),
+            p.paint(Style::Literal, "Ctrl-C")
+        )
+    });
+    let mut printer = Printer::new(out, &args.select.stream, args.select.verbose);
+    let mut ended = Ok(());
+    let mut stop = std::pin::pin!(crate::dev::stopped());
+    while printer.printed < args.limit.unwrap_or(u64::MAX) && ended.is_ok() {
+        let ready = tokio::select! {
+            biased;
+            () = &mut stop => break,
+            record = consumer.recv() => Some(record),
+            () = std::future::ready(()) => None,
+        };
+        let record = if let Some(record) = ready {
+            record
+        } else {
+            // Committed once it is out, so that a closed pipe loses nothing.
+            ended = printer.flush();
+            if ended.is_err() {
+                break;
+            }
+            commit(&consumer, out).await;
+            tokio::select! {
+                record = consumer.recv() => record,
+                () = &mut stop => break,
+            }
+        };
+        ended = match record {
+            Ok(record) => printer.print(&record),
+            Err(error) => Err(explain(&error)),
+        };
+    }
+    if ended.is_ok() {
+        ended = printer.flush();
+    }
+    if ended.is_ok() {
+        commit(&consumer, out).await;
+    }
+    consumer.close().await;
+    ended
+}
+
+async fn commit(consumer: &GroupConsumer, out: Out) {
+    if let Err(error) = consumer.commit().await {
+        // Somebody else has the partition by now, or the next one succeeds.
+        out.note(|p| format!("not committed: {}\n", p.plain(&error.to_string())));
+    }
+}
+
+/// Partitions as a person writes them.
+fn names(partitions: &[u32]) -> String {
+    let names: Vec<_> = partitions.iter().map(ToString::to_string).collect();
+    match names.as_slice() {
+        [one] => format!("partition {one}"),
+        names => format!("partitions {}", names.join(", ")),
+    }
 }
 
 pub(crate) async fn tail(args: Tail, out: Out) -> Outcome {

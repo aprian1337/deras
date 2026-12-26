@@ -127,7 +127,11 @@ impl Drop for Dev {
 /// Replaces what differs from run to run.
 fn steady(text: &str) -> String {
     let mut text = text.to_owned();
-    for (field, value) in [("\"id\":\"", "ID"), ("timestamp_ms\":", "0")] {
+    for (field, value) in [
+        ("\"id\":\"", "ID"),
+        ("\"member\":\"", "ID"),
+        ("timestamp_ms\":", "0"),
+    ] {
         let mut from = 0;
         while let Some(at) = text[from..].find(field) {
             let start = from + at + field.len();
@@ -678,6 +682,109 @@ fn a_closed_pipe_ends_the_command() {
     assert_eq!(consume.wait().unwrap().code(), Some(1));
 }
 
+/// A consumer group from the terminal: a member reads, stops, and the group
+/// goes on where it stopped or where it is told to.
+#[test]
+fn a_session_with_a_consumer_group() {
+    let dev = Dev::start(&["--no-sample"]);
+    dev.run(&["stream", "create", "orders", "--partitions", "2"]);
+    assert_eq!(
+        dev.run(&["group", "list", "orders"]).1,
+        "stream orders has no consumer groups; deras consume STREAM --group NAME joins one\n"
+    );
+    dev.run(&["produce", "orders", "1", "2", "3", "--key", "a"]);
+
+    let join = [
+        "consume", "orders", "--group", "billing", "--from", "earliest",
+    ];
+    let more = ["--instance", "till-1", "-n", "2"];
+    let (printed, said) = dev.run(&[&join[..], &more].concat());
+    assert_eq!(printed, "1\n2\n");
+    insta::assert_snapshot!(said, @"
+    joined group billing of orders; Ctrl-C stops
+    got partitions 0, 1
+    gave up partitions 0, 1
+    ");
+    let mut member = dev
+        .command(&[&join[..], &more[..2]].concat())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut next = String::new();
+    let mut stdout = BufReader::new(member.stdout.take().unwrap());
+    stdout.read_line(&mut next).unwrap();
+    assert_eq!(next, "3\n", "the group goes on after what was committed");
+    let shown = until(|| {
+        let (shown, _) = dev.run(&["group", "describe", "orders", "billing"]);
+        // The commit follows what was printed.
+        shown
+            .lines()
+            .any(|line| line.starts_with("lag") && line.ends_with(" 0"))
+            .then_some(shown)
+    });
+    insta::assert_snapshot!(steady_table(&shown), @"
+    group    billing
+    stream   orders
+    id       ID
+    filter   >
+    members  1
+    lag      0
+
+    Members:
+      member    instance  partitions
+      MEMBERID  till-1    0, 1
+
+    Partitions:
+      partition  committed  end  lag  member
+      0          0          0    0    till-1
+      1          3          3    0    till-1
+    ");
+    let refused = dev.fails(&["group", "reset", "orders", "billing", "--to", "earliest"]);
+    insta::assert_snapshot!(refused, @"
+    error: the server refused SeekSubscription: consumer group billing has a member that reads this partition; stop its members first (subscription_in_use (62))
+      fix: stop the consumer it has, or use a subscription that several can share
+    ");
+    let interrupt = Command::new("kill")
+        .args(["-INT", &member.id().to_string()])
+        .status();
+    assert!(interrupt.unwrap().success());
+    assert_eq!(member.wait().unwrap().code(), Some(0));
+
+    let start = ["group", "reset", "orders", "billing", "--to", "earliest"];
+    let (shown, said) = dev.run(&[&start[..], &["--dry-run"]].concat());
+    insta::assert_snapshot!(shown, @"
+    partition  from  to  records
+    0          0     0   none
+    1          3     0   3 again
+    ");
+    assert_eq!(
+        said,
+        "nothing changed; leave out --dry-run to move billing\n"
+    );
+    let (listed, _) = dev.run(&["group", "list", "orders"]);
+    insta::assert_snapshot!(listed, @"
+    group    members  lag
+    billing  1        0
+    ");
+    dev.run(&start);
+    // Another member would wait until the one with a name is given up.
+    let (printed, _) = dev.run(&[&join[..], &more[..2], &["-n", "3"]].concat());
+    assert_eq!(printed, "1\n2\n3\n");
+
+    dev.run(&["subscription", "create", "orders", "work"]);
+    let other = dev.fails(&["group", "describe", "orders", "work"]);
+    insta::assert_snapshot!(other, @"
+    error: work is a subscription with the mode shared, not a consumer group
+      fix: use `deras subscription` for it
+    ");
+    let json = ["group", "describe", "orders", "billing", "--output", "json"];
+    let (json, _) = dev.run(&json);
+    insta::assert_snapshot!(steady(&json), @r#"{"kind":"group","schema":1,"stream":"orders","name":"billing","id":"ID","filter":null,"lag":0,"members":[{"id":"ID","instance_id":"till-1"}],"partitions":[{"partition":0,"committed_offset":0,"end_offset":0,"lag":0,"member":"ID"},{"partition":1,"committed_offset":3,"end_offset":3,"lag":0,"member":"ID"}]}"#);
+    let deleted = dev.run(&["group", "delete", "orders", "billing", "--yes"]);
+    assert_eq!(deleted.1, "deleted group billing\n");
+}
+
 /// A queue from the terminal: made, watched, worked on, and its dead letters
 /// given back.
 #[test]
@@ -714,6 +821,7 @@ fn a_session_with_a_queue() {
     Settings:
       dead_letter                 true                     default
       dead_letter_expired         false                    default
+      expire_after_ms             604800000                default
       lock_max_ms                 43200000                 default
       lock_min_ms                 1000                     default
       max_consumers               -1                       default
@@ -721,7 +829,9 @@ fn a_session_with_a_queue() {
       max_in_flight               2000                     default
       max_in_flight_per_consumer  1000                     default
       paused                      false                    default
+      rebalance_timeout_ms        60000                    default
       retry                       exponential:1000:300000  default
+      session_timeout_ms          30000                    default
 
     Partitions:
       partition  ready  in flight  waiting  dying  oldest offset  oldest
@@ -782,6 +892,11 @@ fn a_session_with_a_queue() {
     let mut json = one.to_vec();
     json.extend(["--output", "json"]);
     insta::assert_snapshot!(steady(&dev.run(&json).0), @r#"{"kind":"dead_letter","schema":1,"stream":"jobs.dlq","partition":0,"offset":0,"timestamp_ms":0,"subject":"jobs","key":null,"key_base64":null,"value":"e","value_base64":null,"headers":[{"name":"x-deras-origin-stream","value":"jobs","value_base64":null},{"name":"x-deras-origin-partition","value":"0","value_base64":null},{"name":"x-deras-origin-offset","value":"4","value_base64":null},{"name":"x-deras-origin-subscription","value":"jobs","value_base64":null},{"name":"x-deras-origin-deliveries","value":"1","value_base64":null},{"name":"x-deras-origin-reason","value":"rejected","value_base64":null},{"name":"x-deras-origin-reason-text","value":"no\nway","value_base64":null}],"origin":{"stream":"jobs","partition":0,"offset":4,"subscription":"jobs","deliveries":1,"reason":"rejected","reason_text":"no\nway"}}"#);
+    redrive(&dev);
+}
+
+/// Gives the two dead letters back, one after the other.
+fn redrive(dev: &Dev) {
     let some = dev.run(&["queue", "redrive", "jobs", "-n", "1"]).1;
     assert_eq!(some, "published 1 message to jobs again\n");
     let rest = dev.run(&["queue", "redrive", "jobs", "--output", "json"]).0;
@@ -838,6 +953,7 @@ fn a_session_with_subscriptions() {
     Settings:
       dead_letter                 true                     default
       dead_letter_expired         false                    default
+      expire_after_ms             604800000                default
       lock_max_ms                 43200000                 default
       lock_min_ms                 1000                     default
       max_consumers               -1                       default
@@ -845,7 +961,9 @@ fn a_session_with_subscriptions() {
       max_in_flight               2000                     default
       max_in_flight_per_consumer  1000                     default
       paused                      false                    default
+      rebalance_timeout_ms        60000                    default
       retry                       exponential:1000:300000  default
+      session_timeout_ms          30000                    default
 
     Partitions:
       partition  ready  in flight  waiting  dying  oldest offset  oldest
@@ -865,7 +983,7 @@ fn a_session_with_subscriptions() {
         args.extend(["--output", "json"]);
         steady(&dev.run(&args).0)
     };
-    insta::assert_snapshot!(json(&["subscription", "describe", "orders", "eu"]), @r#"{"kind":"subscription","schema":1,"stream":"orders","name":"eu","id":"ID","mode":"key-shared","filter":null,"consumers":0,"backlog":1,"oldest_timestamp_ms":0,"settings":[{"name":"dead_letter","value":"true","source":"default"},{"name":"dead_letter_expired","value":"false","source":"default"},{"name":"lock_max_ms","value":"43200000","source":"default"},{"name":"lock_min_ms","value":"1000","source":"default"},{"name":"max_consumers","value":"-1","source":"default"},{"name":"max_deliveries","value":"3","source":"subscription"},{"name":"max_in_flight","value":"2000","source":"default"},{"name":"max_in_flight_per_consumer","value":"1000","source":"default"},{"name":"paused","value":"false","source":"default"},{"name":"retry","value":"exponential:1000:300000","source":"default"}],"partitions":[{"partition":0,"backlog":0,"ready":0,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":null},{"partition":1,"backlog":1,"ready":1,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":0}]}"#);
+    insta::assert_snapshot!(json(&["subscription", "describe", "orders", "eu"]), @r#"{"kind":"subscription","schema":1,"stream":"orders","name":"eu","id":"ID","mode":"key-shared","filter":null,"consumers":0,"backlog":1,"oldest_timestamp_ms":0,"settings":[{"name":"dead_letter","value":"true","source":"default"},{"name":"dead_letter_expired","value":"false","source":"default"},{"name":"expire_after_ms","value":"604800000","source":"default"},{"name":"lock_max_ms","value":"43200000","source":"default"},{"name":"lock_min_ms","value":"1000","source":"default"},{"name":"max_consumers","value":"-1","source":"default"},{"name":"max_deliveries","value":"3","source":"subscription"},{"name":"max_in_flight","value":"2000","source":"default"},{"name":"max_in_flight_per_consumer","value":"1000","source":"default"},{"name":"paused","value":"false","source":"default"},{"name":"rebalance_timeout_ms","value":"60000","source":"default"},{"name":"retry","value":"exponential:1000:300000","source":"default"},{"name":"session_timeout_ms","value":"30000","source":"default"}],"partitions":[{"partition":0,"backlog":0,"ready":0,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":null},{"partition":1,"backlog":1,"ready":1,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":0}]}"#);
     insta::assert_snapshot!(json(&["subscription", "list", "orders"]), @r#"{"kind":"subscription_list","schema":1,"stream":"orders","subscriptions":[{"name":"eu","id":"ID","mode":"key-shared","backlog":1,"in_flight":0}]}"#);
     insta::assert_snapshot!(json(&["subscription", "purge", "orders", "eu", "--yes"]), @r#"{"kind":"purged","schema":1,"stream":"orders","subscription":"eu","messages":1}"#);
     insta::assert_snapshot!(json(&["subscription", "delete", "orders", "eu", "--yes"]), @r#"{"kind":"subscription_deleted","schema":1,"stream":"orders","name":"eu"}"#);
@@ -890,6 +1008,13 @@ fn steady_table(text: &str) -> String {
         .unwrap()
         .trim();
     let text = text.replace(id, "ID");
+    // The first digits of the IDs of members, below the header.
+    let members = text.lines().skip_while(|line| *line != "Members:");
+    let members = members.skip(2).take_while(|line| !line.is_empty());
+    let members = members.filter_map(|line| line.split_whitespace().next());
+    let members: Vec<_> = members.map(ToOwned::to_owned).collect();
+    let hide = |text: String, member: &String| text.replace(member, "MEMBERID");
+    let text = members.iter().fold(text, hide);
     (0..60).rev().fold(text, |text, seconds| {
         text.replace(&format!("{seconds}s ago"), "AGO")
     })

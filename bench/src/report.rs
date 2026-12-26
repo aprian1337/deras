@@ -285,7 +285,7 @@ fn page(results: &Results) -> String {
         "+++\n\
          title = \"Compared with other brokers\"\n\
          description = \"Deras, Kafka, Redpanda, NATS, Pulsar, RabbitMQ, RocketMQ and Redis under the same load on one machine, with every setting.\"\n\
-         weight = 12\n\
+         weight = 13\n\
          +++\n\n\
          <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->\n\n\
          The same load on the same machine, one system at a time, measured on {} with Deras at commit `{}`.",
