@@ -11,13 +11,16 @@
 )]
 
 mod cpus;
+mod later;
 mod load;
 mod machine;
 mod node;
+mod queue;
 mod record;
 mod report;
 mod results;
 mod run;
+mod work;
 mod workload;
 
 use std::path::PathBuf;
@@ -64,7 +67,7 @@ enum Command {
 #[derive(Debug, Args)]
 struct RunArgs {
     /// W1 (maximum throughput), W2 (latency at fixed rates), W3 (100-byte
-    /// records)
+    /// records), W6 (a work queue), W7 (messages scheduled over an hour)
     #[arg(value_name = "WORKLOAD", default_values = ["W1", "W2", "W3"], value_parser = workload)]
     workloads: Vec<Workload>,
     /// The `deras` program to measure
@@ -125,7 +128,7 @@ struct RunArgs {
 }
 
 fn workload(id: &str) -> Result<Workload, String> {
-    Workload::find(id).ok_or_else(|| "use W1, W2, or W3".to_owned())
+    Workload::find(id).ok_or_else(|| "use W1, W2, W3, W6, or W7".to_owned())
 }
 
 fn shape(name: &str) -> Result<Shape, String> {
@@ -140,6 +143,7 @@ impl RunArgs {
         }
         if let Some(seconds) = self.window {
             shape.window = Duration::from_secs(seconds.max(1));
+            shape.later = shape.window;
         }
         shape.runs = self.runs.unwrap_or(shape.runs).max(1);
         let (node_cpus, load_cpus) = match (self.node_cpus, self.load_cpus) {

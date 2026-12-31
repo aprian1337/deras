@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use deras::Preset;
 
+use crate::queue::Job;
+
 /// Bytes of record values in the MB that rates are given in.
 pub(crate) const MB: u64 = 1_000_000;
 
@@ -24,6 +26,8 @@ pub(crate) struct Workload {
     pub(crate) consumers: usize,
     /// How the producers are set up, besides sending uncompressed.
     pub(crate) preset: Preset,
+    /// What the consumers do if they are the workers of a queue.
+    pub(crate) job: Option<Job>,
     /// The rates it runs at, in MB/s of values.
     pub(crate) rates: Rates,
 }
@@ -35,6 +39,9 @@ pub(crate) enum Rates {
     Highest,
     /// These, in MB/s.
     Fixed(&'static [u64]),
+    /// This many messages an hour, which are all published before the first
+    /// is due.
+    Later(u64),
 }
 
 const W1: Workload = Workload {
@@ -45,11 +52,28 @@ const W1: Workload = Workload {
     producers: 16,
     consumers: 16,
     preset: Preset::HighThroughput,
+    job: None,
+    rates: Rates::Highest,
+};
+
+const W6: Workload = Workload {
+    id: "W6",
+    title: "Work queue",
+    value_bytes: 1024,
+    partitions: 16,
+    producers: 4,
+    consumers: 64,
+    preset: Preset::LowLatency,
+    job: Some(Job {
+        takes: Duration::from_millis(1),
+        hands_back: 100,
+        comes_again: Duration::from_secs(1),
+    }),
     rates: Rates::Highest,
 };
 
 /// Every workload `deras-bench` knows.
-pub(crate) const ALL: [Workload; 3] = [
+pub(crate) const ALL: [Workload; 5] = [
     W1,
     Workload {
         id: "W2",
@@ -63,6 +87,19 @@ pub(crate) const ALL: [Workload; 3] = [
         title: "Small records",
         value_bytes: 100,
         ..W1
+    },
+    W6,
+    Workload {
+        id: "W7",
+        title: "Scheduled messages",
+        consumers: 16,
+        job: Some(Job {
+            takes: Duration::ZERO,
+            hands_back: u64::MAX,
+            comes_again: Duration::ZERO,
+        }),
+        rates: Rates::Later(1_000_000),
+        ..W6
     },
 ];
 
@@ -85,6 +122,8 @@ pub(crate) struct Shape {
     pub(crate) warm_up: Duration,
     /// Load that is measured.
     pub(crate) window: Duration,
+    /// The time scheduled messages are spread over.
+    pub(crate) later: Duration,
     /// Runs of each rate; the report shows the median one.
     pub(crate) runs: usize,
 }
@@ -93,15 +132,16 @@ impl Shape {
     /// The shape named `name`: `reference` is what results are published
     /// with, `laptop` a quick look, and `smoke` only shows that it works.
     pub(crate) fn find(name: &str) -> Option<Self> {
-        let (warm_up, window, runs) = match name {
-            "reference" => (300, 1800, 3),
-            "laptop" => (30, 120, 3),
-            "smoke" => (2, 5, 1),
+        let (warm_up, window, later, runs) = match name {
+            "reference" => (300, 1800, 3600, 3),
+            "laptop" => (30, 120, 3600, 3),
+            "smoke" => (2, 5, 5, 1),
             _ => return None,
         };
         Some(Self {
             warm_up: Duration::from_secs(warm_up),
             window: Duration::from_secs(window),
+            later: Duration::from_secs(later),
             runs,
         })
     }
@@ -116,6 +156,7 @@ mod tests {
         assert_eq!(Workload::find("w2").unwrap().id, "W2");
         assert_eq!(Workload::find("W9"), None);
         assert_eq!(Workload::find("W3").unwrap().records(50), 500_000);
+        assert_eq!(Workload::find("W6").unwrap().consumers, 64);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::load::Outcome;
 use crate::machine::Machine;
 use crate::node::Usage;
+use crate::queue::Handled;
 use crate::record::{Latencies, Tally};
 
 /// The version of the layout of `results.json`.
@@ -80,7 +81,55 @@ pub(crate) struct Run {
     pub(crate) peak_rss_kib: u64,
     /// Bytes written to disk for each byte of values.
     pub(crate) write_amplification: f64,
+    /// What the workers did, if it was a queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) handled: Option<HandledOf>,
     pub(crate) seconds: Vec<SecondOf>,
+}
+
+/// What happened to the messages of a queue.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct HandledOf {
+    /// From when a worker acknowledged a message to when it knew that the
+    /// node has that.
+    pub(crate) settled: Percentiles,
+    /// How much later than asked for a message came that was handed back.
+    pub(crate) late: Percentiles,
+    pub(crate) handed_back: u64,
+    pub(crate) again: u64,
+    /// Messages that came before their time.
+    pub(crate) early: u64,
+    /// Deliveries of a message that nobody handed back.
+    pub(crate) twice: u64,
+    /// Published, and never delivered.
+    pub(crate) lost: u64,
+    /// Acknowledgements the node did not take.
+    pub(crate) refused: u64,
+}
+
+impl HandledOf {
+    fn new(handled: &Handled) -> Self {
+        Self {
+            settled: Percentiles::of(&handled.settled.latencies),
+            late: Percentiles::of(&handled.late),
+            handed_back: handled.handed_back,
+            again: handled.again,
+            early: handled.early,
+            twice: handled.twice,
+            lost: handled.lost,
+            refused: handled.refused,
+        }
+    }
+
+    /// Whether every message came as often as it should have, and none
+    /// before its time.
+    pub(crate) const fn is_right(&self) -> bool {
+        self.again == self.handed_back
+            && self.early == 0
+            && self.twice == 0
+            && self.lost == 0
+            && self.refused == 0
+    }
 }
 
 /// Latencies in microseconds.
@@ -166,6 +215,7 @@ impl Run {
             node_cpus_busy: used(|u| u.cpu_ms) / 1000.0 / window,
             peak_rss_kib: ended.peak_rss_kib,
             write_amplification: used(|u| u.written_bytes) / values.max(1.0),
+            handled: outcome.handled.as_ref().map(HandledOf::new),
             seconds: outcome
                 .seconds
                 .iter()
@@ -223,6 +273,10 @@ pub(crate) fn write_histograms(path: &Path, outcome: &Outcome) -> Result<(), Str
         "end-to-end-window",
         &outcome.consumed.latencies,
     )?;
+    if let Some(handled) = &outcome.handled {
+        write(from, window, "settled-window", &handled.settled.latencies)?;
+        write(from, window, "come-again-window", &handled.late)?;
+    }
     fs::write(path, text).map_err(|e| failed(&e))
 }
 

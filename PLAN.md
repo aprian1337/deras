@@ -1010,7 +1010,7 @@ Benchmarks are a product feature. They live in `bench/`, run from one command, a
 | **Apache Iggy** | Latest release, recommended settings (thread-per-core on compio since 0.6, the closest architectural peer) |
 | **Kafka share groups** | For queue workloads, compared against Deras share groups, using the first release where share groups are production-ready (early access in 4.0, preview in 4.1) |
 
-The comparison grows with the product. Streaming on one node comes first, in M2, with `cargo xtask compare` on one machine: it shows how the engines compare without replicas, and says so. Work queues follow at the end of M2, and three nodes with three copies, on the reference hardware of 9.5, in M4.
+The comparison grows with the product. Streaming on one node comes first, in M2, with `cargo xtask compare` on one machine: it shows how the engines compare without replicas, and says so. Work queues follow at the end of M2, with `cargo xtask compare run --queues`, and three nodes with three copies, on the reference hardware of 9.5, in M4.
 
 Exact versions are pinned in `bench/src/` per run and always use the latest stable release at the time of the run. Vendors are invited to review configs before publication, and results are re-run when they propose fixes.
 
