@@ -190,6 +190,11 @@ zizmor .github/workflows  # workflow security audit
 
 `PLAN.md` Appendix A records what each technology decision was checked against and when. Before starting a milestone, re-check the rows that milestone depends on and update the appendix with sources. If a finding changes a decision, write an ADR first.
 
+**Research comes before every design decision.** Read how established systems solve the same problem, begin with what has proven itself, and adapt it so that Deras does the work faster and with less.
+
+- An architecture decision needs an ADR with the systems and sources that were read, the options that were weighed, a measurement or a model behind the choice, and why it fits Deras.
+- A smaller choice needs its reason in the pull request.
+
 ## Benchmarks
 
 Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. Never publish or commit comparison numbers that do not include configs, versions, hardware, and raw histograms. Never tune a competitor below its vendor-recommended production settings.
@@ -215,3 +220,5 @@ Benchmark code and results follow the fairness rules in `PLAN.md` section 9.2. N
 - Do not add a `Co-Authored-By` or any agent or session trailer to a commit.
 - Never mention Claude, AI assistance, or any agent in commit messages, release notes, or changelogs, and do not write such mentions into pull request or issue text yourself. A footer that the posting tool appends automatically to a pull request or issue is accepted.
 - Architecture changes start as an ADR in `docs/adr/NNNN-title.md`.
+- Name another broker in a pull request, issue, commit, branch or changelog only where the comparison is the subject (the benchmark, its results and pages) or it is part of a feature's name. ADRs and `PLAN.md` cite them as sources.
+- Say what changed and what was measured, also where another system does better. No text sells Deras or keeps score.
