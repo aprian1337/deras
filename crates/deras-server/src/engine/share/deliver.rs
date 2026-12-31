@@ -274,7 +274,7 @@ impl<R: Clone> Member<R> {
                 &mut seat.tries,
             );
             match found.await {
-                Found::Here(at) => self.add_batch(seat, push, at, home.log.partition(), shard),
+                Found::Here(at) => self.add_batch(seat, push, at, shard),
                 Found::Later => return,
                 Found::Damaged(damage) => {
                     self.lose(first, &damage);
@@ -316,10 +316,9 @@ impl<R: Clone> Member<R> {
         seat: &mut Seat<R>,
         push: &mut Push,
         at: usize,
-        partition: PartitionUid,
         shard: &mut Shard<'_, R>,
     ) {
-        let there = shard.stretch.offsets(at, partition, shard.scratch);
+        let there = shard.stretch.offsets(at, shard.scratch);
         let (_, last, bytes) = shard.stretch.batch(at);
         let added = push.deliveries.len();
         while let Some(&out) = seat.out.front().filter(|out| out.range.base <= last) {
@@ -356,7 +355,7 @@ impl<R: Clone> Member<R> {
         if runs.is_empty() {
             return;
         }
-        let Some(view) = shard.stretch.view(at, partition) else {
+        let Some(view) = shard.stretch.view(at) else {
             push.deliveries.truncate(added);
             return;
         };
@@ -428,7 +427,7 @@ impl<R: Clone> Member<R> {
                 &mut tries,
             );
             let copied = match found.await {
-                Found::Here(at) => copy(&mut builder, at, partition, &tag, shard),
+                Found::Here(at) => copy(&mut builder, at, &tag, shard),
                 Found::Damaged(_) | Found::Gone | Found::Nothing(_) => Copied::Lost,
                 Found::Later | Found::Failed(_) | Found::Unfit(_) => Copied::Not,
             };
@@ -524,11 +523,10 @@ struct Tag<'a> {
 fn copy<R>(
     builder: &mut BatchBuilder,
     at: usize,
-    partition: PartitionUid,
     tag: &Tag<'_>,
     shard: &mut Shard<'_, R>,
 ) -> Copied {
-    let Some(view) = shard.stretch.view(at, partition) else {
+    let Some(view) = shard.stretch.view(at) else {
         return Copied::Lost;
     };
     let base = view.base_offset().get();

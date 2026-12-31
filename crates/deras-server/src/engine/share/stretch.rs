@@ -17,8 +17,12 @@ use super::Home;
 use crate::engine::cold::ColdReads;
 use crate::engine::data::{Failure, Keep, read_log};
 
-/// Bytes read at a time, unless one batch is larger.
-const READ_BYTES: usize = 262_144;
+/// Bytes read at a time, unless one batch is larger: few at first, because
+/// workers that take one message after the other need one batch here and one
+/// there, and twice as many with each read that goes on where the last one
+/// ended.
+const FIRST_READ: usize = 16_384;
+const MAX_READ: usize = 262_144;
 
 /// Where reads of the log go through.
 pub(in crate::engine) struct Reads<'a> {
@@ -36,6 +40,9 @@ pub(in crate::engine) struct Stretch {
     batches: Vec<Held>,
     /// Batches cut to what is there, reused.
     sifted: Vec<u8>,
+    /// The offset after the last read, and how many bytes that took at most.
+    /// Both stay when what was read is forgotten.
+    next: (u64, usize),
 }
 
 #[derive(Debug)]
@@ -91,9 +98,10 @@ impl Stretch {
         }
         self.clear();
         self.partition = Some(log.partition());
+        let max_bytes = self.reach(known, offset);
         let from = Offset::new(offset);
         let caches = (&mut *reads.tail, &mut *reads.segments);
-        match read_log(log, from, READ_BYTES, &mut self.data, caches, *tries).await {
+        match read_log(log, from, max_bytes, &mut self.data, caches, *tries).await {
             Ok(Ok(_)) => *tries = 0,
             Ok(Err(cold)) => {
                 self.data.clear();
@@ -117,6 +125,7 @@ impl Stretch {
             });
             at += len;
         }
+        self.read_up_to(max_bytes);
         let keep = Keep {
             filter: None,
             cut: home.cut,
@@ -129,6 +138,22 @@ impl Stretch {
         }
         self.position(offset)
             .map_or(Found::Gone, |at| self.found(at))
+    }
+
+    /// How many bytes to read at `offset`, in the partition that was read
+    /// last if it is `known`.
+    fn reach(&self, known: bool, offset: u64) -> usize {
+        match self.next {
+            (next, before) if known && next == offset => (2 * before).min(MAX_READ),
+            _ => FIRST_READ,
+        }
+    }
+
+    /// Notes where a read of at most `max_bytes` ended.
+    fn read_up_to(&mut self, max_bytes: usize) {
+        if let Some(held) = self.batches.last() {
+            self.next = (held.last + 1, max_bytes);
+        }
     }
 
     fn found(&self, at: usize) -> Found {
@@ -160,14 +185,9 @@ impl Stretch {
     }
 
     /// The offsets of a batch that are there, if that is not all.
-    pub(super) fn offsets(
-        &self,
-        at: usize,
-        partition: PartitionUid,
-        scratch: &mut Vec<u8>,
-    ) -> Option<Vec<u64>> {
+    pub(super) fn offsets(&self, at: usize, scratch: &mut Vec<u8>) -> Option<Vec<u64>> {
         let held = self.batches.get(at).filter(|held| held.has_gaps)?;
-        let view = self.view(at, partition)?;
+        let view = self.view(at)?;
         let records = view.records(scratch, &Limits::DEFAULT).ok()?.flatten();
         let offset = |delta: i32| held.base.saturating_add_signed(delta.into());
         Some(records.map(|record| offset(record.offset_delta)).collect())
@@ -187,11 +207,30 @@ impl Stretch {
         (held.base, held.last, &self.data[held.at.clone()])
     }
 
-    /// A batch, read.
-    pub(super) fn view(&self, at: usize, partition: PartitionUid) -> Option<BatchView<'_>> {
-        match batch::decode(self.batch(at).2, partition, &Limits::DEFAULT) {
-            Ok(Decoded::Batch(view, _)) => Some(view),
-            Ok(Decoded::Incomplete { .. }) | Err(_) => None,
-        }
+    /// A batch, which was checked when it was read.
+    pub(super) fn view(&self, at: usize) -> Option<BatchView<'_>> {
+        batch::view_again(self.batch(at).2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_that_follow_each_other_grow() {
+        let mut stretch = Stretch::default();
+        stretch.batches.push(Held {
+            base: 3,
+            last: 7,
+            at: 0..1,
+            has_gaps: false,
+        });
+        stretch.read_up_to(FIRST_READ);
+        assert_eq!(stretch.reach(true, 8), 2 * FIRST_READ);
+        assert_eq!(stretch.reach(true, 9), FIRST_READ, "it goes elsewhere");
+        assert_eq!(stretch.reach(false, 8), FIRST_READ, "another partition");
+        stretch.read_up_to(MAX_READ);
+        assert_eq!(stretch.reach(true, 8), MAX_READ);
     }
 }

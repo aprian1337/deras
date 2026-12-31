@@ -56,7 +56,43 @@ impl BatchEncoder {
         out: &mut Vec<u8>,
     ) -> Result<Link, EncodeError> {
         let start = out.len();
-        let result = self.encode_at(start, info, records, out);
+        let queue_fields = records.iter().any(has_queue_field);
+        let kept = (records.len(), queue_fields);
+        let result = self.encode_at(start, info, kept, out, |out, start, max| {
+            write_records(records, out, start, max)
+        });
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    /// Appends a batch holding `records` as they are stored in another batch
+    /// ([`Records::raw`](super::Records::raw)) with the same base offset and
+    /// base timestamp. `queue_fields` says whether one of them has a queue
+    /// field header.
+    ///
+    /// # Errors
+    ///
+    /// As for [`encode`](Self::encode).
+    pub fn encode_raw(
+        &mut self,
+        info: &BatchInfo,
+        records: &[&[u8]],
+        queue_fields: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Link, EncodeError> {
+        let start = out.len();
+        let kept = (records.len(), queue_fields);
+        let result = self.encode_at(start, info, kept, out, |out, start, max| {
+            for record in records {
+                out.extend_from_slice(record);
+            }
+            let len = out.len() - start;
+            (len <= max)
+                .then_some(())
+                .ok_or(EncodeError::TooLong { len, max })
+        });
         if result.is_err() {
             out.truncate(start);
         }
@@ -67,8 +103,9 @@ impl BatchEncoder {
         &mut self,
         start: usize,
         info: &BatchInfo,
-        records: &[Record<'_>],
+        (count, queue_fields): (usize, bool),
         out: &mut Vec<u8>,
+        write: impl FnOnce(&mut Vec<u8>, usize, usize) -> Result<(), EncodeError>,
     ) -> Result<Link, EncodeError> {
         let codec =
             info.attributes
@@ -76,7 +113,7 @@ impl BatchEncoder {
                 .map_err(|_| EncodeError::UnsupportedCompression {
                     codec: info.attributes.get().to_le_bytes()[0] & 0b111,
                 })?;
-        let count = i32::try_from(records.len()).map_err(|_| EncodeError::FieldTooLong)?;
+        let count = i32::try_from(count).map_err(|_| EncodeError::FieldTooLong)?;
 
         out.resize(start + HEADER_LEN, 0);
         write_body_fixed(out, info, count);
@@ -84,16 +121,11 @@ impl BatchEncoder {
         let max_records = usize::try_from(limits.max_records_len).unwrap_or(usize::MAX);
         match codec {
             Compression::None => {
-                write_records(
-                    records,
-                    out,
-                    start + HEADER_LEN + BODY_FIXED_LEN,
-                    max_records,
-                )?;
+                write(out, start + HEADER_LEN + BODY_FIXED_LEN, max_records)?;
             }
             Compression::Lz4 | Compression::Zstd => {
                 self.scratch.clear();
-                write_records(records, &mut self.scratch, 0, max_records)?;
+                write(&mut self.scratch, 0, max_records)?;
                 let records_at = out.len();
                 compression::compress(codec, &self.scratch, out, &mut self.lz4);
                 let compressed = out.len() - records_at;
@@ -114,7 +146,6 @@ impl BatchEncoder {
                 max: max_batch,
             });
         }
-        let queue_fields = records.iter().any(has_queue_field);
         let (header, link) = header_of(info, &out[start + HEADER_LEN..], queue_fields);
         out[start..start + HEADER_LEN].copy_from_slice(&header);
         Ok(link)

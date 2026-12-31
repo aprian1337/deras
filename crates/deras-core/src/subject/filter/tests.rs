@@ -7,6 +7,8 @@ use deras_proto::batch::{Attributes, Decoded, Link, decode};
 use deras_proto::{PartitionUid, Term};
 use proptest::prelude::*;
 
+use deras_proto::batch::{Header, Record};
+
 use super::*;
 
 const PARTITION: PartitionUid = PartitionUid::new(0x42);
@@ -277,6 +279,27 @@ fn keeps_only_the_matching_records_with_their_offsets() {
         assert_eq!(kept.producer_id(), info.producer_id);
         assert_eq!(kept.producer_epoch(), info.producer_epoch);
         assert_eq!(kept.base_sequence(), info.base_sequence);
+    }
+}
+
+/// The flag of queue fields is that of the records that are left.
+#[test]
+fn a_cut_batch_says_whether_it_has_queue_fields() {
+    let queue: OwnedHeader = (reserved::PRIORITY, Some(&[5]));
+    let subject = |name: &'static [u8]| (reserved::SUBJECT, Some(name));
+    let owned = Owned(vec![
+        (0, vec![subject(b"a"), queue]),
+        (1, vec![subject(b"a")]),
+        (2, vec![subject(b"b")]),
+    ]);
+    let wire = owned.encode(&info(Compression::None), Limits::DEFAULT);
+    assert!(view(&wire).has_queue_fields());
+    for (name, has) in [("a", true), ("b", false)] {
+        let (_, out) = run(&filter(&[name]), &wire);
+        assert_eq!(view(&out).has_queue_fields(), has, "{name}");
+        view(&out)
+            .validate(&mut Vec::new(), &Limits::DEFAULT)
+            .unwrap();
     }
 }
 

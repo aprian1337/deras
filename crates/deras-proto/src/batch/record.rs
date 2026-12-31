@@ -356,12 +356,34 @@ impl<'a> Records<'a> {
             done: false,
         }
     }
-}
 
-impl<'a> Iterator for Records<'a> {
-    type Item = Result<RecordView<'a>, BatchError>;
+    /// The same records as they are stored, for who wants to copy some of
+    /// them.
+    #[must_use]
+    pub const fn raw(self) -> RawRecords<'a> {
+        RawRecords(self)
+    }
 
-    fn next(&mut self) -> Option<Self::Item> {
+    /// The same records, each with how it is stored.
+    pub fn with_raw(
+        mut self,
+    ) -> impl Iterator<Item = Result<(RecordView<'a>, RawRecord<'a>), BatchError>> {
+        core::iter::from_fn(move || {
+            self.read(|buf| {
+                let (record, used) = RecordView::parse(buf)?;
+                let raw = RawRecord {
+                    offset_delta: record.offset_delta,
+                    bytes: buf.get(..used).unwrap_or_default(),
+                };
+                Ok(((record, raw), used))
+            })
+        })
+    }
+
+    fn read<T>(
+        &mut self,
+        parse: impl FnOnce(&'a [u8]) -> Result<(T, usize), BatchError>,
+    ) -> Option<Result<T, BatchError>> {
         if self.done {
             return None;
         }
@@ -370,7 +392,7 @@ impl<'a> Iterator for Records<'a> {
             return (!self.buf.is_empty()).then_some(Err(BatchError::TrailingBytes));
         };
         self.remaining = remaining;
-        match RecordView::parse(self.buf) {
+        match parse(self.buf) {
             Ok((record, used)) => {
                 self.buf = self.buf.get(used..).unwrap_or_default();
                 Some(Ok(record))
@@ -380,6 +402,79 @@ impl<'a> Iterator for Records<'a> {
                 Some(Err(error))
             }
         }
+    }
+}
+
+/// A record as it is stored, with its length in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawRecord<'a> {
+    offset_delta: i32,
+    bytes: &'a [u8],
+}
+
+impl<'a> RawRecord<'a> {
+    /// Reads the length, and the fields up to the offset.
+    fn parse(buf: &'a [u8]) -> Result<(Self, usize), BatchError> {
+        let mut outer = Cursor { buf };
+        let len = usize::try_from(outer.i32()?).map_err(|_| BatchError::Record)?;
+        let mut body = Cursor {
+            buf: outer.bytes(len)?,
+        };
+        let used = buf.len() - outer.buf.len();
+        let mut offset_delta = || {
+            body.byte()?;
+            body.i64()?;
+            body.i32()
+        };
+        let record = Self {
+            offset_delta: offset_delta().map_err(|_| BatchError::Record)?,
+            bytes: buf.get(..used).unwrap_or_default(),
+        };
+        Ok((record, used))
+    }
+
+    /// Offset relative to the batch's `base_offset`.
+    #[must_use]
+    pub const fn offset_delta(&self) -> i32 {
+        self.offset_delta
+    }
+
+    /// The bytes it takes in the batch.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// All of its fields.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if one of them cannot be read.
+    pub fn view(&self) -> Result<RecordView<'a>, BatchError> {
+        RecordView::parse(self.bytes).map(|(record, _)| record)
+    }
+}
+
+/// The records of a batch as they are stored, one at a time. It reads no
+/// more of each than its length and offset, and ends as [`Records`] does.
+#[derive(Clone, Debug)]
+pub struct RawRecords<'a>(Records<'a>);
+
+impl<'a> Iterator for RawRecords<'a> {
+    type Item = Result<RawRecord<'a>, BatchError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.read(RawRecord::parse)
+    }
+}
+
+impl core::iter::FusedIterator for RawRecords<'_> {}
+
+impl<'a> Iterator for Records<'a> {
+    type Item = Result<RecordView<'a>, BatchError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.read(RecordView::parse)
     }
 }
 

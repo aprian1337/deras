@@ -613,6 +613,50 @@ fn encode_errors_leave_the_output_alone() {
         ));
         assert_eq!(out, b"kept");
     }
+
+    // Records that are copied as they are keep to the same limits.
+    let wire = encoded(&info(Compression::None), &RECORDS);
+    let mut scratch = Vec::new();
+    let records = decoded(&wire).records(&mut scratch, &Limits::DEFAULT);
+    let raw = records.unwrap().raw().map(|record| record.unwrap());
+    let raw: Vec<_> = raw.map(|record| record.as_bytes()).collect();
+    let len: usize = raw.iter().map(|record| record.len()).sum();
+    for codec in Compression::ALL {
+        for (max, fits) in [(len, true), (len - 1, false)] {
+            let limits = Limits {
+                max_records_len: u32::try_from(max).unwrap(),
+                ..Limits::DEFAULT
+            };
+            let mut encoder = BatchEncoder::with_limits(limits);
+            let result = encoder.encode_raw(&info(codec), &raw, false, &mut out);
+            if fits {
+                assert_eq!(out[4..], encoded(&info(codec), &RECORDS));
+                out.truncate(4);
+            } else {
+                assert_eq!(result, Err(EncodeError::TooLong { len, max }));
+            }
+            assert_eq!(out, b"kept");
+        }
+    }
+}
+
+/// Reading only where a record ends finds what is wrong with that.
+#[test]
+fn raw_records_end_where_the_batch_is_damaged() {
+    fn read(bytes: &[u8], count: u32) -> Vec<Result<RawRecord<'_>, BatchError>> {
+        Records::new(bytes, count).raw().collect()
+    }
+
+    let wire = encoded(&info(Compression::None), &RECORDS);
+    let body = &wire[MIN_BATCH_LEN..];
+    assert_eq!(read(body, 2).len(), 2);
+    assert_eq!(read(body, 1)[1], Err(BatchError::TrailingBytes));
+    assert_eq!(read(body, 3)[2], Err(BatchError::Truncated));
+    let cut = read(&body[..body.len() - 1], 2);
+    assert_eq!((cut.len(), cut[1]), (2, Err(BatchError::Truncated)));
+    // A record of two bytes has no room for its fields.
+    assert_eq!(read(&[4, 0, 0], 1), [Err(BatchError::Record)]);
+    assert_eq!(read(&[1], 1), [Err(BatchError::Record)]);
 }
 
 #[test]
@@ -690,6 +734,7 @@ proptest! {
         info in arbitrary_info(),
         codec in proptest::sample::select(Compression::ALL.to_vec()),
         owned in proptest::collection::vec(owned_record(), 0..8),
+        picks: u8,
     ) {
         let info = BatchInfo { attributes: info.attributes.with_compression(codec), ..info };
         let headers: Vec<Vec<Header<'_>>> = owned
@@ -734,7 +779,37 @@ proptest! {
         for (view, record) in decoded.iter().zip(&records) {
             prop_assert_eq!(view.to_record(&mut collected), *record);
         }
-        prop_assert_eq!(re_encoded(&view), wire);
+        prop_assert_eq!(re_encoded(&view), wire.clone());
+
+        // Some of them, copied as they are, make the batch that they would
+        // make alone.
+        let picked = |at: &usize| picks & (1 << at) != 0;
+        let mut inflated = Vec::new();
+        let raw: Vec<_> = view
+            .records(&mut inflated, &Limits::DEFAULT)
+            .unwrap()
+            .raw()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for (raw, record) in raw.iter().zip(&records) {
+            prop_assert_eq!(raw.offset_delta(), record.offset_delta);
+            prop_assert_eq!(raw.view().unwrap().to_record(&mut collected), *record);
+        }
+        let kept: Vec<_> = (0..raw.len()).filter(picked).map(|at| raw[at].as_bytes()).collect();
+        let alone: Vec<_> = (0..raw.len()).filter(picked).map(|at| records[at]).collect();
+        let mut expected = b"before".to_vec();
+        let link = BatchEncoder::new().encode(&info, &alone, &mut expected).unwrap();
+        let queue_fields = decode(&expected[6..], info.partition_uid, &Limits::DEFAULT)
+            .is_ok_and(|batch| matches!(batch, Decoded::Batch(view, _) if view.has_queue_fields()));
+        let mut out = b"before".to_vec();
+        let copied = BatchEncoder::new().encode_raw(&info, &kept, queue_fields, &mut out);
+        prop_assert_eq!(copied, Ok(link));
+        prop_assert_eq!(out, expected);
+
+        // A batch that was decoded once is the same without its checks.
+        let again = view_again(&wire).unwrap();
+        prop_assert_eq!(re_encoded(&again), wire.clone());
+        prop_assert!(view_again(&wire[..MIN_BATCH_LEN - 1]).is_none());
     }
 
     #[test]

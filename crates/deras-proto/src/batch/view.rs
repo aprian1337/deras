@@ -46,19 +46,11 @@ pub fn decode<'a>(
     let Some(batch) = buf.get(..batch_len) else {
         return Ok(Decoded::Incomplete { needed: batch_len });
     };
-    let Some((fixed, records)) = batch
-        .get(HEADER_LEN..)
-        .and_then(<[u8]>::split_first_chunk::<BODY_FIXED_LEN>)
-    else {
+    let Some(view) = view_again(batch) else {
         // check_header made sure batch_len covers the fixed fields.
         return Err(BatchError::TooShort {
             length: u32::try_from(batch_len).unwrap_or(u32::MAX),
         });
-    };
-    let view = BatchView {
-        header,
-        fixed,
-        records,
     };
     let stored = view.body_crc();
     let computed = crc32c::crc32c(&batch[HEADER_LEN..]);
@@ -71,6 +63,20 @@ pub fn decode<'a>(
     }
     view.attributes().compression()?;
     Ok(Decoded::Batch(view, batch_len))
+}
+
+/// A view of `batch`, which [`decode`] returned a view of before, and which
+/// nobody changed since: nothing is checked again. `None` if it is too short
+/// to be one.
+#[must_use]
+pub fn view_again(batch: &[u8]) -> Option<BatchView<'_>> {
+    let (header, body) = batch.split_first_chunk::<HEADER_LEN>()?;
+    let (fixed, records) = body.split_first_chunk::<BODY_FIXED_LEN>()?;
+    Some(BatchView {
+        header,
+        fixed,
+        records,
+    })
 }
 
 /// What a batch's header says of its place in the log.

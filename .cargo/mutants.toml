@@ -232,6 +232,10 @@ exclude_re = [
   # When the messages before a crash make way after it: the crash simulation of stream limits
   # tells these apart, and it is in another package.
   'replace && with \|\| in Served<S, R>::keep',
+  # Nothing is in the range that ends before it begins.
+  'replace < with <= in Member<R>::gather',
+  # Which partition comes first where there is less room than partitions: another one each time.
+  'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::note',
   # A batch that is whole and looked at message by message.
   'replace - with \+ in Stretch::sift',
   # A reader who gets every record gets the same ones when each is looked at, later.

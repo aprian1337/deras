@@ -1202,7 +1202,7 @@ impl<R: Clone> Member<R> {
             match found.await {
                 Found::Here(at) => {
                     left = left.saturating_sub(shard.stretch.batch(at).2.len());
-                    self.load(at, home.log.partition(), shard);
+                    self.load(at, shard);
                     self.claim(shard.waiting);
                 }
                 // They are gone, and count for nobody.
@@ -1246,12 +1246,12 @@ impl<R: Clone> Member<R> {
     }
 
     /// Tells the group of the messages of a batch, until it knows enough.
-    fn load(&mut self, at: usize, partition: PartitionUid, shard: &mut Shard<'_, R>) {
+    fn load(&mut self, at: usize, shard: &mut Shard<'_, R>) {
         let (base, last, bytes) = shard.stretch.batch(at);
         let group = &mut self.group;
         let from = group.end().max(base);
         let rest = Range { base: from, last };
-        let Some(view) = shard.stretch.view(at, partition) else {
+        let Some(view) = shard.stretch.view(at) else {
             group.remove(rest);
             return;
         };
