@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# cargo-deny policy. See CLAUDE.md "Dependency policy".
+# cargo-deny policy. See AGENTS.md "Dependency policy".
 
 [graph]
 all-features = true

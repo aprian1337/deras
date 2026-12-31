@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Heap allocations on the partition log's hot path, counted by DHAT, which
-//! fails the run past each benchmark's limit (CLAUDE.md, architecture rule
+//! fails the run past each benchmark's limit (AGENTS.md, architecture rule
 //! 4: no allocation on the produce or fetch path). Each benchmark runs on a
 //! log that has already taken the same work for a while, so its buffers,
 //! caches and in-memory index have grown as they do on a live partition:

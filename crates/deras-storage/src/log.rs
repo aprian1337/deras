@@ -618,7 +618,7 @@ impl<S: Fs> PartitionLog<S> {
             // The write went to the copy that does not hold the newest
             // state, which stays whole, so the last point still holds: a
             // restart reads more, and the next point is tried at the next
-            // commit. A failed sync still poisons the log (CLAUDE.md,
+            // commit. A failed sync still poisons the log (AGENTS.md,
             // rule 7).
             Err(StorageError::Io { op, source })
                 if op == raft_state::WRITE_OP && is_no_space(&source) =>
@@ -1611,7 +1611,7 @@ impl<S: Fs> PartitionLog<S> {
         segment::remove_files(&self.fs, &self.dir, base).await?;
         if let Err(e) = self.fs.sync_dir(&self.dir).await {
             // What the directory holds after a crash is unknown, and a
-            // failed sync is never retried (CLAUDE.md, rule 7).
+            // failed sync is never retried (AGENTS.md, rule 7).
             if let Some(active) = self.active.as_mut() {
                 active.poison();
             }

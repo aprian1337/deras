@@ -8,7 +8,7 @@
 //!
 //! A push takes a few buffers of its own, which the connection sends and
 //! drops. DHAT fails the run if anything allocates for each message
-//! (CLAUDE.md, architecture rule 4): eight times the messages must do with
+//! (AGENTS.md, architecture rule 4): eight times the messages must do with
 //! the same few allocations. It also holds a group without consumers or
 //! messages to its budget of memory: a partition has one for each
 //! subscription, whether it is used or not. A consumer group (ADR 0019) has

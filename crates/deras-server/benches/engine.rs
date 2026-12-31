@@ -5,7 +5,7 @@
 //! appending produced batches, checking their subjects, committing them in
 //! one group, answering the producers, and reading them back for fetches,
 //! whole and through a subject filter. Callgrind counts the instructions,
-//! and DHAT fails the run if any of it allocates (CLAUDE.md, architecture
+//! and DHAT fails the run if any of it allocates (AGENTS.md, architecture
 //! rule 4).
 //!
 //! The shard has served the same work for a while first, so its queues,

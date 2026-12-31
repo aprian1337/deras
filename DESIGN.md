@@ -4,6 +4,8 @@ A visitor should first see a chart: a river on buff land, its water in three blu
 
 This is the design system for the website and, from M3, the web console. It was made with the [ui-skills](https://github.com/aprian1337/ui-skills) at commit b23a098 (`build-ui`, the `find-ui-references` library, `add-ui-motion`, `make-ui-images` and the `check-ui` scans), [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill), [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky, and the repository's `ui-taste` skill. Read it before any UI work. `site/src/styles/tokens.css` holds the tokens below; a change to a token changes this file in the same pull request.
 
+New work on the site, the console, charts and images uses the UI skills in this repository, which came after the ones above: [AGENTS.md](AGENTS.md#agent-skills) says which and when.
+
 ## Why this direction
 
 Six earlier designs from December 2026 were dropped. The last, a dark slate page with one orange accent and a current drawn in offsets, kept its structure and words but read as monotonous: one dark ground from top to bottom, one accent, no picture, every section laid out the same way. The maintainer asked for something modern and lively, on the newest ui-skills.

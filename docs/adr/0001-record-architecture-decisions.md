@@ -10,7 +10,7 @@ Deras is a storage system that will be maintained for years by people who were n
 
 ## Decision
 
-Record every significant decision as an Architecture Decision Record in `docs/adr/`, following the process in `docs/adr/README.md`. A decision is significant if it changes an invariant in `CLAUDE.md`, a decision row in `PLAN.md`, a public API, the wire protocol, or an on-disk format.
+Record every significant decision as an Architecture Decision Record in `docs/adr/`, following the process in `docs/adr/README.md`. A decision is significant if it changes an invariant in `AGENTS.md`, a decision row in `PLAN.md`, a public API, the wire protocol, or an on-disk format.
 
 ## Alternatives
 

@@ -19,7 +19,7 @@
 //! time their driver gave, which [`next_deadline`](Partitions::next_deadline)
 //! reports so that the driver can wake.
 //!
-//! Every queue here is bounded (CLAUDE.md rule 5): operations past
+//! Every queue here is bounded (AGENTS.md rule 5): operations past
 //! [`DataConfig::max_jobs`], produces past [`DataConfig::max_pending`] per
 //! partition, and watches or subscriptions past their limits are refused
 //! with a throttled error, before any work is done.
