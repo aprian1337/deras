@@ -98,6 +98,17 @@ deras subscription alter invoices invoices --set dead_letter=false | grep 'dead_
   dead_letter                 false                    subscription
 ```
 
+## When they do not arrive
+
+The queue keeps a message until its copy is on disk. If the dead-letter stream does not take one, `deras queue describe invoices` ends with the reason:
+
+```text
+Problems:
+  partition 0: the dead-letter stream answers batch_too_large to 1 of its dead letters: they are kept and tried again every minute
+```
+
+A message that the stream refuses by itself waits alone, and the others go on. If the stream takes nothing, for example because it is full and refuses messages, all dead letters wait. Either way nothing is lost: change the [limits](@/docs/reference/streams.md) of `invoices.dlq`, and they arrive within a minute.
+
 ## Clean up
 
 ```sh

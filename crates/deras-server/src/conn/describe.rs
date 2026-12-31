@@ -17,7 +17,7 @@ use deras_proto::api::{
     ListSubscriptionsRequest, ListSubscriptionsResponse, MetadataRequest, MetadataResponse,
     NodeInfo, PartitionInfo, PartitionMetadata, Status, StreamDescription, StreamMetadata,
     StreamRef, SubscriptionDescription, SubscriptionMode, SubscriptionPartition, SubscriptionStart,
-    SubscriptionSummary,
+    SubscriptionSummary, SubscriptionTrouble,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::Header;
@@ -465,12 +465,30 @@ fn send_subscription(
                 &AlterSubscriptionResponse::new(Status::OK, description),
             );
         }
-        _ => send(
-            out,
-            header,
-            &DescribeSubscriptionResponse::new(Status::OK, description),
-        ),
+        _ => {
+            let troubles = troubles(stream, subscription);
+            let mut response = DescribeSubscriptionResponse::new(Status::OK, description);
+            response.troubles = (!troubles.is_empty()).then(|| List::new(&troubles));
+            send(out, header, &response);
+        }
     }
+}
+
+/// The partitions where something keeps a subscription from its messages.
+fn troubles(stream: &StreamView, subscription: &SubscriptionView) -> Vec<SubscriptionTrouble> {
+    let partitions = stream.partitions.iter().zip(&subscription.standings);
+    partitions
+        .map(|(partition, standings)| (partition.index, standings.get()))
+        .filter(|(_, now)| now.dead_letter_error.is_some() || now.rests_until_ms != 0)
+        .map(|(index, now)| {
+            SubscriptionTrouble::new(
+                index,
+                now.dead_letter_error,
+                now.refused,
+                now.rests_until_ms,
+            )
+        })
+        .collect()
 }
 
 const fn mode_of(mode: Mode) -> SubscriptionMode {

@@ -106,6 +106,18 @@ paused payments
 resumed payments
 ```
 
+The queue can do that by itself. Tell it how many of the last 100 deliveries may fail:
+
+```sh
+deras subscription alter payments payments --set pause_at_failures=50 | grep pause_at_failures
+```
+
+```text
+  pause_at_failures           50                       subscription
+```
+
+Once 50 of the last 100 deliveries of a partition failed, it hands nothing out for a minute. Then it tries 10 messages. If fewer than half of them fail, it goes on, and otherwise it waits for another minute. `deras queue describe payments` says while it does. It is off unless you turn it on, for a queue whose messages often fail for reasons of their own would stop for no good reason. A nack, a reject and a lock that runs out all count as failures, and a release does not.
+
 The consumers stay connected and get nothing meanwhile. Publishing goes on, and messages wait without losing a try. A handler can also return `Outcome::Release`, which gives a message back at once as if it had never been delivered. That is for work it did not begin, and not for failures: the message comes straight back.
 
 ## Make a second try harmless

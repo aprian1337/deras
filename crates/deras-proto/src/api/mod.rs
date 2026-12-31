@@ -83,7 +83,7 @@ pub use share::{
     DescribeSubscriptionResponse, GroupMember, ListSubscriptionsRequest, ListSubscriptionsResponse,
     OffsetRange, PurgeSubscriptionRequest, PurgeSubscriptionResponse, SettleRequest,
     SettleResponse, Settlement, SubscriptionDescription, SubscriptionMode, SubscriptionPartition,
-    SubscriptionStart, SubscriptionSummary, Verdict,
+    SubscriptionStart, SubscriptionSummary, SubscriptionTrouble, Verdict,
 };
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,

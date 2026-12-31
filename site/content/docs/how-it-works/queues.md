@@ -44,7 +44,7 @@ If the disk is full, the node refuses acks with an error instead of confirming w
 
 After a nack a message waits: one second at first, then twice as long each time, up to five minutes, with some jitter. The `retry` setting changes that, or lists the waits. A consumer can also name the wait itself.
 
-Once a message was delivered `max_deliveries` times without an ack, ten by default, it is copied to the stream `<stream>.dlq` with headers that say where it came from and why, and then dropped from the subscription. The copy is on disk before the message is dropped.
+Once a message was delivered `max_deliveries` times without an ack, ten by default, it is copied to the stream `<stream>.dlq` with headers that say where it came from and why, and then dropped from the subscription. The copy is on disk before the message is dropped. If the dead-letter stream refuses one message, that message is kept and tried again every minute, and [the others go on](@/docs/guides/dead-letters.md#when-they-do-not-arrive).
 
 A producer can hold a message back until a time, up to 90 days ahead, or let it expire. Messages that wait do not hold up the ones behind them, and neither does one that takes an hour to handle.
 

@@ -37,6 +37,7 @@
 //! # Ok::<(), deras_core::share::AttachError>(())
 //! ```
 
+mod brake;
 mod config;
 mod group;
 pub mod journal;

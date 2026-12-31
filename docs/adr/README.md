@@ -33,3 +33,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0019](0019-consumer-groups.md) | Consumer groups: the first partition coordinates, each partition keeps its offset | Accepted |
 | [0020](0020-limits-and-conditional-publish.md) | Limits, purges and conditional publish: a cut beside the log says what is there | Accepted |
 | [0021](0021-messages-travel-together.md) | Messages travel together once they come at a rate | Accepted |
+| [0022](0022-dead-letters-that-are-refused.md) | A dead letter that is refused holds back no other | Accepted |

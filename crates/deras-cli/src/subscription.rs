@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
-use deras::{Client, Start, SubscriptionInfo, SubscriptionSummary};
+use deras::{
+    Client, ErrorCode, Start, SubscriptionInfo, SubscriptionPartition, SubscriptionSummary,
+};
 use deras_term::json::document;
 use deras_term::{Painter, Style, Table};
 use tokio::time::timeout;
@@ -300,7 +302,43 @@ fn text(stream: &str, found: &SubscriptionInfo, seen: &Seen, painter: Painter) -
         ]);
     }
     out.push_str(&partitions.render(painter, 2));
+
+    let troubles: Vec<_> = found.partitions.iter().flat_map(troubles).collect();
+    if !troubles.is_empty() {
+        let _ = writeln!(out, "\n{}", painter.paint(Style::Heading, "Problems:"));
+        for (index, trouble) in troubles {
+            let _ = writeln!(out, "  partition {index}: {trouble}");
+        }
+    }
     out
+}
+
+fn error_name(code: ErrorCode) -> String {
+    code.name().map_or_else(|| code.to_string(), str::to_owned)
+}
+
+/// What keeps the subscription from its messages on a partition.
+fn troubles(partition: &SubscriptionPartition) -> Vec<(u32, String)> {
+    let dead_letters = partition.dead_letter_error.map(|code| {
+        let whose = if partition.refused == 0 {
+            "its dead letters: they are kept and tried again".to_owned()
+        } else {
+            let count = partition.refused;
+            format!("{count} of its dead letters: they are kept and tried again every minute")
+        };
+        let error = error_name(code);
+        format!("the dead-letter stream answers {error} to {whose}")
+    });
+    let rests = partition.rests_until.map(|until| {
+        let left = until.duration_since(SystemTime::now()).unwrap_or_default();
+        format!(
+            "too many deliveries failed, and nothing is handed out for {} s: see the setting \
+             pause_at_failures",
+            left.as_millis().div_ceil(1000)
+        )
+    });
+    let all = dead_letters.into_iter().chain(rests);
+    all.map(|trouble| (partition.index, trouble)).collect()
 }
 
 fn json(stream: &str, found: &SubscriptionInfo, seen: &Seen) -> String {
@@ -332,6 +370,10 @@ fn json(stream: &str, found: &SubscriptionInfo, seen: &Seen) -> String {
             item.uint("in_flight", partition.in_flight);
             item.uint("waiting", partition.waiting);
             item.uint("dying", partition.dying);
+            let error = partition.dead_letter_error.map(error_name);
+            item.opt_str("dead_letter_error", error.as_deref());
+            item.uint("dead_letters_refused", partition.refused);
+            item.opt_int("rests_until_ms", time(partition.rests_until.as_ref()));
             item.uint("oldest_offset", partition.oldest_offset.get());
             item.opt_int(
                 "oldest_timestamp_ms",

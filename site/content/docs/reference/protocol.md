@@ -370,6 +370,7 @@ Response `DescribeSubscriptionResponse`, version 0. The subscription asked for.
 |---|---|---|
 | `status` | [`Status`](#status) | Success, or the error and its hints. |
 | `subscription` | optional [`SubscriptionDescription`](#subscriptiondescription) | The subscription; `None` on error. |
+| `troubles`, tag 16 | list of [`SubscriptionTrouble`](#subscriptiontrouble) | The partitions where something is wrong, in index order. It is left out if there are none. |
 
 ### ListSubscriptions
 
@@ -724,6 +725,17 @@ A subscription, its configuration, and where it stands.
 | `configs` | list of [`ConfigValue`](#configvalue) | Every setting in effect. |
 | `partitions` | list of [`SubscriptionPartition`](#subscriptionpartition) | Where it stands on each partition, in index order. |
 | `members` | list of [`GroupMember`](#groupmember) | The members of a consumer group, in the order they joined. |
+
+### SubscriptionTrouble
+
+What keeps a subscription from its messages on one partition.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `index` | `u32` | The partition's index in the stream. |
+| `dead_letter_error` | optional `u16` | Why the dead-letter stream does not take all dead letters. |
+| `refused` | `u64` | Dead letters that it refused by themselves. Each is tried again every minute, and holds back no other. |
+| `rests_until_ms` | `i64` | When messages are handed out again after too many deliveries failed, in ms since the Unix epoch; 0 if they are. |
 
 ### SubscriptionSummary
 

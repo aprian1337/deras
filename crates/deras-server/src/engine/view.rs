@@ -21,6 +21,7 @@ use deras_meta::{
     DEAD_LETTER_SUFFIX, Explicit, OfSubscription, ShardMap, Start, StreamMeta, StreamSettings,
     SubscriptionMeta,
 };
+use deras_proto::error::ErrorCode;
 use deras_proto::route::even_starts;
 use deras_proto::subject::{Pattern, Subject};
 use deras_proto::{Offset, PartitionUid, ShardId, StreamUid, SubscriptionUid};
@@ -77,12 +78,19 @@ pub struct Standing {
     pub dying: u64,
     /// Consumers attached.
     pub consumers: u64,
+    /// Messages the dead-letter stream refused by themselves.
+    pub refused: u64,
+    /// Why the dead-letter stream does not take all of them.
+    pub dead_letter_error: Option<ErrorCode>,
+    /// When it hands messages out again after too many deliveries failed, in
+    /// milliseconds since the Unix epoch, or 0.
+    pub rests_until_ms: i64,
 }
 
 /// The [`Standing`] of a subscription on one partition, written by the shard
 /// that owns it and read by any shard that describes it.
 #[derive(Debug, Default)]
-pub struct Standings([AtomicU64; 6]);
+pub struct Standings([AtomicU64; 9]);
 
 impl Standings {
     /// Records where the subscription stands.
@@ -94,8 +102,15 @@ impl Standings {
             waiting,
             dying,
             consumers,
+            refused,
+            dead_letter_error,
+            rests_until_ms,
         } = now;
-        let values = [oldest, backlog, in_flight, waiting, dying, consumers];
+        let error = dead_letter_error.map_or(0, |code| code.get().into());
+        let rests = rests_until_ms.cast_unsigned();
+        let values = [
+            oldest, backlog, in_flight, waiting, dying, consumers, refused, error, rests,
+        ];
         for (gauge, value) in self.0.iter().zip(values) {
             // Each value is read alone, so none needs to order with another.
             gauge.store(value, Ordering::Relaxed);
@@ -105,7 +120,17 @@ impl Standings {
     /// Where the subscription stood when its shard last said so.
     #[must_use]
     pub fn get(&self) -> Standing {
-        let [oldest, backlog, in_flight, waiting, dying, consumers] = &self.0;
+        let [
+            oldest,
+            backlog,
+            in_flight,
+            waiting,
+            dying,
+            consumers,
+            refused,
+            error,
+            rests,
+        ] = &self.0;
         let read = |gauge: &AtomicU64| gauge.load(Ordering::Relaxed);
         Standing {
             oldest: read(oldest),
@@ -114,6 +139,12 @@ impl Standings {
             waiting: read(waiting),
             dying: read(dying),
             consumers: read(consumers),
+            refused: read(refused),
+            dead_letter_error: u16::try_from(read(error))
+                .ok()
+                .filter(|&code| code != 0)
+                .map(ErrorCode::from),
+            rests_until_ms: read(rests).cast_signed(),
         }
     }
 }

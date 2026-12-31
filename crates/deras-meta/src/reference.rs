@@ -220,6 +220,13 @@ A dead letter has the key, value, subject and headers of the message it copies, 
 
 One of nearly 65 MiB has no room for them in a batch. Its dead letter has these headers alone, and the message itself stays in the stream for as long as the stream keeps it.
 
+If the dead-letter stream does not take a message, the message is kept and tried again, and it never holds back another one:
+
+- If the stream refuses a message by itself, such as one larger than its `max_bytes`, that message waits by itself and is tried again every minute. The others are copied meanwhile.
+- If the stream takes nothing for now, because it is full, or missing, or its disk has a problem, all of them are tried again after 1 second, and then after twice as long each time, up to a minute.
+
+`deras subscription describe` shows the error under `Problems`, and the node logs it once. Dead letters that wait take about 100 bytes of memory each, and the messages stay in the stream. Only when all that waits on a shard, for a time or for its copy, takes 64 MiB do its subscriptions stop reading on.
+
 A crash at the wrong moment can write a dead letter twice, never zero times. The stream, partition, offset and subscription together say whether two are the same.
 ";
 

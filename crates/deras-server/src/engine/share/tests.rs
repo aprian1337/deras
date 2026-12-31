@@ -720,14 +720,14 @@ fn dying_messages_are_copied_until_the_copy_is_written() {
     // The copy fails, and is made again, later each time.
     let mut burial = burial;
     for wait in [1000, 2000, 4000] {
-        world.submit(burial.done(false), 0);
+        world.submit(burial.done(Some(Failure::busy("busy"))), 0);
         world.wait(wait - 1);
         assert_eq!(world.shard.take_burials().count(), 0);
         world.wait(1);
         burial = world.shard.take_burials().next().unwrap();
         assert_eq!(burial.offsets, [1]);
     }
-    world.submit(burial.done(true), 0);
+    world.submit(burial.done(None), 0);
     assert_eq!(world.standing().dying, 0);
     assert_eq!(world.settle(0, 1, 1, How::Ack), []);
     assert_eq!(world.standing().oldest, 2);
@@ -1042,7 +1042,7 @@ fn the_journal_keeps_to_a_snapshot_and_what_came_after() {
         }
         world.settle(base + 60, 40, 1, How::Ack);
         while let Some(burial) = { world.shard.take_burials().next() } {
-            world.submit(burial.done(true), 0);
+            world.submit(burial.done(None), 0);
         }
         let shares = world.shard.shares_of(P).unwrap();
         most = most.max(shares.journal.size_bytes());
@@ -1558,29 +1558,37 @@ fn a_group_looks_only_as_far_as_its_consumers_can_use() {
     }
 }
 
+/// One consumer can have thousands of messages.
+fn roomy() -> SubscriptionView {
+    with(|config| {
+        config.max_in_flight = 5000;
+        config.max_in_flight_per_consumer = 5000;
+    })
+}
+
 #[test]
 fn a_batch_of_dead_letters_has_a_limit() {
-    let mut world = World::new(vec![shared()]);
-    world.publish(&["x"; 101]);
-    world.consume(1, 200).unwrap();
-    world.settle(0, 101, 1, How::Reject(None));
+    let mut world = World::new(vec![roomy()]);
+    world.publish(&["x"; 1001]);
+    world.consume(1, 5000).unwrap();
+    world.settle(0, 1001, 1, How::Reject(None));
     let burial = world.shard.take_burials().next().unwrap();
-    assert_eq!(burial.offsets, (0..100).collect::<Vec<_>>());
-    assert_eq!(open_burial(&burial).len(), 100);
-    world.submit(burial.done(true), 0);
+    assert_eq!(burial.offsets, (0..1000).collect::<Vec<_>>());
+    assert_eq!(open_burial(&burial).len(), 1000);
+    world.submit(burial.done(None), 0);
     let burial = world.shard.take_burials().next().unwrap();
-    assert_eq!(burial.offsets, [100]);
-    world.submit(burial.done(true), 0);
+    assert_eq!(burial.offsets, [1000]);
+    world.submit(burial.done(None), 0);
 
     let large = "z".repeat(400_000);
     for _ in 0..4 {
         world.publish(&[&large]);
     }
-    world.settle(101, 4, 1, How::Reject(None));
+    world.settle(1001, 4, 1, How::Reject(None));
     let burial = world.shard.take_burials().next().unwrap();
     assert_eq!(
         burial.offsets,
-        [101, 102, 103],
+        [1001, 1002, 1003],
         "the one that passes it too"
     );
 }
@@ -1609,9 +1617,208 @@ fn dead_letters_fit_the_largest_batch() {
         assert!(burial.batch.len() <= max);
         assert_eq!(open_burial(&burial)[0].0, *value);
         // The next batch does not wait.
-        world.submit(burial.done(true), 0);
+        world.submit(burial.done(None), 0);
     }
     assert_eq!(world.standing().dying, 0);
+}
+
+/// The next burial, and nothing after it.
+fn burial(world: &mut World) -> Burial {
+    let mut burials: Vec<_> = world.shard.take_burials().collect();
+    assert_eq!(burials.len(), 1);
+    burials.remove(0)
+}
+
+fn notices(world: &mut World) -> Vec<Finding> {
+    world
+        .shard
+        .take_notices()
+        .map(|notice| notice.what)
+        .collect()
+}
+
+#[test]
+fn a_dead_letter_that_is_refused_holds_back_no_other() {
+    let refused = || {
+        Some(Failure::new(
+            ErrorCode::TOO_MANY_SUBJECTS,
+            "one subject too many",
+        ))
+    };
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b", "c"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 3, 1, How::Reject(None));
+    let first = burial(&mut world);
+    assert_eq!(first.offsets, [0, 1, 2]);
+    assert_eq!(notices(&mut world), []);
+    world.submit(first.done(refused()), 0);
+
+    // Each goes alone at once, to find the one at fault.
+    let first = burial(&mut world);
+    assert_eq!(first.offsets, [0]);
+    world.submit(first.done(None), 0);
+    let second = burial(&mut world);
+    assert_eq!(second.offsets, [1]);
+    world.submit(second.done(refused()), 0);
+    let third = burial(&mut world);
+    assert_eq!(third.offsets, [2]);
+    world.submit(third.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (1, 1));
+    assert_eq!(
+        standing.dead_letter_error,
+        Some(ErrorCode::TOO_MANY_SUBJECTS)
+    );
+    let said = Finding::Undelivered {
+        subscription: "work-5".into(),
+        why: "one subject too many".into(),
+        only: Some(1),
+    };
+    assert_eq!(notices(&mut world), [said]);
+
+    // The others go on, and it is tried again every minute.
+    world.publish(&["d"]);
+    world.settle(3, 1, 1, How::Reject(None));
+    let next = burial(&mut world);
+    assert_eq!(next.offsets, [3]);
+    world.submit(next.done(None), 0);
+    world.wait(59_999);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    world.wait(1);
+    let again = burial(&mut world);
+    assert_eq!(again.offsets, [1]);
+    world.submit(again.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (0, 0));
+    assert_eq!(standing.dead_letter_error, None);
+    let taken = Finding::Delivered("work-5".into());
+    assert_eq!(notices(&mut world), [taken]);
+}
+
+#[test]
+fn dead_letters_that_were_refused_take_turns_with_the_others() {
+    let refused = || Some(Failure::new(ErrorCode::BATCH_TOO_LARGE, "too large"));
+    let mut world = World::new(vec![roomy()]);
+    world.publish(&vec!["x"; 3000]);
+    world.consume(1, 5000).unwrap();
+    world.settle(0, 3000, 1, How::Reject(None));
+    let mut came = Vec::new();
+    for _ in 0..6 {
+        let burial = burial(&mut world);
+        came.push((burial.offsets[0], burial.offsets.len()));
+        let failure = (burial.offsets[0] < 1000).then(refused).flatten();
+        world.submit(burial.done(failure), 0);
+    }
+    assert_eq!(
+        came,
+        [
+            (0, 1000),
+            (0, 1),
+            (1000, 1000),
+            (1, 1),
+            (2000, 1000),
+            (2, 1)
+        ]
+    );
+}
+
+#[test]
+fn a_dead_letter_that_retention_took_is_forgotten() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 1, 1, How::Reject(None));
+    let first = burial(&mut world);
+    let failure = Failure::new(ErrorCode::BATCH_TOO_LARGE, "too large");
+    world.submit(first.done(Some(failure)), 0);
+    let shares = world.shard.shares_of(P).unwrap();
+    shares.groups.get_mut(&SUB).unwrap().group.remove_below(1);
+    world.wait(60_000);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (0, 0));
+    assert_eq!(standing.dead_letter_error, None);
+}
+
+#[test]
+fn dead_letters_are_found_wherever_they_are_in_their_batches() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b", "c", "d", "e"]);
+    world.publish(&["f", "g"]);
+    world.consume(1, 10).unwrap();
+    // One at the end of a batch, and one between two that are well.
+    for offset in [1, 4, 6, 3] {
+        world.settle(offset, 1, 1, How::Reject(None));
+    }
+    let first = burial(&mut world);
+    assert_eq!(first.offsets, [1], "the first one did not wait");
+    world.submit(first.done(None), 0);
+    let rest = burial(&mut world);
+    assert_eq!(rest.offsets, [3, 4, 6]);
+    let copies = open_burial(&rest);
+    let values: Vec<_> = copies.iter().map(|(value, _)| value.as_str()).collect();
+    assert_eq!(values, ["d", "e", "g"]);
+    let origin = |at: usize| {
+        let mut headers = copies[at].1.iter();
+        let found = headers.find(|(name, _)| name == "x-deras-origin-offset");
+        found.map(|(_, offset)| offset.as_str())
+    };
+    assert_eq!([origin(0), origin(1), origin(2)], ["3", "4", "6"].map(Some));
+}
+
+#[test]
+fn a_shard_has_only_so_many_dead_letters_in_memory() {
+    let uids = || (1..=20).map(SubscriptionUid::new);
+    let subscriptions = uids().map(|uid| subscription(uid, GroupConfig::DEFAULT));
+    let mut world = World::new(subscriptions.collect());
+    world.publish(&["a"]);
+    for (id, subscription) in (1..).zip(uids()) {
+        world.consume_of(subscription, id, 1).unwrap();
+        let settlement = Settlement {
+            range: Range::one(0),
+            attempt: 1,
+            how: How::Reject(None),
+        };
+        let op = SettleOp {
+            partition: P,
+            subscription,
+            settlements: vec![settlement],
+            capacity: None,
+            answered: false,
+        };
+        world.submit(DataOp::Settle(op), 0);
+    }
+    let burials: Vec<_> = world.shard.take_burials().collect();
+    assert_eq!(burials.len(), 16);
+    for burial in burials {
+        world.submit(burial.done(None), 0);
+    }
+    world.wait(10);
+    assert_eq!(world.shard.take_burials().count(), 4);
+}
+
+#[test]
+fn a_subscription_rests_when_its_deliveries_fail() {
+    let config = with(|config| {
+        config.pause_at_failures = 100;
+        config.max_deliveries = 0;
+    });
+    let mut world = World::new(vec![config]);
+    world.publish(&["x"; 200]);
+    world.consume(1, 100).unwrap();
+    world.got(1);
+    world.settle(0, 100, 1, How::Nack(Some(Duration::ZERO)));
+    assert_eq!(world.got(1), []);
+    let until = world.wall() + 60_000;
+    assert_eq!(world.standing().rests_until_ms, until);
+    assert_eq!(notices(&mut world), [Finding::Rests("work-5".into())]);
+    world.wait(59_999);
+    assert_eq!(world.got(1), []);
+    world.wait(1);
+    assert_eq!(world.got(1).len(), 10);
+    assert_eq!(world.standing().rests_until_ms, 0);
+    assert_eq!(notices(&mut world), [Finding::Tries("work-5".into())]);
 }
 
 #[test]

@@ -45,6 +45,7 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         total.halts += t.halts;
         total.squeezes += t.squeezes;
         total.no_room += t.no_room;
+        total.rests += t.rests;
     }
     for (what, count) in [
         ("messages handed out again", total.again),
@@ -58,24 +59,26 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
     ] {
         assert!(count >= 30, "too few {what}: {total:?}");
     }
+    assert!(total.rests >= 5, "too few rests at the end: {total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ShareTally {
-        messages: 31804,
-        handed: 69761,
-        again: 23139,
-        settled: 57669,
-        refused: 6532,
-        acked: 34726,
-        dropped: 4574,
-        letters: 2698,
-        left: 445,
-        cuts: 1569,
-        crashes: 248,
-        halts: 59,
-        squeezes: 118,
-        no_room: 221,
+        messages: 31620,
+        handed: 68744,
+        again: 22444,
+        settled: 57501,
+        refused: 6356,
+        acked: 34637,
+        dropped: 4478,
+        letters: 2632,
+        left: 444,
+        cuts: 1571,
+        crashes: 247,
+        halts: 69,
+        squeezes: 114,
+        no_room: 202,
+        rests: 12,
     }
-    digest 44a0dbe17150bb1f
+    digest d705f5ebdd2ff7bc
     ");
 }
 
