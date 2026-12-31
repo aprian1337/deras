@@ -77,7 +77,7 @@ fn every_partition_has_one_member_and_every_record_is_handled() {
         crashes: 436,
         halts: 46,
     }
-    digest 97522323b3023d44
+    digest 824beafd9c7979fd
     ");
 }
 

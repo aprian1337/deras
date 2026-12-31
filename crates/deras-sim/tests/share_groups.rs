@@ -75,7 +75,7 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         squeezes: 104,
         no_room: 224,
     }
-    digest 981b56984c33e0de
+    digest 7a54e562e6732e9b
     ");
 }
 

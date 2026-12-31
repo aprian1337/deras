@@ -224,7 +224,7 @@ exclude_re = [
   # How much of the log is read at once to follow it, and how often the cut is written: a matter
   # of speed.
   'data/keep\.rs:\d+:\d+: replace << with >>',
-  'replace (\+= with \*=|\* with /) in Served<S, R>::keep',
+  'replace (\+= with \*=|\* with (/|\+)) in Served<S, R>::keep',
   # Near the most subjects a partition knows, they are counted one by one, which says the same.
   'replace <= with < in Keeper::takes_subjects',
   # A file of the greatest length there is, and a read of no bytes at the end of one.

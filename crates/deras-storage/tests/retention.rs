@@ -228,7 +228,9 @@ fn what_is_cut_is_gone_and_its_segments_follow() {
         let before = bases(&fs).await;
         let at = |segment: usize| Offset::new(before[segment]);
         let inside = at(2).next().unwrap();
+        assert!(!f.log.is_due(&Retention::UNLIMITED, 0));
         f.log.cut_to(inside);
+        assert!(f.log.is_due(&Retention::UNLIMITED, 0));
         f.log.cut_to(at(1));
         assert_eq!(f.log.start_offset(), inside, "it only moves up");
         let error = f
