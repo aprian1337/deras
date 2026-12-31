@@ -19,6 +19,6 @@ mod index;
 
 pub use filter::{
     FilterBuffers, FilterError, Filtered, MAX_FILTER_PATTERNS, SubjectFilter, SubjectFilterError,
-    cut,
+    cut, sift,
 };
 pub use index::{Overlap, SubjectIndex};

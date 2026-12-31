@@ -260,13 +260,14 @@ impl SubjectFilter {
         buffers: &mut FilterBuffers,
         out: &mut Vec<u8>,
     ) -> Result<Filtered, FilterError> {
-        if batch.attributes().is_control() {
-            return Ok(Filtered::Unchanged);
-        }
-        let base = batch.base_offset();
-        select(batch, scratch, limits, buffers, out, |record| {
-            Ok(self.matches(subject(record, base)?))
-        })
+        sift(
+            batch,
+            |subject, _| self.matches(subject),
+            scratch,
+            limits,
+            buffers,
+            out,
+        )
     }
 }
 
@@ -288,6 +289,30 @@ pub fn cut(
     let base = batch.base_offset();
     select(batch, scratch, limits, buffers, out, |record| {
         Ok(keep(offset_of(record, base)))
+    })
+}
+
+/// Cuts a stored batch to the records that `keep` lets through by their
+/// subject and offset, as [`SubjectFilter::apply`] cuts one to the records
+/// that match. A batch of control records is sent unchanged.
+///
+/// # Errors
+///
+/// As for [`SubjectFilter::apply`].
+pub fn sift(
+    batch: &BatchView<'_>,
+    keep: impl Fn(Subject<'_>, Offset) -> bool,
+    scratch: &mut Vec<u8>,
+    limits: &Limits,
+    buffers: &mut FilterBuffers,
+    out: &mut Vec<u8>,
+) -> Result<Filtered, FilterError> {
+    if batch.attributes().is_control() {
+        return Ok(Filtered::Unchanged);
+    }
+    let base = batch.base_offset();
+    select(batch, scratch, limits, buffers, out, |record| {
+        Ok(keep(subject(record, base)?, offset_of(record, base)))
     })
 }
 
