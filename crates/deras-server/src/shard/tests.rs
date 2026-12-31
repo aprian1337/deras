@@ -76,7 +76,7 @@ fn only_connections_past_the_deadline_are_cut_off() {
 #[test]
 fn an_empty_buffer_shrinks_back() {
     let mut input = Vec::with_capacity(1 << 20);
-    make_room(&mut input, 24);
+    make_room(&mut input, 24, 0);
     assert_eq!(input.capacity(), 8 * 1024);
 }
 
@@ -84,14 +84,14 @@ fn an_empty_buffer_shrinks_back() {
 fn a_buffer_keeps_only_the_room_of_the_frame_it_is_in() {
     let mut input = Vec::with_capacity(1 << 20);
     input.extend_from_slice(&vec![7; 100_000]);
-    make_room(&mut input, 200_000);
+    make_room(&mut input, 200_000, 0);
     assert_eq!(input.capacity(), 200_000, "the frame before was larger");
     assert_eq!(input, vec![7; 100_000]);
     input.truncate(60_000);
-    make_room(&mut input, 200_000);
+    make_room(&mut input, 200_000, 0);
     assert_eq!(input.capacity(), 200_000, "most of the room is used");
     input.truncate(50_000);
-    make_room(&mut input, 50_000);
+    make_room(&mut input, 50_000, 0);
     assert_eq!(input.capacity(), 200_000, "a quarter of it is still used");
 }
 
@@ -99,7 +99,7 @@ fn a_buffer_keeps_only_the_room_of_the_frame_it_is_in() {
 fn a_large_frame_grows_the_buffer_as_its_bytes_arrive() {
     let needed = 4 << 20;
     let mut input = Vec::new();
-    make_room(&mut input, needed);
+    make_room(&mut input, needed, 0);
     assert!(
         (8 * 1024..16 * 1024).contains(&input.capacity()),
         "{}",
@@ -107,9 +107,35 @@ fn a_large_frame_grows_the_buffer_as_its_bytes_arrive() {
     );
     input.resize(input.capacity(), 0);
     let len = input.len();
-    make_room(&mut input, needed);
+    make_room(&mut input, needed, 0);
     assert!(input.capacity() >= 4 * len, "{}", input.capacity());
     assert!(input.capacity() < needed, "{}", input.capacity());
+}
+
+/// A connection that sends large frames does not grow its buffer in steps for
+/// each, but one that only announces them does.
+#[test]
+fn frames_as_large_as_those_before_get_their_room_at_once() {
+    let mut frames = Frames::default();
+    let needed = 200_000;
+    assert_eq!(frames.next(false, needed), 0);
+    assert_eq!(frames.next(false, needed), 0, "it did not come yet");
+    let proven = frames.next(true, 24);
+    assert_eq!(proven, needed);
+    let mut input = Vec::with_capacity(needed);
+    make_room(&mut input, 24, proven);
+    assert!(input.capacity() < 16 * 1024, "nothing comes");
+    input.extend_from_slice(&[7; 1000]);
+    make_room(&mut input, needed, frames.next(false, needed));
+    assert_eq!(input.capacity(), needed);
+    make_room(&mut input, needed, frames.next(false, needed));
+    assert_eq!(input, [7; 1000]);
+    // Frames past the limit grow in steps from there.
+    frames.next(false, 9 * PROVEN);
+    assert_eq!(frames.next(true, 100), PROVEN);
+    // It is forgotten once only smaller ones come.
+    let left: Vec<_> = (0..4).map(|_| frames.next(true, 100)).collect();
+    assert_eq!(left, [PROVEN / 2, PROVEN / 4, PROVEN / 8, PROVEN / 16]);
 }
 
 // Connection count

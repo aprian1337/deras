@@ -62,7 +62,7 @@ impl ActiveDriver {
 /// Returns the operating system's error, for example when `io_uring` is forced
 /// on a kernel or container that blocks it.
 pub fn runtime(driver: Driver) -> io::Result<Runtime> {
-    builder(driver).build()
+    tuned(driver, |_| {})
 }
 
 /// Like [`runtime`], with the runtime's thread pinned to CPU `core`.
@@ -71,13 +71,35 @@ pub fn runtime(driver: Driver) -> io::Result<Runtime> {
 ///
 /// As for [`runtime`].
 pub fn pinned_runtime(driver: Driver, core: usize) -> io::Result<Runtime> {
-    builder(driver)
-        .thread_affinity(std::collections::HashSet::from([core]))
-        .build()
+    tuned(driver, |builder| {
+        builder.thread_affinity(std::collections::HashSet::from([core]));
+    })
 }
 
-fn builder(driver: Driver) -> RuntimeBuilder {
+/// Builds a runtime that asks the kernel to finish its work on what was
+/// submitted when the thread next enters it. By default the kernel interrupts
+/// the thread for that, which costs a busy shard about a tenth of its time.
+/// Kernels before 5.19 refuse, and get a runtime without it.
+fn tuned(driver: Driver, set: impl Fn(&mut RuntimeBuilder)) -> io::Result<Runtime> {
+    let build = |is_cooperative| {
+        let mut builder = builder(driver, is_cooperative);
+        set(&mut builder);
+        builder.build()
+    };
+    if driver != Driver::Polling
+        && let Ok(runtime) = build(true)
+        && runtime.driver_type() == DriverType::IoUring
+    {
+        return Ok(runtime);
+    }
+    build(false)
+}
+
+fn builder(driver: Driver, is_cooperative: bool) -> RuntimeBuilder {
     let mut proactor = ProactorBuilder::new();
+    proactor
+        .coop_taskrun(is_cooperative)
+        .taskrun_flag(is_cooperative);
     match driver {
         Driver::Auto => {}
         Driver::IoUring => {

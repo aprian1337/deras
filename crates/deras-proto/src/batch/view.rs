@@ -79,6 +79,18 @@ pub fn view_again(batch: &[u8]) -> Option<BatchView<'_>> {
     })
 }
 
+/// A view of the first of the batches in `buf`, and its length. All of them
+/// were [`decode`]d before and nobody changed them since: nothing is checked
+/// again. `None` once there is none.
+#[must_use]
+pub fn next_again(buf: &[u8]) -> Option<(BatchView<'_>, usize)> {
+    let header = buf.first_chunk::<HEADER_LEN>()?;
+    let length = u32::from_le_bytes(field(header, at::BATCH_LEN));
+    let length = usize::try_from(length).ok()?;
+    let view = view_again(buf.get(..length)?)?;
+    Some((view, length))
+}
+
 /// What a batch's header says of its place in the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
