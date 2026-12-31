@@ -409,6 +409,9 @@ impl<R: Clone> Member<R> {
         let mut changed = false;
         let mut builder = BatchBuilder::new();
         let mut offsets = Vec::new();
+        // Every partition of a node has the same limits.
+        let max_len = home.log.config().segment.limits.max_batch_len;
+        let max_len = usize::try_from(max_len).unwrap_or(usize::MAX);
         while offsets.len() < MAX_BURIED && builder.batch_len() < MAX_BURIED_BYTES {
             let Some((offset, deliveries, reason, text)) = self.group.next_burial() else {
                 break;
@@ -431,7 +434,7 @@ impl<R: Clone> Member<R> {
                 &mut tries,
             );
             let copied = match found.await {
-                Found::Here(at) => copy(&mut builder, at, &tag, shard),
+                Found::Here(at) => copy(&mut builder, at, &tag, max_len, shard),
                 Found::Damaged(_) | Found::Gone | Found::Nothing(_) => Copied::Lost,
                 Found::Later | Found::Failed(_) | Found::Unfit(_) => Copied::Not,
             };
@@ -440,6 +443,11 @@ impl<R: Clone> Member<R> {
                 Copied::Lost => {
                     self.group.remove(Range::one(offset));
                     changed = true;
+                }
+                Copied::Full => {
+                    // The next batch begins with it.
+                    self.group.bury_again(offset);
+                    break;
                 }
                 Copied::Not => {
                     self.group.bury_again(offset);
@@ -500,6 +508,8 @@ enum Copied {
     Yes,
     /// The log does not have it.
     Lost,
+    /// The batch has no room left for it.
+    Full,
     Not,
 }
 
@@ -514,11 +524,13 @@ struct Tag<'a> {
     text: Option<&'a str>,
 }
 
-/// Adds a copy of the message that `tag` names to `builder`.
+/// Adds a copy of the message that `tag` names to `builder`, whose batch may
+/// have `max_len` bytes.
 fn copy<R>(
     builder: &mut BatchBuilder,
     at: usize,
     tag: &Tag<'_>,
+    max_len: usize,
     shard: &mut Shard<'_, R>,
 ) -> Copied {
     let Some(view) = shard.stretches.view(at) else {
@@ -534,7 +546,7 @@ fn copy<R>(
         };
         if base.saturating_add_signed(record.offset_delta.into()) == tag.offset {
             let timestamp_ms = view.base_timestamp().saturating_add(record.timestamp_delta);
-            return copy_record(builder, &record, timestamp_ms, tag);
+            return copy_record(builder, &record, timestamp_ms, tag, max_len);
         }
     }
     Copied::Lost
@@ -545,6 +557,7 @@ fn copy_record(
     record: &RecordView<'_>,
     timestamp_ms: i64,
     tag: &Tag<'_>,
+    max_len: usize,
 ) -> Copied {
     let partition = tag.partition.to_string();
     let offset = tag.offset.to_string();
@@ -573,15 +586,32 @@ fn copy_record(
     let text = tag
         .text
         .map(|text| (&b"x-deras-origin-reason-text"[..], text));
+    let own = headers.len();
     headers.extend(named.into_iter().chain(text).map(|(key, value)| Header {
         key,
         value: Some(value.as_bytes()),
     }));
-    let record = NewRecord {
+    let mut headers = &headers[..];
+    let mut record = NewRecord {
         timestamp_ms,
         key: record.key,
         value: record.value,
     };
+    let fits = |record, headers: &[Header<'_>]| {
+        builder
+            .len_of(record, headers.iter().copied())
+            .is_ok_and(|len| builder.batch_len().saturating_add(len) <= max_len)
+    };
+    if !fits(&record, headers) {
+        if !builder.is_empty() {
+            return Copied::Full;
+        }
+        // Only the headers above made it too large for any batch. Where it
+        // came from is what can still be told, and trying again would hold
+        // up every dead letter after it.
+        headers = &headers[own..];
+        (record.key, record.value) = (None, None);
+    }
     match builder.push(&record, headers.iter().copied()) {
         Ok(_) => Copied::Yes,
         Err(_) => Copied::Not,

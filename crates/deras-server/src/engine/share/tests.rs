@@ -5,7 +5,7 @@
 //! that take what they get apart.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use deras_core::members::Timeouts;
 use deras_core::share::Retry;
@@ -32,11 +32,13 @@ const DLQ: PartitionUid = PartitionUid::new(0x99);
 const SUB: SubscriptionUid = SubscriptionUid::new(5);
 const OTHER: SubscriptionUid = SubscriptionUid::new(6);
 const WALL: i64 = 1_700_000_000_000;
+const MAX_BATCH: u32 = 2 << 20;
 
 /// A new file costs memory for all that it allocates ahead.
 fn log_config() -> LogConfig {
     let mut config = LogConfig::DEFAULT;
     config.segment.preallocate_bytes = 64 << 10;
+    config.segment.limits.max_batch_len = MAX_BATCH;
     config
 }
 
@@ -676,7 +678,7 @@ fn open_burial(burial: &Burial) -> Vec<(String, Vec<(String, String)>)> {
             let record = record.unwrap();
             let headers = record.headers.clone();
             let headers = headers.map(|h| (text(h.key), text(h.value.unwrap())));
-            (text(record.value.unwrap()), headers.collect())
+            (text(record.value.unwrap_or_default()), headers.collect())
         })
         .collect()
 }
@@ -1581,6 +1583,62 @@ fn a_batch_of_dead_letters_has_a_limit() {
         [101, 102, 103],
         "the one that passes it too"
     );
+}
+
+/// As large as the log takes them.
+fn large_messages() -> StreamSettings {
+    let mut settings = StreamSettings::default();
+    settings.max_message_bytes = NonZeroU32::new(MAX_BATCH).unwrap();
+    settings
+}
+
+/// Issue #218: a batch that no partition takes was tried again forever.
+#[test]
+fn dead_letters_fit_the_largest_batch() {
+    let mut world = World::on(DataConfig::small(), large_messages(), vec![shared()]);
+    let max = MAX_BATCH as usize;
+    let values = [max / 2 - 1000, max / 2 + 1000, 1].map(|len| "z".repeat(len));
+    for value in &values {
+        world.publish(&[value]);
+    }
+    world.consume(1, 10).unwrap();
+    world.settle(0, 3, 1, How::Reject(None));
+    for (offset, value) in (0..).zip(&values) {
+        let burial = world.shard.take_burials().next().unwrap();
+        assert_eq!(burial.offsets, [offset]);
+        assert!(burial.batch.len() <= max);
+        assert_eq!(open_burial(&burial)[0].0, *value);
+        // The next batch does not wait.
+        world.submit(burial.done(true), 0);
+    }
+    assert_eq!(world.standing().dying, 0);
+}
+
+#[test]
+fn a_message_as_large_as_a_batch_leaves_its_origin() {
+    let mut world = World::on(DataConfig::small(), large_messages(), vec![shared()]);
+    let large = "z".repeat(MAX_BATCH as usize - 200);
+    world.publish_as(&[&large], Some("k"), &[]);
+    world.publish(&["small"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 2, 1, How::Reject(None));
+    let burial = world.shard.take_burials().next().unwrap();
+    assert_eq!(burial.offsets, [0, 1]);
+    let copies = open_burial(&burial);
+    assert_eq!(copies[0].0, "");
+    let named = copies[0].1.iter().map(|(name, _)| name.as_str());
+    assert_eq!(
+        named.collect::<Vec<_>>(),
+        [
+            "x-deras-origin-stream",
+            "x-deras-origin-partition",
+            "x-deras-origin-offset",
+            "x-deras-origin-subscription",
+            "x-deras-origin-deliveries",
+            "x-deras-origin-reason",
+        ]
+    );
+    assert_eq!(copies[1].0, "small");
 }
 
 #[test]

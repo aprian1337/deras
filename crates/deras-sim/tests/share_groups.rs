@@ -128,3 +128,40 @@ fn planted_flaws_are_caught() {
         assert!(caught >= 6, "{plant:?} caught on {caught} of 8 seeds");
     }
 }
+
+/// Seeds that failed in a nightly run (issue #218), each for one of these
+/// reasons:
+///
+/// - Dying messages piled up into a batch larger than any partition takes,
+///   and stayed.
+/// - The checks held the node to what it knew before a crash or a full disk.
+#[test]
+fn seeds_that_failed_once_hold() {
+    for seed in [
+        24_981_617_162,
+        24_981_628_968,
+        24_981_771_083,
+        24_981_780_973,
+        24_981_810_405,
+        24_981_898_717,
+        24_981_930_334,
+        24_981_971_128,
+        24_981_993_208,
+        24_982_167_777,
+        24_982_279_216,
+        24_982_302_869,
+        24_982_399_004,
+        24_982_544_375,
+        24_982_668_081,
+        24_982_701_264,
+        24_982_730_360,
+        24_982_793_882,
+    ] {
+        let run = scenario::share_groups(seed);
+        assert!(
+            run.outcome.result.is_ok(),
+            "seed {seed} failed: {:?}\nreplay with: cargo xtask sim --seed {seed}",
+            run.outcome.result
+        );
+    }
+}
