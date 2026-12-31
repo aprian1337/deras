@@ -237,6 +237,8 @@ mod tests {
         let parts = [part(3, 2, 0), part(3, 0, 0), part(2, 0, 0)];
         assert_eq!(spread(8, &parts, 0), None);
         assert_eq!(spread(8, &parts, 1), Some(vec![(0, 2)]), "others go first");
+        let parts = [part(0, 0, 0); 3];
+        assert_eq!(spread(10, &parts, 0), Some(vec![(0, 4), (1, 3), (2, 3)]));
         // One still has messages from before.
         let parts = [part(2, 7, 0), part(0, 0, 0), part(0, 0, 0)];
         assert_eq!(spread(8, &parts, 1), Some(vec![(1, 1)]));
@@ -252,6 +254,9 @@ mod tests {
         assert_eq!(plan(104, &parts, 0), [], "that is too little");
         let parts = [part(80, 80, 900), part(20, 20, 1000)];
         assert_eq!(plan(100, &parts, 0), [(0, 50)], "this is much more");
+        let parts = [part(60, 60, 720), part(40, 40, 1180)];
+        assert_eq!(share_out(100, &parts, 0), [40, 60]);
+        assert_eq!(plan(100, &parts, 0), [], "half as much again is not");
         // What gets free little by little is given in a few pieces.
         let parts = [part(45, 77, 900), part(20, 20, 1000)];
         assert_eq!(plan(100, &parts, 0), [], "three");

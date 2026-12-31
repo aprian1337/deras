@@ -236,6 +236,20 @@ exclude_re = [
   'replace < with <= in Member<R>::gather',
   # Which partition comes first where there is less room than partitions: another one each time.
   'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::note',
+  # Whether room is spread a millisecond later, and looking at rooms that stay as they are.
+  'queue/station\.rs:\d+:\d+: replace (< with <=|match guard room\.part\.waiting > 0 with true) in Shared::note',
+  'queue/station\.rs:\d+:\d+: replace == with != in Shared::note',
+  # A partition that has its share gets nothing, whether it is asked or not.
+  'queue/balance\.rs:\d+:\d+: replace < with <= in plan',
+  # Where a message is looked for first. It is found all the same.
+  'queue/shelf\.rs:\d+:\d+: replace - with \+ in Shelf<V>::find',
+  # How long a change of the room waits for company, how much room a connection has for what may
+  # come, and how the kernel hands over what is done: matters of speed.
+  "queue/station\\.rs:\\d+:\\d+: replace (< with ==|\\+ with -) in Reporter<'_>::next",
+  'replace > with == in take_input',
+  # A look too many for somebody who waits.
+  'replace && with \|\| in Fates::note',
+  'compio\.rs:\d+:\d+: replace (== with !=|!= with ==) in tuned',
   # A batch that is whole and looked at message by message.
   'replace - with \+ in Stretch::sift',
   # A reader who gets every record gets the same ones when each is looked at, later.

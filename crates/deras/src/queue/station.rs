@@ -1221,6 +1221,20 @@ mod tests {
         assert_eq!(credits(0, 0, 1000), Credits::new(0, 1));
     }
 
+    #[tokio::test]
+    async fn who_waits_hears_of_a_partition_that_is_gone() {
+        let fates = Arc::new(Fates::new(2));
+        let waiter = |place| Waiter::Settled {
+            place,
+            fates: Arc::clone(&fates),
+        };
+        waiter(0).tell(Ok(Fate::Counted));
+        drop(waiter(1));
+        let fate = |place| core::future::poll_fn(move |cx| fates.poll(place, cx));
+        assert!(matches!(fate.clone()(0).await, Ok(Fate::Counted)));
+        assert!(matches!(fate(1).await, Err(Error::Closed)));
+    }
+
     /// Others take messages that this consumer was told of, and nobody says so.
     #[tokio::test]
     async fn messages_that_do_not_come_are_not_waited_for() {
@@ -1284,6 +1298,15 @@ mod tests {
         shared.note(one, 4, None, Some(4));
         let waiting = |station| room_of(&mut lock(&shared.rooms), station).map(|r| r.part.waiting);
         assert_eq!((waiting(one), waiting(two)), (Some(50), Some(0)));
+
+        // Both get as much again once nothing waits, and it is time to move
+        // room.
+        shared.none_waits(one);
+        tokio::time::sleep(Duration::from_millis(TURN_MS + 1)).await;
+        shared.note(two, 0, None, None);
+        assert_eq!(rooms().collect::<Vec<_>>(), [2, 0]);
+        shared.note(one, 1, None, Some(2));
+        assert_eq!(rooms().collect::<Vec<_>>(), [2, 2]);
     }
 
     #[test]

@@ -136,6 +136,9 @@ mod tests {
         }
         for offset in 1..999 {
             assert_eq!(shelf.remove(offset), Some(offset));
+            let (places, most) = (shelf.places.len(), 2 * shelf.len() + GAPS);
+            assert!(places <= most, "{places} for {}", shelf.len());
+            assert!(places == 1000 || most < 1000, "too soon");
         }
         assert_eq!((shelf.len(), shelf.remove(500)), (2, None));
         assert!(shelf.places.len() <= 4 + GAPS, "{}", shelf.places.len());

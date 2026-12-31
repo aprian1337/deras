@@ -583,6 +583,29 @@ fn only_acks_are_sent_beside_each_other() {
 }
 
 #[test]
+fn only_so_many_requests_are_on_their_way() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work((MAX_FLIGHTS as u64 + 2) * ENOUGH as u64, None, now);
+    let mut some = receipts.chunks(ENOUGH);
+    let mut ack = |desk: &mut Desk<usize>| {
+        for &receipt in some.next().into_iter().flatten() {
+            assert!(desk.settle(receipt, Verdict::Ack, None).is_ok());
+        }
+    };
+    for _ in 0..MAX_FLIGHTS {
+        ack(&mut desk);
+        assert!(desk.is_news(), "enough of them");
+        assert_ne!(desk.next(now, &mut Vec::new()).len(), 0);
+    }
+    ack(&mut desk);
+    assert!(!desk.wants_to_send(now));
+    ack(&mut desk);
+    assert!(!desk.is_news(), "whoever sends knows already");
+    desk.answered(&[], &mut Vec::new());
+    assert!(desk.wants_to_send(now));
+}
+
+#[test]
 fn acks_after_something_else_are_ranges_too() {
     let now = Instant::now();
     let (mut desk, receipts) = at_work(5, None, now);

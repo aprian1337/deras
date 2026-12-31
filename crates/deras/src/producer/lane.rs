@@ -154,9 +154,7 @@ impl Lane {
             open.room.merge(room);
             open.fate.delivery(index)
         } else {
-            // A batch that grows is copied many times over.
-            let room_for = (pile.typical + pile.typical / 4).min(limit.bytes);
-            let mut builder = BatchBuilder::with_capacity(room_for);
+            let mut builder = BatchBuilder::with_capacity(room_for(pile.typical, limit.bytes));
             let index = builder.push(&record, headers).map_err(invalid)?;
             let fate = Fate::new(self.index, Arc::clone(reports));
             let delivery = fate.delivery(index);
@@ -937,6 +935,12 @@ async fn first_of(answers: &mut [Awaited]) -> (usize, Result<Incoming, Error>) {
         Poll::Pending
     })
     .await
+}
+
+/// The bytes a batch begins with where others had `typical` of them. One that
+/// grows is copied many times over.
+fn room_for(typical: usize, most: usize) -> usize {
+    (typical + typical / 4).min(most)
 }
 
 #[cfg(test)]
