@@ -63,7 +63,7 @@ This replaces the timer stream of PLAN 5.5, for delays of any length up to 90 da
 
 ### Modes
 
-- **`shared`**: any consumer gets any message.
+- **`shared`**: any consumer gets any message. Those with room take turns, in an order that each partition draws for itself: with the same one everywhere, the next message of every partition would go to one consumer.
 - **`key-shared`**: messages with the same key form a lane. A message is handed out only when every earlier one of its lane is done, or is out with the same consumer. When one goes back, the later ones of its lane that are out go back with it, uncounted, and settling them is refused. So no consumer works on a message of a key before the earlier ones are done with. A free lane goes to any consumer with room; there are no hash ranges to move when consumers come and go. Messages without a key are each a lane of their own.
 - **`failover`**: the whole partition is one lane, and one consumer is active, the one attached longest. The others stand by.
 - **`exclusive`**: as `failover`, and a second consumer is refused with `subscription_in_use`.

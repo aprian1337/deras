@@ -492,7 +492,15 @@ impl Group {
             u32::try_from(self.seats.len() - 1).unwrap_or(NOBODY)
         };
         self.attached.push_back(at);
-        self.feed(at);
+        if self.room(at) > 0 {
+            // Consumers attach to all partitions in much the same order. With
+            // the same turns everywhere, each would get the next message of
+            // every partition at once.
+            let turns = self.hungry.len() as u64 + 1;
+            let turn = usize::try_from(self.draw() % turns).unwrap_or(0);
+            self.hungry.insert(turn, at);
+            self.seats[at as usize].queued = true;
+        }
         Ok(())
     }
 
