@@ -62,6 +62,8 @@ use crate::subscription::{Retry, Spec, SubscriptionInfo, SubscriptionMode};
 pub struct QueueConsumer {
     shared: Arc<Shared>,
     events: mpsc::UnboundedReceiver<Event>,
+    /// Messages that came with the last one.
+    arrived: std::vec::IntoIter<QueueMessage>,
     subscription: SubscriptionInfo,
     effective: EffectiveConfig,
     /// Why the last partition stopped, once none is left.
@@ -131,17 +133,24 @@ impl QueueConsumer {
 
     /// The next message that came, which may be gone by now.
     pub(super) async fn next(&mut self) -> Result<QueueMessage, Error> {
-        match self.events.recv().await {
-            Some(Event::Message(message)) => Ok(message),
-            Some(Event::Failed(error)) => {
-                self.failed = Some(error.clone());
-                Err(error)
+        loop {
+            if let Some(message) = self.arrived.next() {
+                return Ok(message);
             }
-            None => Err(self
-                .failed
-                .clone()
-                .filter(|_| self.shared.stopping().is_none())
-                .unwrap_or(Error::Closed)),
+            match self.events.recv().await {
+                Some(Event::Messages(messages)) => self.arrived = messages.into_iter(),
+                Some(Event::Failed(error)) => {
+                    self.failed = Some(error.clone());
+                    return Err(error);
+                }
+                None => {
+                    return Err(self
+                        .failed
+                        .clone()
+                        .filter(|_| self.shared.stopping().is_none())
+                        .unwrap_or(Error::Closed));
+                }
+            }
         }
     }
 
@@ -481,6 +490,7 @@ impl QueueConsumerBuilder {
         Ok(QueueConsumer {
             shared,
             events,
+            arrived: Vec::new().into_iter(),
             subscription,
             effective: self.layers.effective(),
             failed: None,

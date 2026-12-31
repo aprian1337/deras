@@ -80,9 +80,9 @@ Messages leave the disk a segment at a time, so one message that waits for weeks
 
 Your program sees a handler that takes a message. Behind it, the SDK does what the protocol leaves to the consumer:
 
-- It attaches to every partition, and shares its room among them: `concurrency` handlers run at once, and as many messages again wait for one of them, so that no handler waits for the network.
+- It attaches to every partition, and shares its room among them: `concurrency` handlers run at once, and as many messages again wait for one of them, so that no handler waits for the network. Where more messages wait than it has room for, a few partitions take turns with the room, so that messages come many at a time.
 - It renews the lock of every message it holds, those that wait included, until the message is settled or `auto_touch_max_ms` has passed.
-- It sends acks together, and sends them again if the answer is lost. The node recognizes one it already has.
+- It sends acks together, and does not hold them back until the node has answered for those before. If an answer is lost, it sends them again, and the node recognizes one it already has.
 - When a connection breaks, handlers go on. The consumer attaches again, and settles what they finished.
 - When it stops, it takes no more, waits for its handlers up to `shutdown_grace_ms`, and gives back the rest at once.
 

@@ -10,10 +10,14 @@
 
 /// Room that is worth a trip: less of it for each partition brings messages
 /// one by one, and they cost much more than many at once.
-const WORTH: u32 = 64;
-/// Partitions that share what there is even if it is not worth it, so that
-/// a consumer with little room does not depend on one of them.
-const AT_LEAST: u32 = 4;
+const WORTH: u32 = 128;
+/// Partitions that share what there is if it is not worth even two trips, so
+/// that a consumer with little room does not depend on one of them.
+const WITH_LITTLE: u32 = 4;
+/// The part of a partition's room that is worth a change if it is free.
+const FEW: u32 = 8;
+/// The same if it has to be taken from another partition.
+const MUCH: u32 = 2;
 
 /// One partition as the division sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,7 +96,10 @@ fn whose_turn(total: u32, parts: &[Part], turn: usize) -> (usize, usize) {
     if load <= total.into() {
         return (turn.checked_rem(parts.len()).unwrap_or(0), parts.len());
     }
-    let most = (total / WORTH).max(AT_LEAST).min(total).max(1);
+    let most = match total / WORTH {
+        0 | 1 => WITH_LITTLE.min(total).max(1),
+        most => most,
+    };
     let most = usize::try_from(most).unwrap_or(usize::MAX);
     if most >= parts.len() {
         return (turn % parts.len(), parts.len());
@@ -106,24 +113,59 @@ fn whose_turn(total: u32, parts: &[Part], turn: usize) -> (usize, usize) {
 }
 
 /// The room to change: which partitions get how much now. Room is taken away
-/// only where another partition needs it, and given only once it is free.
+/// only where another partition needs much more, and given only once it is
+/// free.
 pub(super) fn plan(total: u32, parts: &[Part], turn: usize) -> Vec<(usize, u32)> {
     let shares = share_out(total, parts, turn);
-    let short = |at: usize| parts[at].waiting > 0 && shares[at] > parts[at].room;
-    if !(0..parts.len()).any(short) {
-        return Vec::new();
+    let lacks = |at: usize| match parts[at].waiting {
+        0 => 0,
+        _ => shares[at].saturating_sub(parts[at].room),
+    };
+    let is_worth = |at: usize| lacks(at) > parts[at].room / MUCH;
+    let moves = (0..parts.len()).any(is_worth);
+    move_room(total, parts, |at| {
+        let is_short = lacks(at) > parts[at].room / FEW;
+        let gives = moves && shares[at] < parts[at].room;
+        (is_short || gives).then_some(shares[at])
+    })
+}
+
+/// The room to change once no messages wait any more, so that each partition
+/// has as much for those that come next, the first of `parts` from `first` on
+/// one more if it does not go up. `None` once all of them have that.
+pub(super) fn spread(total: u32, parts: &[Part], first: usize) -> Option<Vec<(usize, u32)>> {
+    let all = count(parts.len()).max(1);
+    let share = |at: usize| {
+        let turn = (at + parts.len() - first % parts.len()) % parts.len();
+        total / all + u32::from(count(turn) < total % all)
+    };
+    if (0..parts.len()).all(|at| parts[at].room == share(at)) {
+        return None;
     }
-    let mut changes = Vec::new();
+    Some(move_room(total, parts, |at| Some(share(at))))
+}
+
+/// Takes away what is more than the `share` of a partition, and gives others
+/// what is free, unless that is only a little of what they lack.
+fn move_room(
+    total: u32,
+    parts: &[Part],
+    share: impl Fn(usize) -> Option<u32>,
+) -> Vec<(usize, u32)> {
     let mut free = total.saturating_sub(parts.iter().map(|part| part.taken()).sum());
+    let mut changes = Vec::new();
     for (at, part) in parts.iter().enumerate() {
-        if shares[at] < part.room {
-            changes.push((at, shares[at]));
-        } else if short(at) {
-            let more = free.min(shares[at] - part.room);
-            if more > 0 {
-                free -= more;
-                changes.push((at, part.room + more));
-            }
+        let Some(share) = share(at) else { continue };
+        if share < part.room {
+            changes.push((at, share));
+            continue;
+        }
+        let lacks = share - part.room;
+        let more = free.min(lacks);
+        // It gets the rest once there is more of it.
+        if more > 0 && (more == lacks || more >= share / FEW) {
+            free -= more;
+            changes.push((at, part.room + more));
         }
     }
     changes
@@ -185,6 +227,40 @@ mod tests {
         );
     }
 
+    /// Once nothing waits, no partition is without room for what comes next.
+    #[test]
+    fn room_is_spread_once_nothing_waits() {
+        let parts = [part(8, 2, 0), part(1, 0, 0), part(0, 0, 0)];
+        assert_eq!(spread(8, &parts, 0), Some(vec![(0, 3)]));
+        let parts = [part(3, 2, 0), part(1, 0, 0), part(0, 0, 0)];
+        assert_eq!(spread(8, &parts, 0), Some(vec![(1, 3), (2, 2)]));
+        let parts = [part(3, 2, 0), part(3, 0, 0), part(2, 0, 0)];
+        assert_eq!(spread(8, &parts, 0), None);
+        assert_eq!(spread(8, &parts, 1), Some(vec![(0, 2)]), "others go first");
+        // One still has messages from before.
+        let parts = [part(2, 7, 0), part(0, 0, 0), part(0, 0, 0)];
+        assert_eq!(spread(8, &parts, 1), Some(vec![(1, 1)]));
+    }
+
+    /// A server hears of a change only if it is worth it.
+    #[test]
+    fn room_does_not_move_for_a_little_more() {
+        let parts = [part(60, 60, 900), part(40, 40, 1000)];
+        assert_eq!(share_out(100, &parts, 0), [49, 51]);
+        assert_eq!(plan(100, &parts, 0), [], "it would be taken away");
+        assert_eq!(plan(110, &parts, 0), [(1, 50)], "it is free");
+        assert_eq!(plan(104, &parts, 0), [], "that is too little");
+        let parts = [part(80, 80, 900), part(20, 20, 1000)];
+        assert_eq!(plan(100, &parts, 0), [(0, 50)], "this is much more");
+        // What gets free little by little is given in a few pieces.
+        let parts = [part(45, 77, 900), part(20, 20, 1000)];
+        assert_eq!(plan(100, &parts, 0), [], "three");
+        let parts = [part(45, 70, 900), part(20, 20, 1000)];
+        assert_eq!(plan(100, &parts, 0), [(1, 30)]);
+        let parts = [part(45, 45, 900), part(45, 45, 1000)];
+        assert_eq!(plan(100, &parts, 0), [(1, 52)], "all of the rest");
+    }
+
     #[test]
     fn partitions_take_turns_where_there_is_less_room_than_partitions() {
         let parts = [part(1, 1, 5), part(0, 0, 5)];
@@ -208,16 +284,18 @@ mod tests {
     #[test]
     fn a_few_partitions_share_the_room_where_too_much_waits() {
         let busy = [part(0, 0, 500); 6];
-        assert_eq!(share_out(256, &busy, 0), [64, 64, 64, 64, 0, 0]);
-        assert_eq!(share_out(256, &busy, 1), [64, 64, 0, 0, 64, 64]);
-        assert_eq!(share_out(320, &busy, 0), [64, 64, 64, 64, 64, 0]);
-        assert_eq!(share_out(384, &busy, 0), [64; 6]);
+        assert_eq!(share_out(256, &busy, 0), [128, 128, 0, 0, 0, 0]);
+        assert_eq!(share_out(256, &busy, 1), [0, 0, 128, 128, 0, 0]);
+        assert_eq!(share_out(420, &busy, 0), [140, 140, 140, 0, 0, 0]);
+        assert_eq!(share_out(768, &busy, 0), [128; 6]);
+        // With little room there are more, not to depend on one.
+        assert_eq!(share_out(255, &busy, 0), [64, 64, 64, 63, 0, 0]);
         assert_eq!(share_out(8, &busy, 0), [2, 2, 2, 2, 0, 0]);
         assert_eq!(share_out(2, &busy, 1), [0, 0, 1, 1, 0, 0]);
         // Those without messages do not count.
         let mut some = busy;
         some[1] = part(4, 0, 0);
-        assert_eq!(share_out(256, &some, 0), [64, 0, 64, 64, 64, 0]);
+        assert_eq!(share_out(256, &some, 0), [128, 0, 128, 0, 0, 0]);
         // There is enough for all of them.
         let few = [part(0, 0, 40); 6];
         assert_eq!(share_out(256, &few, 0), [43, 43, 43, 43, 42, 42]);

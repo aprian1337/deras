@@ -843,6 +843,7 @@ dependencies = [
  "deras-proto",
  "fastrand",
  "futures-core",
+ "futures-util",
  "opentelemetry",
  "proptest",
  "serde",

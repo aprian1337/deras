@@ -87,6 +87,16 @@ impl BatchBuilder {
         }
     }
 
+    /// A batch with no records yet, and room for one of `bytes`, so that it
+    /// does not move as it grows.
+    #[must_use]
+    pub fn with_capacity(bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(bytes),
+            ..Self::new()
+        }
+    }
+
     /// The records added so far.
     #[must_use]
     pub fn record_count(&self) -> u32 {
