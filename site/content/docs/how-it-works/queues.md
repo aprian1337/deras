@@ -1,7 +1,7 @@
 +++
 title = "Queues"
 description = "How a subscription hands out messages one by one, what an ack promises, and what happens to a message that fails, waits, or loses its consumer."
-weight = 8
+weight = 9
 +++
 
 A subscription turns a stream into a queue. Any number of consumers take messages from it, each message goes to one of them, and the consumer says when it is done. An ack that succeeds means that nobody gets the message again, not even after a power cut. A message that nobody acks comes back until it is handled, or until it has failed so often that it moves to a dead-letter stream.
@@ -66,6 +66,8 @@ By default a stream keeps messages for its retention time, and longer if a subsc
 - `keep_unread=false` lets the retention limits win. What a subscription loses that way is counted.
 
 Messages leave the disk a segment at a time, so one message that waits for weeks keeps its segment for as long.
+
+`max_messages` and `max_bytes` bound a queue. When it is full, its producers wait until messages are done, and get `stream_full` if that takes longer than their delivery timeout. A queue never drops a message to make room. More in [What a stream keeps](@/docs/how-it-works/limits.md#a-stream-that-is-full).
 
 ## Limits
 

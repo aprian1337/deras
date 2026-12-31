@@ -18,9 +18,13 @@ use std::fs;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// The page's code blocks are at the odd places when it is split here.
 const FENCE: &str = "\n```";
+/// How long what happens in the background may take.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A node started as the quickstart says, on a port of its own.
 struct Dev {
@@ -126,7 +130,7 @@ fn follow(page: &str) {
             Some(script) if script != "deras dev" => script.to_owned(),
             _ => continue,
         };
-        let printed = dev.run(&script);
+        let mut printed = dev.run(&script);
         ran += 1;
         // The next block is what it prints, if only the fence is between
         // them.
@@ -137,6 +141,14 @@ fn follow(page: &str) {
         let Some(shown) = shown.map(str::trim_start) else {
             continue;
         };
+        // A rejected message reaches the dead letters a moment after the
+        // worker's word, which is sooner than a reader's next command.
+        let late = script.starts_with("deras queue dead-letters");
+        let started = Instant::now();
+        while late && steady(&printed) != steady(shown) && started.elapsed() < PATIENCE {
+            thread::sleep(Duration::from_millis(50));
+            printed = dev.run(&script);
+        }
         if update {
             if steady(shown) != steady(&printed) {
                 parts[at + 2] = format!("text\n{printed}");

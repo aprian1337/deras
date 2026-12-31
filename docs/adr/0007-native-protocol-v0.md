@@ -191,6 +191,9 @@ Codes are grouped by range: 1-19 connection and request, 20-39 streams, partitio
 | 34 | `storage_error` | retryable | The partition hit an I/O error and is recovering (5.18) |
 | 35 | `not_enough_replicas` | retryable | Fewer in-sync replicas than `acks=quorum` needs (M4) |
 | 36 | `data_damaged` | fatal | The disk damaged the records at this offset; read on from `next_offset` (ADR 0017) |
+| 37 | `stream_full` | throttled | The stream keeps no more than this, and nothing in it may make way (ADR 0020) |
+| 38 | `wrong_last_offset` | fatal | Another message came since the one the publish expects to be the last; the response gives the last one (ADR 0020) |
+| 39 | `too_many_subjects` | fatal | The partition knows as many subjects as it can (ADR 0020) |
 | 40 | `out_of_order_sequence` | fatal | A sequence number gap; the producer must re-initialize |
 | 41 | `producer_fenced` | fatal | A newer instance with the same producer name took over |
 | 42 | `unknown_producer` | fatal | The producer ID expired or was never issued; call `InitProducerId` again |
@@ -234,6 +237,9 @@ M2 adds these, also at version 0 (ADR 0018):
 | 17 | `ListSubscriptions` | `stream_uid` or stream name | per subscription: name, `subscription_uid`, epoch, mode, backlog, in flight, consumers |
 | 18 | `Consume` | `partition_uid`, `subscription_uid`, capacity (records, bytes), `lock_ms` | first response: attached. Pushes: batch count, `lock_ms`, how many more are ready, and the ranges handed out, each with its attempt and deliveries; data: the batches, cut to those messages. Final response: the reason it ended |
 | 19 | `Settle` | `partition_uid`, `subscription_uid`, settlements (first offset, count, attempt, verdict), a consumer's new capacity | the ranges that did not count, with `lock_lost`; none with `no_reply` |
+| 25 | `PurgeStream` | `partition_uid`, offset, time or end before which messages go, `filter` (optional) | the first offset left, the offset before which messages went, and how many went if that is known (ADR 0020) |
+
+`Produce` got a tagged field with what its one batch expects to be the last message, and its answer one with the last offset for `wrong_last_offset` (ADR 0020). Neither takes a byte where it is not used.
 
 - **Admin requests are idempotent.** `CreateStream`, `AlterStream`, and `DeleteStream` take a `request_token` chosen by the client, so a retry after a lost response does not act twice (PLAN 16.4). `AlterStream` and `DeleteStream` take the epoch from `DescribeStream` and fail with `invalid_request` if the stream changed in between.
 - **`acks=quorum`** is the default. On one node it means the same as `leader` (#88).

@@ -24,16 +24,21 @@ deras stream describe payments
 
 ```text
 stream    payments
-id        775fbd445c3f25536adf1b8b86d9f8fc
+id        993b45f83d09a1bf7dcd1c0dce6afa6d
 subjects  payments.>
 
 Settings:
   delete_acked       false      default
   fsync              per-batch  default
   keep_unread        true       default
+  max_bytes          -1         default
   max_message_bytes  1048576    default
+  max_messages       -1         default
+  overflow           auto       default
   retention_bytes    -1         default
   retention_ms       604800000  stream
+  subject_index      false      default
+  subject_limits     none       default
   timestamp_type     create     default
 
 Partitions:
@@ -221,16 +226,21 @@ deras stream alter payments --set retention_ms=86400000
 
 ```text
 stream    payments
-id        981a9e5077223779a22fae146e058fc6
+id        993b45f83d09a1bf7dcd1c0dce6afa6d
 subjects  payments.>
 
 Settings:
   delete_acked       false      default
   fsync              per-batch  default
   keep_unread        true       default
+  max_bytes          -1         default
   max_message_bytes  1048576    default
+  max_messages       -1         default
+  overflow           auto       default
   retention_bytes    -1         default
   retention_ms       86400000   stream
+  subject_index      false      default
+  subject_limits     none       default
   timestamp_type     create     default
 
 Partitions:

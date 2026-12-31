@@ -61,6 +61,9 @@ The SDK retries what can be retried: it waits longer each time, looks up again w
 | `storage_error` | 34 | yes | The partition hit an I/O error and is recovering. | Look in the node's log and check the disk. The partition is unavailable until it reads and writes again. |
 | `not_enough_replicas` | 35 | yes | Fewer in-sync replicas than `acks=quorum` needs (M4). | Bring back the nodes that are down. Replication arrives with M4. |
 | `data_damaged` | 36 | no | The disk damaged the records at this offset and nothing can read them; read on from the `next_offset` of the response. Every other offset is served. | Read on from the next offset. Restore the messages from a backup if you need them, and check the disk. |
+| `stream_full` | 37 | yes | The stream keeps no more than this, and nothing it holds may make way; retry when messages are done. | Nothing, if it passes: the SDK tries again until its delivery timeout. If it does not, add consumers, raise `max_messages` or `max_bytes`, or let old messages go with `overflow=drop-oldest`. |
+| `wrong_last_offset` | 38 | no | Another message came since the one the publish expects to be the last; the response gives the offset of the last one. | Read what came since, decide again, and publish with the new offset. |
+| `too_many_subjects` | 39 | no | The partition knows as many subjects as it can, and the batch has another one. | Use fewer subjects, add partitions, or turn off `subject_index` and leave out `subject_limits`. |
 
 ## Producers
 

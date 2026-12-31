@@ -1,7 +1,7 @@
 +++
 title = "Consumer groups"
 description = "How the members of a group share the partitions of a stream, what happens when one joins, leaves, crashes or hangs, and how to look after a group."
-weight = 10
+weight = 11
 +++
 
 A consumer group works through a stream in order, with as many processes as you like. The node gives each partition to one member, moves partitions when members come and go, and keeps how far the group got on each. `deras consume STREAM --group NAME` is a member, and so is every consumer that a program builds with [`group`](@/docs/guides/rust-sdk.md#share-a-stream-between-processes).

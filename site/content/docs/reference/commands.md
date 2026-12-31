@@ -83,6 +83,7 @@ deras stream create orders --partitions 6 --set retention_ms=86400000
 | [`deras stream list`](#deras-stream-list) | List every stream |
 | [`deras stream describe`](#deras-stream-describe) | Show a stream's subjects, settings, and partitions |
 | [`deras stream alter`](#deras-stream-alter) | Change a stream's settings, or add partitions |
+| [`deras stream purge`](#deras-stream-purge) | Remove records of a stream for good, read or not |
 | [`deras stream delete`](#deras-stream-delete) | Delete a stream and every record in it |
 
 ### deras stream create
@@ -160,6 +161,27 @@ deras stream alter orders --reset retention_ms
 | `--partitions N` | How many partitions it has from now on; never fewer than before |
 | `--set NAME=VALUE` | A setting to change, such as `retention_ms=86400000`; can be given more than once |
 | `--reset NAME` | A setting to put back to the node's default; can be given more than once |
+
+It also takes the [connection options](#connection-options).
+
+### deras stream purge
+
+Remove records of a stream for good, read or not.
+
+```text
+deras stream purge STREAM [options]
+```
+
+| Argument | |
+|---|---|
+| `STREAM` | Name of the stream |
+
+| Option | |
+|---|---|
+| `--before WHERE` | Only records before this: a time such as `2026-01-31T09:00:00Z`, how long ago, such as 2h, or, with `--partition`, an offset (default: all there are) |
+| `--subject PATTERN` | Only records whose subject matches this pattern, such as `orders.eu.>` |
+| `--partition N` | Only this partition |
+| `--yes` | Purge without asking; needed when nobody is at the terminal |
 
 It also takes the [connection options](#connection-options).
 
@@ -719,6 +741,8 @@ deras produce orders --key-separator : < pairs.txt
 | `--subject SUBJECT` | Subject of the records (default: the stream's name) |
 | `--header NAME=VALUE` | A header of the records; can be given more than once |
 | `--partition N` | Write to this partition, whatever the key |
+| `--expect-last OFFSET` | Write the one record only if the last one in its partition has this offset; `none` if there is to be none |
+| `--expect-last-of-subject OFFSET` | The same, for the last record with its subject; the stream needs `subject_index` |
 
 It also takes the [connection options](#connection-options).
 
@@ -872,6 +896,7 @@ With `--output json` a command prints one document per line. All of them follow 
 | `dev_node` | `deras dev`, once the node is ready | `url`; `sample_stream`, or `null` with `--no-sample` |
 | `stream` | `deras stream create`, `describe`, `alter` | `name`, `id`, `subjects`; `settings`, each with `name`, `value`, and `source` (`default`, `node`, or `stream`); `partitions`, each with `partition`, `start_offset`, and `end_offset`, the offset the next record gets |
 | `stream_list` | `deras stream list` | `streams`, each with `name`, `id`, `partitions`, and `subjects` |
+| `stream_purged` | `deras stream purge` | `name`; `partitions`, each with `partition`, `before`, the offset before which records went, `start_offset`, the first one left, and `records`, how many went, if the partition counts them |
 | `stream_deleted` | `deras stream delete` | `name` |
 | `produced` | `deras produce`, once every record is on disk | `stream`, `records`; `partitions`, each with `partition`, `records`, `first_offset`, and `last_offset` |
 | `record` | `deras consume` and `deras tail`, one for each record | `stream`, `partition`, `offset`, `timestamp_ms`, `subject`, `key`, `value`, `headers`, each with `name` and `value` |

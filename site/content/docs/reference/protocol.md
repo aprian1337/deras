@@ -72,6 +72,7 @@ Every API this build serves and its versions, as `Hello` announces them. Key 1, 
 | 22 | [`GroupHeartbeat`](#groupheartbeat) | 0 | Request, Response |
 | 23 | [`Commit`](#commit) | 0 | Request, Response |
 | 24 | [`SeekSubscription`](#seeksubscription) | 0 | Request, Response |
+| 25 | [`PurgeStream`](#purgestream) | 0 | Request, Response |
 
 ## Messages
 
@@ -216,6 +217,7 @@ Request `ProduceRequest`, version 0. Appends batches. The batches travel in the 
 |---|---|---|
 | `acks` | [`Acks`](#acks) | When to answer. |
 | `partitions` | list of [`ProducePartition`](#producepartition) | The partitions written, each with its batches in `data`. |
+| `expect`, tag 0 | [`Expectation`](#expectation) | What has to be the last message there, for a request with one batch for one partition. |
 
 Response `ProduceResponse`, version 0. The result of a produce, one entry per partition.
 
@@ -223,6 +225,7 @@ Response `ProduceResponse`, version 0. The result of a produce, one entry per pa
 |---|---|---|
 | `status` | [`Status`](#status) | Success, or the error and its hints. |
 | `partitions` | list of [`ProducePartitionResponse`](#producepartitionresponse) | One entry per partition of the request, in the same order. |
+| `last_offset`, tag 16 | `u64` | With `wrong_last_offset`, the offset of the last message. It is left out if there is none. |
 
 ### Fetch
 
@@ -527,6 +530,25 @@ Response `SeekSubscriptionResponse`, version 0. The group reads on from there.
 | `before` | `u64` | The offset it would have read next. |
 | `offset` | `u64` | The offset it reads next, or would with `dry_run`. |
 
+### PurgeStream
+
+Request `PurgeStreamRequest`, version 0. Removes messages of one partition for good, whether they were read or not. Subscriptions go on after them.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `partition_uid` | `uid` | The partition. |
+| `to` | [`Position`](#position) | Everything before this goes. |
+| `filter` | optional `string` | A subject pattern: only messages it matches go. |
+
+Response `PurgeStreamResponse`, version 0. The messages are gone, and stay so after a crash.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `status` | [`Status`](#status) | Success, or the error and its hints. |
+| `log_start_offset` | `u64` | The first offset the partition still keeps. |
+| `before` | `u64` | The offset before which messages went. |
+| `purged` | optional `u64` | How many went, if the partition counts its messages. |
+
 ## Structures
 
 The structures that messages contain, in the order they first appear.
@@ -613,6 +635,15 @@ The batches for one partition. They follow the message in the frame's `data`, pa
 |---|---|---|
 | `partition_uid` | `uid` | The partition. |
 | `batch_count` | `u32` | How many batches in `data` are for it. |
+
+### Expectation
+
+What a batch expects of the partition it goes to. If it is not so, nothing is appended, and the partition's error is `wrong_last_offset`.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `of` | [`ExpectOf`](#expectof) | Whose last message counts. |
+| `last_offset` | optional `u64` | Its offset, or `None` if there is to be none. |
 
 ### ProducePartitionResponse
 
@@ -860,6 +891,13 @@ A member of a consumer group.
 | 1 | `Latest` | nothing | With the next message published. |
 | 2 | `Timestamp` | `i64` | With the first message at or after this time, in ms since the Unix epoch. |
 
+### ExpectOf
+
+| Value | Variant | Then | Meaning |
+|---:|---|---|---|
+| 0 | `Partition` | nothing | The last message of the partition. |
+| 1 | `Subject` | nothing | The last one with the subject of the batch, whose records all have the same. The stream needs `subject_index`, or a rule in `subject_limits` for the subject. |
+
 ### Verdict
 
 | Value | Variant | Then | Meaning |
@@ -920,6 +958,9 @@ Every response carries a code, and `Produce` and `Metadata` one per partition or
 | 34 | `storage_error` | `retryable` | The partition hit an I/O error and is recovering. |
 | 35 | `not_enough_replicas` | `retryable` | Fewer in-sync replicas than `acks=quorum` needs (M4). |
 | 36 | `data_damaged` | `fatal` | The disk damaged the records at this offset and nothing can read them; read on from the `next_offset` of the response. Every other offset is served. |
+| 37 | `stream_full` | `throttled` | The stream keeps no more than this, and nothing it holds may make way; retry when messages are done. |
+| 38 | `wrong_last_offset` | `fatal` | Another message came since the one the publish expects to be the last; the response gives the offset of the last one. |
+| 39 | `too_many_subjects` | `fatal` | The partition knows as many subjects as it can, and the batch has another one. |
 | 40 | `out_of_order_sequence` | `fatal` | A sequence number gap; the producer must re-initialize. |
 | 41 | `producer_fenced` | `fatal` | A newer instance with the same producer name took over. |
 | 42 | `unknown_producer` | `fatal` | The producer ID expired or was never issued; call `InitProducerId` again. |

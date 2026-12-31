@@ -22,7 +22,7 @@ Each partition is a directory, and its log is a row of segment files:
 └── share/                        what subscriptions are done with, if there are any
 ```
 
-A segment is named after its first offset. It is sealed once it holds an eighth of what the partition is to keep, but no less than 16 MiB, or at 1 GiB, or after a week, whichever comes first, and a new one starts. Sealed segments never change, and retention removes them whole, oldest first. The active segment is never removed, so a partition that nobody writes to any more keeps its last messages past the retention.
+A segment is named after its first offset. It is sealed once it holds an eighth of what the partition is to keep, but no less than 16 MiB, or at 1 GiB, or after a week, whichever comes first, and a new one starts. Sealed segments never change, and retention removes them whole, oldest first. The active segment is removed only after nobody wrote to it for a while. [What a stream keeps](@/docs/how-it-works/limits.md) says when each goes.
 
 Messages are stored in the batches producers sent them in, still compressed. The node neither unpacks nor repacks them, and sends the same bytes to readers.
 
