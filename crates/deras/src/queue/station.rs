@@ -20,12 +20,14 @@ use deras_proto::error::{ErrorClass, ErrorCode};
 use deras_proto::frame::{Kind, RequestId};
 use deras_proto::route::HashVersion;
 use deras_proto::{Offset, PartitionUid, StreamUid, SubscriptionUid};
+use futures_util::stream::{FuturesOrdered, StreamExt as _};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::balance::{self, Part};
 use super::desk::{Arrival, Desk, Fate, Lanes, Line, Receipt, Verdict, What};
-use super::message::QueueMessage;
+use super::fates::Fates;
+use super::message::{QueueMessage, Ticket};
 use crate::cluster::Cluster;
 use crate::config::QueueSettings;
 use crate::conn::{CallError, Conn, Subscription, SubscriptionEvent};
@@ -37,7 +39,15 @@ use crate::{Error, Record, lock};
 /// How long partitions keep the room they have before others get their turn,
 /// where there is less room than messages, and how long a consumer believes
 /// that messages wait where it has room and none come.
-const TURN: Duration = Duration::from_millis(100);
+const TURN: Duration = Duration::from_millis(TURN_MS);
+const TURN_MS: u64 = 100;
+
+/// How long messages may take to come where there is new room for them,
+/// before others are believed to have taken them.
+const ARRIVES: Duration = Duration::from_millis(10);
+
+/// How long a change of the room waits for settlements to go with.
+const COMPANY: Duration = Duration::from_millis(1);
 
 /// How long what was decided may still take to reach the server once the
 /// consumer has stopped.
@@ -48,16 +58,59 @@ const LOST: Fate = Fate::Lost { unsure: false };
 
 /// Who waits to hear whether a settlement counted.
 #[derive(Debug)]
-pub(super) struct Waiter {
-    offset: u64,
-    sender: oneshot::Sender<Result<(), Error>>,
+pub(super) enum Waiter {
+    /// It is noted where the message came from.
+    Settled { place: usize, fates: Arc<Fates> },
+    /// A message can be renewed many times, so each has its own.
+    Renewed(oneshot::Sender<Result<Fate, Error>>),
 }
 
 impl Waiter {
-    pub(super) const fn new(receipt: Receipt, sender: oneshot::Sender<Result<(), Error>>) -> Self {
-        Self {
-            offset: receipt.offset,
-            sender,
+    fn tell(mut self, result: Result<Fate, &Error>) {
+        match &mut self {
+            Self::Settled { place, fates } => match result {
+                Ok(fate) => fates.tell(*place, fate),
+                Err(error) => fates.end(*place, error),
+            },
+            Self::Renewed(sender) => {
+                let (nobody, _) = oneshot::channel();
+                // Mostly nobody waits.
+                let _ = core::mem::replace(sender, nobody).send(result.map_err(Error::clone));
+            }
+        }
+    }
+}
+
+impl Drop for Waiter {
+    /// Nobody waits for good, whatever happens.
+    fn drop(&mut self) {
+        if let Self::Settled { place, fates } = self {
+            fates.end(*place, &Error::Closed);
+        }
+    }
+}
+
+/// Where messages that came together came from.
+#[derive(Debug)]
+pub(super) struct Origin {
+    pub(super) station: Arc<Station>,
+    pub(super) shared: Arc<Shared>,
+    /// Of their settlements.
+    pub(super) fates: Arc<Fates>,
+}
+
+impl Origin {
+    /// What the application hears of a settlement of the message at
+    /// `offset`.
+    pub(super) fn outcome(&self, offset: u64, fate: Result<Fate, Error>) -> Result<(), Error> {
+        match fate? {
+            Fate::Counted => Ok(()),
+            Fate::Lost { unsure } => Err(Error::LockLost {
+                stream: self.shared.stream.clone(),
+                partition: self.station.index,
+                offset: Offset::new(offset),
+                unsure,
+            }),
         }
     }
 }
@@ -76,6 +129,9 @@ pub(crate) struct Shared {
     pub(super) metrics: Metrics,
     /// How much each partition may hold.
     rooms: Mutex<Vec<Room>>,
+    /// When room was last moved to where messages wait, in milliseconds
+    /// since the start, or 0 once it is spread again.
+    moved_at: AtomicU64,
     since: Instant,
     /// Whose turn is first: another partition's at each consumer.
     first: usize,
@@ -121,6 +177,8 @@ impl Metrics {
 struct Room {
     station: Arc<Station>,
     part: Part,
+    /// Since when messages were said to wait although there is room.
+    doubted: Option<Instant>,
 }
 
 /// One partition as its tasks and its messages see it.
@@ -147,7 +205,7 @@ struct Seat {
 /// What a partition tells the consumer.
 #[derive(Debug)]
 pub(super) enum Event {
-    Message(QueueMessage),
+    Messages(Vec<QueueMessage>),
     /// The partition is not served any more.
     Failed(Error),
 }
@@ -205,6 +263,7 @@ impl Shared {
             share,
             metrics: Metrics::default(),
             rooms: Mutex::default(),
+            moved_at: AtomicU64::new(0),
             since: Instant::now(),
             first: fastrand::usize(..1 << 16),
             stop: watch::Sender::new(None),
@@ -245,6 +304,7 @@ impl Shared {
         rooms.extend(added.iter().map(|station| Room {
             station: Arc::clone(station),
             part: Part::default(),
+            doubted: None,
         }));
         // One that is added later has nothing, and asks for room when the
         // server says that messages wait.
@@ -267,29 +327,59 @@ impl Shared {
             return;
         };
         room.part.held = u32::try_from(held).unwrap_or(u32::MAX);
-        if let Some(waiting) = waiting {
-            room.part.waiting = waiting;
+        match waiting {
+            // More come at any moment where many came.
+            Some(0) if room.part.waiting > 0 => {
+                room.doubted.get_or_insert_with(Instant::now);
+            }
+            Some(waiting) => {
+                room.part.waiting = waiting;
+                room.doubted = None;
+            }
+            None => {}
         }
         if let Some(confirmed) = confirmed {
             // Only now is what it had before free for others.
             room.part.room = confirmed;
             if room.part.held < confirmed {
-                // The server would have filled it, so others took what
-                // waited there. It says so if more waits without room.
-                room.part.waiting = 0;
+                // The server fills it, unless others took what waited there.
+                room.doubted.get_or_insert_with(Instant::now);
             }
         }
         if self.stopping().is_some() {
             return;
         }
+        let moved_at = self.moved_at.load(Ordering::Relaxed);
         // Mostly nothing waits for room, and all of it stays where it is.
-        if rooms.iter().all(|room| room.part.waiting == 0) {
+        if moved_at == 0 && rooms.iter().all(|room| room.part.waiting == 0) {
             return;
         }
+        let now = Instant::now();
+        for room in rooms.iter_mut() {
+            if room.doubted.is_some_and(|since| since + ARRIVES < now) {
+                // The server says so if more waits without room.
+                room.part.waiting = 0;
+                room.doubted = None;
+            }
+        }
+        let since = now.saturating_duration_since(self.since).as_millis();
+        let since = u64::try_from(since).unwrap_or(u64::MAX).max(1);
+        let turn = since / TURN_MS;
+        let (total, first) = (self.settings.max_in_flight, self.first);
         let parts: Vec<_> = rooms.iter().map(|room| room.part).collect();
-        let turn = self.since.elapsed().as_millis() / TURN.as_millis();
-        let turn = usize::try_from(turn).unwrap_or(0) + self.first;
-        for (at, share) in balance::plan(self.settings.max_in_flight, &parts, turn) {
+        let changes = if parts.iter().any(|part| part.waiting > 0) {
+            self.moved_at.store(since, Ordering::Relaxed);
+            let turn = usize::try_from(turn).unwrap_or(0) + first;
+            balance::plan(total, &parts, turn)
+        } else if since < moved_at + TURN_MS {
+            return;
+        } else if let Some(changes) = balance::spread(total, &parts, first) {
+            changes
+        } else {
+            self.moved_at.store(0, Ordering::Relaxed);
+            return;
+        };
+        for (at, share) in changes {
             let room = &mut rooms[at];
             // The server may believe more from the moment it is told.
             room.part.room = room.part.room.max(share);
@@ -297,6 +387,15 @@ impl Shared {
                 room.station.changed.notify_one();
             }
         }
+    }
+
+    /// Notes that none of those that were said to wait came.
+    fn none_waits(&self, station: &Station) {
+        if let Some(room) = room_of(&mut lock(&self.rooms), station) {
+            room.part.waiting = 0;
+            room.doubted = None;
+        }
+        self.note(station, station.desk().len(), None, None);
     }
 
     /// Whether messages are said to wait where there is room for them. The
@@ -390,49 +489,39 @@ impl Station {
             Verdict::Release => &shared.metrics.released,
             Verdict::Reject(_) => &shared.metrics.rejected,
         };
-        let noted = self.desk().settle(receipt, verdict, tell);
+        let (noted, is_news) = {
+            let mut desk = self.desk();
+            let noted = desk.settle(receipt, verdict, tell);
+            (noted, desk.is_news())
+        };
         match noted {
             Ok(()) => {
                 Metrics::count(counter);
-                self.changed.notify_one();
+                if is_news {
+                    self.changed.notify_one();
+                }
             }
             Err(tell) => {
                 Metrics::count(&shared.metrics.lost);
-                self.tell(shared, tell.map(|tell| (tell, LOST)));
+                tell_all(tell.map(|tell| (tell, LOST)));
             }
         }
     }
 
     /// Has the lock of a message start again.
-    pub(super) fn touch(
-        &self,
-        shared: &Shared,
-        receipt: Receipt,
-        lock: Option<Duration>,
-        tell: Waiter,
-    ) {
+    pub(super) fn touch(&self, receipt: Receipt, lock: Option<Duration>, tell: Waiter) {
         let noted = self.desk().touch(receipt, lock, Some(tell));
         match noted {
             Ok(()) => self.changed.notify_one(),
-            Err(tell) => self.tell(shared, tell.map(|tell| (tell, LOST))),
+            Err(tell) => tell_all(tell.map(|tell| (tell, LOST))),
         }
     }
+}
 
-    /// Tells those who wait what became of their settlements.
-    fn tell(&self, shared: &Shared, told: impl IntoIterator<Item = (Waiter, Fate)>) {
-        for (waiter, fate) in told {
-            let result = match fate {
-                Fate::Counted => Ok(()),
-                Fate::Lost { unsure } => Err(Error::LockLost {
-                    stream: shared.stream.clone(),
-                    partition: self.index,
-                    offset: Offset::new(waiter.offset),
-                    unsure,
-                }),
-            };
-            // Mostly nobody waits.
-            let _ = waiter.sender.send(result);
-        }
+/// Tells those who wait what became of their settlements.
+fn tell_all(told: impl IntoIterator<Item = (Waiter, Fate)>) {
+    for (waiter, fate) in told {
+        waiter.tell(Ok(fate));
     }
 }
 
@@ -486,7 +575,7 @@ impl Attendant {
         };
         let error = failed.clone().unwrap_or(Error::Closed);
         for waiter in station.desk().clear() {
-            let _ = waiter.sender.send(Err(error.clone()));
+            waiter.tell(Err(&error));
         }
         if let Some(error) = failed.filter(|error| !matches!(error, Error::Closed)) {
             // Nobody hears it if the consumer is gone.
@@ -662,34 +751,43 @@ impl Attendant {
         let messages = unpack(&push, &frame.data, self.station.index).map_err(broken)?;
         let lock = Duration::from_millis(push.lock_ms.into());
         let now = Instant::now();
+        let origin = Arc::new(Origin {
+            station: Arc::clone(&self.station),
+            shared: Arc::clone(&self.shared),
+            fates: Arc::new(Fates::new(messages.len())),
+        });
+        let mut arrived = Vec::with_capacity(messages.len());
         let mut told = Vec::new();
         let mut desk = self.station.desk();
-        for (record, delivery) in messages {
+        for (place, (record, delivery)) in messages.into_iter().enumerate() {
             let key = record.key().map(|key| HashVersion::CURRENT.hash(key));
-            let place = (record.offset().get(), delivery.attempt);
-            let arrival = desk.arrive(place, key, lock, now, &mut told);
+            let id = (record.offset().get(), delivery.attempt);
+            let arrival = desk.arrive(id, key, lock, now, &mut told);
             let Arrival::New(receipt) = arrival else {
                 continue;
             };
-            Metrics::count(&self.shared.metrics.received);
-            let message = QueueMessage::new(
-                record,
-                &delivery,
-                key,
+            let ticket = Ticket {
                 receipt,
-                Arc::clone(&self.station),
-                Arc::clone(&self.shared),
-            );
-            // `run` stops this task when the consumer is gone.
-            let _ = self.events.send(Event::Message(message));
+                key,
+                place,
+                origin: Arc::clone(&origin),
+            };
+            arrived.push(QueueMessage::new(record, &delivery, ticket));
         }
+        let count = u64::try_from(arrived.len()).unwrap_or(u64::MAX);
+        let received = &self.shared.metrics.received;
+        received.fetch_add(count, Ordering::Relaxed);
         if self.shared.stopping().is_some() {
             // It crossed the word that no more are wanted.
             desk.release_untaken();
         }
         let held = desk.len();
         drop(desk);
-        self.station.tell(&self.shared, told);
+        if !arrived.is_empty() {
+            // `run` stops this task when the consumer is gone.
+            let _ = self.events.send(Event::Messages(arrived));
+        }
+        tell_all(told);
         self.station.changed.notify_one();
         self.shared
             .note(&self.station, held, Some(push.ready), None);
@@ -731,7 +829,14 @@ pub(crate) fn unpack(
     data: &Bytes,
     partition: u32,
 ) -> Result<Vec<(Record, Delivery)>, String> {
-    let mut messages = Vec::new();
+    let mut listed = push.deliveries.iter().flat_map(|delivery| {
+        let base = delivery.base_offset.get();
+        (0..u64::from(delivery.count)).map(move |n| (base.saturating_add(n), delivery))
+    });
+    let count: usize = push.deliveries.iter().map(|run| run.count as usize).sum();
+    // Each takes a byte at least.
+    let mut messages = Vec::with_capacity(count.min(data.len()));
+    let mut is_listed = true;
     let mut rest = data.clone();
     for _ in 0..push.batch_count {
         let decoded = batch::decode(&rest, push.partition_uid, &Limits::DEFAULT)
@@ -750,30 +855,26 @@ pub(crate) fn unpack(
             from: Offset::ZERO,
         };
         let raw = rest.slice(MIN_BATCH_LEN..len);
-        records_in(view.packed(), &raw, &place, &mut |record| {
-            messages.push(record);
-        })?;
+        records_in(
+            view.packed(),
+            &raw,
+            &place,
+            &mut |record| match listed.next() {
+                Some((offset, delivery)) if is_listed && offset == record.offset().get() => {
+                    messages.push((record, delivery));
+                }
+                _ => is_listed = false,
+            },
+        )?;
         let _ = rest.split_to(len);
     }
     if !rest.is_empty() {
         return Err("it handed out bytes that belong to no batch".into());
     }
-    let mut listed = push.deliveries.iter().flat_map(|delivery| {
-        let base = delivery.base_offset.get();
-        (0..u64::from(delivery.count)).map(move |n| (base.saturating_add(n), delivery))
-    });
-    let found = messages.len();
-    let matched: Vec<_> = messages
-        .into_iter()
-        .map_while(|record| {
-            let (offset, delivery) = listed.next()?;
-            (offset == record.offset().get()).then_some((record, delivery))
-        })
-        .collect();
-    if matched.len() != found || listed.next().is_some() {
+    if !is_listed || listed.next().is_some() {
         return Err("it handed out other messages than it said".into());
     }
-    Ok(matched)
+    Ok(messages)
 }
 
 /// Resolves once a consumer that stops, or is gone, is done with the
@@ -803,89 +904,84 @@ async fn wind_up(shared: &Shared, station: &Station, events: &mpsc::UnboundedSen
     let _ = timeout(LAST_WORDS, told).await;
 }
 
+/// What to tell the server next.
+struct News {
+    seat: Option<Seat>,
+    lines: Vec<Line>,
+    /// If it changes.
+    capacity: Option<Credits>,
+    /// What is behind the capacity.
+    room: u32,
+}
+
+/// What came of [`News`].
+struct Answer {
+    news: News,
+    /// Which messages were lost.
+    result: Result<Vec<(u64, u32)>, Unsettled>,
+}
+
 /// Tells the server what the application decided, renews locks, and changes
-/// the room, until the subscription is gone.
+/// the room.
+struct Reporter<'a> {
+    shared: &'a Shared,
+    station: &'a Station,
+    /// Since the attachment began, whose number another connection has too.
+    told: Option<(Arc<Conn>, RequestId, Credits)>,
+    /// Whether a change of the capacity is on its way.
+    is_changing: bool,
+    /// Since when a change of the capacity waits for something to go with.
+    alone_since: Option<Instant>,
+}
+
+/// Reports until the subscription is gone.
 async fn report(
     shared: &Shared,
     station: &Station,
     mut seats: watch::Receiver<Option<Seat>>,
 ) -> Error {
     let mut backoff = Backoff::new(shared.cluster.settings.reconnect_backoff);
-    // Since the attachment began, whose number another connection has too.
-    let mut told: Option<(Arc<Conn>, RequestId, Credits)> = None;
+    let mut reporter = Reporter {
+        shared,
+        station,
+        told: None,
+        is_changing: false,
+        alone_since: None,
+    };
+    // Answers are heard in the order of the requests.
+    let mut asked = FuturesOrdered::new();
     loop {
         let seat = seats.borrow_and_update().clone();
-        let seat = seat.filter(|seat| seat.conn.is_open());
-        let mut heard = Vec::new();
-        let (lines, capacity, room) = {
-            let mut desk = station.desk();
-            let now = Instant::now();
-            let capacity = seat.as_ref().and_then(|seat| {
-                let known = told
-                    .as_ref()
-                    .filter(|(conn, id, _)| Arc::ptr_eq(conn, &seat.conn) && *id == seat.id)
-                    .map_or(seat.told, |(_, _, told)| *told);
-                let wanted = station.capacity(shared, desk.strangers());
-                (wanted != known).then_some(wanted)
-            });
-            let room = station.room.load(Ordering::Relaxed);
-            let lines = if desk.wants_to_send(now) {
-                desk.next(now, &mut heard)
-            } else {
-                Vec::new()
-            };
-            (lines, capacity, room)
+        if let Some(news) = reporter.next(seat.filter(|seat| seat.conn.is_open())) {
+            asked.push_back(tell(shared, station, news));
+        }
+        let (next, is_waiting) = {
+            let desk = station.desk();
+            (desk.next_touch(), desk.is_waiting())
         };
-        station.tell(shared, heard);
-        if seat.is_some() && capacity.is_none() {
-            // An attachment that began with this room says as much as an
-            // answer to a change of it.
-            shared.confirm(station, room);
-        }
-        if lines.is_empty() && capacity.is_none() {
-            let next = station.desk().next_touch();
-            let doubts = shared.doubts(station);
-            tokio::select! {
-                () = station.changed.notified() => {}
-                _ = seats.changed() => {}
-                () = sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {}
-                () = sleep(TURN), if doubts => {
-                    let held = station.desk().len();
-                    shared.note(station, held, Some(0), None);
-                }
+        let doubts = asked.is_empty() && shared.doubts(station);
+        let company = reporter.alone_since.map(|since| since + COMPANY);
+        let answer = tokio::select! {
+            // A request leaves when its answer is first looked for.
+            biased;
+            Some(answer) = asked.next() => answer,
+            () = station.changed.notified() => {
+                // Mostly the application is about to decide more.
+                tokio::task::yield_now().await;
+                continue;
             }
-            continue;
-        }
-        match send(shared, station, seat.as_ref(), &lines, capacity).await {
-            Ok(lost) => {
-                backoff.reset();
-                let mut heard = Vec::new();
-                let (held, missed) = {
-                    let mut desk = station.desk();
-                    let missed = if lines.is_empty() {
-                        0
-                    } else {
-                        desk.answered(&lost, &mut heard)
-                    };
-                    (desk.len(), missed)
-                };
-                shared.metrics.lost.fetch_add(missed, Ordering::Relaxed);
-                station.tell(shared, heard);
-                if let (Some(seat), Some(capacity)) = (seat, capacity) {
-                    told = Some((seat.conn, seat.id, capacity));
-                }
-                let confirmed = capacity.map(|_| room);
-                shared.note(station, held, None, confirmed);
+            _ = seats.changed() => continue,
+            // They are renewed once everything is answered.
+            () = at(next), if next.is_some() && !is_waiting => continue,
+            () = at(company), if company.is_some() => continue,
+            () = sleep(TURN), if doubts => {
+                shared.none_waits(station);
+                continue;
             }
-            Err(failure) => {
-                let mut heard = Vec::new();
-                if !lines.is_empty() {
-                    station.desk().failed(failure.arrived, &mut heard);
-                }
-                station.tell(shared, heard);
-                if !failure.retry {
-                    return failure.error;
-                }
+        };
+        match reporter.hear(answer) {
+            Ok(()) => backoff.reset(),
+            Err(failure) if failure.retry => {
                 tracing::debug!(
                     stream = %shared.stream,
                     partition = station.index,
@@ -894,7 +990,114 @@ async fn report(
                 );
                 sleep(backoff.next(failure.after)).await;
             }
+            Err(failure) => return failure.error,
         }
+    }
+}
+
+async fn at(time: Option<Instant>) {
+    if let Some(time) = time {
+        sleep_until(time).await;
+    }
+}
+
+async fn tell(shared: &Shared, station: &Station, news: News) -> Answer {
+    let result = send(shared, station, &news).await;
+    Answer { news, result }
+}
+
+impl Reporter<'_> {
+    /// What there is to say now, over the attachment there is.
+    fn next(&mut self, seat: Option<Seat>) -> Option<News> {
+        let (shared, station) = (self.shared, self.station);
+        let mut heard = Vec::new();
+        let mut known = Credits::new(0, 0);
+        let (lines, capacity, room) = {
+            let mut desk = station.desk();
+            let now = Instant::now();
+            let capacity = seat.as_ref().and_then(|seat| {
+                known = self
+                    .told
+                    .as_ref()
+                    .filter(|(conn, id, _)| Arc::ptr_eq(conn, &seat.conn) && *id == seat.id)
+                    .map_or(seat.told, |(_, _, told)| *told);
+                let wanted = station.capacity(shared, desk.strangers());
+                (wanted != known).then_some(wanted)
+            });
+            let room = station.room.load(Ordering::Relaxed);
+            (desk.next(now, &mut heard), capacity, room)
+        };
+        tell_all(heard);
+        if self.is_changing {
+            // One change after the other, so that it is known which one the
+            // server believes.
+            self.alone_since = None;
+            return (!lines.is_empty()).then_some(News {
+                seat,
+                lines,
+                capacity: None,
+                room,
+            });
+        }
+        if seat.is_some() && capacity.is_none() {
+            // An attachment that began with this room says as much as an
+            // answer to a change of it.
+            shared.confirm(station, room);
+        }
+        if lines.is_empty() {
+            if capacity.is_none() {
+                self.alone_since = None;
+                return None;
+            }
+            // Where there is some room already, more is no hurry.
+            let now = Instant::now();
+            let since = *self.alone_since.get_or_insert(now);
+            if known.records > 0 && now < since + COMPANY {
+                return None;
+            }
+        }
+        self.alone_since = None;
+        self.is_changing = capacity.is_some();
+        Some(News {
+            seat,
+            lines,
+            capacity,
+            room,
+        })
+    }
+
+    /// Notes what the server said to the oldest request.
+    fn hear(&mut self, Answer { news, result }: Answer) -> Result<(), Unsettled> {
+        let (shared, station) = (self.shared, self.station);
+        let is_change = news.capacity.is_some();
+        self.is_changing &= !is_change;
+        let mut heard = Vec::new();
+        let lost = match result {
+            Ok(lost) => lost,
+            Err(failure) => {
+                if !news.lines.is_empty() {
+                    station.desk().failed(failure.arrived, &mut heard);
+                }
+                tell_all(heard);
+                return Err(failure);
+            }
+        };
+        let (held, missed) = {
+            let mut desk = station.desk();
+            let missed = if news.lines.is_empty() {
+                0
+            } else {
+                desk.answered(&lost, &mut heard)
+            };
+            (desk.len(), missed)
+        };
+        shared.metrics.lost.fetch_add(missed, Ordering::Relaxed);
+        tell_all(heard);
+        if let (Some(seat), Some(capacity)) = (news.seat, news.capacity) {
+            self.told = Some((seat.conn, seat.id, capacity));
+        }
+        shared.note(station, held, None, is_change.then_some(news.room));
+        Ok(())
     }
 }
 
@@ -912,9 +1115,7 @@ struct Unsettled {
 async fn send(
     shared: &Shared,
     station: &Station,
-    seat: Option<&Seat>,
-    lines: &[Line],
-    capacity: Option<Credits>,
+    news: &News,
 ) -> Result<Vec<(u64, u32)>, Unsettled> {
     let from_call = |error: CallError| Unsettled {
         arrived: matches!(error, CallError::NoAnswer(_)),
@@ -922,6 +1123,7 @@ async fn send(
         after: None,
         error: error.into_error(),
     };
+    let seat = news.seat.as_ref();
     let conn = match seat {
         Some(seat) => Arc::clone(&seat.conn),
         // Any shard passes a settlement on.
@@ -931,12 +1133,12 @@ async fn send(
             .await
             .map_err(|error| from_call(CallError::NotSent(error)))?,
     };
-    let settlements: Vec<_> = lines.iter().map(settlement).collect();
+    let settlements: Vec<_> = news.lines.iter().map(settlement).collect();
     let request = SettleRequest::new(
         station.uid,
         shared.uid,
         List::new(&settlements),
-        seat.zip(capacity)
+        seat.zip(news.capacity)
             .map(|(seat, capacity)| ConsumerCapacity::new(seat.id, capacity)),
     );
     let limit = shared.cluster.settings.request_timeout;
@@ -1019,6 +1221,20 @@ mod tests {
         assert_eq!(credits(0, 0, 1000), Credits::new(0, 1));
     }
 
+    #[tokio::test]
+    async fn who_waits_hears_of_a_partition_that_is_gone() {
+        let fates = Arc::new(Fates::new(2));
+        let waiter = |place| Waiter::Settled {
+            place,
+            fates: Arc::clone(&fates),
+        };
+        waiter(0).tell(Ok(Fate::Counted));
+        drop(waiter(1));
+        let fate = |place| core::future::poll_fn(move |cx| fates.poll(place, cx));
+        assert!(matches!(fate.clone()(0).await, Ok(Fate::Counted)));
+        assert!(matches!(fate(1).await, Err(Error::Closed)));
+    }
+
     /// Others take messages that this consumer was told of, and nobody says so.
     #[tokio::test]
     async fn messages_that_do_not_come_are_not_waited_for() {
@@ -1058,6 +1274,16 @@ mod tests {
         assert_eq!(rooms().collect::<Vec<_>>(), [4, 0]);
         // The server knows of the room, and sends nothing more.
         shared.note(one, 2, None, Some(4));
+        assert!(shared.doubts(one), "they may be on their way");
+        tokio::time::sleep(ARRIVES + Duration::from_millis(1)).await;
+        shared.note(two, 0, None, None);
+        assert!(!shared.doubts(one));
+
+        // Nobody is at work that would find that out.
+        shared.note(one, 2, Some(50), None);
+        shared.note(one, 2, Some(0), None);
+        assert!(shared.doubts(one));
+        shared.none_waits(one);
         assert!(!shared.doubts(one));
 
         // It is full as long as it holds as much as it has room for.
@@ -1072,6 +1298,15 @@ mod tests {
         shared.note(one, 4, None, Some(4));
         let waiting = |station| room_of(&mut lock(&shared.rooms), station).map(|r| r.part.waiting);
         assert_eq!((waiting(one), waiting(two)), (Some(50), Some(0)));
+
+        // Both get as much again once nothing waits, and it is time to move
+        // room.
+        shared.none_waits(one);
+        tokio::time::sleep(Duration::from_millis(TURN_MS + 1)).await;
+        shared.note(two, 0, None, None);
+        assert_eq!(rooms().collect::<Vec<_>>(), [2, 0]);
+        shared.note(one, 1, None, Some(2));
+        assert_eq!(rooms().collect::<Vec<_>>(), [2, 2]);
     }
 
     #[test]

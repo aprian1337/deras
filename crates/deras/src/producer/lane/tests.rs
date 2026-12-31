@@ -443,3 +443,9 @@ fn the_answer_to_a_produce_is_read() {
     ProduceResponse::new(Status::OK, List::new(&[])).encode(&mut meta);
     assert!(stored(&meta).unwrap_err().contains("names no partition"));
 }
+
+#[test]
+fn a_batch_begins_with_a_little_more_than_others_had() {
+    assert_eq!(room_for(1000, 4096), 1250);
+    assert_eq!(room_for(4000, 4096), 4096);
+}

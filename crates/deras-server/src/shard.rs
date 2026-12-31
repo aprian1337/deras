@@ -62,6 +62,10 @@ pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// handled, so an idle connection holds little.
 const READ_BUFFER: usize = 8 * 1024;
 
+/// A connection that sent frames as large as this gets the room for another
+/// one at once.
+const PROVEN: usize = 256 * 1024;
+
 /// What one shard needs from the node configuration.
 #[derive(Debug)]
 pub(crate) struct Config {
@@ -712,20 +716,12 @@ impl Drop for Open {
 /// writes. The session's answers come from its mailbox on the hub.
 async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
     let (hub, clock) = (&shard.hub, shard.clock);
-    let (conn, number) = hub.open();
-    let mut session = Session::open(
-        Rc::clone(&shard.node),
-        hub.view(),
-        number,
-        host,
-        clock.now(),
-    )
-    .with_pool(hub.pool().clone())
-    .with_budget(hub.unwritten().clone());
+    let (conn, mut session) = open_session(shard, host);
     let (reader, mut writer) = stream.split();
     let mut output;
     // How much was written at a time lately, as a guess at the next.
     let mut typical = 0;
+    let mut frames = Frames::default();
     let mut reading = pin!(read_from(reader, Vec::with_capacity(READ_BUFFER)));
     let mut timer = Timer::new(clock, wake_at(&session));
     let mut stop = pin!(shard.shutdown.wait());
@@ -770,7 +766,12 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
                 // The output is written out each time it passes the
                 // session's high-water mark, before more input is taken in.
                 while open {
-                    let next = take_input(&mut session, hub, conn, clock, &mut input, &mut output);
+                    let next = take_input(
+                        &mut session,
+                        (hub, conn, clock),
+                        (&mut input, &mut frames),
+                        &mut output,
+                    );
                     open = next != Step::Close
                         && write_out(&mut writer, &mut output, &session, &mut timer, &mut typical)
                             .await;
@@ -829,6 +830,16 @@ async fn connection<S: Stream>(stream: S, host: &str, shard: &Shard) {
     let _ = writer.shutdown().await;
 }
 
+fn open_session(shard: &Shard, host: &str) -> (ConnId, Session) {
+    let hub = &shard.hub;
+    let (conn, number) = hub.open();
+    let (node, now) = (Rc::clone(&shard.node), shard.clock.now());
+    let session = Session::open(node, hub.view(), number, host, now)
+        .with_pool(hub.pool().clone())
+        .with_budget(hub.unwritten().clone());
+    (conn, session)
+}
+
 /// Lets the shard's other tasks run before this one goes on.
 async fn yield_now() {
     let mut yielded = false;
@@ -862,19 +873,39 @@ async fn read_from<S: Stream>(mut reader: S, input: Vec<u8>) -> (S, deras_io::Bu
 /// `input` has room for it.
 fn take_input(
     session: &mut Session,
-    hub: &Hub,
-    conn: ConnId,
-    clock: Clock,
-    input: &mut Vec<u8>,
+    (hub, conn, clock): (&Hub, ConnId, Clock),
+    (input, frames): (&mut Vec<u8>, &mut Frames),
     output: &mut Vec<u8>,
 ) -> Step {
     let progress = session.receive(clock.now(), input, output);
     input.drain(..progress.consumed);
     hub.dispatch(conn, session, output);
     if let Step::Read { needed } = progress.step {
-        make_room(input, needed);
+        let proven = frames.next(progress.consumed > 0, needed);
+        make_room(input, needed, proven);
     }
     progress.step
+}
+
+/// How large the frames of a connection are.
+#[derive(Default)]
+struct Frames {
+    /// The one that is coming.
+    needed: usize,
+    /// Those that came lately.
+    proven: usize,
+}
+
+impl Frames {
+    /// Notes that a frame comes that is `needed` long, and whether the one
+    /// before it is `done`. Returns how much room it gets at once.
+    fn next(&mut self, done: bool, needed: usize) -> usize {
+        if done {
+            self.proven = self.needed.min(PROVEN).max(self.proven / 2);
+        }
+        self.needed = needed;
+        self.proven
+    }
 }
 
 /// Writes what the session answered. A write is not interrupted by
@@ -959,17 +990,17 @@ fn wake_at(session: &Session) -> Instant {
 }
 
 /// Makes room in `input` to read towards `needed` bytes. The buffer grows
-/// towards a large frame as its bytes arrive, at most fourfold per read, not
-/// all at once on the word of a header, and no further than the frame. Once
-/// the frame is done it shrinks back to what is left: each connection has
-/// such a buffer, and no budget counts them.
-fn make_room(input: &mut Vec<u8>, needed: usize) {
-    if input.len() < input.capacity() / 4 {
+/// towards a large frame as its bytes arrive, at most fourfold per read or to
+/// what is `proven`, not all at once on the word of a header, and no further
+/// than the frame. Once the frame is done it shrinks back to what is left:
+/// each connection has such a buffer, and no budget counts them.
+fn make_room(input: &mut Vec<u8>, needed: usize, proven: usize) {
+    if input.len().max(needed.min(proven)) < input.capacity() / 4 {
         input.shrink_to(READ_BUFFER.max(input.len()));
     }
     let room = needed
         .saturating_sub(input.len())
-        .min(READ_BUFFER.max(3 * input.len()));
+        .min(READ_BUFFER.max(3 * input.len()).max(proven));
     input.reserve_exact(room);
 }
 

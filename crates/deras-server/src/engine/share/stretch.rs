@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use deras_core::subject::{self, FilterBuffers, FilterError, Filtered};
 use deras_io::Fs;
-use deras_proto::batch::{self, BatchError, BatchView, Decoded, Layout, Limits};
+use deras_proto::batch::{self, BatchError, BatchView, Layout, Limits};
 use deras_proto::{Offset, PartitionUid};
 use deras_storage::{Damage, SegmentCache, StorageError, TailCache};
 
@@ -128,7 +128,7 @@ impl Stretches {
             Err(error) => return Found::Failed(error),
         }
         stretch.max_bytes = max_bytes;
-        stretch.split(partition);
+        stretch.split();
         let keep = Keep {
             filter: None,
             cut: home.cut,
@@ -241,11 +241,10 @@ impl Stretches {
 
 impl Stretch {
     /// Finds the batches in what was read.
-    fn split(&mut self, partition: PartitionUid) {
+    fn split(&mut self) {
         let mut at = 0;
-        while let Ok(Decoded::Batch(view, len)) =
-            batch::decode(&self.data[at..], partition, &Limits::DEFAULT)
-        {
+        // Every batch was checked when it came in or was read from the file.
+        while let Some((view, len)) = batch::next_again(&self.data[at..]) {
             let base = view.base_offset().get();
             self.batches.push(Held {
                 base,

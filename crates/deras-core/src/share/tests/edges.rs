@@ -265,11 +265,49 @@ fn messages_without_a_key_have_nothing_to_do_with_each_other() {
     for id in 1..=4 {
         world.attach(id, 1);
     }
-    let handed = world.fill();
+    let mut handed = runs(&world.fill());
+    // Whose turn is first is drawn.
+    for run in &mut handed {
+        run.0 = 0;
+    }
     assert_eq!(
-        runs(&handed),
-        [(1, 0, 0, 1), (2, 1, 1, 1), (3, 2, 2, 1), (4, 3, 3, 1)]
+        handed,
+        [(0, 0, 0, 1), (0, 1, 1, 1), (0, 2, 2, 1), (0, 3, 3, 1)]
     );
+}
+
+/// The partitions of a stream do not all give their next message to the same
+/// consumer.
+#[test]
+fn groups_begin_with_different_consumers() {
+    let first = |seed| {
+        let mut group = Group::new(GroupConfig::DEFAULT, 0, seed);
+        for id in 0..8 {
+            let consumer = Consumer {
+                id,
+                records: 1,
+                bytes: u64::MAX,
+                lock: GroupConfig::DEFAULT.lock_min,
+            };
+            group.attach(consumer).unwrap();
+        }
+        let meta = Meta {
+            size: 1,
+            key: None,
+            deliver_at_ms: 0,
+            expires_at_ms: 0,
+        };
+        for offset in 0..8 {
+            group.load(offset, Some(&meta), Instant::ZERO, 0);
+        }
+        let mut handed = Vec::new();
+        group.fill(Instant::ZERO, 0, &mut handed);
+        let everybody: BTreeSet<_> = handed.iter().map(|run| run.consumer).collect();
+        assert_eq!(everybody.len(), 8, "each has its turn");
+        handed[0].consumer
+    };
+    let firsts: BTreeSet<_> = (0..16).map(first).collect();
+    assert!(firsts.len() > 4, "{firsts:?}");
 }
 
 #[test]

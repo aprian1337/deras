@@ -35,7 +35,7 @@ seed 7: stream catalog: 239 steps, trace 30344f0d23a62be3
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
 seed 7: serving: 406 steps, trace 1cb9b044674e7b8e
-seed 7: share groups: 350 steps, trace 6727ea53f52213a2
+seed 7: share groups: 549 steps, trace 5883bd97d1f18ddd
 seed 7: consumer groups: 645 steps, trace 89436f66f6459fc4
 seed 7: stream limits: 100 steps, trace c126402673723a8b
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94

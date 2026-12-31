@@ -37,7 +37,7 @@ A queue between two shards has a fixed length too. When one is full the request 
 
 ## Talking to the kernel
 
-On Linux the node reads and writes files and sockets through `io_uring`: it hands the kernel a batch of work and collects the results, with few system calls. Where that is not allowed, as under Docker's default profile, it uses the older polling interface, warns once in its log, and does the same work with more CPU. [`runtime.driver`](@/docs/reference/configuration.md#runtimedriver) picks one.
+On Linux the node reads and writes files and sockets through `io_uring`: it hands the kernel a batch of work and collects the results, with few system calls. From kernel 5.19 on, the kernel waits with its own part of that work until the shard enters it, instead of interrupting the shard. Where that is not allowed, as under Docker's default profile, it uses the older polling interface, warns once in its log, and does the same work with more CPU. [`runtime.driver`](@/docs/reference/configuration.md#runtimedriver) picks one.
 
 ## A stuck shard is noticed
 

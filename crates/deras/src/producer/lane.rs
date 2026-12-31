@@ -67,6 +67,8 @@ struct Pile {
     /// oldest first, for a flush to wait for.
     unsettled: VecDeque<Arc<Fate>>,
     closed: bool,
+    /// How long the last batch became, as a guess at the next.
+    typical: usize,
 }
 
 /// One partition of a producer.
@@ -152,7 +154,7 @@ impl Lane {
             open.room.merge(room);
             open.fate.delivery(index)
         } else {
-            let mut builder = BatchBuilder::new();
+            let mut builder = BatchBuilder::with_capacity(room_for(pile.typical, limit.bytes));
             let index = builder.push(&record, headers).map_err(invalid)?;
             let fate = Fate::new(self.index, Arc::clone(reports));
             let delivery = fate.delivery(index);
@@ -213,7 +215,10 @@ impl Lane {
 
 impl Pile {
     fn seal(&mut self) {
-        self.sealed.extend(self.open.take());
+        if let Some(open) = self.open.take() {
+            self.typical = open.builder.batch_len();
+            self.sealed.push_back(open);
+        }
     }
 
     fn forget_settled(&mut self) {
@@ -231,7 +236,10 @@ impl Pile {
     }
 
     fn pop(&mut self) -> Option<Open> {
-        self.sealed.pop_front().or_else(|| self.open.take())
+        if self.sealed.is_empty() {
+            self.seal();
+        }
+        self.sealed.pop_front()
     }
 }
 
@@ -927,6 +935,12 @@ async fn first_of(answers: &mut [Awaited]) -> (usize, Result<Incoming, Error>) {
         Poll::Pending
     })
     .await
+}
+
+/// The bytes a batch begins with where others had `typical` of them. One that
+/// grows is copied many times over.
+fn room_for(typical: usize, most: usize) -> usize {
+    (typical + typical / 4).min(most)
 }
 
 #[cfg(test)]

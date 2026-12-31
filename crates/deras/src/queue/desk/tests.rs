@@ -44,7 +44,8 @@ struct World {
     seat: u64,
     /// What was handed out and did not arrive.
     pushes: VecDeque<(u64, u32)>,
-    request: Option<Request>,
+    /// The oldest first.
+    requests: VecDeque<Request>,
     work: Vec<Work>,
     /// What each waiter waits for: a message, and whether it is an ack.
     asked: Vec<(u64, bool)>,
@@ -133,7 +134,7 @@ impl World {
             now: 0,
             seat: 0,
             pushes: VecDeque::new(),
-            request: None,
+            requests: VecDeque::new(),
             work: Vec::new(),
             asked: Vec::new(),
             heard: BTreeMap::new(),
@@ -221,7 +222,7 @@ impl World {
         let Some(place) = self.pushes.pop_front() else {
             return;
         };
-        if let Some(request) = &mut self.request {
+        for request in &mut self.requests {
             request.before = request.before.saturating_sub(1);
         }
         let mut told = Vec::new();
@@ -301,12 +302,12 @@ impl World {
 
     fn send(&mut self) {
         let now = self.client_now();
-        if self.request.is_none() && self.desk.wants_to_send(now) {
+        if self.desk.wants_to_send(now) {
             let mut told = Vec::new();
             let lines = self.desk.next(now, &mut told);
             self.note(told);
             if !lines.is_empty() {
-                self.request = Some(Request {
+                self.requests.push_back(Request {
                     lines,
                     lost: None,
                     before: 0,
@@ -317,7 +318,7 @@ impl World {
 
     fn reach(&mut self) {
         let now = self.server_now();
-        let Some(request) = self.request.as_mut().filter(|r| r.lost.is_none()) else {
+        let Some(request) = self.requests.iter_mut().find(|r| r.lost.is_none()) else {
             return;
         };
         let mut lost = Vec::new();
@@ -357,10 +358,10 @@ impl World {
     }
 
     fn answer(&mut self, comes: bool) {
-        while comes && self.request.as_ref().is_some_and(|r| r.before > 0) {
+        while comes && self.requests.front().is_some_and(|r| r.before > 0) {
             self.arrive();
         }
-        let Some(request) = self.request.take() else {
+        let Some(request) = self.requests.pop_front() else {
             return;
         };
         let mut told = Vec::new();
@@ -428,7 +429,7 @@ impl World {
             Op::Reattach => {
                 self.group.detach(self.seat, false);
                 self.pushes.clear();
-                if let Some(request) = &mut self.request {
+                for request in &mut self.requests {
                     request.before = 0;
                 }
                 self.attach();
@@ -437,7 +438,11 @@ impl World {
             Op::OtherAcks => self.other_acks(),
             Op::ReleaseUntaken => self.desk.release_untaken(),
         }
-        let known = self.desk.held.values().filter(|h| h.seat != self.desk.seat);
+        let known = self
+            .desk
+            .held
+            .iter()
+            .filter(|(_, h)| h.seat != self.desk.seat);
         assert_eq!(known.count(), self.desk.strangers);
     }
 
@@ -456,8 +461,10 @@ impl World {
             while let Some(at) = self.work.iter().position(|work| work.taken) {
                 self.settle(at, Outcome::Ack);
             }
-            self.reach();
-            self.answer(true);
+            while !self.requests.is_empty() {
+                self.reach();
+                self.answer(true);
+            }
             self.send();
             self.pass(7);
             let stats = self.group.stats();
@@ -534,6 +541,68 @@ fn acks_go_out_as_ranges() {
         .filter(|(_, fate)| *fate != Fate::Counted)
         .collect();
     assert_eq!(lost, [&(1, Fate::Lost { unsure: false })]);
+}
+
+/// Acks do not wait for the answer to those before them, unless they are few,
+/// and everything else does.
+#[test]
+fn only_acks_are_sent_beside_each_other() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work(3 * ENOUGH as u64 + 2, None, now);
+    let ack = |desk: &mut Desk<usize>, at: usize| {
+        assert!(desk.settle(receipts[at], Verdict::Ack, Some(at)).is_ok());
+    };
+    let ranges = |desk: &mut Desk<usize>| {
+        let lines = desk.next(now, &mut Vec::new());
+        let ranges = lines.iter().map(|line| (line.base, line.count));
+        ranges.collect::<Vec<_>>()
+    };
+    ack(&mut desk, 0);
+    assert_eq!(ranges(&mut desk), [(0, 1)], "there is nothing to wait for");
+    (1..ENOUGH).for_each(|at| ack(&mut desk, at));
+    assert_eq!(ranges(&mut desk), [], "too few");
+    ack(&mut desk, ENOUGH);
+    let many = u32::try_from(ENOUGH).unwrap();
+    assert_eq!(ranges(&mut desk), [(1, many)]);
+    // What had no answer goes first, and beside the other as well.
+    let mut told = Vec::new();
+    desk.failed(true, &mut told);
+    (ENOUGH + 1..2 * ENOUGH).for_each(|at| ack(&mut desk, at));
+    assert_eq!(ranges(&mut desk), [(0, 1), (1 + u64::from(many), many - 1)]);
+    let last = receipts[3 * ENOUGH + 1];
+    assert!(desk.settle(last, Verdict::Nack(None), Some(99)).is_ok());
+    (2 * ENOUGH..3 * ENOUGH).for_each(|at| ack(&mut desk, at));
+    assert_eq!(ranges(&mut desk), [], "it goes alone");
+    desk.answered(&[], &mut told);
+    assert_eq!(ranges(&mut desk), []);
+    desk.answered(&[], &mut told);
+    assert_eq!(told.len(), 2 * ENOUGH);
+    assert_eq!(ranges(&mut desk).len(), 2);
+    desk.answered(&[], &mut told);
+    assert!(desk.is_told() && desk.held.len() == 1);
+}
+
+#[test]
+fn only_so_many_requests_are_on_their_way() {
+    let now = Instant::now();
+    let (mut desk, receipts) = at_work((MAX_FLIGHTS as u64 + 2) * ENOUGH as u64, None, now);
+    let mut some = receipts.chunks(ENOUGH);
+    let mut ack = |desk: &mut Desk<usize>| {
+        for &receipt in some.next().into_iter().flatten() {
+            assert!(desk.settle(receipt, Verdict::Ack, None).is_ok());
+        }
+    };
+    for _ in 0..MAX_FLIGHTS {
+        ack(&mut desk);
+        assert!(desk.is_news(), "enough of them");
+        assert_ne!(desk.next(now, &mut Vec::new()).len(), 0);
+    }
+    ack(&mut desk);
+    assert!(!desk.wants_to_send(now));
+    ack(&mut desk);
+    assert!(!desk.is_news(), "whoever sends knows already");
+    desk.answered(&[], &mut Vec::new());
+    assert!(desk.wants_to_send(now));
 }
 
 #[test]

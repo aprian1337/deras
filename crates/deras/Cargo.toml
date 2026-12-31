@@ -19,6 +19,7 @@ bytes.workspace = true
 deras-proto.workspace = true
 fastrand.workspace = true
 futures-core.workspace = true
+futures-util.workspace = true
 opentelemetry = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

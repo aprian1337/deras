@@ -6,7 +6,7 @@
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use deras_proto::api::Delivery;
@@ -14,8 +14,8 @@ use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::desk::{Lanes, Receipt, Verdict};
-use super::station::{Shared, Station, Waiter};
+use super::desk::{Fate, Lanes, Receipt, Verdict};
+use super::station::{Origin, Waiter};
 use crate::config::ConfigError;
 use crate::{Error, Record};
 
@@ -38,13 +38,14 @@ pub struct QueueMessage {
 }
 
 /// What it takes to settle a message.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Ticket {
-    receipt: Receipt,
+    pub(super) receipt: Receipt,
     /// The hash of its key.
-    key: Option<u64>,
-    station: Arc<Station>,
-    shared: Arc<Shared>,
+    pub(super) key: Option<u64>,
+    /// Its place among those that it came with.
+    pub(super) place: usize,
+    pub(super) origin: Arc<Origin>,
 }
 
 impl fmt::Debug for QueueMessage {
@@ -58,24 +59,12 @@ impl fmt::Debug for QueueMessage {
 }
 
 impl QueueMessage {
-    pub(super) fn new(
-        record: Record,
-        delivery: &Delivery,
-        key: Option<u64>,
-        receipt: Receipt,
-        station: Arc<Station>,
-        shared: Arc<Shared>,
-    ) -> Self {
+    pub(super) const fn new(record: Record, delivery: &Delivery, ticket: Ticket) -> Self {
         Self {
             record,
             attempt: delivery.attempt,
             deliveries: delivery.deliveries,
-            ticket: Ticket {
-                receipt,
-                key,
-                station,
-                shared,
-            },
+            ticket,
             given: false,
         }
     }
@@ -130,16 +119,16 @@ impl QueueMessage {
     /// subscription's mode lets several consumers work on a partition, where
     /// "before" means nothing.
     pub fn ack_through(self) -> Settling {
-        if self.ticket.shared.lanes == Lanes::Partition {
+        if self.ticket.origin.shared.lanes == Lanes::Partition {
             return self.settle(Verdict::AckThrough);
         }
-        Settling::failed(
+        Settling(Answer::Failed(
             ConfigError::one(
                 "ack_through",
                 "needs a subscription with the mode `failover` or `exclusive`",
             )
             .into(),
-        )
+        ))
     }
 
     /// The work failed: the message comes again after the wait that the
@@ -180,24 +169,24 @@ impl QueueMessage {
     }
 
     fn renew(&self, lock: Option<Duration>) -> Settling {
-        let Ticket {
-            receipt,
-            station,
-            shared,
-            ..
-        } = &self.ticket;
         let (sender, answer) = oneshot::channel();
-        station.touch(shared, *receipt, lock, Waiter::new(*receipt, sender));
-        Settling(answer)
+        let Ticket {
+            receipt, origin, ..
+        } = &self.ticket;
+        origin
+            .station
+            .touch(*receipt, lock, Waiter::Renewed(sender));
+        Settling(Answer::Renewed(self.ticket.clone(), answer))
     }
 
     fn settle(mut self, verdict: Verdict) -> Settling {
         self.given = false;
-        let receipt = self.ticket.receipt;
-        let (sender, answer) = oneshot::channel();
-        self.ticket
-            .settle(verdict, Some(Waiter::new(receipt, sender)));
-        Settling(answer)
+        let tell = Waiter::Settled {
+            place: self.ticket.place,
+            fates: Arc::clone(&self.ticket.origin.fates),
+        };
+        self.ticket.settle(verdict, Some(tell));
+        Settling(Answer::Settled(self.ticket.clone()))
     }
 
     pub(super) const fn ticket(&self) -> &Ticket {
@@ -208,9 +197,9 @@ impl QueueMessage {
     /// more.
     pub(super) fn give(mut self) -> Option<Self> {
         let Ticket {
-            receipt, station, ..
+            receipt, origin, ..
         } = &self.ticket;
-        self.given = station.desk().take(*receipt, Instant::now());
+        self.given = origin.station.desk().take(*receipt, Instant::now());
         self.given.then_some(self)
     }
 
@@ -224,21 +213,24 @@ impl QueueMessage {
 
 impl Ticket {
     pub(super) fn settle(&self, verdict: Verdict, tell: Option<Waiter>) {
-        self.station
-            .settle(&self.shared, self.receipt, verdict, tell);
+        let Origin {
+            station, shared, ..
+        } = &*self.origin;
+        station.settle(shared, self.receipt, verdict, tell);
     }
 
     /// Whether nobody settled the message yet.
     pub(super) fn is_open(&self) -> bool {
-        self.station.desk().has(self.receipt)
+        self.origin.station.desk().has(self.receipt)
     }
 
     /// What messages that are handled one after the other have in common.
     pub(super) fn lane(&self) -> Option<(u32, u64)> {
-        match self.shared.lanes {
+        let partition = self.origin.station.index;
+        match self.origin.shared.lanes {
             Lanes::None => None,
-            Lanes::Keys => self.key.map(|key| (self.station.index, key)),
-            Lanes::Partition => Some((self.station.index, 0)),
+            Lanes::Keys => self.key.map(|key| (partition, key)),
+            Lanes::Partition => Some((partition, 0)),
         }
     }
 }
@@ -257,22 +249,31 @@ impl Drop for QueueMessage {
 /// any more. An ack that resolves to `Ok` holds: nobody gets the message
 /// again, not even after a crash of the server.
 #[derive(Debug)]
-pub struct Settling(oneshot::Receiver<Result<(), Error>>);
+pub struct Settling(Answer);
 
-impl Settling {
-    fn failed(error: Error) -> Self {
-        let (sender, answer) = oneshot::channel();
-        let _ = sender.send(Err(error));
-        Self(answer)
-    }
+#[derive(Debug)]
+enum Answer {
+    Settled(Ticket),
+    Renewed(Ticket, oneshot::Receiver<Result<Fate, Error>>),
+    Failed(Error),
 }
 
 impl Future for Settling {
     type Output = Result<(), Error>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let answer = std::task::ready!(Pin::new(&mut self.0).poll(cx));
-        Poll::Ready(answer.unwrap_or(Err(Error::Closed)))
+        let (ticket, fate) = match &mut self.0 {
+            Answer::Failed(error) => return Poll::Ready(Err(error.clone())),
+            Answer::Settled(ticket) => {
+                let fate = ready!(ticket.origin.fates.poll(ticket.place, cx));
+                (ticket, fate)
+            }
+            Answer::Renewed(ticket, answer) => {
+                let fate = ready!(Pin::new(answer).poll(cx));
+                (ticket, fate.unwrap_or(Err(Error::Closed)))
+            }
+        };
+        Poll::Ready(ticket.origin.outcome(ticket.receipt.offset, fate))
     }
 }
 

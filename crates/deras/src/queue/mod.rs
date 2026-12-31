@@ -7,8 +7,10 @@ mod balance;
 mod consumer;
 mod dead;
 mod desk;
+mod fates;
 mod message;
 mod run;
+mod shelf;
 mod station;
 
 use deras_proto::error::ErrorCode;
