@@ -106,8 +106,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Between 20 and 30 seeds a second per core, so the 300,000 seeds of each job take about an
-  # hour over four processes. Job 1 also replays the seeds of an open issue.
+  # 14 to 18 seeds a second per core, so the 150,000 seeds of each job take about 40 minutes
+  # over four processes. Job 1 also replays the seeds of an open issue.
   sim:
     name: Simulation (${{ matrix.shard }})
     needs: plan

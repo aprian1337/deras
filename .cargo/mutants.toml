@@ -74,6 +74,17 @@ exclude_re = [
   # so this skips nothing that runs there.
   'replace Notifier::open -> Result<Self, String> with Ok\(Default::default\(\)\)',
   'replace abstract_addr -> io::Result<std::os::unix::net::SocketAddr> with Ok\(Default::default\(\)\)',
+  # The two flags are different bits: | and ^ give the same value.
+  'batch/mod\.rs:\d+:\d+: replace \| with \^$',
+  # These save work that changes nothing: looking for messages of a consumer that has none,
+  # and sorting a list that is in order (column 19).
+  'replace > with >= in Group::detach',
+  'group\.rs:\d+:19: replace > with >= in Group::settle',
+  # A consumer without room that gets a turn is passed over.
+  'replace > with >= in Group::feed',
+  # An empty list, with or without the room of the last one, which the hot path check of the
+  # benchmarks counts.
+  'replace reuse -> Vec<U> with vec!\[\]',
   # A varint's seven bits never meet the bit that says more follow, nor an offset the top bit
   # that marks a lane of its own: | and ^ give the same value.
   "replace \\| with \\^ in Writer<'a>::put",

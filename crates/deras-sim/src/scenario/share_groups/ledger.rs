@@ -149,9 +149,27 @@ pub(super) struct Ledger {
     stories: BTreeMap<Place, Story>,
     /// Copies in the dead-letter stream.
     letters: BTreeMap<Place, u32>,
+    /// How often the node crashed.
+    crashes: u32,
+    /// How often it had, when each message was sent to it.
+    sent: BTreeMap<u64, u32>,
 }
 
 impl Ledger {
+    /// A message is on its way to the node.
+    pub(super) fn sent(&mut self, message: &Message) {
+        self.sent.insert(message.serial, self.crashes);
+    }
+
+    /// What happened to `message`. One that nobody ever got may have lost
+    /// deliveries to crashes too: written down, and never sent.
+    fn story(&self, place: &Place, message: &Message) -> Story {
+        self.stories.get(place).copied().unwrap_or_else(|| Story {
+            crashes: self.crashes - self.sent.get(&message.serial).unwrap_or(&0),
+            ..Story::default()
+        })
+    }
+
     /// A message is in the log at `offset`: what is known of it already
     /// says the same.
     pub(super) fn stored(
@@ -261,6 +279,7 @@ impl Ledger {
             story.out = None;
             story.crashes += 1;
         }
+        self.crashes += 1;
     }
 
     /// A consumer leaves in order: what it has goes back, uncounted, unless
@@ -300,7 +319,7 @@ impl Ledger {
         let message = handed.message;
         self.stored(partition, handed.offset, message)?;
         let rules = &self.rules[sub];
-        let story = self.stories.get(&place).copied().unwrap_or_default();
+        let story = self.story(&place, &message);
         let fail = |why: String| Err(format!("{} at {place:?}: {why}; {story:?}", rules.name));
         if !self.takes(sub, &message) {
             return fail("a message its filter leaves out was handed out".into());
@@ -308,8 +327,10 @@ impl Ledger {
         if matches!(story.fate, Fate::Acked | Fate::Rejected) {
             return fail("it was handed out after it was settled for good".into());
         }
+        // An earlier one of its lane may have taken it back.
+        let taken = story.out.is_some() && self.after_a_lapse(place, &message);
         if let Some((other, _)) = story.out
-            && !self.after_a_lapse(place, &message)
+            && !taken
         {
             return fail(format!("it went to {holder:?} while {other:?} has it"));
         }
@@ -341,7 +362,7 @@ impl Ledger {
         if message.expired(wall_ms) {
             return fail(format!("it was handed out past its time at {wall_ms}"));
         }
-        if story.lapsed {
+        if story.lapsed || taken {
             // It went back, and the later ones of its lane with it.
             self.break_lane(place);
         }
@@ -389,11 +410,7 @@ impl Ledger {
                 *at != offset && self.takes(sub, other) && self.same_lane(sub, message, other)
             })
         {
-            let story = self
-                .stories
-                .get(&(sub, partition, at))
-                .copied()
-                .unwrap_or_default();
+            let story = self.story(&(sub, partition, at), other);
             let with = story.out.map(|(who, _)| who);
             let open = story.fate == Fate::Open
                 && !story.unsure
@@ -427,7 +444,12 @@ impl Ledger {
             return (vec![place], None);
         };
         let max = self.rules[sub].max_deliveries;
-        let open = story.attempt == attempt && story.fate == Fate::Open && story.back == Back::No;
+        // A crash may have cost the word that settled it, so that this one
+        // counts instead.
+        let untold = matches!(story.fate, Fate::Told { .. }) && story.crashes > 0;
+        let open = story.attempt == attempt
+            && (story.fate == Fate::Open || untold)
+            && story.back == Back::No;
         // Once its lock is gone, it is only there to settle while it may be
         // handed out again.
         let message = self.messages.get(&(partition, offset));
@@ -536,7 +558,7 @@ impl Ledger {
     ) -> Result<(), String> {
         let (sub, partition, offset) = place;
         self.stored(partition, offset, message)?;
-        let story = self.stories.get(&place).copied().unwrap_or_default();
+        let story = self.story(&place, &message);
         let rules = &self.rules[sub];
         let right = match reason {
             "rejected" => {
@@ -571,7 +593,7 @@ impl Ledger {
                     continue;
                 }
                 let place = (sub, partition, offset);
-                let story = self.stories.get(&place).copied().unwrap_or_default();
+                let story = self.story(&place, message);
                 let letter = self.letters.contains_key(&place);
                 let spent = story.deliveries + story.crashes >= rules.max_deliveries;
                 let fine = match story.fate {

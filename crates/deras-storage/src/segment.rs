@@ -3023,6 +3023,22 @@ mod tests {
     const P: PartitionUid = PartitionUid::new(5);
 
     #[test]
+    fn a_segment_uses_the_buffers_it_shares() {
+        let fs = deras_io::mem::MemFs::new();
+        let header = SegmentHeader::new(P, Offset::ZERO, Link::new(1), 0);
+        let segment = ActiveSegment::create(&fs, Path::new(""), header, SegmentConfig::DEFAULT);
+        let mut segment = deras_io::mem::block_on(segment).unwrap();
+        let buffers = WriteBuffers::default();
+        let mut buf = buffers.take(1);
+        buf.push(b"before");
+        let at = buf.filled().as_ptr();
+        buffers.give(buf);
+        segment.share(&buffers);
+        segment.stage.push(b"now");
+        assert_eq!(segment.stage.take().buf.filled().as_ptr(), at);
+    }
+
+    #[test]
     fn a_torn_write_is_as_long_as_its_last_byte_says() {
         const CHUNK: usize = scan::SEQUENTIAL_CHUNK;
         let end = 100;

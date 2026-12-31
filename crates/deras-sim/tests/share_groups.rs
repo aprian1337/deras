@@ -79,6 +79,30 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
     ");
 }
 
+/// Seeds that the nightly simulation found, where the checks asked for more
+/// than the node promises (issue #218):
+///
+/// - Every delivery of a message was written down and lost to a crash before
+///   it was sent, so that it ran out of them and nobody ever got it.
+/// - A crash cost a rejection that nobody confirmed, and a late ack counted
+///   in its place.
+/// - A lock ran out that may have ended before, on a full disk, and took the
+///   later messages of its lane back from another consumer.
+#[test]
+fn seeds_the_nightly_run_found_hold() {
+    for seed in [
+        24_981_317_534,
+        24_981_337_401,
+        24_981_419_555,
+        24_981_509_536,
+        24_981_557_213,
+        24_981_579_456,
+    ] {
+        let result = scenario::share_groups(seed).outcome.result;
+        assert!(result.is_ok(), "seed {seed} failed: {result:?}");
+    }
+}
+
 #[test]
 fn a_seed_replays_exactly() {
     let first = scenario::share_groups(7);

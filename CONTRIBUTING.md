@@ -208,7 +208,7 @@ Pull requests run short versions of the long checks. Every night, `.github/workf
 
 | Check | Each night |
 | --- | --- |
-| Simulation | 1.2 million seeds that no earlier night ran, in four jobs, each using every core |
+| Simulation | 1.2 million seeds that no earlier night ran, in eight jobs, each using every core |
 | Fuzzing | 30 minutes per target on every core, starting from the corpus the earlier nights grew |
 | Crash tests | 5,000 kill cycles and 2,000 power-loss cycles for each of ext4 and XFS with each compio driver |
 | Mutation testing | Sundays: every mutant of `deras-storage`, `deras-core`, and `deras-proto` |

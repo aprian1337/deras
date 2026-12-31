@@ -58,6 +58,7 @@ jobs:
           output: lychee/report.md
           args: >-
             --no-progress
+            --root-dir '${{ github.workspace }}/site/dist'
             --max-retries 3
             --retry-wait-time 5
             --timeout 30
@@ -91,7 +92,7 @@ jobs:
             echo "Fix or remove each one; this issue closes itself on the first run where every link works."
             echo
             cat lychee/report.md
-          } > body.md
+          } | head -c 60000 > body.md # an issue holds 65,536 characters
           if [ -n "$number" ]; then
             gh api -X PATCH "repos/$REPOSITORY/issues/$number" -F body=@body.md > /dev/null
             echo "updated #$number"
