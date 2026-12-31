@@ -81,6 +81,9 @@ const RETENTION_INTERVAL: core::time::Duration = core::time::Duration::from_secs
 /// goes once nobody writes to them any more.
 const IDLE_INTERVAL: core::time::Duration = core::time::Duration::from_mins(1);
 
+/// The most pushes that one step makes to a subscription.
+const PUSHES: usize = 4;
+
 /// What a read brings at most while more than
 /// [`DataConfig::max_unsent_bytes`] is on its way to readers.
 const SMALL_READ: usize = 64 * 1024;
@@ -1669,7 +1672,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
         self.tell_failures();
         self.let_go();
-        self.push(now).await;
+        // What a commit made ready can be more than one push takes, and the
+        // next step may have to wait for another commit first.
+        for _ in 0..PUSHES {
+            let done = self.done.len();
+            self.push(now).await;
+            if self.done.len() == done {
+                break;
+            }
+        }
         self.finish(now, wall_ms).await;
         // Reads started above reach the file system when first polled.
         self.land().await;
@@ -2264,7 +2275,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     }
 
     /// Pushes to each subscription with credits and batches to send, one
-    /// push each per step so that no subscription keeps the shard busy.
+    /// push each, so that no subscription keeps the shard busy.
     async fn push(&mut self, now: Instant) {
         let max_push = self.config.max_push_bytes as usize;
         for (&uid, served) in &mut self.served {
