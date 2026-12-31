@@ -7,13 +7,15 @@
 
 use std::ops::Range;
 
+use deras_core::subject::FilterBuffers;
 use deras_io::Fs;
 use deras_proto::batch::{self, BatchView, Decoded, Limits};
 use deras_proto::{Offset, PartitionUid};
-use deras_storage::{Damage, PartitionLog, SegmentCache, StorageError, TailCache};
+use deras_storage::{Damage, SegmentCache, StorageError, TailCache};
 
+use super::Home;
 use crate::engine::cold::ColdReads;
-use crate::engine::data::read_log;
+use crate::engine::data::{Failure, Keep, read_log};
 
 /// Bytes read at a time, unless one batch is larger.
 const READ_BYTES: usize = 262_144;
@@ -32,13 +34,18 @@ pub(in crate::engine) struct Stretch {
     partition: Option<PartitionUid>,
     data: Vec<u8>,
     batches: Vec<Held>,
+    /// Batches cut to what is there, reused.
+    sifted: Vec<u8>,
 }
 
 #[derive(Debug)]
 struct Held {
     base: u64,
     last: u64,
+    /// Where it is in the data: nowhere, if nothing of it is there any more.
     at: Range<usize>,
+    /// Whether some of its records are not there any more.
+    has_gaps: bool,
 }
 
 /// What the log says at an offset.
@@ -46,6 +53,8 @@ struct Held {
 pub(super) enum Found {
     /// The batch with this index of the stretch holds it.
     Here(usize),
+    /// Nothing is there before this offset, though the log has it.
+    Nothing(u64),
     /// Its blocks are being read from the disk.
     Later,
     /// The disk damaged it.
@@ -54,6 +63,8 @@ pub(super) enum Found {
     Gone,
     /// The log cannot be read.
     Failed(StorageError),
+    /// What was read cannot be cut to what is there.
+    Unfit(Failure),
 }
 
 impl Stretch {
@@ -67,14 +78,16 @@ impl Stretch {
     /// already. `tries` counts the reads that had to wait for the disk.
     pub(super) async fn find<S: Fs + Clone>(
         &mut self,
-        log: &mut PartitionLog<S>,
+        home: &mut Home<'_, S>,
         offset: u64,
         reads: &mut Reads<'_>,
+        (scratch, buffers): (&mut Vec<u8>, &mut FilterBuffers),
         tries: &mut u8,
     ) -> Found {
+        let log = &mut *home.log;
         let known = self.partition == Some(log.partition());
         if let Some(at) = self.position(offset).filter(|_| known) {
-            return Found::Here(at);
+            return self.found(at);
         }
         self.clear();
         self.partition = Some(log.partition());
@@ -100,10 +113,64 @@ impl Stretch {
                 base,
                 last: base.saturating_add_signed(view.last_offset_delta().into()),
                 at: at..at + len,
+                has_gaps: false,
             });
             at += len;
         }
-        self.position(offset).map_or(Found::Gone, Found::Here)
+        let keep = Keep {
+            filter: None,
+            cut: home.cut,
+        };
+        if !keep.has_all_from(from)
+            && let Err(failure) = self.sift(keep, log.partition(), scratch, buffers)
+        {
+            self.clear();
+            return Found::Unfit(failure);
+        }
+        self.position(offset)
+            .map_or(Found::Gone, |at| self.found(at))
+    }
+
+    fn found(&self, at: usize) -> Found {
+        let held = &self.batches[at];
+        if held.at.is_empty() {
+            Found::Nothing(held.last + 1)
+        } else {
+            Found::Here(at)
+        }
+    }
+
+    /// Cuts the batches to what is there.
+    fn sift(
+        &mut self,
+        keep: Keep<'_>,
+        partition: PartitionUid,
+        scratch: &mut Vec<u8>,
+        buffers: &mut FilterBuffers,
+    ) -> Result<(), Failure> {
+        self.sifted.clear();
+        for held in &mut self.batches {
+            let (stored, start) = (&self.data[held.at.clone()], self.sifted.len());
+            keep.sift(stored, partition, scratch, buffers, &mut self.sifted)?;
+            held.has_gaps = self.sifted.len() - start != held.at.len();
+            held.at = start..self.sifted.len();
+        }
+        core::mem::swap(&mut self.data, &mut self.sifted);
+        Ok(())
+    }
+
+    /// The offsets of a batch that are there, if that is not all.
+    pub(super) fn offsets(
+        &self,
+        at: usize,
+        partition: PartitionUid,
+        scratch: &mut Vec<u8>,
+    ) -> Option<Vec<u64>> {
+        let held = self.batches.get(at).filter(|held| held.has_gaps)?;
+        let view = self.view(at, partition)?;
+        let records = view.records(scratch, &Limits::DEFAULT).ok()?.flatten();
+        let offset = |delta: i32| held.base.saturating_add_signed(delta.into());
+        Some(records.map(|record| offset(record.offset_delta)).collect())
     }
 
     fn position(&self, offset: u64) -> Option<usize> {

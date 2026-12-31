@@ -38,7 +38,12 @@ impl Client {
         self.one()
     }
 
-    fn consume(&mut self, partition: PartitionUid, sub: SubscriptionUid, records: u32) -> u32 {
+    pub(super) fn consume(
+        &mut self,
+        partition: PartitionUid,
+        sub: SubscriptionUid,
+        records: u32,
+    ) -> u32 {
         let capacity = Credits::new(records, 1 << 20);
         self.send(
             Flags::EMPTY,
@@ -54,7 +59,7 @@ impl Client {
         self.session.receive(at(self.now), &input, &mut self.out);
     }
 
-    fn settle(
+    pub(super) fn settle(
         &mut self,
         flags: Flags,
         (partition, sub): (PartitionUid, SubscriptionUid),
@@ -75,7 +80,7 @@ pub(super) fn created(got: &Got) -> SubscriptionUid {
 }
 
 /// What a push hands out: the first offset, count and attempt of each run.
-fn handed(got: &Got) -> Vec<(u64, u32, u32)> {
+pub(super) fn handed(got: &Got) -> Vec<(u64, u32, u32)> {
     assert_eq!(got.header.kind, Kind::Push);
     let Push::Consume(push) = Push::decode(got.header.api_key, 0, &got.meta).unwrap() else {
         panic!("{got:?}");
@@ -84,7 +89,7 @@ fn handed(got: &Got) -> Vec<(u64, u32, u32)> {
     push.deliveries.iter().map(run).collect()
 }
 
-fn acked(offset: u64, count: u32, attempt: u32) -> Settlement<'static> {
+pub(super) fn acked(offset: u64, count: u32, attempt: u32) -> Settlement<'static> {
     Settlement::new(Offset::new(offset), count, attempt, Verdict::Ack)
 }
 

@@ -215,6 +215,47 @@ fn a_produce_request_names_its_batches_per_partition() {
 }
 
 #[test]
+fn a_produce_may_expect_an_offset_and_learn_another() {
+    let partitions = [ProducePartition::new(PartitionUid::new(1), 1)];
+    let plain = ProduceRequest::new(Acks::Leader, List::new(&partitions));
+    for last in [None, Some(Offset::ZERO), Some(Offset::new(u64::MAX))] {
+        for of in [ExpectOf::Partition, ExpectOf::Subject] {
+            let expect = Expectation::new(of, last);
+            let request = plain.expecting(Some(expect));
+            let mut meta = Vec::new();
+            assert_eq!(round_trip(request, &mut meta).expect, Some(expect));
+            // Its tag, a length, and the value.
+            let value = 2 + if last.is_some() { 8 } else { 0 };
+            assert_eq!(meta.len(), encoded(&plain).len() + 2 + value);
+            assert!(ProduceRequest::decode(&meta[..meta.len() - 1]).is_err());
+        }
+    }
+    let mut meta = encoded(&plain);
+    meta.pop();
+    // A subject that is no subject, and more bytes than there should be.
+    for bad in [&[1, 0, 2, 9, 0][..], &[1, 0, 3, 1, 0, 0]] {
+        let meta = [&meta[..], bad].concat();
+        assert!(ProduceRequest::decode(&meta).is_err(), "{bad:?}");
+    }
+    let meta = [&meta[..], &[1, 7, 1, 0]].concat();
+    assert_eq!(
+        ProduceRequest::decode(&meta),
+        Ok(plain),
+        "of a newer version"
+    );
+
+    let status = Status::OK
+        .with_retry_after_ms(300)
+        .with_shard_hint(ShardId::new(2));
+    let mut answer = ProduceResponse::new(status, List::new(&[]));
+    for last in [None, Some(Offset::new(7))] {
+        answer.last_offset = last;
+        let mut meta = Vec::new();
+        assert_eq!(round_trip(answer, &mut meta), answer);
+    }
+}
+
+#[test]
 fn unknown_tags_are_skipped() {
     // Ping with two tags this build does not know.
     let mut meta = encoded(&PingRequest::new(9));
@@ -563,7 +604,8 @@ fn every_api_is_served_at_version_0() {
     assert_eq!(
         keys,
         [
-            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+            0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+            25
         ]
     );
     for api in SUPPORTED {
@@ -572,7 +614,7 @@ fn every_api_is_served_at_version_0() {
         assert_eq!(ApiVersions::supported(api.key), Some(*api));
     }
     assert_eq!(ApiVersions::supported(ApiKey::AUTHENTICATE), None);
-    assert_eq!(ApiVersions::supported(ApiKey::new(25)), None);
+    assert_eq!(ApiVersions::supported(ApiKey::new(26)), None);
 }
 
 #[test]
@@ -748,7 +790,7 @@ fn api_keys_print_their_names() {
     assert_eq!(ApiKey::new(500).to_string(), "api 500");
     assert_eq!(ApiKey::new(500).name(), None);
     assert_eq!(ApiKey::AUTHENTICATE.name(), Some("Authenticate"));
-    let names: Vec<_> = (0..25)
+    let names: Vec<_> = (0..26)
         .map(|key| ApiKey::new(key).name().unwrap())
         .collect();
     assert_eq!(
@@ -779,6 +821,7 @@ fn api_keys_print_their_names() {
             "GroupHeartbeat",
             "Commit",
             "SeekSubscription",
+            "PurgeStream",
         ]
     );
 }
@@ -1195,8 +1238,7 @@ proptest! {
                     message.as_deref(),
                     Offset::new(*base),
                     *time,
-                    Offset::new(*start),
-                )
+                    Offset::new(*start))
             })
             .collect();
         let mut meta = Vec::new();

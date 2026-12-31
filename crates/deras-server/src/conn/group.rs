@@ -186,7 +186,7 @@ impl Session {
 
     /// Sends work with one answer to the shard that has `partition`, wherever
     /// that is.
-    fn once(
+    pub(super) fn once(
         &mut self,
         header: &Header,
         partition: PartitionUid,

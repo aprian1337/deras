@@ -87,6 +87,7 @@ fn shard() -> Partitions<MemFs, u32> {
             subjects: vec![Pattern::new("orders.>").unwrap_or_else(|e| panic!("{e}"))],
             explicit: Explicit::default(),
             settings: StreamSettings::default(),
+            limits: Arc::default(),
             partitions: Vec::new(),
             subscriptions: Vec::new(),
             dead_letters: Vec::new(),
@@ -118,6 +119,7 @@ fn round(busy: &mut Busy) {
             acks: Acks::Quorum,
             batches,
             count: 1,
+            expect: None,
         });
         let _ = busy.shard.submit(op, u32::try_from(i).unwrap_or(0));
     }

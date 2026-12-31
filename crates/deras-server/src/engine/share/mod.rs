@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use deras_core::cut::Cut;
 use deras_core::share::journal::{Change, Image, Images, Range, Writer};
 use deras_core::share::{self, AttachError, Consumer, Counts, Group, Handed, How, Mode};
 use deras_core::subject::{FilterBuffers, SubjectFilter};
@@ -287,6 +288,8 @@ pub(super) struct Shares<S: Fs, R> {
 pub(super) struct Home<'a, S: Fs + Clone> {
     pub(super) log: &'a mut PartitionLog<S>,
     pub(super) stream: &'a StreamView,
+    /// What is there of the log, if not all of it.
+    pub(super) cut: Option<&'a Cut>,
 }
 
 impl<S: Fs + Clone, R> Shares<S, R> {
@@ -863,7 +866,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
     // ---- a step ----
 
     /// Moves every group on, and appends what changed to the journal.
-    pub(super) async fn advance(&mut self, home: Home<'_, S>, shard: &mut Shard<'_, R>) {
+    pub(super) async fn advance(&mut self, mut home: Home<'_, S>, shard: &mut Shard<'_, R>) {
         self.active = false;
         self.unfinished = true;
         if self.rests_until.is_some_and(|at| at > shard.now) {
@@ -875,7 +878,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         for member in self.groups.values_mut() {
             member.group.tick(shard.now);
             member.group.remove_below(home.log.start_offset().get());
-            let looked = member.look(home.log, shard).await;
+            let looked = member.look(&mut home, shard).await;
             self.active |= looked.more;
             self.damaged |= looked.damaged;
             if let Some(failure) = looked.failure {
@@ -938,7 +941,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
     }
 
     /// Lets out what the journal has now.
-    pub(super) async fn finish(&mut self, home: Home<'_, S>, shard: &mut Shard<'_, R>) {
+    pub(super) async fn finish(&mut self, mut home: Home<'_, S>, shard: &mut Shard<'_, R>) {
         self.unfinished = false;
         self.deliver = false;
         if let Some(Err(error)) = self.written.take() {
@@ -958,7 +961,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                 debug_assert!(!member.group.has_changes(), "all is written");
                 member.written = *member.group.counts();
             }
-            let delivered = member.deliver(home.log, end, shard).await;
+            let delivered = member.deliver(&mut home, end, shard).await;
             self.deliver |= delivered.more;
             self.held_back |= delivered.held_back;
             self.active |= delivered.lost;
@@ -967,7 +970,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                 member.end_seats(&failure, shard.done);
                 self.active = true;
             }
-            let buried = member.bury(home.log, home.stream, shard).await;
+            let buried = member.bury(&mut home, shard).await;
             self.active |= buried;
         }
         for (&subscription, team) in &mut self.teams {
@@ -1096,7 +1099,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         let Some(index) = stream.index_of(self.partition) else {
             return;
         };
-        let end = log.committed_offset().get();
+        let (start, end) = (log.start_offset().get(), log.committed_offset().get());
         for member in self.groups.values() {
             let stats = member.group.stats();
             let known = stats.available + stats.in_flight + stats.waiting + stats.dying;
@@ -1113,7 +1116,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         for team in self.teams.values() {
             if let Some(standings) = team.view.standings.get(index) {
-                standings.set(team.standing(end));
+                standings.set(team.standing(start, end));
             }
         }
     }
@@ -1172,7 +1175,7 @@ impl<R: Clone> Member<R> {
     /// Reads the log on for as long as the group can use more messages.
     async fn look<S: Fs + Clone>(
         &mut self,
-        log: &mut PartitionLog<S>,
+        home: &mut Home<'_, S>,
         shard: &mut Shard<'_, R>,
     ) -> Looked {
         let mut looked = Looked::default();
@@ -1182,25 +1185,35 @@ impl<R: Clone> Member<R> {
             if self.group.strays() >= OWN_STRAYS && shard.waiting.is_spent() {
                 break;
             }
-            if from >= log.committed_offset().get() {
+            if from >= home.log.committed_offset().get() {
                 break;
             }
             if left == 0 {
                 looked.more = true;
                 break;
             }
-            let found = shard
-                .stretch
-                .find(log, from, &mut shard.reads, &mut self.tries);
+            let found = shard.stretch.find(
+                home,
+                from,
+                &mut shard.reads,
+                (&mut *shard.scratch, &mut *shard.buffers),
+                &mut self.tries,
+            );
             match found.await {
                 Found::Here(at) => {
                     left = left.saturating_sub(shard.stretch.batch(at).2.len());
-                    self.load(at, log.partition(), shard);
+                    self.load(at, home.log.partition(), shard);
                     self.claim(shard.waiting);
                 }
+                // They are gone, and count for nobody.
+                Found::Nothing(next) => self.group.skip_to(next),
                 Found::Damaged(damage) => {
                     self.lose(from, &damage);
                     looked.damaged = true;
+                }
+                Found::Unfit(failure) => {
+                    looked.failure = Some(failure);
+                    break;
                 }
                 Found::Failed(error) => {
                     looked.failure = Some(storage_failure(&error));

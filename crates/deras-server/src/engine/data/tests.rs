@@ -19,6 +19,8 @@ use deras_storage::{LogConfig, Partition, PartitionConfig, TailCache};
 use super::*;
 use crate::engine::sample::{self, From};
 
+mod keep;
+
 const P: PartitionUid = PartitionUid::new(0x88);
 const WALL: i64 = 1_700_000_000_000;
 
@@ -30,6 +32,7 @@ fn stream(settings: StreamSettings) -> Arc<StreamView> {
         subjects: vec![Pattern::new("orders.>").unwrap()],
         explicit: Explicit::default(),
         settings,
+        limits: Arc::default(),
         partitions: Vec::new(),
         subscriptions: Vec::new(),
         dead_letters: Vec::new(),
@@ -110,6 +113,7 @@ fn produce(batches: &[Vec<u8>]) -> DataOp {
         acks: Acks::Quorum,
         batches: batches.concat(),
         count: u32::try_from(batches.len()).unwrap(),
+        expect: None,
     })
 }
 
@@ -430,7 +434,7 @@ fn a_watch_fires_when_data_comes_and_expires_when_none_does() {
         step(&mut shard, 400).is_empty(),
         "the cancelled watch is quiet"
     );
-    assert_eq!(shard.next_deadline(), None);
+    assert_eq!(shard.next_request_deadline(), None);
     // A watch on data that is already there answers at once.
     shard.submit(watch(0, 900, 4), 13).unwrap();
     assert_eq!(step(&mut shard, 401), [(13, Done::Watched { fired: true })]);
@@ -657,7 +661,7 @@ fn an_interval_policy_syncs_when_due_without_new_work() {
     let fsyncs = shard.served[&P].partition.log().stats().fsyncs;
     step(&mut shard, 60);
     assert_eq!(shard.served[&P].partition.log().stats().fsyncs, fsyncs + 1);
-    assert_eq!(shard.next_deadline(), None);
+    assert_eq!(shard.next_request_deadline(), None);
 }
 
 #[test]
@@ -966,6 +970,7 @@ fn a_failed_produce_reports_no_append_time() {
                 acks: Acks::Quorum,
                 batches: orders(1),
                 count: 1,
+                expect: None,
             }),
             1,
         )
@@ -1144,7 +1149,7 @@ fn a_failed_sync_leaves_no_work_behind() {
     step(&mut shard, 60);
     // Rule 7: the partition is done, and nothing is left to retry.
     assert!(!shard.has_work(at(1_000)));
-    assert_eq!(shard.next_deadline(), None);
+    assert_eq!(shard.next_request_deadline(), None);
     shard.submit(produce(&[orders(1)]), 2).unwrap();
     let done = step(&mut shard, 1_000);
     assert_eq!(code(&done[0].1), Some(ErrorCode::STORAGE_ERROR));
@@ -1367,9 +1372,17 @@ fn retention_by_time_follows_the_streams_newest_settings() {
     let removed = shard.removed();
     assert_eq!(removed.len(), 1, "{removed:?}");
     assert_eq!(removed[0].reason, RetentionReason::Time);
-    // Every sealed segment is gone; the active one always stays.
-    assert_eq!(shard.served[&P].partition.log().segment_count(), 1);
     assert_eq!(removed[0].segments, segments as u64 - 1);
+    let end = shard.committed(P).unwrap();
+    // The newest one goes as well, once nobody wrote to it for a minute.
+    for i in 1..=3 {
+        step(&mut shard, 3_605_000 + i * 60_000);
+    }
+    assert_eq!(shard.removed()[0].segments, segments as u64);
+    let log = shard.served[&P].partition.log();
+    assert_eq!(log.segment_count(), 1);
+    assert_eq!((log.start_offset(), log.size_bytes()), (end, 0));
+    assert_eq!(shard.offsets(P), Some((end, end)));
 }
 
 /// A stream that keeps little starts segments sooner, from when its
@@ -1431,6 +1444,8 @@ fn removals_are_counted_per_stream_and_reason() {
         turn: None,
         idle: 0,
         removed: Vec::new(),
+        dropped: Vec::new(),
+        idle_at: Instant::ZERO,
         errors: 0,
     };
     let (a, b) = (StreamUid::new(1), StreamUid::new(2));
@@ -1495,7 +1510,14 @@ fn retention_waits_its_interval_after_a_pass_with_nothing_due() {
 fn the_next_deadline_counts_retention_only_where_it_can_remove() {
     let mut idle = default_shard();
     step(&mut idle, 10);
-    assert_eq!(idle.next_deadline(), None, "one segment: nothing to remove");
+    assert_eq!(idle.next_deadline(), None, "nothing in it to remove");
+    idle.submit(produce(&[orders(1)]), 1).unwrap();
+    step(&mut idle, 20);
+    assert_eq!(
+        idle.next_deadline(),
+        Some(at(60_010)),
+        "the only segment goes once nobody writes to it: it is looked at each minute"
+    );
 
     let mut shard = shard_with_segments(&MemFs::new(), StreamSettings::default());
     step(&mut shard, 3_600_000);
@@ -1512,6 +1534,33 @@ fn the_next_deadline_counts_retention_only_where_it_can_remove() {
     let unlimited = stream(unlimited);
     shard.update_streams(|_| Some(&unlimited), at(0));
     assert_eq!(shard.next_deadline(), None, "no limit: nothing to remove");
+    let follows = shard.served[&P].keeper.is_some();
+    assert!(!follows, "no limits for subjects: nothing to follow");
+}
+
+/// What was purged leaves the disk, also where a stream keeps everything.
+#[test]
+fn a_purge_removes_segments_without_a_limit() {
+    let mut unlimited = StreamSettings::default();
+    unlimited.retention_ms = None;
+    unlimited.retention_bytes = None;
+    let mut shard = shard_with_segments(&MemFs::new(), unlimited);
+    let end = shard.committed(P).unwrap();
+    let purge = EraseOp {
+        partition: P,
+        to: Position::Offset(end),
+        pattern: None,
+    };
+    shard.submit(DataOp::Erase(purge), 1).unwrap();
+    // As fast as the disk budget lets it.
+    for i in 0..200 {
+        step(&mut shard, 50 + i * 10);
+    }
+    assert_eq!(shard.offsets(P), Some((end, end)));
+    let served = &shard.served[&P];
+    let log = served.partition.log();
+    assert_eq!((log.segment_count(), log.size_bytes()), (1, 0));
+    assert!(served.keeper.is_none(), "it hides nothing any more");
 }
 
 /// Free space is read when the check interval says so, not on every
@@ -1993,8 +2042,10 @@ fn damage_batch(fs: &MemFs, index: u64, len: usize) {
 /// and none in its caches, and how long each batch is.
 fn ten_batches_on_disk(config: DataConfig) -> (MemFs, Partitions<MemFs, u32>, usize) {
     let fs = MemFs::new();
-    let settings = StreamSettings::default;
-    let mut shard = shard_on(&fs, config, settings(), LogConfig::DEFAULT);
+    // It keeps messages for ever, so nothing but the scrubber is ever due.
+    let mut settings = StreamSettings::default();
+    settings.retention_ms = None;
+    let mut shard = shard_on(&fs, config, settings, LogConfig::DEFAULT);
     let batch = orders(1);
     for _ in 0..10 {
         shard
@@ -2009,7 +2060,7 @@ fn ten_batches_on_disk(config: DataConfig) -> (MemFs, Partitions<MemFs, u32>, us
         uid: P,
         dir: "p".into(),
         log: LogConfig::DEFAULT,
-        stream: stream(settings()),
+        stream: stream(settings),
         offsets: Arc::new(Offsets::new()),
     };
     block_on(shard.open(open, WALL, at(0))).unwrap();
@@ -2132,7 +2183,7 @@ fn the_scrubber_finds_damage_nobody_read_within_its_budget() {
     let (fs, mut shard, len) = ten_batches_on_disk(config);
     // A second partition, so that a pass has more than one turn.
     let q = PartitionUid::new(P.get() + 1);
-    let other = stream(StreamSettings::default());
+    let other = Arc::clone(&shard.served[&P].stream);
     open_another(&mut shard, &fs, (q, "q"), other, LogConfig::DEFAULT);
     damage_batch(&fs, 4, len);
     // It starts a minute after the shard does.
@@ -2237,4 +2288,38 @@ fn a_partition_that_cannot_be_closed_is_counted() {
     fs.faults().fail_next_sync(std::io::ErrorKind::Other);
     shard.submit(produce(&[orders(1)]), 1).unwrap();
     assert_eq!(block_on(shard.stop(&stopping(), at(1), WALL)), 1);
+}
+
+/// Whoever asked for something hears that nobody took it.
+#[test]
+fn what_is_refused_before_it_runs_is_answered() {
+    let failure = || Failure::new(ErrorCode::STORAGE_FULL, "the shard is busy");
+    let bury = DataOp::bury(P, orders(1), Claim::none());
+    let Some(Done::Produced(done)) = bury.refused(failure()) else {
+        panic!("no answer");
+    };
+    assert_eq!(done.failure, Some(failure()));
+}
+
+/// A partition is quiet once nobody wrote to it for an hour, or for as long
+/// as its stream keeps messages, if that is less.
+#[test]
+fn a_partition_gets_quiet_and_a_message_wakes_it() {
+    let mut seen = Seen::default();
+    let start = Instant::ZERO.saturating_add(Duration::from_secs(9));
+    let mut look = |end, keep_ms, after| {
+        let now = start.saturating_add(after);
+        seen.look(Offset::new(end), NonZeroU64::new(keep_ms), now);
+        seen.quiet.map(Offset::get)
+    };
+    let ms = Duration::from_millis;
+    assert_eq!(look(5, 0, ms(0)), None);
+    assert_eq!(look(5, 0, QUIET_AFTER.saturating_sub(ms(1))), None);
+    assert_eq!(look(5, 0, QUIET_AFTER), Some(5));
+    let day = 24 * 3_600_000;
+    assert_eq!(look(5, day, QUIET_AFTER), Some(5));
+    assert_eq!(look(6, 10, QUIET_AFTER), None);
+    assert_eq!(look(6, 10, QUIET_AFTER + ms(9)), None);
+    assert_eq!(look(6, 10, QUIET_AFTER + ms(10)), Some(6));
+    assert_eq!(look(6, day, QUIET_AFTER + ms(10)), None);
 }

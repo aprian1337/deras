@@ -5,9 +5,9 @@
 
 use super::{
     Arc, BTreeMap, Burial, CommitOp, ConsumeOp, Counts, Done, ErrorCode, Expired, Failure, Fs,
-    HeartbeatOp, Home, Instant, JoinOp, Notice, Offset, PartitionUid, Partitions, Path, PurgeOp,
-    Reads, SeekOp, Served, SettleDone, SettleOp, Shard, Shares, Standing, Starting, StreamUid,
-    StreamView, SubscribeOp, SubscriptionUid, in_lanes,
+    HeartbeatOp, Home, Instant, JoinOp, Keeper, Notice, Offset, PartitionUid, Partitions, Path,
+    PurgeOp, Reads, SeekOp, Served, SettleDone, SettleOp, Shard, Shares, Standing, Starting,
+    StreamUid, StreamView, SubscribeOp, SubscriptionUid, in_lanes,
 };
 
 /// The served partitions, what of the shard their groups work with, and
@@ -339,6 +339,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             let home = Home {
                 log: served.partition.log_mut(),
                 stream: &served.stream,
+                cut: served.keeper.as_deref().map(Keeper::cut),
             };
             // Boxed, so that every step is not as large as this one.
             Box::pin(shares.advance(home, &mut shard)).await;
@@ -363,6 +364,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             let home = Home {
                 log: served.partition.log_mut(),
                 stream: &served.stream,
+                cut: served.keeper.as_deref().map(Keeper::cut),
             };
             Box::pin(shares.finish(home, &mut shard)).await;
             served.start_readers(shard.done);
@@ -410,6 +412,7 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
         let home = Home {
             log,
             stream: &self.stream,
+            cut: self.keeper.as_deref().map(Keeper::cut),
         };
         let result = match &mut self.shares {
             Some(shares) => shares.sync(home, shard).await,
@@ -450,7 +453,8 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
             return;
         };
         for sub in &self.subscriptions {
-            if let Some(group) = sub.group.filter(|_| sub.filter.is_some()) {
+            let leaves_out = sub.filter.is_some() || self.keeper.is_some();
+            if let Some(group) = sub.group.filter(|_| leaves_out) {
                 shares.pass(group, sub.sent.get(), sub.next.get());
             }
         }

@@ -15,14 +15,12 @@ use deras_proto::batch::{
     BatchBuilder, BatchEncoder, Compression, Header, Limits, NewRecord, RecordView, Seal, reserved,
 };
 use deras_proto::{Offset, PartitionUid};
-use deras_storage::PartitionLog;
 
 use super::stretch::Found;
-use super::{Burial, Member, Shard, past};
+use super::{Burial, Home, Member, Shard, past};
 use crate::engine::budget::{Claim, Share};
 use crate::engine::data::{Done, Failure, SubscriptionId, room_for};
 use crate::engine::error::storage_failure;
-use crate::engine::view::StreamView;
 
 /// Dying messages copied in one batch.
 const MAX_BURIED: usize = 100;
@@ -162,16 +160,17 @@ impl<R: Clone> Member<R> {
     /// Pushes to each consumer what it was handed, one push each.
     pub(super) async fn deliver<S: Fs + Clone>(
         &mut self,
-        log: &mut PartitionLog<S>,
+        home: &mut Home<'_, S>,
         end: u64,
         shard: &mut Shard<'_, R>,
     ) -> Delivered {
         let mut delivered = Delivered::default();
+        let partition = home.log.partition();
         let mut seats = core::mem::take(&mut self.seats);
         for seat in &mut seats {
             let waiting = self.waiting(end);
             if seat.out.is_empty() {
-                self.tell(seat, waiting, log.partition(), shard);
+                self.tell(seat, waiting, partition, shard);
                 continue;
             }
             let spent = shard.unsent.is_spent();
@@ -185,7 +184,7 @@ impl<R: Clone> Member<R> {
                 deliveries: Vec::new(),
                 until: None,
             };
-            self.gather(seat, &mut push, room, log, shard, &mut delivered)
+            self.gather(seat, &mut push, room, home, shard, &mut delivered)
                 .await;
             delivered.more |= !seat.out.is_empty() && seat.tries == 0;
             if push.batches == 0 {
@@ -198,7 +197,7 @@ impl<R: Clone> Member<R> {
             let until = push.until.unwrap_or(shard.now);
             let lock = until.saturating_duration_since(shard.now);
             let handed = HandedDone {
-                partition: log.partition(),
+                partition,
                 batch_count: push.batches,
                 lock_ms: u32::try_from(lock.as_millis()).unwrap_or(u32::MAX),
                 ready: waiting,
@@ -259,7 +258,7 @@ impl<R: Clone> Member<R> {
         seat: &mut Seat<R>,
         push: &mut Push,
         room: usize,
-        log: &mut PartitionLog<S>,
+        home: &mut Home<'_, S>,
         shard: &mut Shard<'_, R>,
         delivered: &mut Delivered,
     ) {
@@ -267,11 +266,15 @@ impl<R: Clone> Member<R> {
             if push.data.len() >= room {
                 return;
             }
-            let found = shard
-                .stretch
-                .find(log, first, &mut shard.reads, &mut seat.tries);
+            let found = shard.stretch.find(
+                home,
+                first,
+                &mut shard.reads,
+                (&mut *shard.scratch, &mut *shard.buffers),
+                &mut seat.tries,
+            );
             match found.await {
-                Found::Here(at) => self.add_batch(seat, push, at, log.partition(), shard),
+                Found::Here(at) => self.add_batch(seat, push, at, home.log.partition(), shard),
                 Found::Later => return,
                 Found::Damaged(damage) => {
                     self.lose(first, &damage);
@@ -281,8 +284,22 @@ impl<R: Clone> Member<R> {
                 Found::Gone => {
                     // Retention took it; the group hears of it in the next
                     // step.
-                    drop_below(&mut seat.out, past(first, log.start_offset()));
+                    drop_below(&mut seat.out, past(first, home.log.start_offset()));
                     delivered.lost = true;
+                }
+                Found::Nothing(next) => {
+                    // A limit or a purge took them since.
+                    for out in seat.out.iter().filter(|out| out.range.base < next) {
+                        let last = out.range.last.min(next - 1);
+                        self.group.remove(Range { last, ..out.range });
+                    }
+                    drop_below(&mut seat.out, next);
+                    delivered.lost = true;
+                }
+                Found::Unfit(failure) => {
+                    delivered.failure = Some(failure);
+                    seat.out.clear();
+                    return;
                 }
                 Found::Failed(error) => {
                     delivered.failure = Some(storage_failure(&error));
@@ -302,6 +319,7 @@ impl<R: Clone> Member<R> {
         partition: PartitionUid,
         shard: &mut Shard<'_, R>,
     ) {
+        let there = shard.stretch.offsets(at, partition, shard.scratch);
         let (_, last, bytes) = shard.stretch.batch(at);
         let added = push.deliveries.len();
         while let Some(&out) = seat.out.front().filter(|out| out.range.base <= last) {
@@ -319,6 +337,14 @@ impl<R: Clone> Member<R> {
                 seat.out.insert(at, Out { range: rest, ..out });
             }
             for offset in range.base..=range.last {
+                if there
+                    .as_ref()
+                    .is_some_and(|there| there.binary_search(&offset).is_err())
+                {
+                    // A limit or a purge took it since.
+                    self.group.remove(Range::one(offset));
+                    continue;
+                }
                 // Its lock may have run out meanwhile, or it was taken back.
                 if self.group.is_out(offset, out.attempt) {
                     note(&mut push.deliveries, added, offset, &out);
@@ -359,8 +385,7 @@ impl<R: Clone> Member<R> {
     /// dead-letter stream. Returns whether the group changed.
     pub(super) async fn bury<S: Fs + Clone>(
         &mut self,
-        log: &mut PartitionLog<S>,
-        stream: &StreamView,
+        home: &mut Home<'_, S>,
         shard: &mut Shard<'_, R>,
     ) -> bool {
         if self.burying > 0
@@ -370,7 +395,8 @@ impl<R: Clone> Member<R> {
             return false;
         }
         self.bury_at = None;
-        let index = stream.index_of(log.partition()).unwrap_or(0);
+        let (stream, partition) = (home.stream, home.log.partition());
+        let index = stream.index_of(partition).unwrap_or(0);
         let Some(to) = stream.dead_letters_of(index) else {
             // A stream with that name brings a new view, which wakes the
             // group sooner.
@@ -394,13 +420,17 @@ impl<R: Clone> Member<R> {
                 text,
             };
             let mut tries = u8::MAX;
-            let found = shard
-                .stretch
-                .find(log, offset, &mut shard.reads, &mut tries);
+            let found = shard.stretch.find(
+                home,
+                offset,
+                &mut shard.reads,
+                (&mut *shard.scratch, &mut *shard.buffers),
+                &mut tries,
+            );
             let copied = match found.await {
-                Found::Here(at) => copy(&mut builder, at, log.partition(), &tag, shard),
-                Found::Damaged(_) | Found::Gone => Copied::Lost,
-                Found::Later | Found::Failed(_) => Copied::Not,
+                Found::Here(at) => copy(&mut builder, at, partition, &tag, shard),
+                Found::Damaged(_) | Found::Gone | Found::Nothing(_) => Copied::Lost,
+                Found::Later | Found::Failed(_) | Found::Unfit(_) => Copied::Not,
             };
             match copied {
                 Copied::Yes => offsets.push(offset),
@@ -432,7 +462,7 @@ impl<R: Clone> Member<R> {
         };
         self.burying = offsets.len();
         shard.burials.push(Burial {
-            from: log.partition(),
+            from: partition,
             subscription: self.view.uid,
             offsets,
             to,

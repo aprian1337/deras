@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use deras_core::cut;
 use deras_core::members::{MemberId, Timeouts};
 use deras_core::share::GroupConfig;
 use deras_core::subject::SubjectFilter;
@@ -253,6 +254,8 @@ pub struct StreamView {
     pub explicit: Explicit,
     /// The settings in effect, typed.
     pub settings: StreamSettings,
+    /// How much each of its partitions keeps, exactly.
+    pub limits: Arc<cut::Limits>,
     /// Its partitions, by index.
     pub partitions: Vec<PartitionView>,
     /// Its subscriptions, the oldest first.
@@ -371,6 +374,8 @@ impl View {
                 subjects: meta.subjects.clone(),
                 explicit: meta.settings.clone(),
                 settings: StreamSettings::resolve(&meta.settings),
+                // Checked on the way in.
+                limits: Arc::new(meta.settings.limits().unwrap_or_default()),
                 subscriptions: meta
                     .subscriptions
                     .iter()

@@ -37,6 +37,7 @@ mod describe;
 #[cfg(test)]
 mod e2e;
 mod group;
+mod purge;
 #[cfg(test)]
 mod tests;
 
@@ -49,10 +50,10 @@ use deras_core::subject::SubjectFilter;
 use deras_io::Instant;
 use deras_proto::api::{
     Acks, ApiKey, ApiVersions, CreditRequest, DeleteStreamResponse, DeleteSubscriptionResponse,
-    DescribeStreamRequest, ErrorResponse, FetchPartitionResponse, FetchRequest, FetchResponse,
-    HelloResponse, InitProducerIdResponse, List, MetadataRequest, PingResponse, Position,
-    ProducePartitionResponse, ProduceRequest, ProduceResponse, ProducerIdentity, Request, Status,
-    SubscribePush, SubscribeRequest, SubscribeResponse,
+    DescribeStreamRequest, ErrorResponse, ExpectOf, FetchPartitionResponse, FetchRequest,
+    FetchResponse, HelloResponse, InitProducerIdResponse, List, MetadataRequest, PingResponse,
+    Position, ProducePartitionResponse, ProduceRequest, ProduceResponse, ProducerIdentity, Request,
+    Status, SubscribePush, SubscribeRequest, SubscribeResponse,
 };
 use deras_proto::batch;
 use deras_proto::error::ErrorCode;
@@ -63,8 +64,8 @@ use deras_proto::frame::{
 use deras_proto::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid, SubscriptionUid};
 
 use crate::engine::{
-    Budget, DataOp, Done, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp, SubscriptionId,
-    View,
+    Budget, DataOp, Done, Expect, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp,
+    SubscriptionId, View, last_offset,
 };
 use calls::{Kind as CallKind, Part, Slots};
 
@@ -97,6 +98,7 @@ pub const SERVED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::GROUP_HEARTBEAT, 0, 0),
     ApiVersions::new(ApiKey::COMMIT, 0, 0),
     ApiVersions::new(ApiKey::SEEK_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_STREAM, 0, 0),
 ];
 
 /// The most streams one `Metadata` page may hold, so that a small request
@@ -564,6 +566,7 @@ impl Session {
             Completion::Data(Done::Heard(result)) => self.heard(index, result, out),
             Completion::Data(Done::Committed(result)) => self.committed(index, result, out),
             Completion::Data(Done::Sought(result)) => self.sought(index, result, out),
+            Completion::Data(Done::Erased(result)) => self.erased(index, result, out),
             Completion::Data(Done::Ended(failure)) => {
                 let header = self.calls.get(index).header;
                 send_failure(out, &header, &failure);
@@ -759,6 +762,7 @@ impl Session {
             }
             Request::Commit(commit) => self.commit(header, commit, deadline, out),
             Request::SeekSubscription(seek) => self.seek(header, seek, deadline, out),
+            Request::PurgeStream(purge) => self.erase(header, purge, deadline, out),
             // Refused above: not in SERVED.
             _ => {}
         }
@@ -915,6 +919,12 @@ impl Session {
             };
             Some(index)
         };
+        let mut expect = request.expect.map(|expect| {
+            Box::new(Expect {
+                of_subject: expect.of == ExpectOf::Subject,
+                last: expect.last_offset,
+            })
+        });
         let mut batches = frame.batches();
         let mut forwarded = Forwarded::None;
         for (part, partition) in request.partitions.iter().enumerate() {
@@ -953,6 +963,8 @@ impl Session {
                     claim: self.unwritten.claim(buffer.capacity()),
                     batches: buffer,
                     count: partition.batch_count,
+                    // One that expects something has one batch.
+                    expect: expect.take(),
                 })),
             });
         }
@@ -994,6 +1006,10 @@ impl Session {
             );
             self.produce_parts = parts;
         } else {
+            let failures = slot.parts.iter().filter_map(|part| part.failure.as_ref());
+            if let Some(ms) = failures.filter_map(|failure| failure.retry_after_ms).max() {
+                status = status.with_retry_after_ms(ms);
+            }
             let parts: Vec<_> = slot
                 .parts
                 .iter()
@@ -1012,11 +1028,12 @@ impl Session {
                     )
                 })
                 .collect();
-            send(
-                out,
-                &header,
-                &ProduceResponse::new(status, List::new(&parts)),
-            );
+            let mut response = ProduceResponse::new(status, List::new(&parts));
+            // Only a produce of one batch expects an offset.
+            let first = slot.parts.first();
+            response.last_offset =
+                first.and_then(|part| last_offset(part.failure.as_ref(), part.base_offset));
+            send(out, &header, &response);
         }
         self.release(index);
     }
@@ -1566,6 +1583,12 @@ fn check_produce(
             "the request says its data holds {wanted} batches, but it holds {found}"
         );
         return Err((ErrorCode::INVALID_REQUEST, None));
+    }
+    if request.expect.is_some() && (request.partitions.len() != 1 || wanted != 1) {
+        return Err((
+            ErrorCode::INVALID_REQUEST,
+            Some("a produce that expects an offset has one batch, for one partition"),
+        ));
     }
     Ok(())
 }

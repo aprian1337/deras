@@ -162,6 +162,12 @@ codes! {
     NOT_ENOUGH_REPLICAS = 35, "not_enough_replicas", Some(ErrorClass::Retryable);
     /// The disk damaged the records at this offset and nothing can read them; read on from the `next_offset` of the response. Every other offset is served.
     DATA_DAMAGED = 36, "data_damaged", Some(ErrorClass::Fatal);
+    /// The stream keeps no more than this, and nothing it holds may make way; retry when messages are done.
+    STREAM_FULL = 37, "stream_full", Some(ErrorClass::Throttled);
+    /// Another message came since the one the publish expects to be the last; the response gives the offset of the last one.
+    WRONG_LAST_OFFSET = 38, "wrong_last_offset", Some(ErrorClass::Fatal);
+    /// The partition knows as many subjects as it can, and the batch has another one.
+    TOO_MANY_SUBJECTS = 39, "too_many_subjects", Some(ErrorClass::Fatal);
     /// A sequence number gap; the producer must re-initialize.
     OUT_OF_ORDER_SEQUENCE = 40, "out_of_order_sequence", Some(ErrorClass::Fatal);
     /// A newer instance with the same producer name took over.
@@ -315,6 +321,9 @@ mod tests {
             (34, "storage_error", Some(Retryable)),
             (35, "not_enough_replicas", Some(Retryable)),
             (36, "data_damaged", Some(Fatal)),
+            (37, "stream_full", Some(Throttled)),
+            (38, "wrong_last_offset", Some(Fatal)),
+            (39, "too_many_subjects", Some(Fatal)),
             (40, "out_of_order_sequence", Some(Fatal)),
             (41, "producer_fenced", Some(Fatal)),
             (42, "unknown_producer", Some(Fatal)),
@@ -339,7 +348,7 @@ mod tests {
 
     #[test]
     fn unknown_codes_are_fatal_and_keep_their_number() {
-        for number in [17, 19, 37, 44, 67, 999, u16::MAX] {
+        for number in [17, 19, 44, 59, 67, 999, u16::MAX] {
             let code = ErrorCode::from(number);
             assert_eq!(code.name(), None);
             assert_eq!(code.meaning(), None);
