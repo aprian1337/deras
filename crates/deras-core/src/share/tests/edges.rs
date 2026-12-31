@@ -133,6 +133,40 @@ fn a_group_asks_for_more_only_if_somebody_can_take_it() {
 }
 
 #[test]
+fn a_group_asks_for_nothing_for_a_consumer_that_waits_for_its_turn_and_got_full() {
+    // It had room when it got in line, and says that it has none now.
+    let mut world = World::plain(8);
+    world.attach(1, 1);
+    world.group.set_capacity(1, 0, u64::MAX);
+    assert_eq!(world.group.wants(), None);
+
+    // What is there is for the second consumer: the first has no use for more.
+    let mut world = World::new(with(|c| c.mode = Mode::KeyShared), keyed(&[7, 7, 7]));
+    world.attach(2, 1);
+    load(&mut world, 0..1);
+    let mut handed = Vec::new();
+    world.group.fill(world.now, WALL, &mut handed);
+    assert_eq!(runs(&handed), [(2, 0, 0, 1)]);
+    world.group.set_capacity(2, 2, u64::MAX);
+    world.attach(1, 1);
+    world.group.set_capacity(1, 0, u64::MAX);
+    load(&mut world, 1..2);
+    assert_eq!(world.group.wants(), None);
+}
+
+#[test]
+fn nothing_is_read_past_a_front_that_waits() {
+    let mut world = World::new(with(|c| c.mode = Mode::Exclusive), keyed(&[0; 4]));
+    world.attach(1, 1);
+    load(&mut world, 0..1);
+    let mut handed = Vec::new();
+    world.group.fill(world.now, WALL, &mut handed);
+    assert_eq!(runs(&handed), [(1, 0, 0, 1)]);
+    world.settle(0, 0, 1, How::Nack(Some(SECOND)));
+    assert_eq!(world.group.wants(), None);
+}
+
+#[test]
 fn what_the_window_leaves_behind_is_counted() {
     let config = with(|c| (c.max_in_flight, c.max_strays) = (2, 10));
     let mut world = World::new(config, keyed(&[0; 12]));
@@ -471,6 +505,8 @@ fn a_snapshot_comes_first_in_its_record() {
     let mut images = Images::default();
     images.replay(&value).unwrap();
     assert!(images.groups().eq([GROUP]));
+    assert!(!Images::is_snapshot(&value));
+    assert!(!Images::is_snapshot(&[]));
     Writer::new(&mut value).snapshot();
     let error = Images::default().replay(&value).unwrap_err();
     assert_eq!(error.what, "a snapshot starts in the middle");

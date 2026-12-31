@@ -256,6 +256,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_uses_the_buffers_it_shares() {
+        let buffers = WriteBuffers::default();
+        let mut stage = Stage::new(16, 8, 8);
+        stage.share(buffers.clone());
+        stage.push(b"abc");
+        let write = stage.take();
+        let at = write.buf.filled().as_ptr();
+        stage.restore(write);
+        let mut buf = buffers.take(16);
+        buf.push(b"x");
+        assert_eq!(buf.filled().as_ptr(), at);
+    }
+
+    #[test]
     fn a_resumed_stage_rewrites_the_partial_block_it_resumed() {
         let mut stage = Stage::resume(16, 8, 19, b"ijk");
         assert!(!stage.is_dirty());

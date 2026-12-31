@@ -60,7 +60,11 @@ fn the_first_member_gets_everything() {
 fn a_second_member_waits_until_the_first_lets_go() {
     let mut group = Coordinator::new(SETTINGS, 4, 1);
     group.join(id(1), None, &[], at(0)).unwrap();
+    assert_eq!((group.has(id(1)), group.has(id(2))), (true, false));
+    assert_eq!(group.len(), 1);
     group.join(id(2), None, &[], at(1)).unwrap();
+    assert!(group.has(id(2)));
+    assert_eq!(group.len(), 2);
     // Only what moves stops: the first keeps the other two throughout.
     assert_eq!(partitions(&group, 1), [0, 1]);
     assert_eq!(partitions(&group, 2), [0; 0]);
