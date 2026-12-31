@@ -10,6 +10,7 @@ use crate::api::{
     ConfigChange, ConfigEntry, ConfigValue, Credits, List, MessageError, StreamRef, enum_wire,
     message, variant, variant_shape, wire_enum,
 };
+use crate::error::ErrorCode;
 use crate::frame::RequestId;
 use crate::wire::{EnumShape, Field, Reader, Wire, wire_struct};
 use crate::{MemberId, Offset, PartitionUid, RequestToken, StreamUid, SubscriptionUid};
@@ -102,6 +103,22 @@ wire_struct! {
         pub dying: u64,
         /// Consumers attached.
         pub consumers: u32,
+    }
+}
+
+wire_struct! {
+    /// What keeps a subscription from its messages on one partition.
+    pub struct SubscriptionTrouble {
+        /// The partition's index in the stream.
+        pub index: u32,
+        /// Why the dead-letter stream does not take all dead letters.
+        pub dead_letter_error: Option<ErrorCode>,
+        /// Dead letters that it refused by themselves. Each is tried again
+        /// every minute, and holds back no other.
+        pub refused: u64,
+        /// When messages are handed out again after too many deliveries
+        /// failed, in ms since the Unix epoch; 0 if they are.
+        pub rests_until_ms: i64,
     }
 }
 
@@ -257,6 +274,12 @@ message! {
     response DESCRIBE_SUBSCRIPTION pub struct DescribeSubscriptionResponse<'a> {
         /// The subscription; `None` on error.
         pub subscription: Option<SubscriptionDescription<'a>>,
+    }
+    tagged {
+        16 =>
+        /// The partitions where something is wrong, in index order. It is
+        /// left out if there are none.
+        pub troubles: List<'a, SubscriptionTrouble>,
     }
 }
 

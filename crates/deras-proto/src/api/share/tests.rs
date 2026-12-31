@@ -170,11 +170,18 @@ fn check_descriptions(status_spec: &StatusSpec, description: Option<Subscription
         AlterSubscriptionResponse::new(status, description),
         &mut meta,
     );
-    let mut meta = Vec::new();
-    round_trip(
-        DescribeSubscriptionResponse::new(status, description),
-        &mut meta,
-    );
+    let troubles = [SubscriptionTrouble::new(
+        3,
+        Some(ErrorCode::STREAM_FULL),
+        7,
+        1_700_000_000_000,
+    )];
+    for troubles in [None, Some(List::new(&troubles))] {
+        let mut meta = Vec::new();
+        let mut response = DescribeSubscriptionResponse::new(status, description);
+        response.troubles = troubles;
+        round_trip(response, &mut meta);
+    }
     let mut meta = Vec::new();
     round_trip(DeleteSubscriptionResponse::new(status), &mut meta);
 }

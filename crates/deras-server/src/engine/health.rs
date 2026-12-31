@@ -71,14 +71,30 @@ pub enum Finding {
     Unreadable(Box<str>),
     /// The partition does not serve its subscriptions.
     Unshared(Box<str>),
+    /// The dead-letter stream does not take a subscription's dead letters.
+    Undelivered {
+        /// The subscription.
+        subscription: Box<str>,
+        /// Why.
+        why: Box<str>,
+        /// The only message that is refused, if the others are taken.
+        only: Option<u64>,
+    },
+    /// The dead-letter stream takes them again.
+    Delivered(Box<str>),
+    /// Too many deliveries of the subscription failed, so it hands nothing
+    /// out for a while.
+    Rests(Box<str>),
+    /// It tries a few messages.
+    Tries(Box<str>),
     /// What was gone from the partition is not known, so some of it may be
     /// there again.
     Uncut(Box<str>),
 }
 
 impl Notice {
-    /// Whether it says that data was lost or may be, and not only that a
-    /// crash was cleaned up after.
+    /// Whether somebody should look at it, and not only know that a crash was
+    /// cleaned up after or that all is well again.
     #[must_use]
     pub const fn is_warning(&self) -> bool {
         matches!(
@@ -88,6 +104,8 @@ impl Notice {
                 | Finding::HeaderRebuilt
                 | Finding::Unshared(_)
                 | Finding::Uncut(_)
+                | Finding::Undelivered { .. }
+                | Finding::Rests(_)
         )
     }
 }
@@ -121,6 +139,39 @@ impl fmt::Display for Notice {
                 )
             }
             Finding::Unshared(why) => f.write_str(why),
+            Finding::Undelivered {
+                subscription,
+                why,
+                only: Some(offset),
+            } => write!(
+                f,
+                "the dead-letter stream does not take message {offset} of subscription \
+                 {subscription}: {why}; it is kept and tried again every minute, and the others \
+                 go on"
+            ),
+            Finding::Undelivered {
+                subscription,
+                why,
+                only: None,
+            } => write!(
+                f,
+                "the dead-letter stream does not take the dead letters of subscription \
+                 {subscription}: {why}; they are kept and tried again"
+            ),
+            Finding::Delivered(subscription) => write!(
+                f,
+                "the dead-letter stream takes the dead letters of subscription {subscription} \
+                 again"
+            ),
+            Finding::Rests(subscription) => write!(
+                f,
+                "subscription {subscription} hands nothing out for a minute, for as many of its \
+                 last 100 deliveries failed as its pause_at_failures says"
+            ),
+            Finding::Tries(subscription) => write!(
+                f,
+                "subscription {subscription} tries 10 messages, and goes on if they fare better"
+            ),
             Finding::Uncut(why) => write!(
                 f,
                 "its cut.state cannot be used ({why}); messages that a limit or a purge removed \

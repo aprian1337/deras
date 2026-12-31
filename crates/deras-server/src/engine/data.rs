@@ -239,7 +239,7 @@ impl Failure {
         self
     }
 
-    fn unknown(partition: PartitionUid) -> Self {
+    pub(crate) fn unknown(partition: PartitionUid) -> Self {
         Self::new(
             ErrorCode::UNKNOWN_PARTITION,
             format!("no partition {partition} on this node; refresh the metadata and retry"),
@@ -413,8 +413,8 @@ pub enum DataOp {
         subscription: SubscriptionUid,
         /// Their offsets.
         offsets: Vec<u64>,
-        /// Whether the copy is written.
-        written: bool,
+        /// Why the copy is not written, if it is not.
+        refused: Option<Failure>,
     },
 }
 
@@ -1094,6 +1094,10 @@ pub struct Partitions<S: Fs + Clone, R> {
     no_tail: TailCache,
     /// Dead letters for the driver to bring to their streams.
     burials: Vec<Burial>,
+    /// Burials that nobody said the end of yet.
+    under_way: usize,
+    /// What the groups of a partition found in a step, for its notices.
+    findings: Vec<Finding>,
     /// Consumer groups for the driver to delete.
     expired: Vec<Expired>,
     /// Partitions that just failed, and nobody was told yet.
@@ -1161,6 +1165,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             stretches: Stretches::default(),
             no_tail: TailCache::new(0),
             burials: Vec::new(),
+            under_way: 0,
+            findings: Vec::new(),
             expired: Vec::new(),
             failures: Vec::new(),
             space,
@@ -1624,10 +1630,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     partition,
                     subscription,
                     offsets,
-                    written,
+                    refused,
                 } => {
+                    self.under_way = self.under_way.saturating_sub(1);
                     if let Some(shares) = self.shares(partition) {
-                        shares.buried(subscription, &offsets, written, now);
+                        shares.buried(subscription, &offsets, refused, now);
                     }
                 }
                 DataOp::Read(op) => self.read(op, reply, 0).await,

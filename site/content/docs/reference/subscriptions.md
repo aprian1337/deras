@@ -42,6 +42,7 @@ Settings can change at any time, and apply at once.
 | `max_deliveries` | `10` | A whole number from 1 to 1000000, or -1 for no limit | How often a message is delivered before it goes to the dead-letter stream. |
 | `max_in_flight` | `2000` | A whole number from 1 to 100000 | How many messages of each partition are out with consumers at once. |
 | `max_in_flight_per_consumer` | `1000` | A whole number from 1 to 100000 | How many of them one consumer can have, whatever it asks for. |
+| `pause_at_failures` | `-1` | A whole number from 1 to 100, or -1 for no limit | Hand nothing out for a minute once this many of a partition's last 100 deliveries failed, and then try 10 messages before going on. A delivery fails if the message is nacked or rejected, or its lock runs out. |
 | `paused` | `false` | `true` or `false` | Hand nothing out for now. What is out can still be settled. |
 | `rebalance_timeout_ms` | `60000` | A whole number of milliseconds from 1 to 86400000 | How long a member of a consumer group can take to finish its work on a partition that moves to another. Only for the mode `group`. |
 | `retry` | `exponential:1000:300000` | `exponential:<first ms>:<longest ms>`, or `schedule:<ms>,<ms>,…` with 1 to 16 waits, each at most 7776000000 milliseconds | How long a message waits after a failed delivery: twice as long after each, with jitter, or the waits listed, the last of which repeats. |
@@ -79,5 +80,12 @@ A dead letter has the key, value, subject and headers of the message it copies, 
 | `x-deras-origin-reason-text` | What the consumer said when it rejected it, if it said anything |
 
 One of nearly 65 MiB has no room for them in a batch. Its dead letter has these headers alone, and the message itself stays in the stream for as long as the stream keeps it.
+
+If the dead-letter stream does not take a message, the message is kept and tried again, and it never holds back another one:
+
+- If the stream refuses a message by itself, such as one larger than its `max_bytes`, that message waits by itself and is tried again every minute. The others are copied meanwhile.
+- If the stream takes nothing for now, because it is full, or missing, or its disk has a problem, all of them are tried again after 1 second, and then after twice as long each time, up to a minute.
+
+`deras subscription describe` shows the error under `Problems`, and the node logs it once. Dead letters that wait take about 100 bytes of memory each, and the messages stay in the stream. Only when all that waits on a shard, for a time or for its copy, takes 64 MiB do its subscriptions stop reading on.
 
 A crash at the wrong moment can write a dead letter twice, never zero times. The stream, partition, offset and subscription together say whether two are the same.

@@ -164,7 +164,9 @@ async fn take(
             () = sleep(QUIET), if !follow => {}
         }
         let now = queue.describe().await.map_err(|e| explain(&e))?;
-        if now.ready() == 0 || now.setting("paused") == Some("true") {
+        let mut partitions = now.partitions.iter();
+        let idle = partitions.all(|p| p.ready() == 0 || p.rests_until.is_some());
+        if idle || now.setting("paused") == Some("true") {
             return Ok(None);
         }
     }

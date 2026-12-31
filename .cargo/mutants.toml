@@ -254,4 +254,6 @@ exclude_re = [
   'replace - with \+ in Stretch::sift',
   # A reader who gets every record gets the same ones when each is looked at, later.
   'replace Keep<.a>::has_all_from -> bool with false',
+  # One message more in a batch of copies that has exactly 1 MiB.
+  'replace < with <= in Copy::has_room',
 ]

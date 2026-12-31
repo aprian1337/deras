@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use deras_io::Instant;
 
+use super::brake::Brake;
 use super::config::{GroupConfig, MAX_DELAY};
 use super::journal::{Change, Entry, Image, Range, Reason, Writer};
 use super::lanes::{Lanes, NOBODY};
@@ -239,6 +240,7 @@ pub struct Group {
     lanes: Lanes,
     available: usize,
     in_flight: u32,
+    brake: Brake,
     locks: BinaryHeap<Reverse<Lock>>,
     seats: Vec<Seat>,
     free_seats: Vec<u32>,
@@ -274,6 +276,7 @@ impl Group {
             lanes: Lanes::default(),
             available: 0,
             in_flight: 0,
+            brake: Brake::default(),
             locks: BinaryHeap::new(),
             seats: Vec::new(),
             free_seats: Vec::new(),
@@ -387,9 +390,40 @@ impl Group {
     /// Changes what the operator set. The mode never changes.
     pub fn set_config(&mut self, config: GroupConfig) {
         debug_assert_eq!(config.mode, self.config.mode, "the mode never changes");
+        if config.pause_at_failures != self.config.pause_at_failures
+            || config.paused != self.config.paused
+        {
+            // Whoever changes these has looked at what went wrong.
+            self.brake = Brake::default();
+        }
         self.config = config;
         for at in 0..self.attached.len() {
             self.feed(self.attached[at]);
+        }
+    }
+
+    /// Until when the group hands nothing out, because too many deliveries
+    /// failed.
+    #[must_use]
+    pub const fn rests_until(&self) -> Option<Instant> {
+        self.brake.rests_until()
+    }
+
+    /// Whether nothing is handed out, whatever room the consumers have.
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.config.paused || self.brake.rests_until().is_some()
+    }
+
+    /// How many messages may be out at once for now.
+    fn most_out(&self) -> u32 {
+        self.brake.limit(self.config.max_in_flight)
+    }
+
+    /// Notes how a delivery ended.
+    fn judge(&mut self, failed: bool, now: Instant) {
+        if self.config.pause_at_failures > 0 {
+            self.brake.note(failed, self.config.pause_at_failures, now);
         }
     }
 
@@ -613,7 +647,7 @@ impl Group {
     pub fn wants(&self) -> Option<u64> {
         let config = &self.config;
         let idle = !config.paused
-            && self.in_flight < config.max_in_flight
+            && self.in_flight < self.most_out()
             && (self.window.len() < config.max_window()
                 || self.strays.len() < config.max_strays as usize)
             && self
@@ -640,7 +674,7 @@ impl Group {
     #[must_use]
     pub fn appetite(&self) -> usize {
         const AHEAD: usize = 256;
-        let most = self.config.max_in_flight.saturating_sub(self.in_flight) as usize;
+        let most = self.most_out().saturating_sub(self.in_flight) as usize;
         let mut room = 0;
         for &at in &self.hungry {
             if room >= most {
@@ -787,7 +821,7 @@ impl Group {
         }
         // Turns in a row that brought nothing.
         let mut idle = 0;
-        while idle < self.hungry.len() && self.in_flight < self.config.max_in_flight {
+        while idle < self.hungry.len() && self.in_flight < self.most_out() {
             let Some(at) = self.hungry.pop_front() else {
                 break;
             };
@@ -827,7 +861,7 @@ impl Group {
         let first = handed.len();
         let mut lock: Option<Lock> = None;
         let mut given = 0;
-        while given < turn && self.in_flight < self.config.max_in_flight && self.room(at) > 0 {
+        while given < turn && self.in_flight < self.most_out() && self.room(at) > 0 {
             let Some(offset) = self.next_for(at) else {
                 break;
             };
@@ -1029,6 +1063,9 @@ impl Group {
         };
         let deliveries = slot.record.deliveries();
         let key = slot.key;
+        if settle != Settle::Release {
+            self.judge(settle != Settle::Ack, now);
+        }
         if was_out {
             self.give_back(offset);
         } else {
@@ -1117,13 +1154,14 @@ impl Group {
 
     /// Ends the locks and the waits that are over.
     pub fn tick(&mut self, now: Instant) {
+        self.brake.tick(now);
         while let Some(&Reverse(lock)) = self.locks.peek()
             && lock.until <= now
         {
             self.locks.pop();
             for offset in lock.base..=lock.last {
                 if self.is_locked(offset, lock.until) {
-                    self.lose_lock(offset);
+                    self.lose_lock(offset, now);
                 }
             }
         }
@@ -1144,13 +1182,11 @@ impl Group {
     pub fn next_deadline(&self) -> Option<Instant> {
         let lock = self.locks.peek().map(|&Reverse(lock)| lock.until);
         let due = self.due.first().map(|&(due, _)| due);
-        match (lock, due) {
-            (Some(lock), Some(due)) => Some(lock.min(due)),
-            (lock, due) => lock.or(due),
-        }
+        [lock, due, self.rests_until()].into_iter().flatten().min()
     }
 
-    fn lose_lock(&mut self, offset: u64) {
+    fn lose_lock(&mut self, offset: u64, now: Instant) {
+        self.judge(true, now);
         self.counts.locks_lost += 1;
         self.give_back(offset);
         let max = self.config.max_deliveries;
@@ -1169,19 +1205,18 @@ impl Group {
 
     // ---- dead letters ----
 
-    /// The next dying message to copy to the dead-letter stream, with its
-    /// deliveries, why, and what the consumer said. It is the caller's until
+    /// The next dying message to copy to the dead-letter stream, of which
+    /// [`burial`](Self::burial) says more. It is the caller's until
     /// [`buried`](Self::buried) or [`bury_again`](Self::bury_again), and the
     /// changes have to be durable before the copy is made.
-    pub fn next_burial(&mut self) -> Option<(u64, u32, Reason, Option<&str>)> {
-        let offset = self.unburied.pop_first()?;
-        let stray = self.strays.get(&offset)?;
-        Some((
-            offset,
-            stray.slot.record.deliveries(),
-            stray.reason.unwrap_or(Reason::MaxDeliveries),
-            stray.text.as_deref(),
-        ))
+    pub fn next_burial(&mut self) -> Option<u64> {
+        self.unburied.pop_first()
+    }
+
+    /// What [`next_burial`](Self::next_burial) gives next.
+    #[must_use]
+    pub fn first_burial(&self) -> Option<u64> {
+        self.unburied.first().copied()
     }
 
     /// Whether dying messages wait to be copied.
@@ -1200,6 +1235,21 @@ impl Group {
         if let Some(reason) = reason {
             self.drop_one(offset, reason);
         }
+    }
+
+    /// A dying message that [`next_burial`](Self::next_burial) gave out and
+    /// that was not [`buried`](Self::buried) yet: its deliveries, why it is
+    /// dying, and what the consumer said.
+    #[must_use]
+    pub fn burial(&self, offset: u64) -> Option<(u32, Reason, Option<&str>)> {
+        let stray = self.strays.get(&offset)?;
+        (stray.slot.record.state == State::Dying).then(|| {
+            (
+                stray.slot.record.deliveries(),
+                stray.reason.unwrap_or(Reason::MaxDeliveries),
+                stray.text.as_deref(),
+            )
+        })
     }
 
     /// The copy failed and has to be made again.
