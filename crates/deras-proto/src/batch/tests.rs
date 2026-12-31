@@ -654,7 +654,7 @@ fn a_layout_says_where_records_are() {
         value: Some(b"value"),
         headers,
     };
-    let records = [record(0, &[]), record(3, &queue), record(4, &[])];
+    let records = [record(0, &[]), record(3, &queue), record(4, &queue)];
     let wire = encoded(&info(Compression::None), &records);
     let body = &wire[MIN_BATCH_LEN..];
     let read = || Records::new(body, 3);
@@ -667,7 +667,7 @@ fn a_layout_says_where_records_are() {
     assert_eq!(layout.find(0, i32::MAX), (3, 0..body.len(), true));
     assert_eq!(layout.find(0, 2), (1, 0..one, false));
     assert_eq!(layout.find(1, 3), (1, one..two, true));
-    assert_eq!(layout.find(4, 4), (1, two..body.len(), false));
+    assert_eq!(layout.find(4, 4), (1, two..body.len(), true));
     assert_eq!(layout.find(1, 2), (0, one..one, false), "a gap");
     assert_eq!(layout.find(5, 9), (0, body.len()..body.len(), false));
     // Nobody looks for them if there are none.

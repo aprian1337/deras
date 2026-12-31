@@ -301,6 +301,18 @@ fn a_cut_batch_says_whether_it_has_queue_fields() {
             .validate(&mut Vec::new(), &Limits::DEFAULT)
             .unwrap();
     }
+    let mut scratch = Vec::new();
+    let records = view(&wire).records(&mut scratch, &Limits::DEFAULT);
+    let layout = Layout::of(records.unwrap(), true).unwrap();
+    for (runs, has) in [(&[1000, 1002][..], true), (&[1001, 1002], false)] {
+        let runs = runs.iter().map(|&n| (Offset::new(n), Offset::new(n)));
+        let (mut scratch, mut out) = (Vec::new(), Vec::new());
+        let scratch = (&mut scratch, &Limits::DEFAULT);
+        let mut buffers = FilterBuffers::new();
+        let cut = cut(&view(&wire), &layout, runs, scratch, &mut buffers, &mut out);
+        assert_eq!(cut, Ok(Filtered::Reencoded { records: 2 }));
+        assert_eq!(view(&out).has_queue_fields(), has);
+    }
 }
 
 #[test]

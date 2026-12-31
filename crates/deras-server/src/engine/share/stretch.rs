@@ -333,18 +333,18 @@ mod tests {
     #[test]
     fn what_was_used_longest_ago_goes_first() {
         let mut stretches = Stretches::default();
-        let third = KEPT_BYTES / 3;
-        for partition in [1, 2, 3] {
-            stretches.read.push_front(stretch(partition, 0..4, third));
+        let part = KEPT_BYTES / 4;
+        for partition in [1, 2, 3, 5] {
+            stretches.read.push_front(stretch(partition, 0..4, part));
         }
         assert!(matches!(stretches.look(uid(1), 3), Some(Found::Here(0))));
         assert!(stretches.look(uid(1), 4).is_none());
         // It is kept as long as it is no more than that.
         assert_eq!(stretches.vacate(uid(4)).data.capacity(), 0);
-        stretches.read.push_front(stretch(4, 0..4, third));
-        assert_eq!(stretches.vacate(uid(5)).partition, Some(uid(5)));
+        stretches.read.push_front(stretch(4, 0..4, 2 * part));
+        assert_eq!(stretches.vacate(uid(6)).partition, Some(uid(6)));
         let left: Vec<_> = stretches.read.iter().map(|s| s.partition).collect();
-        assert_eq!(left, [4, 1, 3].map(|n| Some(uid(n))));
+        assert_eq!(left, [4, 1, 5].map(|n| Some(uid(n))));
         stretches.forget(uid(1));
         assert!(stretches.look(uid(1), 3).is_none());
 
