@@ -146,6 +146,25 @@ pub enum Error {
         /// The offset the next record gets.
         latest: Offset,
     },
+    /// A message was not written, because the last one in its partition, or
+    /// with its subject, is not the one it
+    /// [expected](crate::Message::expect_last).
+    #[error(
+        "the message was not written to partition {partition} of stream {stream}: {}",
+        last.map_or_else(
+            || "it expects a message before it, and there is none".to_owned(),
+            |last| format!("the last message is at offset {last}, not where it expects it"),
+        )
+    )]
+    WrongLastOffset {
+        /// The stream.
+        stream: String,
+        /// The partition.
+        partition: u32,
+        /// The offset of the last message there is, or `None` if there is
+        /// none.
+        last: Option<Offset>,
+    },
     /// A message of a queue was not the consumer's any more when it was
     /// settled: its lock had run out and somebody else got it, or it was
     /// settled before. If it was acked, the work may be done again.
@@ -222,6 +241,7 @@ impl Error {
             | Self::NotCaptured { .. }
             | Self::UnknownPartition { .. }
             | Self::OffsetOutOfRange { .. }
+            | Self::WrongLastOffset { .. }
             | Self::LockLost { .. }
             | Self::Serialize(_)
             | Self::Deserialize { .. }

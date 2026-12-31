@@ -1,7 +1,7 @@
 +++
 title = "Node runtime"
 description = "One thread per core, each with its own partitions, connections and memory, and what that means for running a node."
-weight = 5
+weight = 6
 +++
 
 A node runs one **shard** on each core it may use. A shard is one thread that owns some of the partitions, some of the connections, and its own memory. Shards share nothing and take no locks; they send each other messages. So a busy partition slows down its own core and not the node, and a node with more cores does more.

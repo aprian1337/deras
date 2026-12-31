@@ -161,6 +161,21 @@ const SECTIONS: &[Section] = &[
                 "Read on from the next offset. Restore the messages from a backup if you need \
                  them, and check the disk.",
             ),
+            (
+                ErrorCode::STREAM_FULL,
+                "Nothing, if it passes: the SDK tries again until its delivery timeout. If it \
+                 does not, add consumers, raise `max_messages` or `max_bytes`, or let old \
+                 messages go with `overflow=drop-oldest`.",
+            ),
+            (
+                ErrorCode::WRONG_LAST_OFFSET,
+                "Read what came since, decide again, and publish with the new offset.",
+            ),
+            (
+                ErrorCode::TOO_MANY_SUBJECTS,
+                "Use fewer subjects, add partitions, or turn off `subject_index` and leave out \
+                 `subject_limits`.",
+            ),
         ],
     ),
     (

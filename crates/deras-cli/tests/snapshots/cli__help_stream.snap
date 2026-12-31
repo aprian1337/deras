@@ -16,6 +16,7 @@ Commands:
   list      list every stream
   describe  show a stream's subjects, settings, and partitions
   alter     change a stream's settings, or add partitions
+  purge     remove records of a stream for good, read or not
   delete    delete a stream and every record in it
 
 Every command:

@@ -47,13 +47,15 @@ cargo xtask sim --seed 7
 ```text
 seed 7: counter: 2064 steps, trace ec0b91b18817083a
 seed 7: partition log: 350 steps, trace e8e12c387d86408e
-seed 7: retention: 439 steps, trace 11389a14e78fe75e
+seed 7: retention: 439 steps, trace fc7e4f7b49e4308a
 seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
-seed 7: stream catalog: 239 steps, trace 979088fe9a2bd3a6
+seed 7: stream catalog: 239 steps, trace 30344f0d23a62be3
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
-seed 7: serving: 406 steps, trace 149818037e3c7b40
-seed 7: share groups: 350 steps, trace 17dc5c2ac8c20a30
+seed 7: serving: 406 steps, trace 1cb9b044674e7b8e
+seed 7: share groups: 350 steps, trace bfc28cc3c20a8233
+seed 7: consumer groups: 645 steps, trace 89436f66f6459fc4
+seed 7: stream limits: 100 steps, trace c126402673723a8b
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
 all invariants held
 ```

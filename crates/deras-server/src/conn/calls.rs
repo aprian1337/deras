@@ -83,6 +83,7 @@ pub(super) enum Kind {
     Heartbeat,
     Commit,
     Seek,
+    Erase,
 }
 
 impl Kind {

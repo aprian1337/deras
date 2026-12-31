@@ -1905,6 +1905,11 @@ impl<F: File> ActiveSegment<F> {
         &self.reader.damages
     }
 
+    /// The largest timestamp of its batches, or `i64::MIN` without any.
+    pub(crate) const fn max_timestamp_ms(&self) -> i64 {
+        self.state.max_timestamp_ms()
+    }
+
     /// The segment's header.
     #[must_use]
     pub const fn header(&self) -> &SegmentHeader {

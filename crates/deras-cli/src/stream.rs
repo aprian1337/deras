@@ -5,14 +5,16 @@
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, IsTerminal as _};
+use std::time::SystemTime;
 
-use deras::{SettingSource, StreamInfo, StreamSummary};
+use deras::{PurgedPartition, SettingSource, Start, StreamInfo, StreamSummary};
 use deras_term::json::{Object, document};
 use deras_term::{Painter, Style, Table, write_stderr};
 
-use crate::cli::{Alter, Create, Delete, StreamCommand};
+use crate::cli::{Alter, Create, Delete, StreamCommand, StreamPurge};
 use crate::connect::{connect, explain};
 use crate::out::{Failed, Out, Outcome};
+use crate::time::Place;
 
 pub(crate) async fn run(command: StreamCommand, out: Out) -> Outcome {
     match command {
@@ -41,6 +43,7 @@ pub(crate) async fn run(command: StreamCommand, out: Out) -> Outcome {
             show(&stream.map_err(|e| explain(&e))?, out)
         }
         StreamCommand::Alter(args) => alter(args, out).await,
+        StreamCommand::Purge(args) => purge(args, out).await,
         StreamCommand::Delete(args) => delete(args, out).await,
     }
 }
@@ -101,6 +104,69 @@ async fn delete(args: Delete, out: Out) -> Outcome {
     }
     out.note(|p| format!("deleted stream {}\n", p.plain(&args.name)));
     Ok(())
+}
+
+async fn purge(args: StreamPurge, out: Out) -> Outcome {
+    let name = &args.name;
+    if matches!(args.before, Some(Place::Offset(_))) && args.partition.is_none() {
+        return Err(Failed::usage(
+            "--before is an offset, and each partition has its own",
+            "add --partition N, or give a time",
+        ));
+    }
+    if !args.yes {
+        ask(
+            name,
+            &format!("purging stream `{name}` removes records for good"),
+            &format!(
+                "this removes records of stream {} for good, read or not",
+                Painter::PLAIN.plain(name)
+            ),
+        )?;
+    }
+    let before = args
+        .before
+        .map_or(Start::Latest, |at| at.start(SystemTime::now()));
+    let client = connect(&args.connection).await?;
+    let mut purge = client.admin().purge_stream(name, before);
+    if let Some(subject) = args.subject {
+        purge = purge.subject(subject);
+    }
+    if let Some(partition) = args.partition {
+        purge = purge.partition(partition);
+    }
+    let purged = purge.purge().await.map_err(|e| explain(&e))?;
+    if out.is_json() {
+        return out.result(&purged_json(name, &purged));
+    }
+    out.note(|p| {
+        let mut text = format!("purged stream {}\n", p.plain(name));
+        for one in &purged {
+            let _ = write!(text, "  partition {}: ", one.partition);
+            let _ = match one.messages {
+                Some(gone) => writeln!(text, "{} removed", count(gone, "record")),
+                None => writeln!(text, "removed those before offset {}", one.before),
+            };
+        }
+        text
+    });
+    Ok(())
+}
+
+fn purged_json(name: &str, purged: &[PurgedPartition]) -> String {
+    document("stream_purged", 1, |doc| {
+        doc.str("name", name);
+        let mut partitions = doc.array("partitions");
+        for one in purged {
+            let mut item = partitions.object();
+            item.uint("partition", one.partition.into());
+            item.uint("before", one.before.get());
+            item.uint("start_offset", one.start.get());
+            if let Some(gone) = one.messages {
+                item.uint("records", gone);
+            }
+        }
+    })
 }
 
 /// Asks the person at the terminal for the stream's name, since a deleted
@@ -209,7 +275,12 @@ fn stream_text(stream: &StreamInfo, painter: Painter) -> String {
     let _ = writeln!(out, "\n{}", painter.paint(Style::Heading, "Settings:"));
     let mut settings = Table::new().style(2, Style::Muted);
     for setting in &stream.settings {
-        settings.row([&setting.name, &setting.value, source(setting.source)]);
+        let value = if setting.value.is_empty() {
+            "none"
+        } else {
+            &setting.value
+        };
+        settings.row([&setting.name, value, source(setting.source)]);
     }
     out.push_str(&settings.render(painter, 2));
 

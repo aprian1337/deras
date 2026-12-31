@@ -234,6 +234,31 @@ fn a_member_reads_commits_and_moves_on_every_shard() {
 }
 
 #[test]
+fn a_group_goes_on_after_what_was_purged() {
+    let mut fixture = Fixture::new();
+    let part = fixture.parts[0];
+    fixture.client.produce(part, &[orders(part, 5)]);
+    fixture.client.run();
+    fixture.client.take();
+    assert_eq!(fixture.commit(0, 1, 1), Ok(1));
+    let to = Position::Offset(Offset::new(3));
+    fixture.client.purge(part, to, None).unwrap();
+    let request = DescribeSubscriptionRequest::new(StreamRef::Name("orders"), "billing");
+    fixture.client.send(Flags::EMPTY, &request, &[]);
+    let got = fixture.client.one();
+    let Response::DescribeSubscription(described) = got.response() else {
+        panic!("{got:?}");
+    };
+    let part = described.subscription.unwrap().partitions.iter().next();
+    assert_eq!(part.unwrap().backlog, 2);
+
+    fixture.read(0, 1);
+    let got = fixture.client.take();
+    assert_eq!(got.last().unwrap().header.kind, Kind::Push);
+    assert_eq!(fixture.commit(0, 1, 4), Ok(4));
+}
+
+#[test]
 fn a_group_without_members_is_deleted_in_time() {
     let mut fixture = Fixture::with(&[ConfigEntry::new("expire_after_ms", "60000")]);
     let has_group = |fixture: &Fixture| {

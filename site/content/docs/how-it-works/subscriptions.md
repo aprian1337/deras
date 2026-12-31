@@ -1,7 +1,7 @@
 +++
 title = "Subscriptions"
 description = "The three ways to read a stream, when to use which, and how several subscriptions share one stream without getting in each other's way."
-weight = 9
+weight = 10
 +++
 
 There are three ways to read a stream. A plain consumer reads it from a place it chooses, and keeps its own position. A consumer group shares the partitions among its members, and the node keeps how far it got. A share group, which is what a queue uses, keeps track of every message and hands each to one of its consumers until it is done. All read the same messages, at the same time if you like.
@@ -65,7 +65,7 @@ All of these work while consumers are connected:
 
 - **Pause** hands out nothing until it is resumed. Consumers stay connected, and what they hold can still be settled.
 - **Change** a setting or the filter, and it applies at once. A new filter applies to messages the subscription has not looked at.
-- **Purge** drops what is not done, up to a time or all of it. The messages stay in the stream for others. A consumer group is moved with `deras group reset` instead, forward or back.
+- **Purge** drops what is not done, up to a time or all of it. The messages stay in the stream for others; `deras stream purge` removes them for everybody. A consumer group is moved with `deras group reset` instead, forward or back.
 - **Delete** forgets the subscription and what it knew. Its consumers end with `unknown_subscription`.
 
 [Commands](@/docs/reference/commands.md) has each of them, and every setting is in the [subscriptions reference](@/docs/reference/subscriptions.md).

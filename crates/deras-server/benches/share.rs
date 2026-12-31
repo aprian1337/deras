@@ -96,6 +96,7 @@ fn stream(count: u64) -> Arc<StreamView> {
         subjects: vec![ok(Pattern::new("orders.>"))],
         explicit: Explicit::default(),
         settings: StreamSettings::default(),
+        limits: Arc::default(),
         partitions: Vec::new(),
         subscriptions: (0..count).map(|n| Arc::new(subscription(n))).collect(),
         dead_letters: Vec::new(),
@@ -135,6 +136,7 @@ fn round(busy: &mut Busy) {
             acks: Acks::Quorum,
             batches,
             count: 1,
+            expect: None,
         });
         let _ = busy.shard.submit(op, 0);
     }

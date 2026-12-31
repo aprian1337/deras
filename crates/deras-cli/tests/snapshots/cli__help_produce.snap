@@ -17,13 +17,15 @@ Arguments:
   VALUE   the records to write, one for each argument (default: one for each line of standard input)
 
 Options:
-  --file PATH           read the records from this file instead
-  --whole               write the whole input as one record, line breaks and all
-  --key KEY             key of the records; records with one key stay in order
-  --key-separator TEXT  take each record's key from the start of its line, up to this text
-  --subject SUBJECT     subject of the records (default: the stream's name)
-  --header NAME=VALUE   a header of the records; can be given more than once
-  --partition N         write to this partition, whatever the key
+  --file PATH                      read the records from this file instead
+  --whole                          write the whole input as one record, line breaks and all
+  --key KEY                        key of the records; records with one key stay in order
+  --key-separator TEXT             take each record's key from the start of its line, up to this text
+  --subject SUBJECT                subject of the records (default: the stream's name)
+  --header NAME=VALUE              a header of the records; can be given more than once
+  --partition N                    write to this partition, whatever the key
+  --expect-last OFFSET             write the one record only if the last one in its partition has this offset; `none` if there is to be none
+  --expect-last-of-subject OFFSET  the same, for the last record with its subject; the stream needs `subject_index`
 
 Connection:
   --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)

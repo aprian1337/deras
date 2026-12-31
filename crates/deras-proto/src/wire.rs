@@ -165,6 +165,8 @@ pub struct Shape {
     pub name: &'static str,
     pub doc: &'static str,
     pub fields: &'static [FieldShape],
+    /// Fields that a message has only if they matter, each with its tag.
+    pub tagged: &'static [(u64, FieldShape)],
 }
 
 /// One field of a structure.
@@ -600,6 +602,7 @@ macro_rules! wire_struct {
                         wire: <$ty as $crate::wire::Field<$lt>>::WIRE,
                     },
                 )*],
+                tagged: &[],
             });
 
             fn read(

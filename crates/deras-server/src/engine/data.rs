@@ -27,6 +27,7 @@
 use core::cell::{Cell, RefCell};
 use core::cmp::Reverse;
 use core::future::poll_fn;
+use core::num::NonZeroU64;
 use core::ops::Bound;
 use core::task::Poll;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
@@ -66,9 +67,18 @@ use super::view::{Offsets, Standing, StreamView};
 /// How long a client waits before it retries work a full queue refused.
 const BUSY_RETRY_MS: u32 = 10;
 
+/// How long nobody writes to a partition before its active segment can go: as
+/// long as its stream keeps messages, but no longer than this. A message whose
+/// own time is long past stays at least so long.
+const QUIET_AFTER: core::time::Duration = core::time::Duration::from_hours(1);
+
 /// How long a shard waits before it looks for due segments again, once a
 /// look found none on any of its partitions.
 const RETENTION_INTERVAL: core::time::Duration = core::time::Duration::from_secs(1);
+
+/// How often it looks at partitions that have a single segment, which only
+/// goes once nobody writes to them any more.
+const IDLE_INTERVAL: core::time::Duration = core::time::Duration::from_mins(1);
 
 /// What a read brings at most while more than
 /// [`DataConfig::max_unsent_bytes`] is on its way to readers.
@@ -77,7 +87,7 @@ const SMALL_READ: usize = 64 * 1024;
 /// How often a read is tried again for blocks that were read for it, before
 /// it waits for the file: its batch may not fit in the cache, or the file
 /// cannot be read, which the read then reports.
-const COLD_TRIES: u8 = 8;
+pub(super) const COLD_TRIES: u8 = 8;
 
 /// Where the record count sits in a stored batch: after the 64-byte header
 /// and 36 bytes of the body's fixed fields (ADR 0006).
@@ -261,6 +271,8 @@ pub struct ProduceOp {
     pub claim: Claim,
     /// How many batches the request says `batches` holds.
     pub count: u32,
+    /// What has to be the last message for the one batch to be appended.
+    pub expect: Option<Box<Expect>>,
 }
 
 /// Reads committed batches from one partition.
@@ -382,6 +394,8 @@ pub enum DataOp {
     /// Have a consumer group read on from another point. Answered as a
     /// commit is.
     Seek(SeekOp),
+    /// Remove messages of the partition for good, whoever still needs them.
+    Erase(EraseOp),
     /// Append a [`Burial`] to the dead-letter stream, which takes what no
     /// producer may send it. Answered as a produce.
     Bury(ProduceOp),
@@ -408,6 +422,7 @@ impl DataOp {
             batches: batch,
             claim,
             count: 1,
+            expect: None,
         })
     }
 
@@ -433,6 +448,7 @@ impl DataOp {
             Self::Heartbeat(_) => Some(Done::Heard(Err(failure))),
             Self::Commit(_) => Some(Done::Committed(Err(failure))),
             Self::Seek(_) => Some(Done::Sought(Err(failure))),
+            Self::Erase(_) => Some(Done::Erased(Err(failure))),
             Self::Part { .. }
             | Self::Unwatch { .. }
             | Self::Credit { .. }
@@ -470,6 +486,7 @@ impl DataOp {
             Self::Settle(op) => op.partition,
             Self::Purge(op) => op.partition,
             Self::Seek(op) => op.partition,
+            Self::Erase(op) => op.partition,
             Self::Join(op) => op.partition,
             Self::Heartbeat(op) => op.partition,
             Self::Commit(op) => op.partition,
@@ -491,7 +508,8 @@ impl DataOp {
 pub struct ProduceDone {
     /// `None` when every batch is written, or why one was not.
     pub failure: Option<Failure>,
-    /// The offset of the first record of the first batch.
+    /// The offset of the first record of the first batch. If the produce
+    /// expected another last message, the offset after the one there is.
     pub base_offset: Offset,
     /// The node's time when it wrote the batches, under log-append time;
     /// -1 otherwise.
@@ -503,6 +521,22 @@ pub struct ProduceDone {
     pub batches: Vec<u8>,
     /// The memory `batches` takes, counted until it is dropped.
     pub claim: Claim,
+}
+
+impl ProduceDone {
+    /// The last message there is, if the produce expected another one.
+    #[must_use]
+    pub fn last_offset(&self) -> Option<Offset> {
+        last_offset(self.failure.as_ref(), self.base_offset)
+    }
+}
+
+/// The last message there is, if a produce failed for expecting another one.
+/// Its base offset says so, since most produces have no use for a field.
+pub(crate) fn last_offset(failure: Option<&Failure>, base_offset: Offset) -> Option<Offset> {
+    let is_wrong = failure.is_some_and(|failure| failure.code == ErrorCode::WRONG_LAST_OFFSET);
+    let last = base_offset.get().checked_sub(1).filter(|_| is_wrong);
+    last.map(Offset::new)
 }
 
 /// What a read returned.
@@ -577,6 +611,8 @@ pub enum Done {
     Committed(Result<u64, Failure>),
     /// A consumer group reads on from another offset.
     Sought(Result<Sought, Failure>),
+    /// Messages are gone from the partition.
+    Erased(Result<Erased, Failure>),
 }
 
 /// Segments and bytes retention removed from one stream's partitions on a
@@ -607,6 +643,11 @@ struct RetentionRun {
     /// its turn with nothing due, the shard waits a while.
     idle: usize,
     removed: Vec<Removed>,
+    /// Messages that limits and purges took.
+    dropped: Vec<Dropped>,
+    /// When to look next at partitions that nobody writes to: their only
+    /// segment may be too old.
+    idle_at: Instant,
     /// Steps that failed with an error that left the log usable.
     errors: u64,
 }
@@ -720,6 +761,22 @@ impl<R> Subscription<R> {
     const fn has_credit(&self) -> bool {
         self.records > 0 && self.bytes > 0 && !self.paused
     }
+
+    /// Whether it wants what is next in a partition from `start` to
+    /// `committed`. A group goes on after what is gone without reading it.
+    fn wants_more(&mut self, start: Offset, committed: Offset) -> bool {
+        if self.group.is_some() {
+            self.next = self.next.max(start);
+        }
+        self.has_credit() && self.next != committed
+    }
+
+    /// Takes the credit a consumer gives.
+    fn credit(&mut self, records: u32, bytes: u64) {
+        self.records = self.records.saturating_add(records.into());
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
 }
 
 /// One partition the shard serves, with everything waiting on it.
@@ -752,9 +809,39 @@ struct Served<S: Fs + Clone, R> {
     failed: Option<Failure>,
     /// The damage that was reported, so that each is said once.
     damages: Vec<Damage>,
+    /// What it keeps, if that is not simply what its log has.
+    keeper: Option<Box<Keeper>>,
+    seen: Seen,
+}
+
+/// What retention knows of a partition besides its stream's limits.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
     /// Segments the log had rolled when retention last looked: a new one
     /// may take the partition past its size limit.
     rolls: u64,
+    /// A segment can go that the limits do not see: behind the cut, or the
+    /// only one.
+    due: bool,
+    /// Where the partition ended when it was last looked at, and since when.
+    end: Option<(Offset, Instant)>,
+    /// Nobody wrote to it for long since it got here.
+    quiet: Option<Offset>,
+}
+
+impl Seen {
+    /// Notes that the partition ends at `end` now. `keep_ms` is how long its
+    /// stream keeps messages.
+    fn look(&mut self, end: Offset, keep_ms: Option<NonZeroU64>, now: Instant) {
+        let since = match self.end {
+            Some((before, since)) if before == end => since,
+            _ => now,
+        };
+        self.end = Some((end, since));
+        let keep = keep_ms.map(|ms| core::time::Duration::from_millis(ms.get()));
+        let after = keep.map_or(QUIET_AFTER, |keep| keep.min(QUIET_AFTER));
+        self.quiet = (now >= since.saturating_add(after)).then_some(end);
+    }
 }
 
 impl<S: Fs + Clone, R: Clone> Served<S, R> {
@@ -804,6 +891,16 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
 }
 
 impl<S: Fs + Clone, R> Served<S, R> {
+    /// Answers a produce once its batches are committed.
+    fn wait(&mut self, waiter: Waiter<R>) {
+        let newest = self.waiters.back();
+        if newest.is_none_or(|newest| newest.last_offset < waiter.last_offset) {
+            self.waiters.push_back(waiter);
+        } else {
+            self.late.push(waiter);
+        }
+    }
+
     fn committed(&self) -> Offset {
         self.partition.log().committed_offset()
     }
@@ -966,6 +1063,8 @@ pub struct Partitions<S: Fs + Clone, R> {
     waiting: Budget,
     /// Whether a partition holds back a subscription.
     held_back: bool,
+    /// Whether a partition ever had a [`Keeper`].
+    keeps: bool,
     cold: ColdReads,
     /// Reads to make again, now that the blocks they lacked came.
     resumed: Vec<Parked<R>>,
@@ -1043,6 +1142,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             unsent: Budget::new(config.max_unsent_bytes),
             waiting: Budget::new(config.max_waiting_bytes),
             held_back: false,
+            keeps: false,
             cold: ColdReads::new(cold_reads, config.segment_cache.read_bytes),
             resumed: Vec::new(),
             parked: 0,
@@ -1067,6 +1167,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 turn: None,
                 idle: 0,
                 removed: Vec::new(),
+                dropped: Vec::new(),
+                idle_at: Instant::ZERO,
                 errors: 0,
             },
             scrub: ScrubRun::new(config.scrub_bytes_per_sec),
@@ -1199,6 +1301,13 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.served.get(&partition).map(Served::committed)
     }
 
+    /// The first offset of `partition` and its committed one, if it is served.
+    #[must_use]
+    pub fn offsets(&self, partition: PartitionUid) -> Option<(Offset, Offset)> {
+        let served = self.served.get(&partition)?;
+        Some((served.start(), served.committed()))
+    }
+
     /// Opens a partition and serves it from now on. Opening one served
     /// already does nothing.
     ///
@@ -1243,7 +1352,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             committed: None,
             failed: None,
             damages: Vec::new(),
-            rolls: 0,
+            keeper: None,
+            seen: Seen::default(),
         };
         let end = served.partition.log().next_offset();
         self.notices
@@ -1256,6 +1366,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         served.report_damage(&mut self.notices);
         self.scrub.start(now);
         roll_for_retention(&mut served);
+        let finding = served.restore(&self.fs).await?;
+        self.notices
+            .extend(finding.map(|finding| served.notice(finding)));
         served.publish();
         if !served.stream.subscriptions.is_empty() {
             let fs = self.fs.clone();
@@ -1265,8 +1378,37 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 notices.push(served.notice(Finding::Unshared(failure.message)));
             }
         }
+        self.keep_at_open(&mut served, true, now, wall_ms).await?;
+        served.refit();
+        if served.committed() == served.start() {
+            // The limits of a new stream hold from its first message on.
+            self.keep_at_open(&mut served, false, now, wall_ms).await?;
+        }
+        served.publish();
+        self.keeps |= served.keeper.is_some();
         self.served.insert(open.uid, served);
         Ok(())
+    }
+
+    /// Has a partition that is being opened follow its log and its limits.
+    async fn keep_at_open(
+        &mut self,
+        served: &mut Served<S, R>,
+        is_opening: bool,
+        now: Instant,
+        wall_ms: i64,
+    ) -> Result<(), StorageError> {
+        if served.keeper.is_none() {
+            return Ok(());
+        }
+        let mut reading = Reading {
+            fs: &self.fs,
+            tail: &mut self.tail,
+            segments: &mut self.segments,
+            data: &mut self.unfiltered,
+            scratch: &mut self.scratch,
+        };
+        Box::pin(served.keep(&mut reading, is_opening, now, wall_ms)).await
     }
 
     /// Stops serving `partition`: everything waiting on it is answered
@@ -1326,6 +1468,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             if let Some(stream) = streams(*uid) {
                 served.stream = Arc::clone(stream);
                 roll_for_retention(served);
+                served.refit();
+                self.keeps |= served.keeper.is_some();
                 if let Some(shares) = &mut served.shares {
                     shares.update(stream, now);
                 }
@@ -1358,7 +1502,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             || (self.held_back && self.unsent.changed())
             || self.served.values().any(|served| {
                 let shares = served.shares.as_ref();
-                served.push || shares.is_some_and(|shares| shares.has_work())
+                served.push
+                    || shares.is_some_and(|shares| shares.has_work())
+                    || served.needs_keeping()
             })
             || self.next_deadline().is_some_and(|at| at <= now)
     }
@@ -1370,8 +1516,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
         let retain = self.retains().then_some(self.retention.next_at);
-        let scrub = self.scrub.next_at().filter(|_| !self.served.is_empty());
-        [self.next_request_deadline(), retain, scrub]
+        let is_served = !self.served.is_empty();
+        let scrub = self.scrub.next_at().filter(|_| is_served);
+        let idle = self.may_idle().then_some(self.retention.idle_at);
+        let sweep = self.served.values().filter_map(Served::sweep_at).min();
+        [self.next_request_deadline(), retain, scrub, idle, sweep]
             .into_iter()
             .flatten()
             .min()
@@ -1405,8 +1554,21 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     fn retains(&self) -> bool {
         self.served.values().any(|served| {
             served.failed.is_none()
-                && served.partition.log().segment_count() > 1
-                && !retention_of(served).is_unlimited()
+                && (served.seen.due
+                    || served.partition.log().segment_count() > 1
+                        && !retention_of(served).is_unlimited())
+        })
+    }
+
+    /// Whether a partition has a single segment that will be too old one day,
+    /// if nobody writes to it any more.
+    fn may_idle(&self) -> bool {
+        self.served.values().any(|served| {
+            let log = served.partition.log();
+            served.failed.is_none()
+                && served.stream.settings.retention_ms.is_some()
+                && log.segment_count() == 1
+                && log.start_offset() < log.committed_offset()
         })
     }
 
@@ -1437,6 +1599,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 DataOp::Heartbeat(op) => self.heard(&op, reply, now),
                 DataOp::Commit(op) => self.commit_offset(&op, reply),
                 DataOp::Seek(op) => Box::pin(self.seek(op, reply, now, wall_ms)).await,
+                DataOp::Erase(op) => Box::pin(self.erase(op, reply)).await,
                 DataOp::Part { partition, id } => {
                     if let Some(shares) = self.shares(partition) {
                         shares.part(id, now);
@@ -1482,10 +1645,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     if let Some(served) = self.served.get_mut(&partition)
                         && let Some(sub) = served.subscriptions.iter_mut().find(|s| s.id == id)
                     {
-                        sub.records = sub.records.saturating_add(i64::from(records));
-                        sub.bytes = sub
-                            .bytes
-                            .saturating_add(i64::try_from(bytes).unwrap_or(i64::MAX));
+                        sub.credit(records, bytes);
                         served.push = true;
                     }
                 }
@@ -1501,6 +1661,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
         self.advance(now, wall_ms).await;
         self.commit(now).await;
+        if self.keeps {
+            Box::pin(self.keep(now, wall_ms)).await;
+        }
         self.tell_failures();
         self.let_go();
         self.push(now).await;
@@ -1508,9 +1671,17 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         // Reads started above reach the file system when first polled.
         self.land().await;
         self.expire(now);
+        self.look_after(now, wall_ms).await;
+    }
+
+    /// Does what no request asked for: retention, and the scrubber.
+    async fn look_after(&mut self, now: Instant, wall_ms: i64) {
         // Retention runs between the foreground work: after the step's
         // commits, at most one segment per step, and only when no new work
         // came in meanwhile.
+        if now >= self.retention.idle_at {
+            self.look_at_idle(now, wall_ms);
+        }
         if self.jobs.is_empty() && now >= self.retention.next_at {
             self.retain(now, wall_ms).await;
         }
@@ -1656,7 +1827,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 .next()
                 .map(|(&uid, _): (&PartitionUid, &Served<S, R>)| uid)
         };
-        if served.failed.is_some() || retention.is_unlimited() {
+        if served.failed.is_some() || retention.is_unlimited() && !served.seen.due {
             self.retention.turn = next(&self.served);
             self.idle(count, now);
             return;
@@ -1681,10 +1852,12 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
             Ok(Retained::Throttled { ready_at }) => self.retention.next_at = ready_at,
             Ok(_) => {
+                served.seen.due = false;
                 self.retention.turn = next(&self.served);
                 self.idle(count, now);
             }
             Err(error) => {
+                served.seen.due = false;
                 if served.partition.log().is_poisoned() {
                     // A failed directory sync is fatal for the partition
                     // (rule 7), like a failed sync of its log.
@@ -1697,6 +1870,23 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 }
                 self.retention.turn = next(&self.served);
                 self.idle(count, now);
+            }
+        }
+    }
+
+    /// Has retention look at the partitions whose only segment is too old.
+    fn look_at_idle(&mut self, now: Instant, wall_ms: i64) {
+        self.retention.idle_at = now.saturating_add(IDLE_INTERVAL);
+        for served in self.served.values_mut() {
+            let (end, keep_ms) = (served.committed(), served.stream.settings.retention_ms);
+            served.seen.look(end, keep_ms, now);
+            let is_due = served
+                .partition
+                .log()
+                .is_due(&retention_of(served), wall_ms);
+            if is_due {
+                served.seen.due = true;
+                self.retention.next_at = self.retention.next_at.min(now);
             }
         }
     }
@@ -1747,8 +1937,17 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             let stream = (!internal).then_some(&*served.stream);
             check_batches(&op, stream, &mut self.scratch, &mut self.bounds).err()
         };
+        let mut end = Offset::ZERO;
+        let failure = failure.or_else(|| {
+            let refused = served
+                .admit(&op, &self.bounds, &mut self.scratch, now)
+                .err()?;
+            end = refused.end;
+            Some(refused.failure)
+        });
         if let Some(failure) = failure {
             let mut done = failed_produce(failure, op.batches, op.claim);
+            done.base_offset = end;
             done.log_start_offset = served.start();
             self.done.push((reply, Done::Produced(done)));
             return;
@@ -1760,7 +1959,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             &self.bounds,
             append_time,
             (term, wall_ms, now),
-            &mut self.tail,
+            (&mut self.tail, &mut self.scratch),
         )
         .await;
         if let Some((failure, Some(from))) = &failure {
@@ -1802,20 +2001,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             self.done.push((reply, Done::Produced(done)));
             return;
         }
-        let waiter = Waiter {
+        served.wait(Waiter {
             reply,
             last_offset: last,
             done,
-        };
-        if served
-            .waiters
-            .back()
-            .is_none_or(|newest| newest.last_offset < last)
-        {
-            served.waiters.push_back(waiter);
-        } else {
-            served.late.push(waiter);
-        }
+        });
     }
 
     /// Makes a read, tried `tries` times before, and answers it, or parks
@@ -1887,7 +2077,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             max = max.min(SMALL_READ);
         }
         let log = served.partition.log_mut();
-        let target = if op.filter.is_some() {
+        let keep = Keep::new(op.filter.as_deref(), served.keeper.as_deref());
+        let is_sifted = !keep.has_all_from(from);
+        let target = if is_sifted {
             self.unfiltered.clear();
             &mut self.unfiltered
         } else {
@@ -1900,16 +2092,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             Ok(Ok(read)) => {
                 done.next_offset = read.next_offset;
                 done.batch_count = u32::try_from(read.count).unwrap_or(u32::MAX);
-                if let Some(filter) = &op.filter {
-                    match filter_batches(
-                        filter,
+                if is_sifted {
+                    match keep.sift(
                         &self.unfiltered,
                         op.partition,
                         &mut self.scratch,
                         &mut self.filter_buffers,
                         &mut op.out,
                     ) {
-                        Ok(count) => done.batch_count = count,
+                        Ok((count, _)) => done.batch_count = count,
                         Err(failure) => done.failure = Some(failure),
                     }
                 }
@@ -2030,10 +2221,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
             served.publish();
             let rolls = served.partition.log().stats().rolls;
-            if rolls != served.rolls {
+            if rolls != served.seen.rolls {
                 // A sealed segment more may put the partition over its size
                 // limit: retention looks at once instead of at its interval.
-                served.rolls = rolls;
+                served.seen.rolls = rolls;
                 self.retention.next_at = self.retention.next_at.min(now);
             }
             let committed = served.committed();
@@ -2078,10 +2269,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 continue;
             }
             served.push = false;
-            let committed = served.committed();
-            let mut damaged = false;
+            let (start, committed, mut damaged) = (served.start(), served.committed(), false);
             for sub in &mut served.subscriptions {
-                if !sub.has_credit() || sub.next == committed {
+                if !sub.wants_more(start, committed) {
                     continue;
                 }
                 let Some(room) = room_for(sub.unsent.used(), self.unsent.is_spent(), max_push)
@@ -2092,7 +2282,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 let max = usize::try_from(sub.bytes).unwrap_or(usize::MAX).min(room);
                 let mut out = self.pool.take(sub.typical);
                 self.unfiltered.clear();
-                let target = if sub.filter.is_some() {
+                let keep = Keep::new(sub.filter.as_deref(), served.keeper.as_deref());
+                let is_sifted = !keep.has_all_from(sub.next);
+                let target = if is_sifted {
                     &mut self.unfiltered
                 } else {
                     &mut out
@@ -2126,18 +2318,17 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 // A push holds no more batches than the record credit
                 // covers; the first batch always goes, so a large one is
                 // never stuck.
-                let target = if sub.filter.is_some() {
+                let target = if is_sifted {
                     &mut self.unfiltered
                 } else {
                     &mut out
                 };
-                let count;
-                (sub.next, count) = within_credit(target, uid, sub.records)
+                let (next, count) = within_credit(target, uid, sub.records)
                     .unwrap_or((read.next_offset, read.count));
-                let mut pushed = (u32::try_from(count).unwrap_or(u32::MAX), sub.next);
-                if let Some(filter) = &sub.filter {
-                    match filter_push(
-                        filter,
+                sub.next = next;
+                let mut pushed = (u32::try_from(count).unwrap_or(u32::MAX), next);
+                if is_sifted {
+                    match keep.sift(
                         &self.unfiltered,
                         uid,
                         &mut self.scratch,
@@ -2254,7 +2445,7 @@ async fn append_batches<S: Fs + Clone, R>(
     bounds: &[(usize, usize)],
     append_time: bool,
     (term, wall_ms, now): (Term, i64, Instant),
-    tail: &mut TailCache,
+    (tail, scratch): (&mut TailCache, &mut Vec<u8>),
 ) -> (
     Option<Offset>,
     Option<Offset>,
@@ -2274,6 +2465,10 @@ async fn append_batches<S: Fs + Clone, R>(
         {
             Ok(Produced::Appended(appended)) => {
                 served.dirty = true;
+                if let Some(keeper) = &mut served.keeper {
+                    let uid = served.partition.log().partition();
+                    keeper.note(batch, uid, &appended, scratch);
+                }
                 first.get_or_insert(appended.base_offset);
                 last = Some(appended.last_offset);
             }
@@ -2314,6 +2509,7 @@ async fn append_batches<S: Fs + Clone, R>(
 fn retention_of<S: Fs + Clone, R>(served: &Served<S, R>) -> Retention {
     let settings = &served.stream.settings;
     let mut retention = Retention::new(settings.retention_ms, settings.retention_bytes);
+    retention.is_quiet = served.seen.quiet == Some(served.committed());
     if served.stream.subscriptions.is_empty() {
         return retention;
     }
@@ -2368,6 +2564,9 @@ fn answer_discarded<S: Fs + Clone, R>(
     failure: &Failure,
     done: &mut Vec<(R, Done)>,
 ) {
+    if let Some(keeper) = &mut served.keeper {
+        keeper.discarded();
+    }
     let mut kept = VecDeque::new();
     for waiter in served.waiters.drain(..) {
         if waiter.last_offset >= from {
@@ -2425,7 +2624,7 @@ async fn resolve<S: Fs + Clone>(
         Position::Timestamp(ms) => log
             .offset_for_time(ms)
             .await?
-            .unwrap_or_else(|| log.committed_offset()),
+            .map_or_else(|| log.committed_offset(), |at| at.max(log.start_offset())),
         // `Latest`, and a position this build does not know: the end,
         // rather than a guess.
         _ => log.committed_offset(),
@@ -2550,68 +2749,6 @@ fn check_records(
     Ok(())
 }
 
-/// Appends to `out` the batches of `stored` that `filter` lets through,
-/// cut to their matching records, and returns how many.
-fn filter_batches(
-    filter: &SubjectFilter,
-    stored: &[u8],
-    partition: PartitionUid,
-    scratch: &mut Vec<u8>,
-    buffers: &mut FilterBuffers,
-    out: &mut Vec<u8>,
-) -> Result<u32, Failure> {
-    let limits = Limits::DEFAULT;
-    let mut count = 0;
-    let mut rest = stored;
-    while !rest.is_empty() {
-        let (view, len) = match batch::decode(rest, partition, &limits) {
-            Ok(Decoded::Batch(view, len)) => (view, len),
-            Ok(Decoded::Incomplete { .. }) | Err(_) => {
-                return Err(Failure::new(
-                    ErrorCode::STORAGE_ERROR,
-                    "a stored batch could not be read back to apply the filter",
-                ));
-            }
-        };
-        match filter.apply(&view, scratch, &limits, buffers, out) {
-            Ok(deras_core::subject::Filtered::Unchanged) => {
-                out.extend_from_slice(&rest[..len]);
-                count += 1;
-            }
-            Ok(deras_core::subject::Filtered::Reencoded { .. }) => count += 1,
-            Ok(_) => {}
-            Err(e) => {
-                return Err(Failure::new(
-                    ErrorCode::STORAGE_ERROR,
-                    format!("a stored batch could not be filtered: {e}"),
-                ));
-            }
-        }
-        rest = &rest[len..];
-    }
-    Ok(count)
-}
-
-/// As [`filter_batches`], and returns the offset after the last batch in
-/// `out` as well: a member of a consumer group commits no further.
-fn filter_push(
-    filter: &SubjectFilter,
-    stored: &[u8],
-    partition: PartitionUid,
-    scratch: &mut Vec<u8>,
-    buffers: &mut FilterBuffers,
-    out: &mut Vec<u8>,
-) -> Result<(u32, Offset), Failure> {
-    let count = filter_batches(filter, stored, partition, scratch, buffers, out)?;
-    let (mut end, mut rest) = (Offset::ZERO, out.as_slice());
-    while let Ok(Decoded::Batch(view, len)) = batch::decode(rest, partition, &Limits::DEFAULT) {
-        let last = u64::try_from(view.last_offset_delta()).unwrap_or(0);
-        end = Offset::new(view.base_offset().get() + last + 1);
-        rest = &rest[len..];
-    }
-    Ok((count, end))
-}
-
 /// The records in the batches of `data`, read from each batch's body.
 /// Cuts `data`, whole batches read for a subscription, to the batches its
 /// record `credit` covers, keeping the first whatever its size. Returns
@@ -2665,7 +2802,11 @@ fn records_in(data: &[u8]) -> u32 {
 }
 
 mod groups;
+mod keep;
 #[cfg(test)]
 mod tests;
 
 pub use groups::Shared;
+pub(super) use keep::Keep;
+pub use keep::{Dropped, EraseOp, Erased, Expect};
+use keep::{Keeper, Reading};

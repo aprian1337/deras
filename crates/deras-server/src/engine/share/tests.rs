@@ -20,7 +20,7 @@ use deras_storage::{LogConfig, Partition, PartitionConfig, SegmentCache, Segment
 
 use super::*;
 use crate::engine::budget::Claim;
-use crate::engine::data::{DataConfig, DataOp, OpenPartition, Partitions, ProduceOp};
+use crate::engine::data::{DataConfig, DataOp, EraseOp, OpenPartition, Partitions, ProduceOp};
 use crate::engine::view::{Offsets, PartitionView, Standings};
 use share::GroupConfig;
 use share::Settlement;
@@ -85,6 +85,7 @@ fn stream(settings: StreamSettings, subscriptions: Vec<SubscriptionView>) -> Arc
         subjects: vec![Pattern::new("orders.>").unwrap()],
         explicit: Explicit::default(),
         settings,
+        limits: Arc::default(),
         partitions: vec![partition],
         subscriptions: subscriptions.into_iter().map(Arc::new).collect(),
         dead_letters: vec![DLQ],
@@ -249,6 +250,7 @@ impl World {
                 batches,
                 claim: Claim::none(),
                 count: 1,
+                expect: None,
             }),
             99,
         );
@@ -544,6 +546,59 @@ fn a_consumer_that_leaves_in_order_gives_back_what_it_holds() {
     world.consume(2, 10).unwrap();
     let got = world.got(2);
     assert_eq!((got[0].attempt, got[0].deliveries), (2, 1), "uncounted");
+}
+
+/// Messages that a purge took go to nobody, also when a consumer has them
+/// already and they only wait for their turn to be sent.
+#[test]
+fn messages_that_a_purge_took_go_to_nobody() {
+    let all = |world: &mut World, id| {
+        let mut offsets = Vec::new();
+        while let Some(next) = Some(world.offsets(id)).filter(|next| !next.is_empty()) {
+            offsets.extend(next);
+            world.run();
+        }
+        offsets
+    };
+    let cases = [(4, vec![4, 5, 6]), (5, vec![5, 6])];
+    for ((below, rest), at_once) in cases
+        .iter()
+        .zip([true; 2])
+        .chain(cases.iter().zip([false; 2]))
+    {
+        let (below, attempt) = (*below, if at_once { 2 } else { 1 });
+        let mut config = DataConfig::small();
+        // Less than a batch: each push brings one.
+        config.max_push_bytes = 1;
+        let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
+        world.publish(&["a"]);
+        world.publish(&["b"]);
+        world.subject = "orders.us";
+        world.publish(&["c", "d"]);
+        world.publish(&["e", "f", "g"]);
+        if at_once {
+            // From one that gives them back; otherwise batch by batch.
+            world.consume(1, 10).unwrap();
+            assert_eq!(all(&mut world, 1).len(), 7);
+            world.leave(1, true);
+        }
+        // Two pushes are on their way, and the others wait until they are
+        // sent.
+        world.consume(2, 10).unwrap();
+        let erase = EraseOp {
+            partition: P,
+            to: Position::Offset(Offset::new(below)),
+            pattern: Some(Pattern::new("orders.us").unwrap()),
+        };
+        world.submit(DataOp::Erase(erase), 5);
+        let offsets = all(&mut world, 2);
+        assert_eq!(offsets, [&[0, 1], &rest[..]].concat(), "below {below}");
+        let left = rest.len() as u64;
+        assert_eq!(world.standing().backlog, 2 + left);
+        assert_eq!(world.settle(rest[0], left, attempt, How::Ack), []);
+        assert_eq!(world.settle(0, 2, attempt, How::Ack), []);
+        assert_eq!(world.standing().backlog, 0);
+    }
 }
 
 #[test]

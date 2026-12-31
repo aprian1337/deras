@@ -497,8 +497,10 @@ impl<R: Clone> Team<R> {
         }
     }
 
-    pub(super) fn standing(&self, end: u64) -> Standing {
-        let oldest = self.place.committed();
+    /// Where the group is in a partition that has messages from `start` to
+    /// `end`.
+    pub(super) fn standing(&self, start: u64, end: u64) -> Standing {
+        let oldest = self.place.committed().max(start);
         Standing {
             oldest,
             backlog: end.saturating_sub(oldest),

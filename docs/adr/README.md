@@ -31,3 +31,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0017](0017-damage-past-the-recovery-point.md) | A batch says that everything before it was synced | Accepted |
 | [0018](0018-share-groups.md) | Share groups: a journal of settlements beside each partition | Accepted |
 | [0019](0019-consumer-groups.md) | Consumer groups: the first partition coordinates, each partition keeps its offset | Accepted |
+| [0020](0020-limits-and-conditional-publish.md) | Limits, purges and conditional publish: a cut beside the log says what is there | Accepted |

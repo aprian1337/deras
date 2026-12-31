@@ -102,6 +102,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cut"
+path = "fuzz_targets/cut.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "producer_snapshot"
 path = "fuzz_targets/producer_snapshot.rs"
 test = false

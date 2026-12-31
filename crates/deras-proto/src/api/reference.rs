@@ -228,6 +228,15 @@ fn fields(
             prose(field.doc)
         );
     }
+    for (tag, field) in shape.tagged {
+        let _ = writeln!(
+            out,
+            "| `{}`, tag {tag} | {} | {} |",
+            field.name,
+            encoding(&field.wire, structs, enums),
+            prose(field.doc)
+        );
+    }
 }
 
 fn encoding(

@@ -29,6 +29,7 @@ With `--output json` a command prints one document per line. All of them follow 
 | `dev_node` | `deras dev`, once the node is ready | `url`; `sample_stream`, or `null` with `--no-sample` |
 | `stream` | `deras stream create`, `describe`, `alter` | `name`, `id`, `subjects`; `settings`, each with `name`, `value`, and `source` (`default`, `node`, or `stream`); `partitions`, each with `partition`, `start_offset`, and `end_offset`, the offset the next record gets |
 | `stream_list` | `deras stream list` | `streams`, each with `name`, `id`, `partitions`, and `subjects` |
+| `stream_purged` | `deras stream purge` | `name`; `partitions`, each with `partition`, `before`, the offset before which records went, `start_offset`, the first one left, and `records`, how many went, if the partition counts them |
 | `stream_deleted` | `deras stream delete` | `name` |
 | `produced` | `deras produce`, once every record is on disk | `stream`, `records`; `partitions`, each with `partition`, `records`, `first_offset`, and `last_offset` |
 | `record` | `deras consume` and `deras tail`, one for each record | `stream`, `partition`, `offset`, `timestamp_ms`, `subject`, `key`, `value`, `headers`, each with `name` and `value` |

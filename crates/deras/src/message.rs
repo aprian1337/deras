@@ -45,9 +45,18 @@ pub struct Message {
     pub(crate) headers: Vec<(String, Option<Bytes>)>,
     pub(crate) timestamp_ms: Option<i64>,
     pub(crate) partition: Option<u32>,
+    pub(crate) expect: Option<Expect>,
     /// When queues may deliver it, and until when, as their headers hold it.
     deliver_at: Option<[u8; 8]>,
     expires_at: Option<[u8; 8]>,
+}
+
+/// What a message expects to be the last one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Expect {
+    /// Of its subject, and not of the partition.
+    pub(crate) of_subject: bool,
+    pub(crate) last: Option<Offset>,
 }
 
 impl Message {
@@ -144,6 +153,60 @@ impl Message {
     #[must_use]
     pub const fn partition(mut self, partition: u32) -> Self {
         self.partition = Some(partition);
+        self
+    }
+
+    /// Writes the message only if the last one in its partition has this
+    /// offset, or, with `None`, if there is none. The server checks and
+    /// writes in one step, so of several publishers that expect the same
+    /// offset, one goes through.
+    ///
+    /// The others get [`Error::WrongLastOffset`], which says what the last
+    /// message is. A message sent again because an answer was lost is not
+    /// mistaken for another publisher's.
+    ///
+    /// Such a message travels in a batch of its own, and says which partition
+    /// it is for: by [`key`](Self::key) or by [`partition`](Self::partition),
+    /// unless the stream has only one.
+    #[must_use]
+    pub const fn expect_last(mut self, offset: Option<Offset>) -> Self {
+        self.expect = Some(Expect {
+            of_subject: false,
+            last: offset,
+        });
+        self
+    }
+
+    /// Like [`expect_last`](Self::expect_last), but only messages with the
+    /// same subject count, whatever others were published to the partition.
+    /// The stream needs the setting `subject_index`.
+    ///
+    /// ```no_run
+    /// # async fn f(accounts: deras::Producer) -> Result<(), deras::Error> {
+    /// use deras::{Error, Message};
+    ///
+    /// // The state of account 42 was read up to here.
+    /// let read_to = None;
+    /// let opened = Message::new("opened")
+    ///     .subject("accounts.42")
+    ///     .key("42")
+    ///     .expect_last_of_subject(read_to);
+    /// match accounts.publish(opened).await {
+    ///     Ok(receipt) => println!("written at {:?}", receipt.offset()),
+    ///     Err(Error::WrongLastOffset { last, .. }) => {
+    ///         println!("somebody else was first: read on to {last:?}, and decide again");
+    ///     }
+    ///     Err(error) => return Err(error),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn expect_last_of_subject(mut self, offset: Option<Offset>) -> Self {
+        self.expect = Some(Expect {
+            of_subject: true,
+            last: offset,
+        });
         self
     }
 

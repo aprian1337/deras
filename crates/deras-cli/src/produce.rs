@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::IsTerminal as _;
 use std::path::Path;
 
-use deras::{Delivery, Error, Message, Preset, Producer, Receipt};
+use deras::{Delivery, Error, Message, Offset, Preset, Producer, Receipt};
 use deras_term::Style;
 use deras_term::json::document;
 use tokio::fs::File;
@@ -28,6 +28,13 @@ const UNCONFIRMED: usize = 10_000;
 const LONGEST: u64 = 134_217_728;
 
 pub(crate) async fn run(args: Produce, out: Out) -> Outcome {
+    let expects = args.expect_last.or(args.expect_last_of_subject).is_some();
+    if expects && args.values.len() != 1 && !args.whole {
+        return Err(Failed::usage(
+            "only one record can expect an offset, since it is the last one after that",
+            "give one VALUE, or --whole to send the input as one record",
+        ));
+    }
     let client = connect(&args.connection).await?;
     let mut producer = client.stream(&args.stream).producer(Preset::HighThroughput);
     if let Some(subject) = &args.subject {
@@ -166,6 +173,12 @@ fn message(args: &Produce, mut value: Vec<u8>) -> Result<Message, Failed> {
     if let Some(partition) = args.partition {
         message = message.partition(partition);
     }
+    if let Some(last) = args.expect_last {
+        message = message.expect_last(last.0.map(Offset::new));
+    }
+    if let Some(last) = args.expect_last_of_subject {
+        message = message.expect_last_of_subject(last.0.map(Offset::new));
+    }
     Ok(message)
 }
 
@@ -190,7 +203,7 @@ struct Written {
 
 impl Tally {
     fn add(&mut self, receipt: &Receipt) {
-        let offset = receipt.offset().map_or(0, deras::Offset::get);
+        let offset = receipt.offset().map_or(0, Offset::get);
         self.0
             .entry(receipt.partition())
             .and_modify(|written| {

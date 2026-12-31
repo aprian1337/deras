@@ -23,6 +23,7 @@ mod serving;
 mod share_groups;
 mod storage_faults;
 mod stream_catalog;
+mod stream_limits;
 
 pub use cold_reads::{ReplayOutcome, ReplayPlant, ReplayTally, cold_reads, cold_reads_with};
 pub use consumer_groups::{
@@ -43,6 +44,8 @@ pub use storage_faults::{
 pub use stream_catalog::{
     CatalogOutcome, CatalogPlant, CatalogTally, stream_catalog, stream_catalog_with,
 };
+
+pub use stream_limits::{LimitOutcome, LimitPlant, LimitTally, stream_limits, stream_limits_with};
 
 /// A broken invariant, with the virtual time it was detected at.
 #[derive(Clone, Debug, PartialEq, Eq)]

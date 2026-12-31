@@ -34,6 +34,7 @@ exclude_globs = [
   "crates/deras-sim/src/scenario/consumer_groups.rs",
   "crates/deras-sim/src/scenario/share_groups.rs",
   "crates/deras-sim/src/scenario/share_groups/**",
+  "crates/deras-sim/src/scenario/stream_limits.rs",
   "models/**",
 ]
 
@@ -85,6 +86,11 @@ exclude_re = [
   # An empty list, with or without the room of the last one, which the hot path check of the
   # benchmarks counts.
   'replace reuse -> Vec<U> with vec!\[\]',
+  # A cut file that says it has more than follows is refused either way: here before the room
+  # for it is taken, and otherwise at the first item that is not there.
+  "replace / with \\* in Reader<'a>::count",
+  # With the limit's part as large as the most, the two are the same number.
+  'replace < with <= in grain',
   # A varint's seven bits never meet the bit that says more follow, nor an offset the top bit
   # that marks a lane of its own: | and ^ give the same value.
   "replace \\| with \\^ in Writer<'a>::put",
@@ -213,4 +219,21 @@ exclude_re = [
   # How long a consumer tries to join: only a node that is not there makes a difference.
   'group/mod\.rs:\d+:\d+: replace \+ with - in GroupConsumerBuilder::build',
   'group/member\.rs:\d+:\d+: replace (\+ with -|>= with <) in (Group::join|Member::run)',
+  # Which of two lists a produce waits in: a commit that passes it answers both.
+  'replace < with (==|>|<=) in Served<S, R>::wait',
+  # How much of the log is read at once to follow it, and how often the cut is written: a matter
+  # of speed.
+  'data/keep\.rs:\d+:\d+: replace << with >>',
+  'replace (\+= with \*=|\* with (/|\+)) in Served<S, R>::keep',
+  # Near the most subjects a partition knows, they are counted one by one, which says the same.
+  'replace <= with < in Keeper::takes_subjects',
+  # A file of the greatest length there is, and a read of no bytes at the end of one.
+  'cut_file\.rs:\d+:\d+: replace (> with (>=|==)|< with <=) in read_all',
+  # When the messages before a crash make way after it: the crash simulation of stream limits
+  # tells these apart, and it is in another package.
+  'replace && with \|\| in Served<S, R>::keep',
+  # A batch that is whole and looked at message by message.
+  'replace - with \+ in Stretch::sift',
+  # A reader who gets every record gets the same ones when each is looked at, later.
+  'replace Keep<.a>::has_all_from -> bool with false',
 ]

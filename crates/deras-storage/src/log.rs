@@ -297,6 +297,8 @@ pub struct PartitionLog<S: Fs> {
     committed_end: Position,
     /// Batches below this offset are on disk.
     durable: Offset,
+    /// Batches below this offset are not there any more.
+    cut: Offset,
     /// When the next sync is due under the `interval` policy.
     sync_due: Option<Instant>,
     /// The Raft state files, which carry the recovery point.
@@ -558,6 +560,7 @@ impl<S: Fs> PartitionLog<S> {
             next_offset,
             committed: next_offset,
             durable: next_offset,
+            cut: Offset::ZERO,
             sync_due: None,
             state,
             raft,
@@ -674,9 +677,22 @@ impl<S: Fs> PartitionLog<S> {
         &self.dir
     }
 
-    /// The first offset the log holds: the base offset of its oldest segment.
+    /// The first offset the log has: the base offset of its oldest segment,
+    /// or further on where it was [cut](Self::cut_to).
     #[must_use]
     pub fn start_offset(&self) -> Offset {
+        self.first_offset().max(self.cut)
+    }
+
+    /// Hides everything below `offset`, up to the committed offset: from now
+    /// on the log starts there, and retention deletes what is before it. The
+    /// log does not write this down.
+    pub fn cut_to(&mut self, offset: Offset) {
+        self.cut = self.cut.max(offset.min(self.committed));
+    }
+
+    /// The base offset of the oldest segment.
+    fn first_offset(&self) -> Offset {
         match (self.sealed.first(), &self.active) {
             (Some(oldest), _) => oldest.base_offset(),
             (None, Some(active)) => active.header().base_offset,
@@ -1481,18 +1497,26 @@ impl<S: Fs> PartitionLog<S> {
         }
         let total = self.size_bytes();
         let committed = self.committed;
+        if self.sealed.is_empty() && self.active_is_due(retention, wall_ms) {
+            // Nobody may write to the partition ever again to roll it.
+            let rolled = self.roll(wall_ms).await;
+            rolled.map_err(|e| self.discarded(e, None))?;
+        }
         let Some(oldest) = self.sealed.first() else {
             return Ok(Retained::Done);
         };
         let base = oldest.base_offset();
         let next = oldest.next_offset();
         assert!(next <= committed, "a roll commits every sealed batch");
-        if retention.held_from.is_some_and(|held| next > held) {
+        let is_cut = next <= self.cut;
+        if !is_cut && retention.held_from.is_some_and(|held| next > held) {
             return Ok(Retained::Done);
         }
         let bytes = batch_bytes(oldest.end());
         let lost = matches!(oldest, Sealed::Lost(_));
-        let reason = if retention.done_below.is_some_and(|done| next <= done) {
+        let reason = if is_cut {
+            RetentionReason::Cut
+        } else if retention.done_below.is_some_and(|done| next <= done) {
             RetentionReason::Done
         } else if retention.over_size(total, bytes) {
             RetentionReason::Size
@@ -1521,7 +1545,7 @@ impl<S: Fs> PartitionLog<S> {
         }
         self.remove_oldest().await?;
         assert_eq!(
-            self.start_offset(),
+            self.first_offset(),
             next,
             "the log starts where the deleted segment ended"
         );
@@ -1533,6 +1557,39 @@ impl<S: Fs> PartitionLog<S> {
             bytes,
             reason,
         }))
+    }
+
+    /// Whether [`retain`](Self::retain) would remove something that the limits
+    /// on size and time do not explain by themselves: a segment behind the
+    /// [cut](Self::cut_to), or the only one, to which nobody writes any more.
+    #[must_use]
+    pub fn is_due(&self, retention: &Retention, wall_ms: i64) -> bool {
+        self.sealed.first().map_or_else(
+            || self.active_is_due(retention, wall_ms),
+            |oldest| oldest.next_offset() <= self.cut,
+        )
+    }
+
+    /// Whether the active segment, the only one, holds batches that are all
+    /// committed and all past the time limit, or cut.
+    fn active_is_due(&self, retention: &Retention, wall_ms: i64) -> bool {
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
+        let has_batches = active.header().base_offset < self.next_offset;
+        let is_settled = self.committed == self.next_offset;
+        let is_held = || {
+            retention
+                .held_from
+                .is_some_and(|held| held < self.next_offset)
+        };
+        let is_cut = self.cut >= self.next_offset;
+        let is_old = || {
+            retention.is_quiet
+                && retention.expired(active.max_timestamp_ms(), wall_ms)
+                && !is_held()
+        };
+        has_batches && is_settled && (is_cut || is_old())
     }
 
     /// Deletes the oldest sealed segment's files and syncs the directory.

@@ -33,9 +33,11 @@ mod share;
 mod view;
 
 pub use budget::{Budget, Claim};
+pub(crate) use data::last_offset;
 pub use data::{
-    DataConfig, DataOp, Done, Failure, OpenPartition, Partitions, ProduceDone, ProduceOp, PushDone,
-    ReadDone, ReadOp, Removed, Shared, SubscribeOp, SubscriptionId, busy,
+    DataConfig, DataOp, Done, Dropped, EraseOp, Erased, Expect, Failure, OpenPartition, Partitions,
+    ProduceDone, ProduceOp, PushDone, ReadDone, ReadOp, Removed, Shared, SubscribeOp,
+    SubscriptionId, busy,
 };
 pub use error::{partition_failure, storage_failure};
 pub use health::{Finding, Notice, StorageHealth};

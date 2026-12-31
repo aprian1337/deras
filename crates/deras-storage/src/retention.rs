@@ -25,8 +25,9 @@
 //!
 //! Deleting stops at the first segment that is not due, so a log always
 //! keeps an unbroken run of offsets from its start offset to its end.
-//! Retention never deletes uncommitted batches, and the active segment,
-//! however old, waits until a batch rolls it. So that a small limit is not
+//! Retention never deletes uncommitted batches, nor the active segment, but
+//! it seals that one once it is the only one and all its records are too old:
+//! perhaps no batch ever comes to roll it. So that a small limit is not
 //! outweighed by one segment, a log that keeps little rolls sooner
 //! ([`Retention::roll`]).
 //!
@@ -77,6 +78,10 @@ pub struct Retention {
     /// A segment with a batch at or past this offset is kept, whatever the
     /// limits say.
     pub held_from: Option<Offset>,
+    /// Nobody writes to the log any more, so its active segment goes as well
+    /// once it is past the time limit. While somebody writes, it stays: its
+    /// records can carry any time, and the oldest would go as they come.
+    pub is_quiet: bool,
 }
 
 impl Retention {
@@ -93,6 +98,7 @@ impl Retention {
         bytes: None,
         done_below: None,
         held_from: None,
+        is_quiet: false,
     };
 
     /// Retention with a time limit of `ms`, a size limit of `bytes`, or both.
@@ -122,6 +128,13 @@ impl Retention {
     #[must_use]
     pub const fn held_from(mut self, offset: Offset) -> Self {
         self.held_from = Some(offset);
+        self
+    }
+
+    /// The same, for a log that nobody writes to any more.
+    #[must_use]
+    pub const fn quiet(mut self) -> Self {
+        self.is_quiet = true;
         self
     }
 
@@ -240,16 +253,20 @@ pub enum RetentionReason {
     Time,
     /// Nobody needed its records any more.
     Done,
+    /// All its records were removed one by one before (ADR 0020).
+    Cut,
 }
 
 impl RetentionReason {
-    /// The reason as a metric label and log field: `size`, `time` or `done`.
+    /// The reason as a metric label and log field: `size`, `time`, `done` or
+    /// `cut`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Size => "size",
             Self::Time => "time",
             Self::Done => "done",
+            Self::Cut => "cut",
         }
     }
 }

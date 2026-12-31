@@ -71,6 +71,9 @@ pub enum Finding {
     Unreadable(Box<str>),
     /// The partition does not serve its subscriptions.
     Unshared(Box<str>),
+    /// What was gone from the partition is not known, so some of it may be
+    /// there again.
+    Uncut(Box<str>),
 }
 
 impl Notice {
@@ -84,6 +87,7 @@ impl Notice {
                 | Finding::Unreadable(_)
                 | Finding::HeaderRebuilt
                 | Finding::Unshared(_)
+                | Finding::Uncut(_)
         )
     }
 }
@@ -117,6 +121,11 @@ impl fmt::Display for Notice {
                 )
             }
             Finding::Unshared(why) => f.write_str(why),
+            Finding::Uncut(why) => write!(
+                f,
+                "its cut.state cannot be used ({why}); messages that a limit or a purge removed \
+                 may be there again"
+            ),
         }
     }
 }

@@ -150,7 +150,7 @@ impl Group {
             if started.elapsed() > CYCLE_TIMEOUT {
                 return Err(Failure::Check(format!(
                     "group `{GROUP}` was not done in {CYCLE_TIMEOUT:?}; its lag: {lag:?}; its \
-                     members last had to join again because of: {}",
+                     members last had trouble with: {}",
                     lock(&self.shared.broken)
                 )));
             }
@@ -197,16 +197,19 @@ async fn belong(shared: &Shared) -> Result<Infallible, Stop> {
             .start(Start::Earliest)
             .build()
             .await?;
-        let mut handled = 0;
+        let (mut handled, mut owes) = (0, false);
         while handled < STAY {
-            handled += work(shared, &mut consumer).await?;
+            handled += work(shared, &mut consumer, &mut owes).await?;
         }
         consumer.close().await;
     }
 }
 
 /// Handles what is there and commits it. Returns how many records it was.
-async fn work(shared: &Shared, consumer: &mut GroupConsumer) -> Result<u64, Stop> {
+/// `owes` says whether something handled before is not committed yet: no
+/// record may come after the last ones, so a commit that failed is made again
+/// without one.
+async fn work(shared: &Shared, consumer: &mut GroupConsumer, owes: &mut bool) -> Result<u64, Stop> {
     let mut handled = 0;
     while handled < BATCH {
         let Ok(record) = timeout(Duration::from_millis(5), consumer.recv()).await else {
@@ -218,11 +221,14 @@ async fn work(shared: &Shared, consumer: &mut GroupConsumer) -> Result<u64, Stop
             .map_err(Stop::Wrong)?;
         handled += 1;
     }
-    if handled > 0 {
+    if handled > 0 || *owes {
         let positions = consumer.positions();
         // One that fails may have counted: the records may come again, or not.
-        if consumer.commit().await.is_ok() {
-            shared.confirmed(&positions);
+        let committed = consumer.commit().await;
+        *owes = committed.is_err();
+        match committed {
+            Ok(()) => shared.confirmed(&positions),
+            Err(error) => *lock(&shared.broken) = format!("a commit failed: {error}"),
         }
     }
     Ok(handled)

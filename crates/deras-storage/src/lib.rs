@@ -96,6 +96,7 @@
 mod cache;
 mod commit;
 mod config;
+mod cut_file;
 mod error;
 mod header;
 mod index;
@@ -120,6 +121,7 @@ mod write_buffers;
 pub use cache::{CacheSlot, CacheStats, TailCache};
 pub use commit::PendingAppends;
 pub use config::{ConfigError, MAX_SEGMENT_END, SegmentConfig};
+pub use cut_file::{CUT_FILE, CutFileError, read_cut, write_cut};
 pub use error::{AppendError, Corruption, Damage, Position, StorageError};
 pub use header::{
     FORMAT_VERSION, FileKind, HeaderError, SEGMENT_HEADER_LEN, SEGMENT_MAGIC, SegmentHeader,
