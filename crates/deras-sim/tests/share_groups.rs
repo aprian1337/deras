@@ -60,22 +60,22 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
     }
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ShareTally {
-        messages: 31554,
-        handed: 69716,
-        again: 23432,
-        settled: 56278,
-        refused: 6948,
-        acked: 35051,
-        dropped: 4303,
-        letters: 2442,
+        messages: 31804,
+        handed: 69761,
+        again: 23139,
+        settled: 57669,
+        refused: 6532,
+        acked: 34726,
+        dropped: 4574,
+        letters: 2698,
         left: 445,
-        cuts: 1548,
-        crashes: 243,
-        halts: 56,
-        squeezes: 124,
-        no_room: 259,
+        cuts: 1569,
+        crashes: 248,
+        halts: 59,
+        squeezes: 118,
+        no_room: 221,
     }
-    digest 299cf3a0d6a79dca
+    digest 44a0dbe17150bb1f
     ");
 }
 
