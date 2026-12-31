@@ -736,6 +736,7 @@ impl Catalog {
         }
         let subjects = self.patterns(&request.subjects, None)?;
         let settings = Explicit::parse(request.settings.iter().copied())?;
+        settings.limits()?;
         let count = match NonZeroU32::new(request.partitions) {
             Some(count) => count,
             None => self.limits.default_partitions,
@@ -971,6 +972,7 @@ impl Catalog {
         let stream = self.checked(request.uid, request.expected_epoch)?;
         let mut settings = stream.settings.clone();
         settings.change(request.settings.iter().copied())?;
+        settings.limits()?;
         let current = stream.partition_count().get();
         let wanted = request.partitions.unwrap_or(current);
         if wanted < current {

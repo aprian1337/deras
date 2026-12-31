@@ -10,6 +10,7 @@ use core::marker::PhantomData;
 use core::num::{NonZeroU32, NonZeroU64};
 use std::collections::BTreeMap;
 
+use deras_core::cut::{Limits, Overflow, SubjectRules};
 use deras_proto::batch::MAX_BATCH_LEN;
 use deras_storage::FsyncPolicy;
 
@@ -18,7 +19,7 @@ use deras_storage::FsyncPolicy;
 pub const MIN_MESSAGE_BYTES: u32 = 1024;
 
 /// The longest value a setting takes, in bytes.
-pub const MAX_VALUE_LEN: usize = 128;
+pub const MAX_VALUE_LEN: usize = 2048;
 
 /// One setting.
 #[derive(Debug, PartialEq, Eq)]
@@ -58,10 +59,32 @@ pub const SETTINGS: &[Setting] = &[
                       its messages.",
     },
     Setting {
+        name: "max_bytes",
+        default: "-1",
+        expected: "a whole number of bytes from 1 to 9223372036854775807, or -1 for no limit",
+        description: "How many bytes of messages each partition keeps. `overflow` says what \
+                      happens to one more.",
+    },
+    Setting {
         name: "max_message_bytes",
         default: "1048576",
         expected: "a whole number of bytes from 1024 to 68157440",
         description: "The largest batch of messages a producer may send to the stream.",
+    },
+    Setting {
+        name: "max_messages",
+        default: "-1",
+        expected: "a whole number from 1 to 9223372036854775807, or -1 for no limit",
+        description: "How many messages each partition keeps. `overflow` says what happens to one \
+                      more.",
+    },
+    Setting {
+        name: "overflow",
+        default: "auto",
+        expected: "`auto`, `drop-oldest` or `reject-publish`",
+        description: "At `max_messages` or `max_bytes`: remove the oldest messages, or refuse the \
+                      publish until there is room. `auto` refuses with `delete_acked`, as a queue \
+                      must not lose messages, and removes otherwise.",
     },
     Setting {
         name: "retention_bytes",
@@ -75,6 +98,21 @@ pub const SETTINGS: &[Setting] = &[
         expected: "a whole number of milliseconds from 1 to 9223372036854775807, \
                    or -1 to keep messages forever",
         description: "How long messages are kept before their segment is removed.",
+    },
+    Setting {
+        name: "subject_index",
+        default: "false",
+        expected: "`true` or `false`",
+        description: "Know the last message of every subject, so that a publish can depend on it. \
+                      Costs about 100 bytes of memory per subject.",
+    },
+    Setting {
+        name: "subject_limits",
+        default: "",
+        expected: "up to 16 rules separated by `;`, each a subject pattern and one or more of \
+                   `messages=N`, `bytes=N` and `age=MILLISECONDS`",
+        description: "How much is kept of each subject, such as `device.*.status messages=1`. The \
+                      first rule whose pattern matches a subject holds for it.",
     },
     Setting {
         name: "timestamp_type",
@@ -107,7 +145,12 @@ impl Kind for OfStream {
         Some(match parse(name, value)? {
             Value::Fsync(policy) => policy.to_string(),
             Value::Timestamp(kind) => kind.to_string(),
+            Value::SubjectLimits(rules) => rules.to_string(),
             Value::MessageBytes(_)
+            | Value::MaxBytes(_)
+            | Value::MaxMessages(_)
+            | Value::Overflow(_)
+            | Value::SubjectIndex(_)
             | Value::RetentionBytes(_)
             | Value::RetentionMs(_)
             | Value::DeleteAcked(_)
@@ -178,6 +221,12 @@ pub enum SettingError {
         value: String,
         /// What it takes.
         expected: &'static str,
+    },
+    /// Two settings contradict each other.
+    #[error("{problem}")]
+    Conflict {
+        /// What they are, and what to do.
+        problem: &'static str,
     },
     /// The same setting is given twice in one request.
     #[error("`{name}` is given twice; give each setting once")]
@@ -327,10 +376,65 @@ impl StreamSettings {
                 Some(Value::Timestamp(kind)) => settings.timestamp_type = kind,
                 Some(Value::DeleteAcked(on)) => settings.delete_acked = on,
                 Some(Value::KeepUnread(on)) => settings.keep_unread = on,
-                None => {}
+                Some(
+                    Value::MaxBytes(_)
+                    | Value::MaxMessages(_)
+                    | Value::Overflow(_)
+                    | Value::SubjectIndex(_)
+                    | Value::SubjectLimits(_),
+                )
+                | None => {}
             }
         }
         settings
+    }
+}
+
+impl Explicit {
+    /// How much each partition of the stream keeps, exactly.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingError::Conflict`] if the settings would have a queue drop
+    /// messages.
+    pub fn limits(&self) -> Result<Limits, SettingError> {
+        let mut limits = Limits::default();
+        let (mut overflow, mut is_queue) = (None, false);
+        for (name, value, _) in self.effective() {
+            match parse(name, value) {
+                Some(Value::MaxBytes(bytes)) => limits.bytes = bytes,
+                Some(Value::MaxMessages(messages)) => limits.messages = messages,
+                Some(Value::Overflow(policy)) => overflow = policy,
+                Some(Value::SubjectIndex(on)) => limits.index = on,
+                Some(Value::SubjectLimits(rules)) => limits.rules = rules,
+                Some(Value::DeleteAcked(on)) => is_queue = on,
+                _ => {}
+            }
+        }
+        let problem = if !is_queue {
+            None
+        } else if overflow == Some(Overflow::DropOldest) {
+            Some(
+                "`delete_acked` makes the stream a queue, which never drops a message to make \
+                 room: set `overflow` to `reject-publish`, or leave it out",
+            )
+        } else if !limits.rules.is_empty() {
+            Some(
+                "`delete_acked` makes the stream a queue, which never drops a message for a newer \
+                 one: leave out `subject_limits`",
+            )
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(SettingError::Conflict { problem });
+        }
+        limits.overflow = overflow.unwrap_or(if is_queue {
+            Overflow::RejectPublish
+        } else {
+            Overflow::DropOldest
+        });
+        Ok(limits)
     }
 }
 
@@ -352,6 +456,12 @@ enum Value {
     Timestamp(TimestampType),
     DeleteAcked(bool),
     KeepUnread(bool),
+    MaxBytes(Option<NonZeroU64>),
+    MaxMessages(Option<NonZeroU64>),
+    /// `None` for `auto`.
+    Overflow(Option<Overflow>),
+    SubjectIndex(bool),
+    SubjectLimits(SubjectRules),
 }
 
 fn find<K: Kind>(name: &str) -> Result<&'static Setting, SettingError> {
@@ -407,6 +517,16 @@ fn parse(name: &str, value: &str) -> Option<Value> {
         },
         "delete_acked" => flag(value).map(Value::DeleteAcked),
         "keep_unread" => flag(value).map(Value::KeepUnread),
+        "max_bytes" => limit(value).map(|n| Value::MaxBytes(NonZeroU64::new(n))),
+        "max_messages" => limit(value).map(|n| Value::MaxMessages(NonZeroU64::new(n))),
+        "overflow" => match value {
+            "auto" => Some(Value::Overflow(None)),
+            "drop-oldest" => Some(Value::Overflow(Some(Overflow::DropOldest))),
+            "reject-publish" => Some(Value::Overflow(Some(Overflow::RejectPublish))),
+            _ => None,
+        },
+        "subject_index" => flag(value).map(Value::SubjectIndex),
+        "subject_limits" => value.parse().ok().map(Value::SubjectLimits),
         _ => None,
     }
 }
@@ -509,6 +629,11 @@ mod tests {
             ("retention_bytes", "9223372036854775807"),
             ("delete_acked", "true"),
             ("keep_unread", "false"),
+            ("max_bytes", "10"),
+            ("max_messages", "-1"),
+            ("overflow", "reject-publish"),
+            ("subject_index", "true"),
+            ("subject_limits", " a.b   bytes=5 messages=1 ;c age=1"),
         ])
         .unwrap();
         let settings = StreamSettings::resolve(&explicit);
@@ -523,6 +648,39 @@ mod tests {
         assert_eq!(explicit.get("fsync"), Some("interval:250"));
         let sources: Vec<Source> = explicit.effective().map(|(_, _, s)| s).collect();
         assert!(sources.iter().all(|&s| s == Source::Stream));
+        let rules = "a.b messages=1 bytes=5; c age=1";
+        assert_eq!(explicit.get("subject_limits"), Some(rules));
+    }
+
+    #[test]
+    fn a_queue_never_drops_a_message_to_make_room() {
+        let limits = |settings: &[(&str, &str)]| {
+            Explicit::<OfStream>::parse(settings.iter().copied())
+                .unwrap()
+                .limits()
+        };
+        assert_eq!(limits(&[]), Ok(Limits::default()));
+        let set = [
+            ("max_bytes", "10"),
+            ("max_messages", "5"),
+            ("subject_index", "true"),
+            ("subject_limits", "a messages=1"),
+        ];
+        let some = limits(&set).unwrap();
+        assert_eq!(some.bytes, NonZeroU64::new(10));
+        assert_eq!(some.messages, NonZeroU64::new(5));
+        assert_eq!((some.index, some.rules.len()), (true, 1));
+        assert_eq!(some.overflow, Overflow::DropOldest);
+
+        let queue = ("delete_acked", "true");
+        assert_eq!(limits(&[queue]).unwrap().overflow, Overflow::RejectPublish);
+        let reject = ("overflow", "reject-publish");
+        assert_eq!(limits(&[reject]).unwrap().overflow, Overflow::RejectPublish);
+        for wrong in [("overflow", "drop-oldest"), ("subject_limits", "a age=1")] {
+            let error = limits(&[queue, wrong]).unwrap_err().to_string();
+            assert!(error.contains("never drops a message"), "{error}");
+            assert!(error.contains(wrong.0), "{error}");
+        }
     }
 
     #[test]
@@ -540,6 +698,11 @@ mod tests {
             ("fsync", "always"),
             ("delete_acked", "yes"),
             ("timestamp_type", "Create"),
+            ("max_bytes", "0"),
+            ("max_messages", "many"),
+            ("overflow", "drop"),
+            ("subject_index", "1"),
+            ("subject_limits", "a"),
         ];
         for (name, value) in bad {
             let err = Explicit::<OfStream>::parse([(name, value)]).unwrap_err();
@@ -563,7 +726,8 @@ mod tests {
         );
         let err = Explicit::<OfStream>::parse([("color", "red")]).unwrap_err();
         assert!(
-            err.to_string().ends_with("retention_ms and timestamp_type"),
+            err.to_string()
+                .ends_with("subject_limits and timestamp_type"),
             "{err}"
         );
         let err =

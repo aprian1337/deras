@@ -918,9 +918,14 @@ mod tests {
             ("delete_acked", "true"),
             ("fsync", "none"),
             ("keep_unread", "false"),
+            ("max_bytes", "-1"),
             ("max_message_bytes", "2048"),
+            ("max_messages", "7"),
+            ("overflow", "auto"),
             ("retention_bytes", "-1"),
             ("retention_ms", "1000"),
+            ("subject_index", "true"),
+            ("subject_limits", "a.* messages=1; > age=5"),
             ("timestamp_type", "append"),
         ])
         .unwrap();

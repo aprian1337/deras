@@ -422,7 +422,11 @@ impl ProducerState {
         result
     }
 
-    fn verdict(&self, batch: &ProducerBatch, now: Instant) -> Result<Verdict, ProducerError> {
+    pub(crate) fn verdict(
+        &self,
+        batch: &ProducerBatch,
+        now: Instant,
+    ) -> Result<Verdict, ProducerError> {
         let (id, epoch) = (batch.producer.id, batch.producer.epoch);
         let Some(entry) = self.producers.get(&id) else {
             if batch.first != Sequence::ZERO {

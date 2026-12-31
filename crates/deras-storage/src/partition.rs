@@ -348,6 +348,17 @@ impl<S: Fs + Clone> Partition<S> {
         Ok(Produced::Appended(appended))
     }
 
+    /// Whether [`append`](Self::append) would write `batch`, and not answer
+    /// or refuse it because of what its producer sent before.
+    #[must_use]
+    pub fn is_new(&self, batch: &[u8], now: Instant) -> bool {
+        batch::producer_of(batch).is_ok_and(|producer| {
+            producer.is_none_or(|producer| {
+                matches!(self.producers.verdict(&producer, now), Ok(Verdict::Append))
+            })
+        })
+    }
+
     /// Forgets the producers idle for the expiry, and returns how many.
     pub fn expire(&mut self, now: Instant) -> usize {
         self.producers.expire(now)
@@ -507,7 +518,7 @@ async fn replay<S: Fs>(
     Ok(Some(count))
 }
 
-fn io_error(op: &'static str) -> impl FnOnce(io::Error) -> StorageError {
+pub(crate) fn io_error(op: &'static str) -> impl FnOnce(io::Error) -> StorageError {
     move |source| StorageError::Io { op, source }
 }
 

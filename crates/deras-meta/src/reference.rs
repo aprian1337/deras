@@ -90,11 +90,14 @@ and what it takes:\n\n```text\n{}\n```\n",
 fn table(out: &mut String, settings: &[Setting]) {
     out.push_str("| Setting | Default | Accepted values | What it does |\n|---|---|---|---|\n");
     for setting in settings {
+        let default = match setting.default {
+            "" => "none".to_owned(),
+            value => format!("`{value}`"),
+        };
         let _ = writeln!(
             out,
-            "| `{}` | `{}` | {} | {} |",
+            "| `{}` | {default} | {} | {} |",
             setting.name,
-            setting.default,
             capitalized(setting.expected),
             setting.description
         );
@@ -252,7 +255,12 @@ mod tests {
             (subscriptions_page(), SUBSCRIPTION_SETTINGS),
         ] {
             for setting in settings {
-                assert!(page.contains(&format!("| `{}` | `{}` |", setting.name, setting.default)));
+                let name = format!("| `{}` | ", setting.name);
+                let default = match setting.default {
+                    "" => "none |".to_owned(),
+                    value => format!("`{value}` |"),
+                };
+                assert!(page.contains(&(name + &default)), "{}", setting.name);
             }
         }
     }
