@@ -1124,7 +1124,7 @@ def main(argv=None):
     p = sub.add_parser("plan")
     p.add_argument("--seeds", type=int, default=4_000_000)
     p.add_argument("--from", dest="seed_from", type=int)
-    p.add_argument("--sim-shards", type=int, default=4)
+    p.add_argument("--sim-shards", type=int, default=8)
     p.add_argument("--fuzz-manifest", default=str(ROOT / "fuzz" / "Cargo.toml"))
     p.add_argument("--fuzz-seconds", type=int, default=1800)
     p.add_argument("--mutants", choices=("auto", "always", "never"), default="auto")
