@@ -70,9 +70,10 @@ fn rows(results: &Results, mode: Mode) -> Vec<Row> {
             continue;
         }
         // A run that fell behind has no latency to speak of.
-        let kept_up = paced
-            .iter()
-            .all(|run| run.acked as f64 >= 0.99 * run.due as f64 && run.end_to_end.p50 < 1000.0);
+        let kept_up = paced.iter().all(|run| {
+            run.acked.min(run.consumed) as f64 >= 0.99 * run.due as f64
+                && run.end_to_end.p50 < 1000.0
+        });
         let timed: &[&Run] = if kept_up { &paced } else { &[] };
         let busy = Spread::of(&free, |run| run.load_cpus);
         rows.push(Row {
@@ -123,11 +124,27 @@ fn table(out: &mut String, rows: &[Row]) {
             middle(row.memory, |mib| format!("{mib:.0}")),
         );
     }
+    out.push_str(&notes(rows));
+}
+
+/// What the marks and the gaps of a table mean.
+fn notes(rows: &[Row]) -> String {
+    let mut out = String::new();
     if rows.iter().any(|row| row.limited) {
         out.push_str(
             "\n† The producers and workers used all of their CPUs, so the server can do more than this.\n",
         );
     }
+    let late = rows.iter().filter(|row| row.ack_p50.is_none());
+    let late: Vec<_> = late.map(|row| row.id.name()).collect();
+    if !late.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} did not keep up with 5,000 messages a second, and has no latency to speak of.",
+            list(&late)
+        );
+    }
+    out
 }
 
 /// Where another system did better than Deras.
@@ -361,9 +378,7 @@ fn readme(readme: &str, results: &Results) -> Result<String, String> {
             middle(row.read_p99, ms),
         );
     }
-    if rows.iter().any(|row| row.limited) {
-        out.push_str("\n† The producers and workers used all of their CPUs, so the server can do more than this.\n");
-    }
+    out.push_str(&notes(&rows));
     let _ = write!(
         out,
         "\nMeasured on {} on the same machine, every message on the disk before it is acknowledged. \

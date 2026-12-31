@@ -217,6 +217,25 @@ Where a message may be acknowledged before it is on the disk, Apache Kafka and R
 <!-- comparison end -->
 
 <!-- queues: written by `cargo xtask compare publish` -->
+
+As a work queue, with 64 workers that acknowledge each message by itself:
+
+| System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |
+|---|---|---|---|
+| Apache Kafka | 416.7 thousand/s † | 6.8 ms | 15 ms |
+| Deras | 275.5 thousand/s | 1.1 ms | 4.9 ms |
+| Apache Pulsar | 116.1 thousand/s | 13 ms | 37 ms |
+| Redis Streams | 45.3 thousand/s | 1.5 ms | 8.4 ms |
+| RabbitMQ | 20.1 thousand/s | 1.9 ms | 21 ms |
+| Apache RocketMQ | 10.3 thousand/s | 22 ms | 84 ms |
+| NATS JetStream | 3.7 thousand/s | fell behind | fell behind |
+
+† The producers and workers used all of their CPUs, so the server can do more than this.
+
+NATS JetStream did not keep up with 5,000 messages a second, and has no latency to speak of.
+
+Measured on 2026-12-31 on the same machine, every message on the disk before it is acknowledged. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
+
 <!-- queues end -->
 
 ### What has been measured
