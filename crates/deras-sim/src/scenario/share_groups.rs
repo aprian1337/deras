@@ -607,6 +607,7 @@ impl State {
             builder
                 .push(&record, headers.iter().copied())
                 .map_err(|e| self.fail(format!("a message did not encode: {e}")))?;
+            self.ledger.sent(&message);
             messages.push(message);
         }
         let seal = Seal {
