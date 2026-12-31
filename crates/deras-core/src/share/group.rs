@@ -416,7 +416,7 @@ impl Group {
     }
 
     /// How many messages may be out at once for now.
-    const fn most_out(&self) -> u32 {
+    fn most_out(&self) -> u32 {
         self.brake.limit(self.config.max_in_flight)
     }
 

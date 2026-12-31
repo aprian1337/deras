@@ -47,7 +47,7 @@ impl Brake {
             // These went out before.
             Phase::Rests(_) => return,
         };
-        self.recent = (self.recent << 1 | u128::from(failed)) & ((1 << of) - 1);
+        self.recent = ((self.recent << 1) + u128::from(failed)) & ((1 << of) - 1);
         self.seen = (self.seen + 1).min(of);
         if self.seen < of {
             return;
@@ -78,12 +78,11 @@ impl Brake {
     }
 
     /// How many messages may be out at once, of `most`.
-    pub(super) const fn limit(&self, most: u32) -> u32 {
+    pub(super) fn limit(&self, most: u32) -> u32 {
         match self.phase {
             Phase::Free => most,
             Phase::Rests(_) => 0,
-            Phase::Tries if most < TRIAL => most,
-            Phase::Tries => TRIAL,
+            Phase::Tries => most.min(TRIAL),
         }
     }
 }

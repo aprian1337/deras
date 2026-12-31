@@ -92,9 +92,10 @@ impl Burials {
     /// The group went back to what its journal has, where every dying
     /// message waits for its copy.
     pub(super) fn reset(&mut self) {
-        let said = self.said;
         *self = Self {
-            said,
+            // It is wrong until a copy is taken.
+            refusal: self.refusal.take(),
+            said: self.said,
             ..Self::new()
         };
     }
@@ -330,7 +331,8 @@ impl<R: Clone> Member<R> {
                 // Every partition of a node has the same limits.
                 let max_len = home.log.config().segment.limits.max_batch_len;
                 copy.max_len = usize::try_from(max_len).unwrap_or(usize::MAX);
-                let view = shard.stretches.view(at);
+                let (_, last, _) = shard.stretches.batch(at);
+                let view = (shard.stretches.view(at), last);
                 self.copy_batch(
                     offset,
                     copy,
@@ -359,7 +361,8 @@ impl<R: Clone> Member<R> {
         self.burials
             .alone
             .insert((now.saturating_add(ALONE_WAIT), offset));
-        copy.left -= 1;
+        // The next step goes on with the others.
+        copy.left = 0;
         copy.failed = true;
         copy.changed = true;
     }
@@ -370,7 +373,7 @@ impl<R: Clone> Member<R> {
         mut offset: u64,
         copy: &mut Copy,
         stream: &str,
-        view: Option<BatchView<'_>>,
+        (view, last): (Option<BatchView<'_>>, u64),
         scratch: &mut Vec<u8>,
         now: Instant,
     ) {
@@ -379,38 +382,28 @@ impl<R: Clone> Member<R> {
             .and_then(|view| Some((view, view.records(scratch, &Limits::DEFAULT).ok()?)));
         if let Some((view, records)) = records {
             let base = view.base_offset().get();
-            let end = base + u64::try_from(view.last_offset_delta()).unwrap_or(0) + 1;
             for record in records.flatten() {
-                let at = base.saturating_add_signed(record.offset_delta.into());
-                while offset <= at {
-                    if offset < at {
-                        // The batch does not have it.
-                        self.group.remove(Range::one(offset));
-                        copy.changed = true;
-                    } else {
-                        let timestamp_ms =
-                            view.base_timestamp().saturating_add(record.timestamp_delta);
-                        if !self.copy_one(offset, copy, stream, &record, timestamp_ms, now) {
-                            return;
-                        }
-                    }
-                    let next = self.group.first_burial();
-                    if !copy.has_room() || next.is_none_or(|next| next >= end) {
-                        return;
-                    }
-                    let Some(next) = self.group.next_burial() else {
-                        return;
-                    };
-                    offset = next;
+                if base.saturating_add_signed(record.offset_delta.into()) != offset {
+                    continue;
                 }
+                let timestamp_ms = view.base_timestamp().saturating_add(record.timestamp_delta);
+                self.copy_one(offset, copy, stream, &record, timestamp_ms, now);
+                let next = self.group.first_burial();
+                if !copy.has_room() || next.is_none_or(|next| next > last) {
+                    return;
+                }
+                let Some(next) = self.group.next_burial() else {
+                    return;
+                };
+                offset = next;
             }
         }
+        // The batch does not have it.
         self.group.remove(Range::one(offset));
         copy.changed = true;
     }
 
-    /// Adds a copy of `record`, the dying message at `offset`. Returns
-    /// whether there may be room for another.
+    /// Adds a copy of `record`, the dying message at `offset`.
     fn copy_one(
         &mut self,
         offset: u64,
@@ -419,11 +412,11 @@ impl<R: Clone> Member<R> {
         record: &RecordView<'_>,
         timestamp_ms: i64,
         now: Instant,
-    ) -> bool {
+    ) {
         // It may be gone since it was set aside.
         let Some((deliveries, reason, text)) = self.group.burial(offset) else {
             copy.changed = true;
-            return true;
+            return;
         };
         let tag = Tag {
             stream,
@@ -438,18 +431,15 @@ impl<R: Clone> Member<R> {
             Ok(true) => {
                 copy.offsets.push(offset);
                 copy.left -= 1;
-                true
             }
             Ok(false) => {
                 // The next batch begins with it.
                 self.group.bury_again(offset);
                 copy.left = 0;
-                false
             }
             Err(error) => {
                 let failure = Failure::new(ErrorCode::INVALID_BATCH, error.to_string());
                 self.set_aside(offset, failure, copy, now);
-                true
             }
         }
     }

@@ -1678,16 +1678,24 @@ fn a_dead_letter_that_is_refused_holds_back_no_other() {
     assert_eq!(notices(&mut world), [said]);
 
     // The others go on, and it is tried again every minute.
-    world.publish(&["d"]);
-    world.settle(3, 1, 1, How::Reject(None));
-    let next = burial(&mut world);
-    assert_eq!(next.offsets, [3]);
-    world.submit(next.done(None), 0);
+    world.publish(&["d", "e"]);
+    for offset in [3, 4] {
+        world.settle(offset, 1, 1, How::Reject(None));
+        let next = burial(&mut world);
+        assert_eq!(next.offsets, [offset]);
+        world.submit(next.done(None), 0);
+    }
     world.wait(59_999);
     assert_eq!(world.shard.take_burials().count(), 0);
     world.wait(1);
     let again = burial(&mut world);
     assert_eq!(again.offsets, [1]);
+    let error = world.standing().dead_letter_error;
+    assert_eq!(
+        error,
+        Some(ErrorCode::TOO_MANY_SUBJECTS),
+        "until it is there"
+    );
     world.submit(again.done(None), 0);
     let standing = world.standing();
     assert_eq!((standing.dying, standing.refused), (0, 0));
@@ -1742,29 +1750,97 @@ fn a_dead_letter_that_retention_took_is_forgotten() {
 }
 
 #[test]
+fn a_group_that_goes_back_tries_its_dead_letters_at_once() {
+    let refused = || Some(Failure::new(ErrorCode::BATCH_TOO_LARGE, "too large"));
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 1, 1, How::Reject(None));
+    let first = burial(&mut world);
+    world.submit(first.done(refused()), 0);
+    assert_eq!(notices(&mut world).len(), 1);
+    let full = std::io::ErrorKind::StorageFull;
+    world.fs.faults().fail_next_write(full);
+    let failure = world.try_settle(1, 1, 1, How::Ack).failure.unwrap();
+    assert_eq!(failure.code, ErrorCode::STORAGE_FULL);
+
+    // The group rests for a second, and has every message as it was written.
+    world.wait(1000);
+    assert_eq!(world.standing().refused, 0);
+    let again = burial(&mut world);
+    assert_eq!(again.offsets, [0]);
+    world.submit(again.done(refused()), 0);
+    assert_eq!(notices(&mut world), [], "it was said before");
+    world.wait(60_000);
+    let again = burial(&mut world);
+    world.submit(again.done(None), 0);
+    assert_eq!(world.standing().dying, 0);
+    let taken = Finding::Delivered("work-5".into());
+    assert_eq!(notices(&mut world), [taken]);
+}
+
+#[test]
+fn a_dead_letter_that_cannot_be_read_holds_back_no_other() {
+    // Everything is read from the disk.
+    let mut config = DataConfig::small();
+    config.tail_cache_bytes = 0;
+    config.segment_cache.capacity_bytes = 0;
+    let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
+    world.publish(&["a", "b"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 2, 1, How::Reject(None));
+    world.crash();
+    let other = std::io::ErrorKind::Other;
+    world.fs.faults().fail_next_read(other);
+    world.run();
+    let next = burial(&mut world);
+    assert_eq!(next.offsets, [1]);
+    world.submit(next.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (1, 1));
+    assert_eq!(standing.dead_letter_error, Some(ErrorCode::STORAGE_ERROR));
+
+    // It fails once more, and is tried again after that.
+    world.shard.forget_reads(P);
+    world.fs.faults().fail_next_read(other);
+    world.wait(60_000);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    assert_eq!(world.standing().refused, 1);
+    assert_eq!(
+        world.standing().dead_letter_error,
+        Some(ErrorCode::STORAGE_ERROR)
+    );
+    world.wait(60_000);
+    let again = burial(&mut world);
+    assert_eq!(again.offsets, [0]);
+    world.submit(again.done(None), 0);
+    assert_eq!(world.standing().dead_letter_error, None);
+}
+
+#[test]
 fn dead_letters_are_found_wherever_they_are_in_their_batches() {
     let mut world = World::new(vec![shared()]);
     world.publish(&["a", "b", "c", "d", "e"]);
     world.publish(&["f", "g"]);
     world.consume(1, 10).unwrap();
     // One at the end of a batch, and one between two that are well.
-    for offset in [1, 4, 6, 3] {
+    for offset in [1, 4, 5, 6, 3] {
         world.settle(offset, 1, 1, How::Reject(None));
     }
     let first = burial(&mut world);
     assert_eq!(first.offsets, [1], "the first one did not wait");
     world.submit(first.done(None), 0);
     let rest = burial(&mut world);
-    assert_eq!(rest.offsets, [3, 4, 6]);
+    assert_eq!(rest.offsets, [3, 4, 5, 6]);
     let copies = open_burial(&rest);
     let values: Vec<_> = copies.iter().map(|(value, _)| value.as_str()).collect();
-    assert_eq!(values, ["d", "e", "g"]);
+    assert_eq!(values, ["d", "e", "f", "g"]);
     let origin = |at: usize| {
         let mut headers = copies[at].1.iter();
         let found = headers.find(|(name, _)| name == "x-deras-origin-offset");
         found.map(|(_, offset)| offset.as_str())
     };
-    assert_eq!([origin(0), origin(1), origin(2)], ["3", "4", "6"].map(Some));
+    assert_eq!([origin(0), origin(1), origin(3)], ["3", "4", "6"].map(Some));
 }
 
 #[test]

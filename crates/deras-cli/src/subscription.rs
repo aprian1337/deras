@@ -421,3 +421,33 @@ fn list(stream: &str, listed: &[SubscriptionSummary], out: Out) -> Outcome {
     }
     out.result(&table.render(out.painter(), 0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_wrong_on_a_partition_is_told_in_words() {
+        let mut partition = SubscriptionPartition::default();
+        assert_eq!(troubles(&partition), []);
+
+        partition.index = 3;
+        partition.dead_letter_error = Some(ErrorCode::STREAM_FULL);
+        let all = "the dead-letter stream answers stream_full to its dead letters: they are kept \
+                   and tried again";
+        assert_eq!(troubles(&partition), [(3, all.to_owned())]);
+
+        partition.refused = 2;
+        partition.rests_until = Some(SystemTime::now() + Duration::from_millis(59_500));
+        let found = troubles(&partition);
+        assert_eq!(found.len(), 2);
+        assert!(
+            found[0].1.contains("stream_full to 2 of its dead letters"),
+            "{found:?}"
+        );
+        assert!(
+            found[1].1.contains("nothing is handed out for 60 s"),
+            "{found:?}"
+        );
+    }
+}

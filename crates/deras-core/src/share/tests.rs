@@ -631,6 +631,9 @@ fn a_group_rests_when_too_many_deliveries_fail() {
     assert!(world.group.is_paused());
     assert_eq!(world.group.wants(), None);
     assert_eq!(world.fill(), []);
+    world.config.max_deliveries = 9;
+    world.group.set_config(world.config.clone());
+    assert_eq!(world.group.rests_until(), Some(end), "that changes nothing");
 
     // What is out can still be settled, and does not count.
     world.settle(100, 119, 1, How::Ack);
@@ -656,6 +659,16 @@ fn a_group_rests_when_too_many_deliveries_fail() {
     world.config.pause_at_failures = 0;
     world.group.set_config(world.config.clone());
     assert!(!world.group.is_paused(), "somebody looked at it");
+
+    // So does whoever pauses it and has it go on.
+    world.config.pause_at_failures = 1;
+    world.group.set_config(world.config.clone());
+    world.fill();
+    world.pass(60 * SECOND);
+    assert!(world.group.rests_until().is_some());
+    world.config.paused = true;
+    world.group.set_config(world.config.clone());
+    assert_eq!(world.group.rests_until(), None);
 }
 
 #[test]
