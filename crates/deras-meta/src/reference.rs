@@ -218,6 +218,8 @@ A dead letter has the key, value, subject and headers of the message it copies, 
 | `x-deras-origin-reason` | `rejected`, `max_deliveries` or `expired` |
 | `x-deras-origin-reason-text` | What the consumer said when it rejected it, if it said anything |
 
+One of nearly 65 MiB has no room for them in a batch. Its dead letter has these headers alone, and the message itself stays in the stream for as long as the stream keeps it.
+
 A crash at the wrong moment can write a dead letter twice, never zero times. The stream, partition, offset and subscription together say whether two are the same.
 ";
 

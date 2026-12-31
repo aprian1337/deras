@@ -417,7 +417,11 @@ impl Ledger {
                 && !story.lapsed
                 && !other.expired(wall_ms)
                 && story.deliveries + story.crashes < self.rules[sub].max_deliveries;
-            if with.is_some_and(|who| who != holder) || (at < offset && open && with.is_none()) {
+            // An earlier one may have taken it back from who had it.
+            let elsewhere = with.is_some_and(|who| who != holder);
+            let taken = elsewhere && self.after_a_lapse((sub, partition, at), other);
+            let first = at < offset && open && (with.is_none() || taken);
+            if (elsewhere && !taken) || first {
                 return Err(format!(
                     "{} at {place:?}: it went to {holder:?} while offset {at} of its lane is \
                      not done: {other:?}, {story:?}",
@@ -447,9 +451,10 @@ impl Ledger {
         // A crash may have cost the word that settled it, so that this one
         // counts instead.
         let untold = matches!(story.fate, Fate::Told { .. }) && story.crashes > 0;
+        // It may have cost the word that its lane took it back, too.
         let open = story.attempt == attempt
             && (story.fate == Fate::Open || untold)
-            && story.back == Back::No;
+            && (story.back == Back::No || story.crashes > 0);
         // Once its lock is gone, it is only there to settle while it may be
         // handed out again.
         let message = self.messages.get(&(partition, offset));
