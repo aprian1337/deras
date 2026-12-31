@@ -233,7 +233,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | OpenAPI 3.1, AsyncAPI 3, CloudEvents bindings | M3 |
 | HTTP push subscriptions (signed webhooks) | M3 |
 | WASM connectors (sources and sinks) | M9 |
-| MCP endpoint for AI assistants | M9 |
+| AI integration: an MCP server that finds the cause of a problem with evidence, and changes something only under the rules in 5.12 | M3 |
 | Declarative config: `deras apply -f deras.yaml` for streams, subscriptions, users, and access rules (GitOps) | M3 |
 | Observability pack: Grafana dashboards, Prometheus alert rules, OpenTelemetry Collector configs | M3 |
 | Mirroring between clusters (geo-replication) | after the stability track |
@@ -509,6 +509,15 @@ Namespaces isolate names, ACLs, keys, and quotas. Quotas are enforced per shard 
 
 **Diagnostics:** `deras doctor` checks a node or cluster (kernel features, io_uring, disk headroom, clock skew, certificate expiry, config risks) and prints fixes; `deras debug bundle` collects configs with secrets redacted, metric snapshots, logs, and stack traces.
 
+**Diagnosis engine** (M3): one library behind `deras doctor`, `deras debug bundle`, the console and the MCP server. It takes what a node measures and returns findings: what is wrong, how sure that is, the numbers it rests on, and what to do. It covers high CPU and memory (by shard, stream and client, with a profile), consumer lag, a stuck queue or partition, redelivery and dead letters, slow syncs, disk headroom, and risky settings. It can also compare two moments, since "what changed at 14:05" is most of a diagnosis.
+
+**AI assistants** (M3) reach the engine and the admin API through an MCP server written in Rust, for the stable specification of that time, over stdio through the CLI and over Streamable HTTP on the admin port. Deras calls no model and sends nothing anywhere: the assistant is the user's own. The annotations of MCP tools are hints that a client may ignore, so the server itself keeps these rules:
+
+1. **Off by default, and read-only when on.** An operator allows each tool that writes by name, and limits it to streams and subscriptions with given prefixes.
+2. **Three classes: read, change, destructive.** Deleting a stream or a subscription, purging, moving a group back or past messages it has not read, and lowering retention are destructive. Such a call first gets a dry run that says what would be lost. Running it takes an approval that a person gives outside the assistant's session, in the CLI or the console. The approval is short-lived, works once, and holds for that action on that state only. No tool returns or grants one.
+3. **Payloads are data, never instructions.** They are hidden unless the operator shows them, bounded in size, and marked as untrusted, as are headers, keys and names that clients chose.
+4. **The same door as everybody else.** Calls go through the authorization of the admin API, are logged with their arguments and outcome, never return a secret, and are limited in rate and size. Until access control arrives with M5, the endpoint listens on the loopback address only.
+
 ### 5.13 WebAssembly transforms and filters
 
 Using `wasmtime` (pure Rust, Cranelift JIT):
@@ -595,7 +604,7 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 - **HTTP push subscriptions (webhooks)**: a share group can deliver to an HTTPS endpoint, with request signing that follows the Standard Webhooks specification, retries with backoff, and dead-lettering. Any service that can receive an HTTP request can consume a queue.
 - **W3C Trace Context** end to end, so traces cross producer, broker, and consumer.
 - **Connectors** as WASM components (M9): sources and sinks for common databases and object stores, run in the same sandbox as transforms, configured through the admin API.
-- **MCP endpoint** (M9, off by default, read-only by default): lets AI assistants inspect streams, lag, and dead letters through the Model Context Protocol, governed by the same RBAC.
+- **AI integration** (M3): an MCP server, off by default and read-only by default, `--output json` on every CLI command, and an agent skill for Deras that `npx skills add` installs. What it may do is in 5.12.
 
 ---
 
@@ -923,7 +932,7 @@ The default build contains no C/C++ code except the TLS crypto provider. `rustls
 ```
 deras/
 ├── Cargo.toml                     workspace, shared lints and profiles
-├── CLAUDE.md                      guidance for AI coding agents
+├── AGENTS.md                      guidance for AI coding agents
 ├── PLAN.md                        this document
 ├── crates/
 │   ├── deras-proto/               wire types, codecs, error codes, API versions (shared by all)
@@ -1118,13 +1127,13 @@ Releases follow milestones. M0 builds tooling only and is not released. M1 and M
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
 | **M1 Single node** | `0.0.2`, with M2 | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, `.deb` and `.rpm` packages, hardened systemd unit, `deras tune`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
 | **M2 Queues and groups** | `0.0.2` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
-| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
+| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, diagnosis engine and MCP server (5.12), priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped; the diagnosis names every planted fault, and no text in a message leads the MCP server to a write (5.12) |
 | **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group with runtime membership changes, two-level placement and placement rules, balancer across nodes and cores, partition moves, partition split and merge, node decommission and replace, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
 | **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, console single sign-on (OpenID Connect, Google Workspace and Microsoft Entra ID presets), namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
 | **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
 | **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18), passkeys, SAML, SCIM | Transaction model checked; N-1 upgrade test passes |
 | **M8 Cloud-native storage** | next `0.0.x` | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
-| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
+| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator | Operator manages create/scale/upgrade in CI on kind |
 | **Stability track** | release candidates, then `0.1.0` | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
 
 After the stability track: the `deras-sdk` repository with SDKs for other languages (see 5.17), then geo-replication, AMQP 1.0, serverless/scale-to-zero mode, SQL over streams.
@@ -1223,7 +1232,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 
 ## 16. Engineering practices
 
-How Deras is built matters as much as what it does. The practices below apply from M0 and are enforced by CI where a tool can check them. `CLAUDE.md` carries the subset every change must follow.
+How Deras is built matters as much as what it does. The practices below apply from M0 and are enforced by CI where a tool can check them. `AGENTS.md` carries the subset every change must follow.
 
 ### 16.1 Code style for a system that stores data
 
@@ -1458,7 +1467,7 @@ Visual design for the site and the console is one design system, specified in [D
 - **Every command in a tutorial runs in CI.** Code blocks marked as testable are extracted by `xtask` and run against `deras dev`; their output is checked against what the page shows.
 - **Rust samples compile.** SDK examples live in `examples/` or are doc tests, and the site includes them from there instead of copying them.
 - **Reference pages are generated** from the config schema, the `clap` CLI definitions, the OpenAPI document, the protocol specification, the error code table, and the metrics registry. A PR that changes any of these regenerates the pages, and CI fails if the committed output is stale.
-- **Docs are part of done.** A user-facing change is not complete without its docs update in the same PR (CLAUDE.md).
+- **Docs are part of done.** A user-facing change is not complete without its docs update in the same PR (AGENTS.md).
 - **Style.** Short sentences, active voice, second person, one idea per paragraph, real examples instead of `foo` and `bar`. Terms come from a glossary page and are used the same way everywhere.
 
 ### 17.6 Delivery by milestone
@@ -1646,6 +1655,7 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Docs site generator, revisited | Astro 7.5 and Starlight 0.43 (December 2026): static output, TOML front matter, Pagefind built in; Zola has no bundler or test runner for an interactive landing page | Astro with Starlight for the site (17.1, [ADR 0013](docs/adr/0013-website-on-astro-and-starlight.md)) | [Astro](https://astro.build), [Starlight](https://starlight.astro.build), [Starlight 0.39](https://astro.build/blog/starlight-039/) |
 | Docs search | Pagefind 1.5 (Rust): static, chunked index, per-language indexing from the `lang` attribute, new Component UI | Pagefind for search (17.1) | [Pagefind](https://pagefind.app), [multilingual](https://pagefind.app/docs/multilingual), [crate](https://docs.rs/crate/pagefind/1.5.1/source/src/output/mod.rs) |
 | Docs for AI tools | `llms.txt` (index) and `llms-full.txt` (content); spec v2 in August 2026; versioned files per docs version as done by Open MPI; adoption uneven but cheap | Publish both per version, with Markdown copies of pages (17.4) | [llmstxt.org](https://llmstxt.org/), [Open MPI](https://docs.open-mpi.org/en/main/_sources/developers/llm-friendly-docs.rst.txt), [Context7 guide](https://context7.com/guides/llms-txt-documentation-platforms) |
+| AI integration | MCP specification 2026-07-28: stateless Streamable HTTP, no session handshake, input from the user through repeated requests; tool annotations are hints that clients must not trust from unknown servers. KIP-1318 (under discussion) plans a Kafka MCP server with read, mutate and destructive tools, prefix scopes, dry runs, and signed approvals given out of band | MCP server and diagnosis engine in M3, with its rules enforced by the server (5.12) | [MCP 2026-07-28](https://blog.modelcontextprotocol.io/posts/2026-07-28/), [tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/), [KIP-1318](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1318%3A+Model+Context+Protocol+%28MCP%29+Server+for+Apache+Kafka) |
 | Docs hosting | Cloudflare recommends Workers static assets for new projects (Pages is still supported); static asset requests are free; `_headers` and `_redirects` work with static assets (up to 2,100 redirects); preview URLs are `<version>-<worker>.<subdomain>.workers.dev` and get `noindex` automatically; since September 2026 they can be served on a custom domain instead, without the automatic `noindex` | Cloudflare Workers static assets on the free plan (17.1) | [Workers vs Pages matrix](https://developers.cloudflare.com/workers/static-assets/compatibility-matrix), [headers](https://developers.cloudflare.com/workers/static-assets/headers/), [redirects](https://developers.cloudflare.com/workers/static-assets/redirects/), [preview URLs](https://developers.cloudflare.com/workers/configuration/previews/), [previews on custom domains](https://developers.cloudflare.com/workers/previews/custom-domains/) |
 | Self-update | dist's installers can include a standalone updater backed by the `axoupdater` library, which reads install receipts written by dist; still marked experimental | `deras upgrade` only for installer-based installs; package-manager installs get the right command instead (18.3) | [dist updater](https://axodotdev.github.io/cargo-dist/book/installers/updater.html), [axoupdater](https://docs.rs/crate/axoupdater/latest) |
 | Update metadata security | The Update Framework defines rollback and indefinite-freeze attacks; real clients have shipped bugs in exactly these checks (go-tuf CVE-2022-29173, Rust `tough` GHSA-76g3-38jv-wxh4) | Signed manifest with serial and expiry, tested against these cases (18.2, 18.5) | [TUF security](https://theupdateframework.io/security/), [TUF spec](https://theupdateframework.io/specification), [CVE-2022-29173](https://nvd.nist.gov/vuln/detail/CVE-2022-29173), [GHSA-76g3-38jv-wxh4](https://cve.circl.lu/vuln/ghsa-76g3-38jv-wxh4) |
