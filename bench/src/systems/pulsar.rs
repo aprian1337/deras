@@ -6,12 +6,12 @@
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use pulsar::consumer::{ConsumerOptions, InitialPosition};
+use pulsar::consumer::{Consumer, ConsumerOptions, InitialPosition};
 use pulsar::producer::{Producer, ProducerOptions, SendFuture};
 use pulsar::reader::Reader;
 use pulsar::{Pulsar as Client, SubType, TokioExecutor};
 
-use super::{InOrder, Safety, Use, patiently};
+use super::{InOrder, PREFETCH, Safety, Use, patiently};
 use crate::load::{Answers, GLANCE_READS, Reads, Sink, System, due};
 use crate::server::Spec;
 
@@ -43,6 +43,7 @@ pub fn spec(safety: Safety) -> Spec {
 
 pub struct Pulsar {
     low_latency: bool,
+    queue: bool,
 }
 
 fn topic(partition: u32) -> String {
@@ -68,6 +69,7 @@ pub async fn connect(how: Use) -> Result<Pulsar, String> {
     }
     Ok(Pulsar {
         low_latency: how.low_latency,
+        queue: how.queue,
     })
 }
 
@@ -76,9 +78,11 @@ impl System for Pulsar {
 
     async fn sink(&self, partitions: Vec<u32>, answers: Answers) -> Result<PulsarSink, String> {
         let client = client().await?;
-        // The limits of a batch are those of the Java client.
+        // The limits of a batch are those of the Java client. All of a batch
+        // goes to one worker, so for a queue it has as much as one holds.
+        let batch = if self.queue { PREFETCH } else { 1000 };
         let options = ProducerOptions {
-            batch_size: Some(1000),
+            batch_size: Some(batch),
             batch_byte_size: Some(128 << 10),
             batch_timeout: Some(Duration::from_millis(if self.low_latency { 1 } else { 10 })),
             block_queue_if_full: true,
@@ -131,6 +135,37 @@ impl System for Pulsar {
                     .map(|message| Ok(due(&message?.payload.data)));
                 let dues: Result<Vec<_>, pulsar::Error> = dues.collect();
                 reads.read_all(&dues.map_err(|e| e.to_string())?);
+            }
+            Err("the messages ended".to_owned())
+        })
+    }
+
+    async fn worker(
+        &self,
+        index: usize,
+        partitions: Vec<u32>,
+        reads: Reads,
+    ) -> Result<impl Future<Output = Result<(), String>> + Send + 'static, String> {
+        let client = client().await?;
+        let options = ConsumerOptions::default()
+            .with_receiver_queue_size(PREFETCH)
+            .with_initial_position(InitialPosition::Earliest);
+        let worker = client
+            .consumer()
+            .with_topics(partitions.into_iter().map(topic))
+            .with_consumer_name(format!("worker-{index}"))
+            .with_subscription("workers")
+            .with_subscription_type(SubType::Shared)
+            .with_options(options)
+            .build::<Vec<u8>>()
+            .await;
+        let mut worker: Consumer<Vec<u8>, _> = worker.map_err(|e| e.to_string())?;
+        Ok(async move {
+            let _client = client;
+            while let Some(message) = worker.next().await {
+                let message = message.map_err(|e| e.to_string())?;
+                reads.work_on(&message.payload.data).await;
+                worker.ack(&message).await.map_err(|e| e.to_string())?;
             }
             Err("the messages ended".to_owned())
         })

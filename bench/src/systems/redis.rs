@@ -8,7 +8,7 @@ use futures_util::StreamExt as _;
 use redis::aio::MultiplexedConnection;
 use redis::{AsyncConnectionConfig, Client, Pipeline, Value};
 
-use super::{Safety, Use, patiently};
+use super::{PREFETCH, Safety, Use, patiently};
 use crate::load::{Answers, GLANCE_READS, Reads, Sink, System, due};
 use crate::server::Spec;
 
@@ -17,6 +17,8 @@ const SERVER: &str = "redis://127.0.0.1:6379";
 const PIPELINE: usize = 128;
 /// What the streams of all keys hold together, because they are in memory.
 const KEEP_BYTES: usize = 512 << 20;
+/// The consumer group of the workers of a queue.
+const WORKERS: &str = "workers";
 
 pub fn streams(safety: Safety) -> Spec {
     let sync = match safety {
@@ -68,7 +70,13 @@ pub struct Streams {
 }
 
 pub async fn connect_streams(how: Use) -> Result<Streams, String> {
-    connection().await?;
+    let mut connection = connection().await?;
+    for partition in (0..how.partitions).filter(|_| how.queue) {
+        let mut create = redis::cmd("XGROUP");
+        create.arg("CREATE").arg(key(partition)).arg(WORKERS);
+        let done = create.arg("0").arg("MKSTREAM").exec_async(&mut connection);
+        done.await.map_err(|e| e.to_string())?;
+    }
     Ok(Streams {
         keep: KEEP_BYTES / how.value_bytes / how.partitions as usize,
     })
@@ -111,17 +119,67 @@ impl System for Streams {
                     .query_async(&mut connection)
                     .await
                     .map_err(|e| e.to_string())?;
-                entries(answer, &mut keys, &mut dues);
+                entries(answer, |stream, id, value| {
+                    dues.push(due(&value));
+                    if let Some((_, last)) = keys.iter_mut().find(|(key, _)| key == stream) {
+                        *last = id;
+                    }
+                });
                 reads.read_all(&dues);
                 dues.clear();
             }
         })
     }
+
+    async fn worker(
+        &self,
+        index: usize,
+        partitions: Vec<u32>,
+        reads: Reads,
+    ) -> Result<impl Future<Output = Result<(), String>> + Send + 'static, String> {
+        let mut connection = connection().await?;
+        let keys: Vec<_> = partitions.into_iter().map(key).collect();
+        Ok(async move {
+            let (failed, mut failure) = tokio::sync::mpsc::channel(1);
+            loop {
+                let mut read = redis::cmd("XREADGROUP");
+                read.arg("GROUP").arg(WORKERS).arg(index);
+                read.arg("COUNT").arg(PREFETCH).arg("BLOCK").arg(1000);
+                read.arg("STREAMS").arg(&keys);
+                for _ in &keys {
+                    read.arg(">");
+                }
+                let answer: Value = read
+                    .query_async(&mut connection)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let mut messages = Vec::new();
+                entries(answer, |stream, id, value| {
+                    messages.push((stream.to_vec(), id, value));
+                });
+                for (stream, id, value) in messages {
+                    reads.work_on(&value).await;
+                    let (mut connection, failed) = (connection.clone(), failed.clone());
+                    // The next message does not wait for the answer.
+                    tokio::spawn(async move {
+                        let mut ack = redis::cmd("XACK");
+                        ack.arg(stream).arg(WORKERS).arg(id);
+                        if let Err(error) = ack.exec_async(&mut connection).await {
+                            let _ = failed.try_send(error.to_string());
+                        }
+                    });
+                }
+                if let Ok(error) = failure.try_recv() {
+                    return Err(error);
+                }
+            }
+        })
+    }
 }
 
-/// Reads what XREAD answers: for each key its entries, each with an id and
-/// its fields.
-fn entries(answer: Value, keys: &mut [(Vec<u8>, Vec<u8>)], dues: &mut Vec<u64>) {
+/// Reads what XREAD and XREADGROUP answer: for each key its entries, each
+/// with an id and its fields. `take` gets the key, the id and the value.
+fn entries(answer: Value, mut take: impl FnMut(&[u8], Vec<u8>, Vec<u8>)) {
     let list = |value| match value {
         Value::Array(list) => list,
         _ => Vec::new(),
@@ -136,11 +194,8 @@ fn entries(answer: Value, keys: &mut [(Vec<u8>, Vec<u8>)], dues: &mut Vec<u64>) 
             let (Some(Value::BulkString(id)), Some(fields)) = (entry.next(), entry.next()) else {
                 continue;
             };
-            if let Some(Value::BulkString(value)) = list(fields).get(1) {
-                dues.push(due(value));
-            }
-            if let Some((_, last)) = keys.iter_mut().find(|(key, _)| *key == name) {
-                *last = id;
+            if let Some(Value::BulkString(value)) = list(fields).into_iter().nth(1) {
+                take(&name, id, value);
             }
         }
     }
@@ -291,16 +346,12 @@ mod tests {
         };
         let entries_of = Value::Array(vec![entry(b"1-0", 5), entry(b"2-0", 6)]);
         let answer = Value::Array(vec![Value::Array(vec![text(b"b"), entries_of])]);
-        let mut keys = [
-            (b"a".to_vec(), b"0-0".to_vec()),
-            (b"b".to_vec(), b"0-0".to_vec()),
-        ];
-        let mut dues = Vec::new();
-        entries(answer, &mut keys, &mut dues);
-        assert_eq!(dues, [5, 6]);
-        assert_eq!(keys[1].1, b"2-0");
-        assert_eq!(keys[0].1, b"0-0");
-        entries(Value::Nil, &mut keys, &mut dues);
-        assert_eq!(dues.len(), 2);
+        let mut seen = Vec::new();
+        entries(answer, |key, id, value| {
+            seen.push((key.to_vec(), id, due(&value)));
+        });
+        let b = |id: &[u8], due| (b"b".to_vec(), id.to_vec(), due);
+        assert_eq!(seen, [b(b"1-0", 5), b(b"2-0", 6)]);
+        entries(Value::Nil, |_, _, _| panic!("there is nothing"));
     }
 }

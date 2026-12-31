@@ -57,10 +57,10 @@ mod tests {
 
     #[tokio::test]
     async fn work_takes_its_time_side_by_side() {
-        let work = Work::new(Duration::from_millis(20));
+        let work = Work::new(Duration::from_millis(200));
         let began = Instant::now();
         tokio::join!(work.once(), work.once(), work.once());
-        assert!(began.elapsed() >= Duration::from_millis(20));
-        assert!(began.elapsed() < Duration::from_millis(60), "not in turns");
+        assert!(began.elapsed() >= Duration::from_millis(200));
+        assert!(began.elapsed() < Duration::from_millis(600), "not in turns");
     }
 }

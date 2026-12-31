@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Kafka's share consumer. librdkafka has it in its C interface, and the Rust client does not wrap
+# it yet. Apart from `deras-compare`, so that this is all the unsafe code there is.
+[package]
+name = "deras-compare-share"
+description = "A share consumer of Kafka for `deras-compare`."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+rdkafka-sys = "4.11"

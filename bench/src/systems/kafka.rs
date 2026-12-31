@@ -6,7 +6,10 @@
 
 use std::time::Duration;
 
-use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
+use deras_compare_share::ShareConsumer;
+use rdkafka::admin::{
+    AdminClient, AdminOptions, AlterConfig, NewTopic, ResourceSpecifier, TopicReplication,
+};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer as _};
@@ -15,12 +18,14 @@ use rdkafka::message::Message as _;
 use rdkafka::producer::{BaseRecord, DeliveryResult, ProducerContext, ThreadedProducer};
 use rdkafka::{ClientContext, Offset, TopicPartitionList};
 
-use super::{Safety, Use, patiently};
+use super::{PREFETCH, Safety, Use, patiently};
 use crate::load::{Answers, GLANCE_READS, Reads, Sink, System, due};
 use crate::server::Spec;
 
 const TOPIC: &str = "bench";
 const SERVER: &str = "127.0.0.1:9092";
+/// The share group of the workers of a queue.
+const WORKERS: &str = "workers";
 
 pub fn kafka(safety: Safety) -> Spec {
     let mut env = vec![
@@ -41,6 +46,12 @@ pub fn kafka(safety: Safety) -> Spec {
         ("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1"),
         ("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1"),
         ("KAFKA_LOG_DIRS", "/data/logs"),
+        // Where share groups keep what was acknowledged.
+        (
+            "KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR",
+            "1",
+        ),
+        ("KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR", "1"),
     ];
     if safety == Safety::Synced {
         env.push(("KAFKA_LOG_FLUSH_INTERVAL_MESSAGES", "1"));
@@ -111,6 +122,15 @@ pub async fn connect(how: Use, redpanda: bool) -> Result<Kafka, String> {
         }
     };
     patiently(create).await?;
+    if how.queue {
+        // A share group begins with what comes after it unless it is told.
+        let group = AlterConfig::new(ResourceSpecifier::Group(WORKERS));
+        let group = group.set("share.auto.offset.reset", "earliest");
+        let set = admin.alter_configs([&group], &options).await;
+        for done in set.map_err(|e| e.to_string())? {
+            done.map_err(|(_, code)| format!("cannot set up the share group: {code}"))?;
+        }
+    }
     // Without a wait latency is lowest, except where Kafka syncs each batch: with its default of
     // 5 ms it has fewer to sync, and both percentiles are half as high.
     let linger = match (how.low_latency, how.safety, redpanda) {
@@ -189,6 +209,33 @@ impl System for Kafka {
             Ok(())
         });
         Ok(async { reading.await.map_err(|e| e.to_string())? })
+    }
+
+    async fn worker(
+        &self,
+        _index: usize,
+        _partitions: Vec<u32>,
+        reads: Reads,
+    ) -> Result<impl Future<Output = Result<(), String>> + Send + 'static, String> {
+        let most = PREFETCH.to_string();
+        let config = [
+            ("bootstrap.servers", SERVER),
+            ("group.id", WORKERS),
+            ("share.acknowledgement.mode", "explicit"),
+            ("max.poll.records", most.as_str()),
+            // It would tell of each connection that ends with the server.
+            ("log_level", "2"),
+        ];
+        let mut worker = ShareConsumer::new(&config, TOPIC)?;
+        let runtime = tokio::runtime::Handle::current();
+        // It blocks its thread, so each worker has one.
+        let working = tokio::task::spawn_blocking(move || {
+            while !reads.is_over() {
+                worker.poll(|value| runtime.block_on(reads.work_on(value)))?;
+            }
+            Ok(())
+        });
+        Ok(async { working.await.map_err(|e| e.to_string())? })
     }
 }
 

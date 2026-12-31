@@ -15,6 +15,7 @@ use super::{Use, patiently};
 use crate::load::{Answers, GLANCE_READS, Reads, Sink, System, due};
 use crate::server::Spec;
 
+pub const IMAGE: &str = "rabbitmq:4.4.2";
 const CONFIG: &str = "\
 loopback_users.guest = false
 listeners.tcp.1 = 127.0.0.1:5672
@@ -26,7 +27,7 @@ log.console = true
 /// It has no setting for a sync before an acknowledgement.
 pub fn spec() -> Spec {
     Spec {
-        image: "rabbitmq:4.4.2",
+        image: IMAGE,
         data: "/var/lib/rabbitmq",
         env: vec![("RABBITMQ_NODENAME", "bench@localhost".to_owned())],
         files: vec![

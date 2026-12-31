@@ -12,6 +12,7 @@
 mod cpus;
 mod load;
 mod plan;
+mod queues;
 #[path = "../../crates/deras-bench/src/record.rs"]
 #[allow(dead_code, reason = "`deras-bench` also looks at each second")]
 mod record;
@@ -19,6 +20,8 @@ mod report;
 mod results;
 mod server;
 mod systems;
+#[path = "../../crates/deras-bench/src/work.rs"]
+mod work;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,7 +30,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 use cpus::Cpus;
-use plan::{Id, SETUPS, Shape, WORKLOADS};
+use plan::{Id, Shape, WORKLOADS};
 use results::{Results, Run, write_histograms};
 use server::Place;
 
@@ -76,6 +79,9 @@ struct RunArgs {
     /// Memory of a server, page cache included
     #[arg(long, value_name = "SIZE", default_value = "8g")]
     memory: String,
+    /// Compare them as work queues, not as streams
+    #[arg(long)]
+    queues: bool,
     /// Only this workload
     #[arg(long, value_name = "NAME")]
     workload: Option<String>,
@@ -92,8 +98,9 @@ struct RunArgs {
     #[arg(long, value_name = "TEXT")]
     note: Option<String>,
     /// Where the results go
-    #[arg(long, value_name = "DIR", default_value = "target/compare")]
-    out: PathBuf,
+    /// (default: target/compare, or target/compare-queues)
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
 }
 
 fn system(name: &str) -> Result<Id, String> {
@@ -111,7 +118,12 @@ fn main() -> ExitCode {
         Command::Publish {
             directory,
             repository,
-        } => report::publish(&directory, &repository),
+        } => match Results::read(&directory) {
+            Ok(results) if queues::is(&results) => {
+                queues::publish(&results, &directory, &repository)
+            }
+            _ => report::publish(&directory, &repository),
+        },
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -123,6 +135,12 @@ fn main() -> ExitCode {
 }
 
 fn run(args: RunArgs) -> Result<(), String> {
+    let name = if args.queues {
+        "target/compare-queues"
+    } else {
+        "target/compare"
+    };
+    let out = args.out.unwrap_or_else(|| name.into());
     Cpus::parse(&args.load_cpus)?.confine()?;
     // The load has CPUs of its own, and this many threads fit them.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -130,11 +148,11 @@ fn run(args: RunArgs) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&args.out)
+    std::fs::create_dir_all(&out)
         .and_then(|()| std::fs::create_dir_all(&args.data_root))
-        .map_err(|e| format!("cannot use {}: {e}", args.out.display()))?;
+        .map_err(|e| format!("cannot use {}: {e}", out.display()))?;
     let data_root = args.data_root.canonicalize().map_err(|e| e.to_string())?;
-    let mut results = Results::open(&args.out, &args.deras, &data_root)?;
+    let mut results = Results::open(&out, &args.deras, &data_root)?;
     results.server_cpus.clone_from(&args.server_cpus);
     results.load_cpus.clone_from(&args.load_cpus);
     results.memory.clone_from(&args.memory);
@@ -158,10 +176,13 @@ fn run(args: RunArgs) -> Result<(), String> {
     // all of them alike.
     for number in 1..=args.runs {
         for workload in WORKLOADS {
+            if workload.queue != args.queues {
+                continue;
+            }
             if args.workload.as_ref().is_some_and(|id| id != workload.id) {
                 continue;
             }
-            for setup in &SETUPS {
+            for setup in workload.setups() {
                 let wanted = args.systems.is_empty() || args.systems.contains(&setup.id);
                 if !wanted || results.has(setup.id, setup.mode, workload.id, number) {
                     continue;
@@ -171,9 +192,9 @@ fn run(args: RunArgs) -> Result<(), String> {
                     Ok(outcome) => {
                         let run = Run::new(setup, workload, number, shape.window, &outcome);
                         eprintln!("{run}");
-                        write_histograms(&args.out, &run, &outcome)?;
+                        write_histograms(&out, &run, &outcome)?;
                         results.runs.push(run);
-                        results.write(&args.out)?;
+                        results.write(&out)?;
                     }
                     Err(problem) => {
                         failed += 1;

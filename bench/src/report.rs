@@ -21,29 +21,14 @@ const LINK: &str = "https://deras.aprian1337.dev/docs/how-it-works/comparison/";
 
 /// The load that uses more than this share of its CPUs may be what limited a
 /// run.
-const BUSY: f64 = 0.9;
+pub const BUSY: f64 = 0.9;
 /// Marks throughput that the load may have limited.
 const MARK: &str = " †";
 
 pub fn publish(from: &Path, root: &Path) -> Result<(), String> {
     let results = Results::read(from)?;
     let failed = |path: &Path, e: std::io::Error| format!("cannot use {}: {e}", path.display());
-    let files = root.join("site/public").join(PUBLISHED);
-    fs::create_dir_all(&files).map_err(|e| failed(&files, e))?;
-    // All of it first: `from` can be where it goes.
-    let mut logs = Vec::new();
-    for run in &results.runs {
-        let path = from.join(run.log());
-        logs.push((run.log(), fs::read(&path).map_err(|e| failed(&path, e))?));
-    }
-    fs::remove_dir_all(&files)
-        .and_then(|()| fs::create_dir_all(&files))
-        .map_err(|e| failed(&files, e))?;
-    for (name, log) in logs {
-        let path = files.join(name);
-        fs::write(&path, log).map_err(|e| failed(&path, e))?;
-    }
-    results.write(&files)?;
+    serve(&results, from, &root.join("site/public").join(PUBLISHED))?;
     let path = root.join(PAGE);
     fs::write(&path, page(&results)).map_err(|e| failed(&path, e))?;
     let path = root.join("README.md");
@@ -51,16 +36,37 @@ pub fn publish(from: &Path, root: &Path) -> Result<(), String> {
     fs::write(&path, readme(&text, &results)?).map_err(|e| failed(&path, e))
 }
 
+/// Puts `results`, which are in `from`, and their histograms into `files`,
+/// and nothing else.
+pub fn serve(results: &Results, from: &Path, files: &Path) -> Result<(), String> {
+    let failed = |path: &Path, e: std::io::Error| format!("cannot use {}: {e}", path.display());
+    fs::create_dir_all(files).map_err(|e| failed(files, e))?;
+    // All of it first: `from` can be where it goes.
+    let mut logs = Vec::new();
+    for run in &results.runs {
+        let path = from.join(run.log());
+        logs.push((run.log(), fs::read(&path).map_err(|e| failed(&path, e))?));
+    }
+    fs::remove_dir_all(files)
+        .and_then(|()| fs::create_dir_all(files))
+        .map_err(|e| failed(files, e))?;
+    for (name, log) in logs {
+        let path = files.join(name);
+        fs::write(&path, log).map_err(|e| failed(&path, e))?;
+    }
+    results.write(files)
+}
+
 /// One number over the runs: the middle one, the lowest and the highest.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Spread {
-    low: f64,
-    middle: f64,
-    high: f64,
+pub struct Spread {
+    pub low: f64,
+    pub middle: f64,
+    pub high: f64,
 }
 
 impl Spread {
-    fn of(runs: &[&Run], number: impl Fn(&Run) -> f64) -> Option<Self> {
+    pub fn of(runs: &[&Run], number: impl Fn(&Run) -> f64) -> Option<Self> {
         let mut numbers: Vec<_> = runs.iter().map(|run| number(run)).collect();
         numbers.sort_by(f64::total_cmp);
         Some(Self {
@@ -71,7 +77,7 @@ impl Spread {
     }
 
     /// The middle one with its unit, and the others in brackets without.
-    fn show(self, number: impl Fn(f64) -> String, unit: &str) -> String {
+    pub fn show(self, number: impl Fn(f64) -> String, unit: &str) -> String {
         let (low, middle, high) = (number(self.low), number(self.middle), number(self.high));
         if low == high {
             format!("{middle} {unit}")
@@ -134,7 +140,7 @@ fn row(results: &Results, setup: &Setup) -> Row {
 }
 
 /// How many CPUs a list such as `2,3` names.
-fn cpus(list: &str) -> f64 {
+pub fn cpus(list: &str) -> f64 {
     list.split(',').count().max(1) as f64
 }
 
@@ -149,7 +155,7 @@ fn rows(results: &Results, mode: Mode) -> Vec<Row> {
 }
 
 /// A number with the digits that say something.
-fn short(number: f64) -> String {
+pub fn short(number: f64) -> String {
     if number < 9.95 {
         format!("{number:.1}")
     } else {
@@ -165,7 +171,7 @@ fn thousands(records: f64) -> String {
     }
 }
 
-fn shown(spread: Option<Spread>, unit: &str) -> String {
+pub fn shown(spread: Option<Spread>, unit: &str) -> String {
     spread.map_or_else(
         || "fell behind".to_owned(),
         |spread| spread.show(short, unit),
@@ -184,7 +190,7 @@ fn rate(spread: Option<Spread>) -> String {
     }
 }
 
-fn middle(spread: Option<Spread>, number: impl Fn(f64) -> String) -> String {
+pub fn middle(spread: Option<Spread>, number: impl Fn(f64) -> String) -> String {
     spread.map_or_else(|| "fell behind".to_owned(), |spread| number(spread.middle))
 }
 
@@ -232,7 +238,7 @@ fn cost(out: &mut String, rows: &[Row]) {
     }
 }
 
-fn mark(limited: bool) -> &'static str {
+pub fn mark(limited: bool) -> &'static str {
     if limited { MARK } else { "" }
 }
 
@@ -269,7 +275,7 @@ fn behind(rows: &[Row]) -> Vec<String> {
     lines
 }
 
-fn list(names: &[&str]) -> String {
+pub fn list(names: &[&str]) -> String {
     match names {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -307,7 +313,12 @@ fn page(results: &Results) -> String {
          otherwise.\n",
     );
     let synced = rows(results, Mode::Synced);
-    figure(&mut out, &synced);
+    let bars: Vec<_> = synced
+        .iter()
+        .map(|row| (row.id, row.large.map_or(0.0, |large| large.middle)))
+        .collect();
+    let caption = "Throughput with 1 KiB messages, each on the disk before it is acknowledged";
+    figure(&mut out, caption, &bars, "MB/s");
     table(&mut out, &synced);
     cost(&mut out, &synced);
     let relaxed = rows(results, Mode::Relaxed);
@@ -469,7 +480,6 @@ fn setups(out: &mut String) {
 }
 
 fn fairness(out: &mut String, results: &Results) {
-    let about = &results.about;
     let runs = results.runs.iter().map(|run| run.number).max();
     let _ = write!(
         out,
@@ -488,23 +498,7 @@ fn fairness(out: &mut String, results: &Results) {
         results.warm_up_s * u64::from(SETTLE),
         results.window_s,
     );
-    let _ = write!(
-        out,
-        "\n## Machine\n\n| | |\n| --- | --- |\n\
-         | CPU | {}, {} of them |\n\
-         | CPUs of the load | {} |\n\
-         | Memory | {} MiB |\n\
-         | Kernel | Linux {}, Docker {} |\n\
-         | Disk alone | writes {} MB/s in sequence, and syncs a block in {} µs |\n",
-        about.cpu,
-        about.cpus,
-        results.load_cpus,
-        about.memory_mib,
-        about.kernel,
-        about.docker,
-        about.disk_bytes_per_second / 1_000_000,
-        about.disk_sync_us,
-    );
+    machine(out, results);
     let _ = write!(
         out,
         "\n## What these numbers do not say\n\n\
@@ -531,8 +525,30 @@ fn fairness(out: &mut String, results: &Results) {
     );
 }
 
+/// The machine that everything ran on.
+pub fn machine(out: &mut String, results: &Results) {
+    let about = &results.about;
+    let _ = write!(
+        out,
+        "\n## Machine\n\n| | |\n| --- | --- |\n\
+         | CPU | {}, {} of them |\n\
+         | CPUs of the load | {} |\n\
+         | Memory | {} MiB |\n\
+         | Kernel | Linux {}, Docker {} |\n\
+         | Disk alone | writes {} MB/s in sequence, and syncs a block in {} µs |\n",
+        about.cpu,
+        about.cpus,
+        results.load_cpus,
+        about.memory_mib,
+        about.kernel,
+        about.docker,
+        about.disk_bytes_per_second / 1_000_000,
+        about.disk_sync_us,
+    );
+}
+
 /// A size as Docker takes it.
-fn memory(size: &str) -> String {
+pub fn memory(size: &str) -> String {
     match size.strip_suffix('g') {
         Some(gib) => format!("{gib} GiB"),
         None => size.to_owned(),
@@ -602,47 +618,38 @@ const ROW: f64 = 34.0;
 const WIDTH: f64 = 760.0;
 
 /// Draws throughput as bars, with Deras in the color of the site.
-fn figure(out: &mut String, rows: &[Row]) {
-    let most = rows
-        .iter()
-        .filter_map(|row| row.large)
-        .map(|large| large.middle);
-    let most = most.fold(0.0, f64::max);
+pub fn figure(out: &mut String, caption: &str, bars: &[(Id, f64)], unit: &str) {
+    let most = bars.iter().map(|(_, number)| *number).fold(0.0, f64::max);
     if most <= 0.0 {
         return;
     }
-    let height = ROW * rows.len() as f64 + 8.0;
+    let height = ROW * bars.len() as f64 + 8.0;
     let _ = write!(
         out,
         "\n<figure class=\"bench-figure\">\n\
-         <figcaption>Throughput with 1 KiB messages, each on the disk before it is acknowledged</figcaption>\n\
+         <figcaption>{caption}</figcaption>\n\
          <div tabindex=\"0\" role=\"region\" aria-label=\"Chart of throughput\">\n\
          <svg viewBox=\"0 0 {WIDTH} {height}\" role=\"img\" aria-label=\"Throughput of each system; the table below has the numbers\">\n",
     );
-    for (row, number) in rows.iter().zip(0_u32..) {
-        let speed = row.large.map_or(0.0, |large| large.middle);
+    for ((id, speed), number) in bars.iter().zip(0_u32..) {
         let (top, length) = (f64::from(number) * ROW + 7.0, speed / most * BARS);
-        let own = if row.id == Id::Deras {
-            " bench-own"
-        } else {
-            ""
-        };
+        let own = if *id == Id::Deras { " bench-own" } else { "" };
         // Square where a bar starts, round where it ends.
         let round = length.min(4.0);
         let _ = writeln!(
             out,
             "<g class=\"bench-bar{own}\"><text x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\
              <path d=\"M{NAMES} {top}h{:.1}a{round:.1} {round:.1} 0 0 1 {round:.1} {round:.1}v{:.1}a{round:.1} {round:.1} 0 0 1 -{round:.1} {round:.1}h-{:.1}z\"/>\
-             <text x=\"{:.1}\" y=\"{:.1}\">{} MB/s</text></g>",
+             <text x=\"{:.1}\" y=\"{:.1}\">{} {unit}</text></g>",
             NAMES - 12.0,
             top + 14.5,
-            row.id.name(),
+            id.name(),
             length - round,
             20.0 - 2.0 * round,
             length - round,
             NAMES + length + 10.0,
             top + 14.5,
-            short(speed),
+            short(*speed),
         );
     }
     out.push_str("</svg>\n</div>\n</figure>\n\n");

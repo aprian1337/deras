@@ -8,6 +8,7 @@ pub mod deras;
 pub mod kafka;
 pub mod nats;
 pub mod pulsar;
+pub mod quorum;
 pub mod rabbitmq;
 pub mod redis;
 pub mod rocketmq;
@@ -20,6 +21,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::load::Answers;
+
+/// Messages a worker of a queue holds, where its client can say so, so that
+/// it never waits for the network.
+pub const PREFETCH: u32 = 256;
 
 /// How safe a record is once it is acknowledged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +44,8 @@ pub struct Use {
     /// Whether clients are set up for the lowest latency, or to send all
     /// they can.
     pub low_latency: bool,
+    /// Whether it is a queue, whose messages go to whichever worker is free.
+    pub queue: bool,
 }
 
 /// Tries `connect` until it works, because a server opens its port before
