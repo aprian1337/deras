@@ -486,6 +486,13 @@ impl World {
             // Nothing that is due stays behind a tick.
             let _ = due;
         }
+        // While nothing is due, a word that brings nothing new may leave
+        // everything as it is.
+        if self.group.next_deadline().is_none_or(|due| due > self.now) {
+            let mut again = self.group.clone();
+            again.settle(self.now);
+            assert_eq!(again, self.group);
+        }
     }
 
     /// Everybody behaves until nothing changes any more.

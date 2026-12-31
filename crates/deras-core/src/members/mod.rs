@@ -239,6 +239,7 @@ impl Coordinator {
         let timeout = self.settings.session_timeout;
         let member = self.members.get_mut(&id).ok_or(Refused::Unknown)?;
         member.until = member.until.max(now.saturating_add(timeout));
+        let mut gave_up = false;
         for (partition, slot) in (0..).zip(&mut self.slots) {
             if let Holder::Leaving {
                 member, version, ..
@@ -248,9 +249,14 @@ impl Coordinator {
                 && !report.holds.iter().any(|held| held.partition == partition)
             {
                 slot.holder = Holder::Nobody;
+                gave_up = true;
             }
         }
-        self.settle(now);
+        // Without that nothing moves: most words of a large group say only
+        // that somebody is there.
+        if gave_up {
+            self.settle(now);
+        }
         Ok(())
     }
 
@@ -450,7 +456,9 @@ impl Coordinator {
         }
     }
 
-    /// Moves every partition one step towards who should have it.
+    /// Moves every partition one step towards who should have it. Doing it
+    /// again changes nothing until a member says something new or time
+    /// passes.
     fn settle(&mut self, now: Instant) {
         if let Some(until) = self.recovering {
             let is_claimed = |slot: &Slot| slot.owner().is_some();
