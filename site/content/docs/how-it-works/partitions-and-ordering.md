@@ -24,7 +24,7 @@ The key is hashed, and each partition owns an even share of the hash space. So:
 
 - The same key always goes to the same partition, from any program and after any restart.
 - A key decides only the partition. Two keys can share one, and usually do.
-- Messages without a key are spread over the partitions, one batch at a time.
+- Messages without a key are spread over the partitions. Each producer sends 16 KiB or more to one, and then goes on to the next.
 
 Choose as key the thing whose history has to be in order: an account, an order, a device. A key with few values, such as a country, fills a few partitions and leaves the rest empty. One key that carries a large part of the traffic makes its partition as busy as that key is, and more partitions do not help it.
 

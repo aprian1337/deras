@@ -42,6 +42,9 @@ use crate::{Error, Record, lock};
 const TURN: Duration = Duration::from_millis(TURN_MS);
 const TURN_MS: u64 = 100;
 
+/// The room of a partition that is enough for the messages of a while.
+const PATIENT: u32 = 8;
+
 /// How long messages may take to come where there is new room for them,
 /// before others are believed to have taken them.
 const ARRIVES: Duration = Duration::from_millis(10);
@@ -179,6 +182,8 @@ struct Room {
     part: Part,
     /// Since when messages were said to wait although there is room.
     doubted: Option<Instant>,
+    /// Since when messages wait for room.
+    short_since: Option<Instant>,
 }
 
 /// One partition as its tasks and its messages see it.
@@ -305,6 +310,7 @@ impl Shared {
             station: Arc::clone(station),
             part: Part::default(),
             doubted: None,
+            short_since: None,
         }));
         // One that is added later has nothing, and asks for room when the
         // server says that messages wait.
@@ -338,6 +344,10 @@ impl Shared {
             }
             None => {}
         }
+        match room.part.waiting {
+            0 => room.short_since = None,
+            _ => _ = room.short_since.get_or_insert_with(Instant::now),
+        }
         if let Some(confirmed) = confirmed {
             // Only now is what it had before free for others.
             room.part.room = confirmed;
@@ -359,19 +369,39 @@ impl Shared {
             if room.doubted.is_some_and(|since| since + ARRIVES < now) {
                 // The server says so if more waits without room.
                 room.part.waiting = 0;
-                room.doubted = None;
+                (room.doubted, room.short_since) = (None, None);
+            }
+        }
+        // A burst is over before room that moves would help, and what moved is
+        // missing where it was.
+        let patience = if self.is_patient(rooms.len()) {
+            TURN
+        } else {
+            Duration::ZERO
+        };
+        let part = |room: &Room| Part {
+            waiting: match room.short_since {
+                Some(since) if since + patience <= now => room.part.waiting,
+                _ => 0,
+            },
+            ..room.part
+        };
+        let mut parts: Vec<_> = rooms.iter().map(part).collect();
+        let total = self.settings.max_in_flight;
+        if !patience.is_zero() && balance::is_level(total, &parts, moved_at != 0) {
+            for part in &mut parts {
+                part.waiting = 0;
             }
         }
         let since = now.saturating_duration_since(self.since).as_millis();
         let since = u64::try_from(since).unwrap_or(u64::MAX).max(1);
         let turn = since / TURN_MS;
-        let (total, first) = (self.settings.max_in_flight, self.first);
-        let parts: Vec<_> = rooms.iter().map(|room| room.part).collect();
+        let first = self.first;
         let changes = if parts.iter().any(|part| part.waiting > 0) {
             self.moved_at.store(since, Ordering::Relaxed);
             let turn = usize::try_from(turn).unwrap_or(0) + first;
             balance::plan(total, &parts, turn)
-        } else if since < moved_at + TURN_MS {
+        } else if moved_at == 0 || since < moved_at + TURN_MS {
             return;
         } else if let Some(changes) = balance::spread(total, &parts, first) {
             changes
@@ -393,9 +423,24 @@ impl Shared {
     fn none_waits(&self, station: &Station) {
         if let Some(room) = room_of(&mut lock(&self.rooms), station) {
             room.part.waiting = 0;
-            room.doubted = None;
+            (room.doubted, room.short_since) = (None, None);
         }
         self.note(station, station.desk().len(), None, None);
+    }
+
+    /// Whether each of `partitions` has room enough, if they share it evenly,
+    /// that messages which wait there for a moment are no reason to move it.
+    fn is_patient(&self, partitions: usize) -> bool {
+        let partitions = u32::try_from(partitions).unwrap_or(u32::MAX).max(1);
+        self.settings.max_in_flight / partitions >= PATIENT
+    }
+
+    /// When messages that wait for room have waited long enough for it to
+    /// move, unless they have already.
+    fn patience_ends(&self, station: &Station, now: Instant) -> Option<Instant> {
+        let mut rooms = lock(&self.rooms);
+        let since = room_of(&mut rooms, station)?.short_since?;
+        Some(since + TURN).filter(|&at| at > now)
     }
 
     /// Whether messages are said to wait where there is room for them. The
@@ -789,8 +834,11 @@ impl Attendant {
         }
         tell_all(told);
         self.station.changed.notify_one();
-        self.shared
-            .note(&self.station, held, Some(push.ready), None);
+        // What is ready while there is room is on its way, to this consumer or
+        // to another, and needs no room moved here.
+        let has_room = u32::try_from(held).is_ok_and(|held| held < self.station.room());
+        let waiting = if has_room { 0 } else { push.ready };
+        self.shared.note(&self.station, held, Some(waiting), None);
         Ok(())
     }
 }
@@ -802,10 +850,15 @@ impl Drop for Attendant {
 }
 
 impl Station {
+    /// The messages of the partition that the consumer is to hold at most.
+    fn room(&self) -> u32 {
+        self.room.load(Ordering::Relaxed)
+    }
+
     /// What the server may hand out over an attachment, while `strangers`
     /// came over earlier ones.
     fn capacity(&self, shared: &Shared, strangers: usize) -> Credits {
-        let room = self.room.load(Ordering::Relaxed);
+        let room = self.room();
         let records = room.saturating_sub(u32::try_from(strangers).unwrap_or(u32::MAX));
         credits(records, shared.settings.max_in_flight, shared.share.bytes())
     }
@@ -955,11 +1008,15 @@ async fn report(
         if let Some(news) = reporter.next(seat.filter(|seat| seat.conn.is_open())) {
             asked.push_back(tell(shared, station, news));
         }
-        let (next, is_waiting) = {
+        let (next, is_waiting, is_full) = {
             let desk = station.desk();
-            (desk.next_touch(), desk.is_waiting())
+            let is_full = u32::try_from(desk.len()).unwrap_or(u32::MAX) >= station.room();
+            (desk.next_touch(), desk.is_waiting(), is_full)
         };
         let doubts = asked.is_empty() && shared.doubts(station);
+        let short = is_full
+            .then(|| shared.patience_ends(station, Instant::now()))
+            .flatten();
         let company = reporter.alone_since.map(|since| since + COMPANY);
         let answer = tokio::select! {
             // A request leaves when its answer is first looked for.
@@ -974,6 +1031,10 @@ async fn report(
             // They are renewed once everything is answered.
             () = at(next), if next.is_some() && !is_waiting => continue,
             () = at(company), if company.is_some() => continue,
+            () = at(short), if short.is_some() => {
+                shared.note(station, station.desk().len(), None, None);
+                continue;
+            }
             () = sleep(TURN), if doubts => {
                 shared.none_waits(station);
                 continue;
@@ -1236,13 +1297,12 @@ mod tests {
     }
 
     /// Others take messages that this consumer was told of, and nobody says so.
-    #[tokio::test]
-    async fn messages_that_do_not_come_are_not_waited_for() {
-        let broker = Broker::start().await.unwrap();
+    /// A consumer that may hold `max_in_flight` messages of two partitions.
+    async fn two_partitions(broker: &Broker, max_in_flight: u32) -> (Shared, Vec<Arc<Station>>) {
         let client = Client::builder(&broker.url()).environment(false);
         let client = client.connect().await.unwrap();
         let settings = QueueSettings {
-            max_in_flight: 4,
+            max_in_flight,
             ..Layers::new().queue().unwrap()
         };
         let shared = Shared::new(
@@ -1251,10 +1311,44 @@ mod tests {
             ("work".into(), SubscriptionUid::from_le_bytes([2; 16])),
             settings,
             Lanes::None,
-            Share::new(client.budget(), 4, 400),
+            Share::new(client.budget(), max_in_flight, 400),
         );
         let uids = [3, 4].map(|n| PartitionUid::from_le_bytes([n; 16]));
         let stations = shared.add((0..).zip(uids));
+        (shared, stations)
+    }
+
+    #[tokio::test]
+    async fn room_moves_once_messages_have_waited_for_it_for_a_while() {
+        let broker = Broker::start().await.unwrap();
+        let (shared, stations) = two_partitions(&broker, 16).await;
+        let rooms = || stations.iter().map(|s| s.room());
+        let one = &stations[0];
+
+        shared.note(one, 8, Some(50), None);
+        assert_eq!(rooms().collect::<Vec<_>>(), [8, 8], "a moment is no reason");
+        let now = Instant::now();
+        let ends = shared.patience_ends(one, now).unwrap();
+        assert!(now < ends && ends <= now + TURN);
+        assert_eq!(shared.patience_ends(&stations[1], now), None);
+        // They went to others meanwhile, so it begins again.
+        shared.none_waits(one);
+        assert_eq!(shared.patience_ends(one, now), None);
+
+        shared.note(one, 8, Some(50), None);
+        tokio::time::sleep(TURN + Duration::from_millis(1)).await;
+        assert_eq!(shared.patience_ends(one, Instant::now()), None);
+        // Half of it is held, and what waits is no backlog.
+        shared.note(one, 8, None, None);
+        assert_eq!(rooms().collect::<Vec<_>>(), [8, 8]);
+        shared.note(one, 8, Some(16 * 8), None);
+        assert_eq!(rooms().collect::<Vec<_>>(), [8, 0]);
+    }
+
+    #[tokio::test]
+    async fn messages_that_do_not_come_are_not_waited_for() {
+        let broker = Broker::start().await.unwrap();
+        let (shared, stations) = two_partitions(&broker, 4).await;
         let [one, two] = &stations[..] else {
             panic!("{} partitions", stations.len());
         };

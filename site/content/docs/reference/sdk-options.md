@@ -165,7 +165,7 @@ Whether the server drops the duplicates that retries can cause, and keeps the or
 
 ### `producer.linger_ms`
 
-How long a batch waits to fill before it is sent, in milliseconds; 0 sends at once.
+How long a batch waits to fill before it is sent, in milliseconds; 0 sends at once. While others of its partition are on their way, records less than half a millisecond apart share one a millisecond in any case.
 
 | | |
 |---|---|

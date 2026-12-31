@@ -19,6 +19,11 @@ use super::record::{Outcome, Record, Settle, State};
 /// which the hash of a key never has.
 const OWN_LANE: u64 = 1 << 63;
 
+/// Messages that a consumer with room for many gets in a turn, even if there
+/// are fewer than that for each: a push and an ack for each message by itself
+/// cost more than all else that is done with it.
+const AT_ONCE: u32 = 8;
+
 /// What the group has to know of a message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
@@ -462,6 +467,17 @@ impl Group {
             .is_some_and(|at| self.is_active(at) && self.room(at) == 0)
     }
 
+    /// How many more messages the consumers have room for, whichever messages
+    /// these are: with an order to keep, one may have to wait for a consumer
+    /// that has none, so this is 0 then.
+    #[must_use]
+    pub fn room_left(&self) -> u64 {
+        if self.config.mode.is_ordered() {
+            return 0;
+        }
+        self.hungry.iter().map(|&at| u64::from(self.room(at))).sum()
+    }
+
     /// Adds a consumer.
     ///
     /// # Errors
@@ -563,6 +579,16 @@ impl Group {
             .records
             .min(self.config.max_in_flight_per_consumer)
             .saturating_sub(seat.out)
+    }
+
+    /// How many messages the consumer gets in a turn even if there are fewer
+    /// for each. A consumer holds twice what it handles at the same time, so
+    /// none of these waits for another one, up to half of what it may hold.
+    fn at_once(&self, at: u32) -> u32 {
+        let seat = &self.seats[at as usize];
+        (seat.consumer.records / 2)
+            .saturating_sub(seat.out)
+            .min(AT_ONCE)
     }
 
     /// Gives the consumer a turn if it has room.
@@ -771,9 +797,11 @@ impl Group {
                 self.vacate(at);
                 continue;
             }
-            // While others wait for their turn, only an even share.
+            // While others wait for their turn, only an even share, or a few
+            // that the consumer handles side by side.
             let share = self.available / (self.hungry.len() + 1);
-            let turn = room.min(u32::try_from(share).unwrap_or(u32::MAX).max(1));
+            let share = u32::try_from(share).unwrap_or(u32::MAX);
+            let turn = share.max(self.at_once(at)).clamp(1, room);
             let given = if self.is_active(at) {
                 self.serve(at, turn, now, wall_ms, handed)
             } else {

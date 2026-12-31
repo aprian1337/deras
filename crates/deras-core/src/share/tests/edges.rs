@@ -31,21 +31,48 @@ fn changes(world: &mut World) -> Vec<Change> {
 
 #[test]
 fn an_even_share_goes_to_each_consumer_and_no_more() {
-    let mut world = World::plain(10);
+    let mut world = World::plain(40);
     world.attach(1, 100);
     world.attach(2, 100);
-    load(&mut world, 0..10);
+    load(&mut world, 0..40);
     let handed = world.fill();
-    assert_eq!(handed[0].range, Range { base: 0, last: 4 });
+    assert_eq!(handed[0].range, Range { base: 0, last: 19 });
     assert_eq!(handed[1].consumer, 2);
     assert_eq!(world.group.consumers(), 2);
     let counts = *world.group.counts();
-    assert_eq!((counts.delivered, counts.redelivered), (10, 0));
+    assert_eq!((counts.delivered, counts.redelivered), (40, 0));
     world.settle(0, 0, 1, How::Release);
     world.settle(1, 1, 1, How::Release);
     world.fill();
     let counts = *world.group.counts();
-    assert_eq!((counts.delivered, counts.redelivered), (12, 2));
+    assert_eq!((counts.delivered, counts.redelivered), (42, 2));
+}
+
+#[test]
+fn a_few_messages_stay_together() {
+    let fill = |world: &mut World| {
+        let mut handed = Vec::new();
+        world.group.fill(world.now, WALL, &mut handed);
+        runs(&handed)
+    };
+    let mut world = World::plain(30);
+    world.attach(1, 100);
+    world.attach(2, 100);
+    assert_eq!(world.group.room_left(), 200);
+    load(&mut world, 0..12);
+    assert_eq!(fill(&mut world), [(1, 0, 7, 1), (2, 8, 11, 1)]);
+    assert_eq!(world.group.room_left(), 188);
+
+    // As many as half of what a consumer may hold are out, and each of the
+    // others waits for whoever is free first.
+    let mut world = World::plain(30);
+    world.attach(1, 6);
+    world.attach(2, 6);
+    load(&mut world, 0..5);
+    assert_eq!(fill(&mut world), [(1, 0, 2, 1), (2, 3, 4, 1)]);
+    load(&mut world, 5..8);
+    assert_eq!(fill(&mut world), [(1, 5, 5, 1), (2, 6, 6, 1), (1, 7, 7, 1)]);
+    assert_eq!(world.group.room_left(), 4);
 }
 
 #[test]

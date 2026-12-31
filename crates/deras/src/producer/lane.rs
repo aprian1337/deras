@@ -58,6 +58,13 @@ struct Open {
     expect: Option<Expect>,
 }
 
+/// Records that come closer together than this share a batch while another one
+/// is on its way.
+const DENSE: Duration = Duration::from_micros(500);
+
+/// How long after that one such a batch leaves.
+const APART: Duration = Duration::from_millis(1);
+
 #[derive(Default)]
 struct Pile {
     /// Full, or to be sent without waiting any longer. Oldest first.
@@ -303,6 +310,8 @@ struct Task {
     /// Whether the producer's shared identity is still to be used.
     fresh: bool,
     backoff: Backoff,
+    /// When the last batch left the pile.
+    left: Option<Instant>,
     /// Nothing is sent before this.
     not_before: Option<Instant>,
     /// Knowledge of the stream up to this generation was found wrong.
@@ -322,6 +331,7 @@ impl Task {
             work: None,
             answers: Vec::new(),
             fresh: true,
+            left: None,
             not_before: None,
             stale: 0,
             encoder: BatchEncoder::new(),
@@ -364,6 +374,12 @@ impl Task {
         }
     }
 
+    /// When the batch being filled since `since` leaves though it is not full.
+    fn leaves(&self, since: Instant) -> Instant {
+        let company = self.left.filter(|_| !self.window.is_empty());
+        leaves(since, self.context.settings.linger, company)
+    }
+
     /// When there is something to do though nothing happens.
     fn next_wake(&self, pile: &Pile) -> Option<Instant> {
         let settings = &self.context.settings;
@@ -373,7 +389,7 @@ impl Task {
         if let Some(since) = pile.oldest() {
             wakes.push(since + settings.delivery_timeout);
             if self.window.has_room() {
-                wakes.push(since + settings.linger);
+                wakes.push(self.leaves(since));
             }
         }
         if self.work.is_none() {
@@ -439,13 +455,12 @@ impl Task {
                 let mut pile = lock(&self.lane.pile);
                 match (&pile.sealed.front(), &pile.open) {
                     (Some(_), _) => pile.pop(),
-                    (None, Some(open)) if open.since + self.context.settings.linger <= now => {
-                        pile.pop()
-                    }
+                    (None, Some(open)) if self.leaves(open.since) <= now => pile.pop(),
                     _ => None,
                 }
             };
             let Some(mut batch) = batch else { break };
+            self.left = Some(now);
             let stamp = self.window.next_stamp();
             let seal = Seal {
                 partition_uid: self.lane.partition,
@@ -906,6 +921,20 @@ impl Shipment {
         conn.send(&request, self.batch.clone(), self.deadline)
             .await
             .map(Some)
+    }
+}
+
+/// When a batch leaves that was started at `since` and is not full, if the
+/// last one left at `company` and is still on its way.
+///
+/// Where records come at a rate, those of a while share a batch then: a request
+/// costs both sides as much as many records do, so one for each of them would
+/// take what a higher rate needs.
+fn leaves(since: Instant, linger: Duration, company: Option<Instant>) -> Instant {
+    let leaves = since + linger;
+    match company {
+        Some(left) if since < left + DENSE => leaves.max(left + APART),
+        _ => leaves,
     }
 }
 

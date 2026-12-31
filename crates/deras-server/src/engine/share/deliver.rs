@@ -172,8 +172,8 @@ impl<R: Clone> Member<R> {
         let mut delivered = Delivered::default();
         let partition = home.log.partition();
         let mut seats = core::mem::take(&mut self.seats);
+        let waiting = self.waiting(end);
         for seat in &mut seats {
-            let waiting = self.waiting(end);
             if seat.out.is_empty() {
                 self.tell(seat, waiting, partition, shard);
                 continue;
@@ -226,6 +226,8 @@ impl<R: Clone> Member<R> {
         }
         let unseen = end.saturating_sub(self.group.end());
         let waiting = self.group.stats().available.saturating_add(unseen);
+        // What the consumers have room for is about to go out.
+        let waiting = waiting.saturating_sub(self.group.room_left());
         u32::try_from(waiting).unwrap_or(u32::MAX)
     }
 

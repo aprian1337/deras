@@ -449,3 +449,20 @@ fn a_batch_begins_with_a_little_more_than_others_had() {
     assert_eq!(room_for(1000, 4096), 1250);
     assert_eq!(room_for(4000, 4096), 4096);
 }
+
+#[test]
+fn records_that_come_at_a_rate_share_a_batch() {
+    let start = Instant::now();
+    let at = |micros| start + Duration::from_micros(micros);
+    let none = Duration::ZERO;
+    assert_eq!(
+        leaves(at(100), none, None),
+        at(100),
+        "nothing is on its way"
+    );
+    assert_eq!(leaves(at(100), none, Some(start)), at(1000));
+    assert_eq!(leaves(at(499), none, Some(start)), at(1000));
+    assert_eq!(leaves(at(500), none, Some(start)), at(500), "it is alone");
+    let linger = Duration::from_millis(5);
+    assert_eq!(leaves(at(100), linger, Some(start)), at(5100));
+}
