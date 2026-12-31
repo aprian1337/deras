@@ -69,8 +69,9 @@ impl BatchEncoder {
 
     /// Appends a batch holding `records` as they are stored in another batch
     /// ([`Records::raw`](super::Records::raw)) with the same base offset and
-    /// base timestamp. `queue_fields` says whether one of them has a queue
-    /// field header.
+    /// base timestamp. Each of `parts` holds one or more that follow each
+    /// other, `count` in all, and `queue_fields` says whether one of them has
+    /// a queue field header.
     ///
     /// # Errors
     ///
@@ -78,21 +79,26 @@ impl BatchEncoder {
     pub fn encode_raw(
         &mut self,
         info: &BatchInfo,
-        records: &[&[u8]],
-        queue_fields: bool,
+        parts: &[&[u8]],
+        (count, queue_fields): (usize, bool),
         out: &mut Vec<u8>,
     ) -> Result<Link, EncodeError> {
         let start = out.len();
-        let kept = (records.len(), queue_fields);
-        let result = self.encode_at(start, info, kept, out, |out, start, max| {
-            for record in records {
-                out.extend_from_slice(record);
-            }
-            let len = out.len() - start;
-            (len <= max)
-                .then_some(())
-                .ok_or(EncodeError::TooLong { len, max })
-        });
+        let result = self.encode_at(
+            start,
+            info,
+            (count, queue_fields),
+            out,
+            |out, start, max| {
+                for part in parts {
+                    out.extend_from_slice(part);
+                }
+                let len = out.len() - start;
+                (len <= max)
+                    .then_some(())
+                    .ok_or(EncodeError::TooLong { len, max })
+            },
+        );
         if result.is_err() {
             out.truncate(start);
         }

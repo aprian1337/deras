@@ -60,7 +60,8 @@ use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recove
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::share::{
     Assignment, Burial, CommitOp, ConsumeOp, Expired, HandedDone, HeartbeatOp, Home, JoinOp,
-    PurgeOp, Reads, SeekOp, SettleDone, SettleOp, Shard, Shares, Sought, Starting, Stretch,
+    KEPT_BYTES, PurgeOp, Reads, SeekOp, SettleDone, SettleOp, Shard, Shares, Sought, Starting,
+    Stretches,
 };
 use super::view::{Offsets, Standing, StreamView};
 
@@ -163,7 +164,8 @@ impl DataConfig {
     /// The most memory a shard's caches and buffers take, besides what each
     /// connection has of its own and the bookkeeping: the caches, the blocks
     /// read beside the steps, the requests and answers under way with their
-    /// copies in the buffers they are written from, and the free buffers.
+    /// copies in the buffers they are written from, the free buffers, and what
+    /// the queues read.
     #[must_use]
     pub const fn memory_bytes(&self) -> usize {
         let segments = self.segment_cache;
@@ -178,6 +180,7 @@ impl DataConfig {
             + writes
             + self.max_unsent_bytes
             + SHARD_POOL_BYTES
+            + KEPT_BYTES
     }
 
     /// Small caches, for tests and the simulator, where a node lives for
@@ -1083,7 +1086,7 @@ pub struct Partitions<S: Fs + Clone, R> {
     /// What cutting a batch to a filter's records reuses.
     filter_buffers: FilterBuffers,
     /// What the share groups of a partition read of its log, reused.
-    stretch: Stretch,
+    stretches: Stretches,
     /// The tail cache of the journals, which holds nothing.
     no_tail: TailCache,
     /// Dead letters for the driver to bring to their streams.
@@ -1152,7 +1155,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             unfiltered: Vec::new(),
             bounds: Vec::new(),
             filter_buffers: FilterBuffers::new(),
-            stretch: Stretch::default(),
+            stretches: Stretches::default(),
             no_tail: TailCache::new(0),
             burials: Vec::new(),
             expired: Vec::new(),

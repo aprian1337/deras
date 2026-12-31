@@ -38,7 +38,7 @@ use deras_storage::{Damage, PartitionLog, StorageError, TailCache};
 use self::deliver::Seat;
 use self::journal::{Journal, JournalFailure, image_of};
 use self::stretch::Found;
-pub(super) use self::stretch::{Reads, Stretch};
+pub(super) use self::stretch::{KEPT_BYTES, Reads, Stretches};
 pub(super) use self::team::Starting;
 use self::team::Team;
 pub use self::team::{Assignment, CommitOp, Expired, HeartbeatOp, JoinOp};
@@ -187,7 +187,7 @@ pub(super) struct Shard<'a, R> {
     pub(super) reads: Reads<'a>,
     /// Of the journals, which are never read from it.
     pub(super) no_tail: &'a mut TailCache,
-    pub(super) stretch: &'a mut Stretch,
+    pub(super) stretches: &'a mut Stretches,
     pub(super) scratch: &'a mut Vec<u8>,
     pub(super) buffers: &'a mut FilterBuffers,
     pub(super) pool: &'a Pool,
@@ -873,7 +873,6 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             return;
         }
         self.rests_until = None;
-        shard.stretch.clear();
         let mut changed = self.needs_snapshot;
         for member in self.groups.values_mut() {
             member.group.tick(shard.now);
@@ -1192,7 +1191,7 @@ impl<R: Clone> Member<R> {
                 looked.more = true;
                 break;
             }
-            let found = shard.stretch.find(
+            let found = shard.stretches.find(
                 home,
                 from,
                 &mut shard.reads,
@@ -1201,7 +1200,7 @@ impl<R: Clone> Member<R> {
             );
             match found.await {
                 Found::Here(at) => {
-                    left = left.saturating_sub(shard.stretch.batch(at).2.len());
+                    left = left.saturating_sub(shard.stretches.batch(at).2.len());
                     self.load(at, shard);
                     self.claim(shard.waiting);
                 }
@@ -1247,11 +1246,11 @@ impl<R: Clone> Member<R> {
 
     /// Tells the group of the messages of a batch, until it knows enough.
     fn load(&mut self, at: usize, shard: &mut Shard<'_, R>) {
-        let (base, last, bytes) = shard.stretch.batch(at);
+        let (base, last, bytes) = shard.stretches.batch(at);
         let group = &mut self.group;
         let from = group.end().max(base);
         let rest = Range { base: from, last };
-        let Some(view) = shard.stretch.view(at) else {
+        let Some(view) = shard.stretches.view(at) else {
             group.remove(rest);
             return;
         };

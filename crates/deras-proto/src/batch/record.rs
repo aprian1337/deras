@@ -364,6 +364,12 @@ impl<'a> Records<'a> {
         RawRecords(self)
     }
 
+    /// The bytes of the records that were not read yet.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &'a [u8] {
+        self.buf
+    }
+
     /// The same records, each with how it is stored.
     pub fn with_raw(
         mut self,
@@ -453,6 +459,83 @@ impl<'a> RawRecord<'a> {
     pub fn view(&self) -> Result<RecordView<'a>, BatchError> {
         RecordView::parse(self.bytes).map(|(record, _)| record)
     }
+}
+
+/// Where the records of a batch are, for who takes a few of them at a time and
+/// often.
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    places: Vec<Place>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    offset_delta: i32,
+    /// Where it ends in the bytes of all records.
+    end: u32,
+    has_queue_field: bool,
+}
+
+impl Layout {
+    /// Reads `records` through. It looks for queue fields only if `some_do`
+    /// have them.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if one of them cannot be read.
+    pub fn of(records: Records<'_>, some_do: bool) -> Result<Self, BatchError> {
+        // Every record takes a byte at least.
+        let count = (records.remaining as usize).min(records.buf.len());
+        let mut places = Vec::with_capacity(count);
+        let mut end = 0;
+        let mut place = |record: Result<RawRecord<'_>, BatchError>| {
+            let record = record?;
+            let len = u32::try_from(record.bytes.len()).map_err(|_| BatchError::Record)?;
+            end += len;
+            Ok(Place {
+                offset_delta: record.offset_delta,
+                end,
+                has_queue_field: some_do && has_queue_field(&record.view()?),
+            })
+        };
+        for record in records.raw() {
+            places.push(place(record)?);
+        }
+        Ok(Self { places })
+    }
+
+    /// How many records there are.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.places.is_empty()
+    }
+
+    /// Those with an offset delta from `first` to `last`: how many, where in
+    /// the bytes of all records they are, and whether one has a queue field.
+    #[must_use]
+    pub fn find(&self, first: i32, last: i32) -> (usize, core::ops::Range<usize>, bool) {
+        let from = self.places.partition_point(|p| p.offset_delta < first);
+        let rest = self.places.get(from..).unwrap_or_default();
+        let found = rest.iter().take_while(|p| p.offset_delta <= last);
+        let (count, end, fields) = found.fold((0, None, false), |(count, _, fields), place| {
+            (count + 1, Some(place.end), fields | place.has_queue_field)
+        });
+        let before = from.checked_sub(1).and_then(|at| self.places.get(at));
+        let start = before.map_or(0, |place| place.end);
+        let end = end.unwrap_or(start);
+        (count, start as usize..end as usize, fields)
+    }
+}
+
+fn has_queue_field(record: &RecordView<'_>) -> bool {
+    let mut headers = record.headers.clone();
+    headers.any(|header| super::reserved::is_queue_field(header.key))
 }
 
 /// The records of a batch as they are stored, one at a time. It reads no

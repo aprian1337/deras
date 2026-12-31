@@ -308,25 +308,38 @@ fn cuts_a_batch_to_the_offsets_asked_for() {
     let owned = Owned::with_subjects(&["a", "b", "c", "d"]);
     for codec in Compression::ALL {
         let wire = owned.encode(&info(codec), Limits::DEFAULT);
-        let cut_to = |keep: &[u64]| {
+        let mut scratch = Vec::new();
+        let records = view(&wire).records(&mut scratch, &Limits::DEFAULT);
+        let layout = Layout::of(records.unwrap(), false).unwrap();
+        let cut_to = |runs: &[(u64, u64)]| {
             let mut out = Vec::new();
+            let run = |&(first, last): &(u64, u64)| (Offset::new(first), Offset::new(last));
             let cut = cut(
                 &view(&wire),
-                |offset| keep.contains(&offset.get()),
-                &mut Vec::new(),
-                &Limits::DEFAULT,
+                &layout,
+                runs.iter().map(run),
+                (&mut Vec::new(), &Limits::DEFAULT),
                 &mut FilterBuffers::new(),
                 &mut out,
             );
             (cut.unwrap(), out)
         };
         // Every third offset from 1000 on has a record.
-        assert_eq!(cut_to(&[999, 1001, 1010]), (Filtered::Skipped, vec![]));
-        let all = [1000, 1003, 1006, 1009];
-        assert_eq!(cut_to(&all), (Filtered::Unchanged, vec![]));
-        let (cut, out) = cut_to(&[1003, 1004, 1009]);
+        for none in [&[][..], &[(990, 999), (1001, 1002), (1010, 1020)]] {
+            assert_eq!(cut_to(none), (Filtered::Skipped, vec![]));
+        }
+        for all in [&[(1000, 1009)][..], &[(0, 1003), (1006, u64::MAX)]] {
+            assert_eq!(cut_to(all), (Filtered::Unchanged, vec![]));
+        }
+        let (cut, out) = cut_to(&[(998, 999), (1002, 1004), (1009, 1009)]);
         assert_eq!(cut, Filtered::Reencoded { records: 2 });
         assert_eq!(contents(&out), [(3, "b".into()), (9, "d".into())]);
+        let (cut, out) = cut_to(&[(0, 1007)]);
+        assert_eq!(cut, Filtered::Reencoded { records: 3 });
+        assert_eq!(
+            contents(&out),
+            [(0, "a".into()), (3, "b".into()), (6, "c".into())]
+        );
         assert_eq!(view(&out).base_offset(), Offset::new(1000));
     }
 }

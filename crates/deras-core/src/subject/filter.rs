@@ -5,8 +5,8 @@
 
 use deras_proto::Offset;
 use deras_proto::batch::{
-    BatchEncoder, BatchError, BatchInfo, BatchView, Compression, EncodeError, Limits, RawRecord,
-    RecordView, Records, reserved,
+    BatchEncoder, BatchError, BatchInfo, BatchView, Compression, EncodeError, Layout, Limits,
+    RawRecord, RecordView, reserved,
 };
 use deras_proto::subject::{Pattern, Subject, SubjectError};
 
@@ -267,28 +267,50 @@ impl SubjectFilter {
     }
 }
 
-/// Cuts a stored batch to the records whose offsets `keep` names, as
-/// [`SubjectFilter::apply`] cuts one to the records that match.
+/// Cuts a stored batch to the records in `runs`, each from its first offset
+/// to its last, as [`SubjectFilter::apply`] cuts one to the records that
+/// match. The runs are in order, and `layout` is that of the batch.
 ///
 /// # Errors
 ///
-/// [`FilterError`] if a record cannot be read, or the records kept cannot be
-/// encoded. `out` is unchanged then.
+/// [`FilterError`] if the records cannot be decompressed, or those of the
+/// runs cannot be encoded. `out` is unchanged then.
 pub fn cut(
     batch: &BatchView<'_>,
-    keep: impl Fn(Offset) -> bool,
-    scratch: &mut Vec<u8>,
-    limits: &Limits,
+    layout: &Layout,
+    runs: impl Iterator<Item = (Offset, Offset)>,
+    (scratch, limits): (&mut Vec<u8>, &Limits),
     buffers: &mut FilterBuffers,
     out: &mut Vec<u8>,
 ) -> Result<Filtered, FilterError> {
-    let base = batch.base_offset();
-    select(batch, scratch, limits, buffers, out, |records| {
-        records.raw().map(|record| {
-            let record = record?;
-            Ok((keep(offset_of(record.offset_delta(), base)), record))
-        })
-    })
+    let bytes = batch.records(scratch, limits)?.as_bytes();
+    let base = batch.base_offset().get();
+    let delta = |offset: Offset| i32::try_from(offset.get() - base).unwrap_or(i32::MAX);
+    let mut kept: Vec<&[u8]> = reuse(core::mem::take(&mut buffers.kept));
+    let (mut records, mut queue_fields) = (0, false);
+    for (first, last) in runs.filter(|(_, last)| last.get() >= base) {
+        let first = first.max(batch.base_offset());
+        let (count, at, fields) = layout.find(delta(first), delta(last));
+        kept.push(bytes.get(at).ok_or(BatchError::Truncated)?);
+        records += count;
+        queue_fields |= fields;
+    }
+    let result = if records == layout.len() {
+        Ok(Filtered::Unchanged)
+    } else if records == 0 {
+        Ok(Filtered::Skipped)
+    } else {
+        encode_kept(
+            batch,
+            &kept,
+            (records, queue_fields),
+            &mut buffers.encoder,
+            out,
+        )
+        .map(|()| Filtered::Reencoded { records })
+    };
+    buffers.kept = reuse(kept);
+    result
 }
 
 /// Cuts a stored batch to the records that `keep` lets through by their
@@ -310,38 +332,21 @@ pub fn sift(
         return Ok(Filtered::Unchanged);
     }
     let base = batch.base_offset();
-    select(batch, scratch, limits, buffers, out, |records| {
-        records.with_raw().map(|record| {
-            let (record, raw) = record?;
-            let offset = offset_of(record.offset_delta, base);
-            Ok((keep(subject(&record, base)?, offset), raw))
-        })
-    })
-}
-
-/// Appends a batch of the records that are wanted to `out`, unless that is
-/// all or none of them. `read` says of each record whether it is, and how it
-/// is stored: the records stay as they are, since their offsets and times
-/// count from the same base.
-fn select<'a, I>(
-    batch: &BatchView<'a>,
-    scratch: &'a mut Vec<u8>,
-    limits: &Limits,
-    buffers: &mut FilterBuffers,
-    out: &mut Vec<u8>,
-    read: impl FnOnce(Records<'a>) -> I,
-) -> Result<Filtered, FilterError>
-where
-    I: Iterator<Item = Result<(bool, RawRecord<'a>), FilterError>>,
-{
-    let records = read(batch.records(scratch, limits)?);
+    let records = batch.records(scratch, limits)?.with_raw().map(|record| {
+        let (record, raw) = record?;
+        let offset = offset_of(record.offset_delta, base);
+        Ok((keep(subject(&record, base)?, offset), raw))
+    });
+    // They stay as they are stored, since their offsets and times count from
+    // the same base.
     let mut kept: Vec<&[u8]> = reuse(core::mem::take(&mut buffers.kept));
     let picked = pick(records, batch.has_queue_fields(), &mut kept);
     let result = picked.and_then(|(total, queue_fields)| match kept.len() {
         records if records == total => Ok(Filtered::Unchanged),
         0 => Ok(Filtered::Skipped),
         records => {
-            encode_kept(batch, &kept, queue_fields, &mut buffers.encoder, out)?;
+            let count = (records, queue_fields);
+            encode_kept(batch, &kept, count, &mut buffers.encoder, out)?;
             Ok(Filtered::Reencoded { records })
         }
     });
@@ -372,11 +377,12 @@ fn pick<'a>(
     Ok((total, queue_fields))
 }
 
-/// Writes the kept records of `batch` as a batch of their own.
+/// Writes the kept records of `batch` as a batch of their own: how many they
+/// are, and whether one has a queue field.
 fn encode_kept(
     batch: &BatchView<'_>,
     kept: &[&[u8]],
-    queue_fields: bool,
+    count: (usize, bool),
     encoder: &mut BatchEncoder,
     out: &mut Vec<u8>,
 ) -> Result<(), FilterError> {
@@ -393,13 +399,13 @@ fn encode_kept(
         producer_epoch: batch.producer_epoch(),
         base_sequence: batch.base_sequence(),
     };
-    match encoder.encode_raw(&info, kept, queue_fields, out) {
+    match encoder.encode_raw(&info, kept, count, out) {
         Err(EncodeError::CompressionRatio { .. }) => {
             let info = BatchInfo {
                 attributes: info.attributes.with_compression(Compression::None),
                 ..info
             };
-            encoder.encode_raw(&info, kept, queue_fields, out)?;
+            encoder.encode_raw(&info, kept, count, out)?;
         }
         result => {
             result?;

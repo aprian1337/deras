@@ -512,7 +512,7 @@ fn the_log_says_how_much_memory_caches_and_buffers_take() {
         server
             .log
             .iter()
-            .any(|l| l == "[main] caches and buffers take up to 590 MiB, 295 MiB on each shard"),
+            .any(|l| l == "[main] caches and buffers take up to 606 MiB, 303 MiB on each shard"),
         "{:#?}",
         server.log
     );

@@ -1419,6 +1419,7 @@ fn messages_damaged_while_they_were_out_hold_up_no_others() {
     world.consume(1, 10).unwrap();
     assert_eq!(world.offsets(1), [0, 1, 2]);
     damage_first(&world);
+    world.shard.forget_reads(P);
     // The group knows them all, so only the delivery finds out.
     world.leave(1, true);
     world.consume(2, 10).unwrap();

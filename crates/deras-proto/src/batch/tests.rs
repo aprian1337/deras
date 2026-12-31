@@ -628,7 +628,7 @@ fn encode_errors_leave_the_output_alone() {
                 ..Limits::DEFAULT
             };
             let mut encoder = BatchEncoder::with_limits(limits);
-            let result = encoder.encode_raw(&info(codec), &raw, false, &mut out);
+            let result = encoder.encode_raw(&info(codec), &raw, (raw.len(), false), &mut out);
             if fits {
                 assert_eq!(out[4..], encoded(&info(codec), &RECORDS));
                 out.truncate(4);
@@ -638,6 +638,47 @@ fn encode_errors_leave_the_output_alone() {
             assert_eq!(out, b"kept");
         }
     }
+}
+
+#[test]
+fn a_layout_says_where_records_are() {
+    let queue = [Header {
+        key: reserved::PRIORITY,
+        value: Some(&[5]),
+    }];
+    let record = |offset_delta, headers| Record {
+        attributes: 0,
+        timestamp_delta: 0,
+        offset_delta,
+        key: None,
+        value: Some(b"value"),
+        headers,
+    };
+    let records = [record(0, &[]), record(3, &queue), record(4, &[])];
+    let wire = encoded(&info(Compression::None), &records);
+    let body = &wire[MIN_BATCH_LEN..];
+    let read = || Records::new(body, 3);
+    assert_eq!(read().as_bytes(), body);
+    let lens: Vec<_> = read().raw().map(|r| r.unwrap().as_bytes().len()).collect();
+    let (one, two) = (lens[0], lens[0] + lens[1]);
+
+    let layout = Layout::of(read(), true).unwrap();
+    assert_eq!((layout.len(), layout.is_empty()), (3, false));
+    assert_eq!(layout.find(0, i32::MAX), (3, 0..body.len(), true));
+    assert_eq!(layout.find(0, 2), (1, 0..one, false));
+    assert_eq!(layout.find(1, 3), (1, one..two, true));
+    assert_eq!(layout.find(4, 4), (1, two..body.len(), false));
+    assert_eq!(layout.find(1, 2), (0, one..one, false), "a gap");
+    assert_eq!(layout.find(5, 9), (0, body.len()..body.len(), false));
+    // Nobody looks for them if there are none.
+    let layout = Layout::of(read(), false).unwrap();
+    assert_eq!(layout.find(3, 3), (1, one..two, false));
+
+    let layout = Layout::of(Records::new(&[], 0), true).unwrap();
+    assert!(layout.is_empty());
+    assert_eq!(layout.find(0, 9), (0, 0..0, false));
+    let cut = Records::new(&body[..two - 1], 2);
+    assert_eq!(Layout::of(cut, false).unwrap_err(), BatchError::Truncated);
 }
 
 /// Reading only where a record ends finds what is wrong with that.
@@ -802,7 +843,7 @@ proptest! {
         let queue_fields = decode(&expected[6..], info.partition_uid, &Limits::DEFAULT)
             .is_ok_and(|batch| matches!(batch, Decoded::Batch(view, _) if view.has_queue_fields()));
         let mut out = b"before".to_vec();
-        let copied = BatchEncoder::new().encode_raw(&info, &kept, queue_fields, &mut out);
+        let copied = BatchEncoder::new().encode_raw(&info, &kept, (kept.len(), queue_fields), &mut out);
         prop_assert_eq!(copied, Ok(link));
         prop_assert_eq!(out, expected);
 
