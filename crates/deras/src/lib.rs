@@ -58,6 +58,7 @@ mod error;
 pub mod fuzzing;
 mod message;
 mod producer;
+mod purge;
 mod queue;
 mod retry;
 mod subscription;
@@ -75,6 +76,9 @@ mod guides {
 
     #[doc = include_str!("../../../site/content/docs/guides/dead-letters.md")]
     struct DeadLetters;
+
+    #[doc = include_str!("../../../site/content/docs/guides/conditional-publish.md")]
+    struct ConditionalPublish;
 
     #[doc = include_str!("../../../site/content/docs/reference/errors.md")]
     struct Errors;
@@ -100,6 +104,7 @@ pub use deras_proto::error::ErrorCode;
 pub use error::Error;
 pub use message::{IntoMessage, Message, Record};
 pub use producer::{Delivery, LostRecords, Producer, ProducerBuilder, ProducerMetrics, Receipt};
+pub use purge::{PurgeStream, PurgedPartition};
 pub use queue::{
     DeadLetter, DeadLetters, FromMessage, IntoOutcome, Outcome, Queue, QueueConsumer,
     QueueConsumerBuilder, QueueMessage, QueueMetrics, Settling, StopHandle,

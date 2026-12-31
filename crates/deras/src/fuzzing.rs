@@ -24,7 +24,7 @@ use deras_proto::frame::PREAMBLE;
 
 use crate::consumer::{Place, records_in};
 use crate::wire::{self, Inbound, Incoming};
-use crate::{DeadLetter, Record, admin, cluster, queue, subscription, trace};
+use crate::{DeadLetter, Record, admin, cluster, purge, queue, subscription, trace};
 
 /// The partition whose batches are read.
 pub(crate) const PARTITION: PartitionUid = PartitionUid::new(1);
@@ -102,6 +102,7 @@ fn answers(meta: &[u8]) {
     let _described = subscription::read_described(meta);
     let _listed = subscription::read_list(meta);
     let _purged = wire::response::<PurgeSubscriptionResponse<'_>>(meta);
+    let _erased = purge::read(meta, 0);
     let _deleted = wire::response::<DeleteSubscriptionResponse<'_>>(meta);
     let _attached = wire::response::<ConsumeResponse<'_>>(meta);
     let _joined = wire::response::<JoinGroupResponse<'_>>(meta);

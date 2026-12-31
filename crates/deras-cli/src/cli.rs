@@ -157,6 +157,8 @@ pub(crate) enum StreamCommand {
     Describe(Describe),
     /// Change a stream's settings, or add partitions
     Alter(Alter),
+    /// Remove records of a stream for good, read or not
+    Purge(StreamPurge),
     /// Delete a stream and every record in it
     Delete(Delete),
 }
@@ -210,6 +212,28 @@ pub(crate) struct Alter {
     /// A setting to put back to the node's default; can be given more than once
     #[arg(long, value_name = "NAME")]
     pub(crate) reset: Vec<String>,
+    #[command(flatten)]
+    pub(crate) connection: Connection,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct StreamPurge {
+    /// Name of the stream
+    #[arg(value_name = "STREAM")]
+    pub(crate) name: String,
+    /// Only records before this: a time such as `2026-01-31T09:00:00Z`, how long ago, such as 2h,
+    /// or, with `--partition`, an offset (default: all there are)
+    #[arg(long, value_name = "WHERE", value_parser = before)]
+    pub(crate) before: Option<Place>,
+    /// Only records whose subject matches this pattern, such as `orders.eu.>`
+    #[arg(long, value_name = "PATTERN")]
+    pub(crate) subject: Option<String>,
+    /// Only this partition
+    #[arg(long, value_name = "N")]
+    pub(crate) partition: Option<u32>,
+    /// Purge without asking; needed when nobody is at the terminal
+    #[arg(long)]
+    pub(crate) yes: bool,
     #[command(flatten)]
     pub(crate) connection: Connection,
 }
@@ -474,9 +498,20 @@ pub(crate) struct Produce {
     /// Write to this partition, whatever the key
     #[arg(long, value_name = "N")]
     pub(crate) partition: Option<u32>,
+    /// Write the one record only if the last one in its partition has this offset; `none` if there
+    /// is to be none
+    #[arg(long, value_name = "OFFSET", value_parser = last, conflicts_with = "expect_last_of_subject")]
+    pub(crate) expect_last: Option<Last>,
+    /// The same, for the last record with its subject; the stream needs `subject_index`
+    #[arg(long, value_name = "OFFSET", value_parser = last)]
+    pub(crate) expect_last_of_subject: Option<Last>,
     #[command(flatten)]
     pub(crate) connection: Connection,
 }
+
+/// The offset a record expects the last one to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Last(pub(crate) Option<u64>);
 
 /// What to read and how to print it, for `consume` and `tail`.
 #[derive(Args, Debug)]
@@ -608,6 +643,25 @@ fn when(text: &str) -> Result<Place, String> {
     }
 }
 
+fn before(text: &str) -> Result<Place, String> {
+    match text.parse() {
+        Ok(place @ (Place::Time(_) | Place::Ago(_) | Place::Offset(_))) => Ok(place),
+        _ => Err(
+            "use a time such as 2026-01-31T09:00:00Z, how long ago, such as 2h, or an offset \
+             such as 1200"
+                .to_owned(),
+        ),
+    }
+}
+
+fn last(text: &str) -> Result<Last, String> {
+    if text == "none" {
+        return Ok(Last(None));
+    }
+    let offset = text.parse().map(Some).map(Last);
+    offset.map_err(|_| "use an offset such as 1200, or none".to_owned())
+}
+
 fn separator(text: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("give at least one character, such as `:`".to_owned());
@@ -617,7 +671,26 @@ fn separator(text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{any_mode, mode, pair, when};
+    use super::{Last, any_mode, before, last, mode, pair, when};
+    use crate::time::Place;
+
+    #[test]
+    fn a_purge_ends_at_a_time_or_an_offset() {
+        assert_eq!(before("12"), Ok(Place::Offset(12)));
+        assert!(before("2h").is_ok());
+        for wrong in ["earliest", "latest", "x"] {
+            assert!(before(wrong).unwrap_err().contains("an offset"), "{wrong}");
+            assert!(when(wrong).is_err());
+        }
+        assert!(when("12").is_err());
+    }
+
+    #[test]
+    fn a_record_expects_an_offset_or_none() {
+        assert_eq!(last("none"), Ok(Last(None)));
+        assert_eq!(last("7"), Ok(Last(Some(7))));
+        assert!(last("-1").is_err());
+    }
 
     #[test]
     fn a_mode_is_one_of_four() {

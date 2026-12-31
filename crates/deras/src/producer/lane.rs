@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use deras_proto::api::{
-    Acks as WireAcks, InitProducerIdRequest, InitProducerIdResponse, List, ProducePartition,
-    ProduceRequest, ProduceResponse, ProducerIdentity,
+    Acks as WireAcks, ExpectOf, Expectation, InitProducerIdRequest, InitProducerIdResponse, List,
+    ProducePartition, ProduceRequest, ProduceResponse, ProducerIdentity,
 };
 use deras_proto::batch::{BatchBuilder, BatchEncoder, EncodeError, NewRecord, Seal, set_producer};
 use deras_proto::error::{ErrorClass, ErrorCode};
-use deras_proto::{PartitionUid, StreamUid};
+use deras_proto::{Offset, PartitionUid, StreamUid};
 use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
@@ -28,7 +28,7 @@ use super::window::{BatchId, Refused, Stamp, Verdict, Window};
 use crate::cluster::Cluster;
 use crate::config::{Acks, ProducerSettings};
 use crate::conn::{Answer, CallError};
-use crate::message::{Message, Outbound};
+use crate::message::{Expect, Message, Outbound};
 use crate::retry::Backoff;
 use crate::wire::{self, Incoming, Refusal};
 use crate::{Error, lock};
@@ -54,6 +54,8 @@ struct Open {
     fate: Arc<Fate>,
     room: OwnedSemaphorePermit,
     since: Instant,
+    /// What its one message expects, which has the batch to itself.
+    expect: Option<Expect>,
 }
 
 #[derive(Default)]
@@ -140,7 +142,7 @@ impl Lane {
                 .builder
                 .len_of(&record, headers.clone())
                 .map_err(invalid)?;
-            if open.builder.batch_len() + len > limit.bytes {
+            if message.expect.is_some() || open.builder.batch_len() + len > limit.bytes {
                 pile.seal();
                 wake = true;
             }
@@ -160,13 +162,15 @@ impl Lane {
                 fate,
                 room,
                 since: Instant::now(),
+                expect: message.expect,
             });
             // The task has a new linger to wait for.
             wake = true;
             delivery
         };
         if let Some(open) = &pile.open
-            && (open.builder.record_count() >= limit.records
+            && (open.expect.is_some()
+                || open.builder.record_count() >= limit.records
                 || open.builder.batch_len() >= limit.bytes)
         {
             pile.seal();
@@ -237,6 +241,7 @@ struct Parcel {
     /// The stamp `bytes` holds.
     stamp: Option<Stamp>,
     records: u32,
+    expect: Option<Expect>,
     fate: Arc<Fate>,
     /// Holds the batch's share of the buffer until it is settled.
     _room: OwnedSemaphorePermit,
@@ -446,6 +451,7 @@ impl Task {
                         bytes: bytes.into(),
                         stamp,
                         records,
+                        expect: batch.expect,
                         fate: batch.fate,
                         _room: batch.room,
                         deadline: batch.since + self.context.settings.delivery_timeout,
@@ -518,6 +524,7 @@ impl Task {
                 .request_timeout
                 .min(parcel.deadline.saturating_duration_since(now)),
             batch: parcel.bytes.clone(),
+            expect: parcel.expect,
         };
         self.work = Some(Box::pin(async move {
             let (generation, result) = shipment.run().await;
@@ -589,7 +596,17 @@ impl Task {
         let failure = match answer {
             Ok(incoming) => match stored(&incoming.meta) {
                 Ok(Ok(stored)) => return self.confirmed(awaited.id, stored),
-                Ok(Err(refusal)) => Failure::refused(refusal),
+                Ok(Err((refusal, last))) => {
+                    if refusal.code == ErrorCode::WRONG_LAST_OFFSET {
+                        Failure::outrun(Error::WrongLastOffset {
+                            stream: self.stream.clone(),
+                            partition: self.lane.index,
+                            last,
+                        })
+                    } else {
+                        Failure::refused(refusal)
+                    }
+                }
                 Err(message) => Failure::no_answer(Error::Protocol {
                     address: self.stream.clone(),
                     message,
@@ -733,6 +750,17 @@ impl Failure {
         }
     }
 
+    /// Another publisher was first.
+    const fn outrun(error: Error) -> Self {
+        Self {
+            refused: Refused::Never,
+            error,
+            ambiguous: false,
+            after: None,
+            stale: false,
+        }
+    }
+
     fn refused(refusal: Refusal) -> Self {
         let class = refusal.code.class();
         let refused = match (refusal.code, class) {
@@ -754,24 +782,26 @@ impl Failure {
     }
 }
 
-/// Reads the answer to a produce of one partition.
-fn stored(meta: &[u8]) -> Result<Result<Stored, Refusal>, String> {
+/// Reads the answer to a produce of one partition. A refusal comes with the
+/// offset of the last message, if the batch expected another one.
+fn stored(meta: &[u8]) -> Result<Result<Stored, (Refusal, Option<Offset>)>, String> {
     let response = match wire::response::<ProduceResponse<'_>>(meta)? {
         Ok(response) => response,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refusal) => return Ok(Err((refusal, None))),
     };
     if let Some(refusal) = Refusal::from_status(&response.status) {
-        return Ok(Err(refusal));
+        return Ok(Err((refusal, None)));
     }
     let Some(partition) = response.partitions.iter().next() else {
         return Err("its answer to a produce names no partition".into());
     };
     if !partition.error_code.is_ok() {
-        return Ok(Err(Refusal::new(
+        let refusal = Refusal::new(
             partition.error_code,
             partition.error_message,
             response.status.retry_after_ms,
-        )));
+        );
+        return Ok(Err((refusal, response.last_offset)));
     }
     Ok(Ok(Stored {
         base_offset: Some(partition.base_offset),
@@ -805,6 +835,7 @@ struct Shipment {
     newer_than: u64,
     deadline: Duration,
     batch: Bytes,
+    expect: Option<Expect>,
 }
 
 impl Shipment {
@@ -845,13 +876,21 @@ impl Shipment {
             .to_partition(partition)
             .await
             .map_err(CallError::NotSent)?;
+        let expect = self.expect.map(|expect| {
+            let of = if expect.of_subject {
+                ExpectOf::Subject
+            } else {
+                ExpectOf::Partition
+            };
+            Expectation::new(of, expect.last)
+        });
         let partitions = [ProducePartition::new(partition.uid, 1)];
         let acks = match self.acks {
             Acks::None => WireAcks::None,
             Acks::Leader => WireAcks::Leader,
             Acks::Quorum => WireAcks::Quorum,
         };
-        let request = ProduceRequest::new(acks, List::new(&partitions));
+        let request = ProduceRequest::new(acks, List::new(&partitions)).expecting(expect);
         if self.acks == Acks::None {
             conn.send_blind(&request, self.batch.clone()).await?;
             return Ok(None);

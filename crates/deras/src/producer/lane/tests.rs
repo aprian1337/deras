@@ -438,7 +438,7 @@ fn the_answer_to_a_produce_is_read() {
         assert_eq!(answer(ErrorCode::NONE, None, time).unwrap(), stored);
     }
     let refusal = answer(ErrorCode::STORAGE_FULL, Some("full"), -1).unwrap_err();
-    assert_eq!(refusal.code, ErrorCode::STORAGE_FULL);
+    assert_eq!(refusal.0.code, ErrorCode::STORAGE_FULL);
     let mut meta = Vec::new();
     ProduceResponse::new(Status::OK, List::new(&[])).encode(&mut meta);
     assert!(stored(&meta).unwrap_err().contains("names no partition"));

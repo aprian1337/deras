@@ -156,7 +156,8 @@ fn every_command_explains_itself() {
         .map(|command| vec![command]),
     );
     commands.extend(
-        ["create", "list", "describe", "alter", "delete"].map(|command| vec!["stream", command]),
+        ["create", "list", "describe", "alter", "purge", "delete"]
+            .map(|command| vec!["stream", command]),
     );
     for command in commands {
         let mut args = command.clone();
@@ -202,7 +203,7 @@ fn a_wrong_command_line_gets_one_problem_and_its_fix() {
     ");
     insta::assert_snapshot!(wrong(&["stream"]), @"
     error: `deras stream` needs a command
-      fix: use one of `deras stream create`, `deras stream list`, `deras stream describe`, `deras stream alter`, `deras stream delete`
+      fix: use one of `deras stream create`, `deras stream list`, `deras stream describe`, `deras stream alter`, `deras stream purge`, `deras stream delete`
     ");
     insta::assert_snapshot!(wrong(&["stream", "remove", "x"]), @"
     error: unknown command `deras stream remove`
@@ -502,10 +503,10 @@ fn scripts_get_one_document_a_line() {
         steady(&stdout)
     };
     insta::assert_snapshot!(json(&["stream", "list"]), @r#"{"kind":"stream_list","schema":1,"streams":[]}"#);
-    insta::assert_snapshot!(json(&["stream", "create", "a", "--set", "retention_ms=1000"]), @r#"{"kind":"stream","schema":1,"name":"a","id":"ID","subjects":["a","a.>"],"settings":[{"name":"delete_acked","value":"false","source":"default"},{"name":"fsync","value":"per-batch","source":"default"},{"name":"keep_unread","value":"true","source":"default"},{"name":"max_message_bytes","value":"1048576","source":"default"},{"name":"retention_bytes","value":"-1","source":"default"},{"name":"retention_ms","value":"1000","source":"stream"},{"name":"timestamp_type","value":"create","source":"default"}],"partitions":[{"partition":0,"start_offset":0,"end_offset":0}]}"#);
-    insta::assert_snapshot!(json(&["stream", "alter", "a", "--partitions", "2", "--reset", "retention_ms"]), @r#"{"kind":"stream","schema":1,"name":"a","id":"ID","subjects":["a","a.>"],"settings":[{"name":"delete_acked","value":"false","source":"default"},{"name":"fsync","value":"per-batch","source":"default"},{"name":"keep_unread","value":"true","source":"default"},{"name":"max_message_bytes","value":"1048576","source":"default"},{"name":"retention_bytes","value":"-1","source":"default"},{"name":"retention_ms","value":"604800000","source":"default"},{"name":"timestamp_type","value":"create","source":"default"}],"partitions":[{"partition":0,"start_offset":0,"end_offset":0},{"partition":1,"start_offset":0,"end_offset":0}]}"#);
+    insta::assert_snapshot!(json(&["stream", "create", "a", "--set", "retention_ms=1000"]), @r#"{"kind":"stream","schema":1,"name":"a","id":"ID","subjects":["a","a.>"],"settings":[{"name":"delete_acked","value":"false","source":"default"},{"name":"fsync","value":"per-batch","source":"default"},{"name":"keep_unread","value":"true","source":"default"},{"name":"max_bytes","value":"-1","source":"default"},{"name":"max_message_bytes","value":"1048576","source":"default"},{"name":"max_messages","value":"-1","source":"default"},{"name":"overflow","value":"auto","source":"default"},{"name":"retention_bytes","value":"-1","source":"default"},{"name":"retention_ms","value":"1000","source":"stream"},{"name":"subject_index","value":"false","source":"default"},{"name":"subject_limits","value":"","source":"default"},{"name":"timestamp_type","value":"create","source":"default"}],"partitions":[{"partition":0,"start_offset":0,"end_offset":0}]}"#);
+    insta::assert_snapshot!(json(&["stream", "alter", "a", "--partitions", "2", "--reset", "retention_ms"]), @r#"{"kind":"stream","schema":1,"name":"a","id":"ID","subjects":["a","a.>"],"settings":[{"name":"delete_acked","value":"false","source":"default"},{"name":"fsync","value":"per-batch","source":"default"},{"name":"keep_unread","value":"true","source":"default"},{"name":"max_bytes","value":"-1","source":"default"},{"name":"max_message_bytes","value":"1048576","source":"default"},{"name":"max_messages","value":"-1","source":"default"},{"name":"overflow","value":"auto","source":"default"},{"name":"retention_bytes","value":"-1","source":"default"},{"name":"retention_ms","value":"604800000","source":"default"},{"name":"subject_index","value":"false","source":"default"},{"name":"subject_limits","value":"","source":"default"},{"name":"timestamp_type","value":"create","source":"default"}],"partitions":[{"partition":0,"start_offset":0,"end_offset":0},{"partition":1,"start_offset":0,"end_offset":0}]}"#);
     insta::assert_snapshot!(json(&["produce", "a", "x", "y", "--partition", "1"]), @r#"{"kind":"produced","schema":1,"stream":"a","records":2,"partitions":[{"partition":1,"records":2,"first_offset":0,"last_offset":1}]}"#);
-    insta::assert_snapshot!(json(&["stream", "describe", "a"]), @r#"{"kind":"stream","schema":1,"name":"a","id":"ID","subjects":["a","a.>"],"settings":[{"name":"delete_acked","value":"false","source":"default"},{"name":"fsync","value":"per-batch","source":"default"},{"name":"keep_unread","value":"true","source":"default"},{"name":"max_message_bytes","value":"1048576","source":"default"},{"name":"retention_bytes","value":"-1","source":"default"},{"name":"retention_ms","value":"604800000","source":"default"},{"name":"timestamp_type","value":"create","source":"default"}],"partitions":[{"partition":0,"start_offset":0,"end_offset":0},{"partition":1,"start_offset":0,"end_offset":2}]}"#);
+    insta::assert_snapshot!(json(&["stream", "describe", "a"]), @r#"{"kind":"stream","schema":1,"name":"a","id":"ID","subjects":["a","a.>"],"settings":[{"name":"delete_acked","value":"false","source":"default"},{"name":"fsync","value":"per-batch","source":"default"},{"name":"keep_unread","value":"true","source":"default"},{"name":"max_bytes","value":"-1","source":"default"},{"name":"max_message_bytes","value":"1048576","source":"default"},{"name":"max_messages","value":"-1","source":"default"},{"name":"overflow","value":"auto","source":"default"},{"name":"retention_bytes","value":"-1","source":"default"},{"name":"retention_ms","value":"604800000","source":"default"},{"name":"subject_index","value":"false","source":"default"},{"name":"subject_limits","value":"","source":"default"},{"name":"timestamp_type","value":"create","source":"default"}],"partitions":[{"partition":0,"start_offset":0,"end_offset":0},{"partition":1,"start_offset":0,"end_offset":2}]}"#);
     insta::assert_snapshot!(json(&["stream", "list"]), @r#"{"kind":"stream_list","schema":1,"streams":[{"name":"a","id":"ID","partitions":2,"subjects":["a","a.>"]}]}"#);
     insta::assert_snapshot!(json(&["consume", "a", "-n", "1"]), @r#"{"kind":"record","schema":1,"stream":"a","partition":1,"offset":0,"timestamp_ms":0,"subject":"a","key":null,"key_base64":null,"value":"x","value_base64":null,"headers":[]}"#);
     insta::assert_snapshot!(json(&["stream", "delete", "a", "--yes"]), @r#"{"kind":"stream_deleted","schema":1,"name":"a"}"#);
@@ -555,9 +556,14 @@ fn people_get_tables() {
       delete_acked       false      default
       fsync              per-batch  default
       keep_unread        true       default
+      max_bytes          -1         default
       max_message_bytes  1048576    default
+      max_messages       -1         default
+      overflow           auto       default
       retention_bytes    -1         default
       retention_ms       1000       stream
+      subject_index      false      default
+      subject_limits     none       default
       timestamp_type     create     default
 
     Partitions:
@@ -783,6 +789,73 @@ fn a_session_with_a_consumer_group() {
     insta::assert_snapshot!(steady(&json), @r#"{"kind":"group","schema":1,"stream":"orders","name":"billing","id":"ID","filter":null,"lag":0,"members":[{"id":"ID","instance_id":"till-1"}],"partitions":[{"partition":0,"committed_offset":0,"end_offset":0,"lag":0,"member":"ID"},{"partition":1,"committed_offset":3,"end_offset":3,"lag":0,"member":"ID"}]}"#);
     let deleted = dev.run(&["group", "delete", "orders", "billing", "--yes"]);
     assert_eq!(deleted.1, "deleted group billing\n");
+}
+
+/// A stream that keeps the newest value of each subject, publishes that go by
+/// what was read, and a purge.
+#[test]
+fn a_session_with_limits() {
+    let dev = Dev::start(&["--no-sample"]);
+    let create = ["stream", "create", "homes", "--subjects", "homes.>"];
+    let limits = ["--set", "subject_limits=homes.*.temperature messages=1"];
+    let index = ["--set", "subject_index=true"];
+    dev.run(&[&create[..], &limits, &index].concat());
+    for value in ["20.5", "21.0", "21.5"] {
+        dev.run(&[
+            "produce",
+            "homes",
+            value,
+            "--subject",
+            "homes.1.temperature",
+        ]);
+    }
+    let log = ["produce", "homes", "--subject", "homes.1.log"];
+    dev.run(&[&log[..], &["on", "--expect-last-of-subject", "none"]].concat());
+    assert_eq!(dev.run(&["consume", "homes"]).0, "21.5\non\n");
+    let off = |last| {
+        dev.command(&[&log[..], &["off", "--expect-last", last]].concat())
+            .output()
+    };
+    let lost = Ran::from(off("2").unwrap());
+    assert_eq!(lost.status, 1);
+    insta::assert_snapshot!(lost.stderr, @"
+    error: the message was not written to partition 0 of stream homes: the last message is at offset 3, not where it expects it (records written before it: 0)
+      fix: read what came since, and decide again; `deras stream describe` shows the next offset
+    ");
+    assert_eq!(Ran::from(off("3").unwrap()).status, 0);
+    let two = ["produce", "homes", "a", "b", "--expect-last", "3"];
+    insta::assert_snapshot!(wrong(&two), @"
+    error: only one record can expect an offset, since it is the last one after that
+      fix: give one VALUE, or --whole to send the input as one record
+    ");
+
+    let purge = ["stream", "purge", "homes", "--before", "3"];
+    insta::assert_snapshot!(wrong(&purge), @"
+    error: --before is an offset, and each partition has its own
+      fix: add --partition N, or give a time
+    ");
+    let yes = ["--partition", "0", "--yes"];
+    let (_, said) = dev.run(&[&purge[..], &yes].concat());
+    insta::assert_snapshot!(said, @"
+    purged stream homes
+      partition 0: 1 record removed
+    ");
+    let rest = [
+        "stream",
+        "purge",
+        "homes",
+        "--subject",
+        "homes.*.log",
+        "--yes",
+    ];
+    let (_, said) = dev.run(&rest);
+    insta::assert_snapshot!(said, @"
+    purged stream homes
+      partition 0: removed those before offset 5
+    ");
+    let (json, _) = dev.run(&["stream", "purge", "homes", "--yes", "--output", "json"]);
+    insta::assert_snapshot!(json, @r#"{"kind":"stream_purged","schema":1,"name":"homes","partitions":[{"partition":0,"before":5,"start_offset":5}]}"#);
+    assert_eq!(dev.run(&["consume", "homes"]).0, "");
 }
 
 /// A queue from the terminal: made, watched, worked on, and its dead letters

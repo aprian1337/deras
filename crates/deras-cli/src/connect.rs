@@ -44,6 +44,10 @@ pub(crate) fn explain(error: &Error) -> Failed {
 
 fn fix(error: &Error) -> String {
     let text = match error {
+        // Why it could not be written says more than how long it took.
+        Error::DeliveryTimeout {
+            last: Some(last), ..
+        } => return fix(last),
         Error::Config(_) => {
             "correct the client's options: they come from --server, \
              --client-config, and DERAS_* variables"
@@ -61,6 +65,9 @@ fn fix(error: &Error) -> String {
         Error::OffsetOutOfRange { .. } => {
             "start inside that range, or use `--from earliest` or `--from latest`"
         }
+        Error::WrongLastOffset { .. } => {
+            "read what came since, and decide again; `deras stream describe` shows the next offset"
+        }
         Error::MessageTooLarge { .. } => {
             "send a smaller record, or raise it with `deras stream alter STREAM --set \
              max_message_bytes=BYTES`"
@@ -74,6 +81,10 @@ fn fix(error: &Error) -> String {
             }
             Some(ErrorCode::STREAM_EXISTS) => {
                 "pick another name, or change the stream with `deras stream alter`"
+            }
+            Some(ErrorCode::STREAM_FULL) => {
+                "wait until records are done or removed, or raise `max_messages` or `max_bytes` \
+                 with `deras stream alter`"
             }
             Some(ErrorCode::UNKNOWN_SUBSCRIPTION) => {
                 "`deras subscription list STREAM` shows those there are; `deras subscription \
@@ -112,6 +123,17 @@ mod tests {
         };
         assert!(fix(&other).contains("same release line"));
         assert!(fix(&refused(ErrorCode::STREAM_EXISTS)).contains("another name"));
+        let late = Error::DeliveryTimeout {
+            after: std::time::Duration::from_secs(1),
+            last: Some(Box::new(refused(ErrorCode::STREAM_FULL))),
+        };
+        assert!(fix(&late).contains("max_messages"), "why it was late");
+        let outrun = Error::WrongLastOffset {
+            stream: "a".into(),
+            partition: 0,
+            last: None,
+        };
+        assert!(fix(&outrun).contains("read what came since"));
         for (code, says) in [
             (ErrorCode::UNKNOWN_SUBSCRIPTION, "deras queue create"),
             (ErrorCode::SUBSCRIPTION_EXISTS, "subscription alter"),

@@ -1,0 +1,27 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Remove records of a stream for good, read or not.
+
+Usage:
+  deras stream purge STREAM [options]
+
+Arguments:
+  STREAM  name of the stream
+
+Options:
+  --before WHERE     only records before this: a time such as `2026-01-31T09:00:00Z`, how long ago, such as 2h, or, with `--partition`, an offset (default: all there are)
+  --subject PATTERN  only records whose subject matches this pattern, such as `orders.eu.>`
+  --partition N      only this partition
+  --yes              purge without asking; needed when nobody is at the terminal
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

@@ -407,6 +407,7 @@ impl Inner {
                 });
             }
         }
+        self.check_expect(message, route)?;
         if let Some((name, _)) = message
             .headers
             .iter()
@@ -445,6 +446,32 @@ impl Inner {
             }),
             _ => Err(Error::MessageTooLarge { len: alone, max }),
         }
+    }
+
+    /// A message that expects another before it has to say in which partition,
+    /// and somebody has to wait for the answer.
+    fn check_expect(&self, message: &Message, route: &StreamRoute) -> Result<(), Error> {
+        if message.expect.is_none() {
+            return Ok(());
+        }
+        let settings = &self.context.settings;
+        if settings.acks == Acks::None {
+            return Err(Error::InvalidMessage(
+                "it expects an offset, and with `producer.acks = none` nobody would learn whether \
+                 that was right; use `leader` or `quorum`"
+                    .into(),
+            ));
+        }
+        let is_placed = message.partition.is_some()
+            || message.key.is_some() && settings.partitioner == Partitioner::KeyHash
+            || route.partitions.len() == 1;
+        if is_placed {
+            return Ok(());
+        }
+        Err(Error::InvalidMessage(
+            "it expects an offset, and each partition has its own; set its key or its partition"
+                .into(),
+        ))
     }
 
     fn subject_of<'a>(&'a self, message: &'a Message) -> &'a str {

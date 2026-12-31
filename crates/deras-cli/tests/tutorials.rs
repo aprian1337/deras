@@ -175,3 +175,8 @@ fn the_guide_to_retries_works() {
 fn the_guide_to_dead_letters_works() {
     follow("guides/dead-letters.md");
 }
+
+#[test]
+fn the_guide_to_conditional_publishes_works() {
+    follow("guides/conditional-publish.md");
+}
