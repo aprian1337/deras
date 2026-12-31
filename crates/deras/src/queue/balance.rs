@@ -19,6 +19,10 @@ const FEW: u32 = 8;
 /// The same if it has to be taken from another partition.
 const MUCH: u32 = 2;
 
+/// How many times what a consumer may hold waits on a partition with a
+/// backlog, and on one that still has it once room moved there.
+const BACKLOG: (u32, u32) = (8, 2);
+
 /// One partition as the division sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Part {
@@ -112,6 +116,16 @@ fn whose_turn(total: u32, parts: &[Part], turn: usize) -> (usize, usize) {
     (first, last.map_or(parts.len(), |(n, _)| n + 1))
 }
 
+/// Whether room is best left as it is, the same for all: most of it is in use,
+/// so that others would lack what one gets. A backlog is worth it, because
+/// larger pieces of it take less work, and `moved` says that they are taken
+/// already.
+pub(super) fn is_level(total: u32, parts: &[Part], moved: bool) -> bool {
+    let backlog = total.saturating_mul(if moved { BACKLOG.1 } else { BACKLOG.0 });
+    let held: u32 = parts.iter().map(|part| part.held).sum();
+    held >= total / 2 && parts.iter().all(|part| part.waiting < backlog)
+}
+
 /// The room to change: which partitions get how much now. Room is taken away
 /// only where another partition needs much more, and given only once it is
 /// free.
@@ -187,6 +201,17 @@ mod tests {
             held,
             waiting,
         }
+    }
+
+    #[test]
+    fn room_stays_unless_some_is_spare_or_a_backlog_is_there() {
+        let busy = [part(16, 16, 60), part(16, 0, 0)];
+        assert!(is_level(32, &busy, false));
+        assert!(!is_level(34, &busy, false), "most of it is spare");
+        assert!(is_level(31, &busy, true));
+        assert!(!is_level(30, &busy, true), "it is still worked off");
+        assert!(!is_level(7, &busy, false), "a backlog");
+        assert!(is_level(8, &busy, false));
     }
 
     #[test]
