@@ -612,6 +612,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         let erased = if let Some(served) = self.served.get_mut(&partition) {
             let before = served.start();
             let erased = served.erase(op, &self.fs).await;
+            self.stretches.forget(partition);
             self.keeps |= served.keeper.is_some();
             if erased.is_ok() {
                 self.retention.look_behind(served, before);
@@ -626,12 +627,12 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// Has every partition that keeps less than its log follow what was
     /// written.
     pub(super) async fn keep(&mut self, now: Instant, wall_ms: i64) {
-        // It may hold what goes now, or went with a purge in this step.
-        self.stretch.clear();
         for (&uid, served) in &mut self.served {
             if served.keeper.is_none() || served.failed.is_some() {
                 continue;
             }
+            // It may hold what goes now, or went with a purge in this step.
+            self.stretches.forget(uid);
             let before = served.start();
             let mut reading = Reading {
                 fs: &self.fs,

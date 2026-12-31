@@ -35,7 +35,8 @@ use crate::wire::{self, Incoming, Refusal};
 use crate::{Error, Record, lock};
 
 /// How long partitions keep the room they have before others get their turn,
-/// where there is less room than partitions.
+/// where there is less room than messages, and how long a consumer believes
+/// that messages wait where it has room and none come.
 const TURN: Duration = Duration::from_millis(100);
 
 /// How long what was decided may still take to reach the server once the
@@ -76,6 +77,8 @@ pub(crate) struct Shared {
     /// How much each partition may hold.
     rooms: Mutex<Vec<Room>>,
     since: Instant,
+    /// Whose turn is first: another partition's at each consumer.
+    first: usize,
     /// Set to when the handlers have to be done once the consumer stops.
     stop: watch::Sender<Option<Instant>>,
     /// Partitions still served.
@@ -203,6 +206,7 @@ impl Shared {
             metrics: Metrics::default(),
             rooms: Mutex::default(),
             since: Instant::now(),
+            first: fastrand::usize(..1 << 16),
             stop: watch::Sender::new(None),
             live: watch::Sender::new(0),
             handling: AtomicBool::new(false),
@@ -269,13 +273,22 @@ impl Shared {
         if let Some(confirmed) = confirmed {
             // Only now is what it had before free for others.
             room.part.room = confirmed;
+            if room.part.held < confirmed {
+                // The server would have filled it, so others took what
+                // waited there. It says so if more waits without room.
+                room.part.waiting = 0;
+            }
         }
         if self.stopping().is_some() {
             return;
         }
+        // Mostly nothing waits for room, and all of it stays where it is.
+        if rooms.iter().all(|room| room.part.waiting == 0) {
+            return;
+        }
         let parts: Vec<_> = rooms.iter().map(|room| room.part).collect();
         let turn = self.since.elapsed().as_millis() / TURN.as_millis();
-        let turn = usize::try_from(turn).unwrap_or(0);
+        let turn = usize::try_from(turn).unwrap_or(0) + self.first;
         for (at, share) in balance::plan(self.settings.max_in_flight, &parts, turn) {
             let room = &mut rooms[at];
             // The server may believe more from the moment it is told.
@@ -284,6 +297,16 @@ impl Shared {
                 room.station.changed.notify_one();
             }
         }
+    }
+
+    /// Whether messages are said to wait where there is room for them. The
+    /// server is about to send them, or others took them.
+    fn doubts(&self, station: &Station) -> bool {
+        let held = station.desk().len();
+        let waits = |room: &mut Room| {
+            room.part.waiting > 0 && held < usize::try_from(room.part.room).unwrap_or(usize::MAX)
+        };
+        room_of(&mut lock(&self.rooms), station).is_some_and(waits)
     }
 
     /// Notes that the server believes in no more room than `room`, if that
@@ -821,10 +844,15 @@ async fn report(
         }
         if lines.is_empty() && capacity.is_none() {
             let next = station.desk().next_touch();
+            let doubts = shared.doubts(station);
             tokio::select! {
                 () = station.changed.notified() => {}
                 _ = seats.changed() => {}
                 () = sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {}
+                () = sleep(TURN), if doubts => {
+                    let held = station.desk().len();
+                    shared.note(station, held, Some(0), None);
+                }
             }
             continue;
         }
@@ -976,14 +1004,74 @@ fn settlement(line: &Line) -> Settlement<'_> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 mod tests {
+    use deras_embedded::Broker;
+
     use super::*;
+    use crate::Client;
+    use crate::config::Layers;
 
     #[test]
     fn a_part_of_the_room_comes_with_its_part_of_the_bytes() {
         assert_eq!(credits(25, 100, 1000), Credits::new(25, 250));
         assert_eq!(credits(0, 100, 1000), Credits::new(0, 1));
         assert_eq!(credits(0, 0, 1000), Credits::new(0, 1));
+    }
+
+    /// Others take messages that this consumer was told of, and nobody says so.
+    #[tokio::test]
+    async fn messages_that_do_not_come_are_not_waited_for() {
+        let broker = Broker::start().await.unwrap();
+        let client = Client::builder(&broker.url()).environment(false);
+        let client = client.connect().await.unwrap();
+        let settings = QueueSettings {
+            max_in_flight: 4,
+            ..Layers::new().queue().unwrap()
+        };
+        let shared = Shared::new(
+            Arc::clone(client.cluster()),
+            ("jobs".into(), StreamUid::from_le_bytes([1; 16])),
+            ("work".into(), SubscriptionUid::from_le_bytes([2; 16])),
+            settings,
+            Lanes::None,
+            Share::new(client.budget(), 4, 400),
+        );
+        let uids = [3, 4].map(|n| PartitionUid::from_le_bytes([n; 16]));
+        let stations = shared.add((0..).zip(uids));
+        let [one, two] = &stations[..] else {
+            panic!("{} partitions", stations.len());
+        };
+        let rooms = || stations.iter().map(|s| s.room.load(Ordering::Relaxed));
+        assert_eq!(rooms().collect::<Vec<_>>(), [2, 2]);
+        assert!(!shared.doubts(one));
+
+        shared.note(one, 2, Some(50), None);
+        assert_eq!(
+            rooms().collect::<Vec<_>>(),
+            [2, 0],
+            "the other has to go first"
+        );
+        assert!(shared.doubts(one), "nothing is on its desk");
+        assert!(!shared.doubts(two));
+        shared.confirm(two, 0);
+        assert_eq!(rooms().collect::<Vec<_>>(), [4, 0]);
+        // The server knows of the room, and sends nothing more.
+        shared.note(one, 2, None, Some(4));
+        assert!(!shared.doubts(one));
+
+        // It is full as long as it holds as much as it has room for.
+        shared.note(one, 4, Some(50), None);
+        let mut told = Vec::new();
+        for offset in 0..4 {
+            assert!(shared.doubts(one));
+            let (lock, now) = (Duration::from_secs(30), Instant::now());
+            let _ = one.desk().arrive((offset, 1), None, lock, now, &mut told);
+        }
+        assert!(!shared.doubts(one));
+        shared.note(one, 4, None, Some(4));
+        let waiting = |station| room_of(&mut lock(&shared.rooms), station).map(|r| r.part.waiting);
+        assert_eq!((waiting(one), waiting(two)), (Some(50), Some(0)));
     }
 
     #[test]

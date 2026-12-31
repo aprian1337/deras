@@ -35,7 +35,9 @@ reason = "A node with 10,000 empty partitions stays under 100 MiB. What a partit
 notable_percent = 10
 notable_min_bytes = 512
 # A group of a subscription that nobody uses has a budget as well, 1 KiB for each
-# partition: crates/deras-server/benches/share.rs fails when one takes more.
+# partition: crates/deras-server/benches/share.rs fails when one takes more. It counts the
+# same way for a consumer group of 256 members, at most 2 KiB for each while they join, and
+# keeps a round of heartbeats that change nothing to about one allocation for each member.
 
 [time_to_ready]
 # From exec to the node telling the service manager READY=1, as systemd and orchestrators see it.

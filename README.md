@@ -70,7 +70,7 @@ seed 7: stream catalog: 239 steps, trace 30344f0d23a62be3
 seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
 seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
 seed 7: serving: 406 steps, trace 1cb9b044674e7b8e
-seed 7: share groups: 350 steps, trace bfc28cc3c20a8233
+seed 7: share groups: 350 steps, trace 6727ea53f52213a2
 seed 7: consumer groups: 645 steps, trace 89436f66f6459fc4
 seed 7: stream limits: 100 steps, trace c126402673723a8b
 seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
@@ -216,6 +216,28 @@ Where a message may be acknowledged before it is on the disk, Apache Kafka and R
 
 <!-- comparison end -->
 
+<!-- queues: written by `cargo xtask compare publish` -->
+
+As a work queue, with 64 workers that acknowledge each message by itself:
+
+| System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |
+|---|---|---|---|
+| Apache Kafka | 416.7 thousand/s † | 6.8 ms | 15 ms |
+| Deras | 275.5 thousand/s | 1.1 ms | 4.9 ms |
+| Apache Pulsar | 116.1 thousand/s | 13 ms | 37 ms |
+| Redis Streams | 45.3 thousand/s | 1.5 ms | 8.4 ms |
+| RabbitMQ | 20.1 thousand/s | 1.9 ms | 21 ms |
+| Apache RocketMQ | 10.3 thousand/s | 22 ms | 84 ms |
+| NATS JetStream | 3.7 thousand/s | fell behind | fell behind |
+
+† The producers and workers used all of their CPUs, so the server can do more than this.
+
+NATS JetStream did not keep up with 5,000 messages a second, and has no latency to speak of.
+
+Measured on 2026-12-31 on the same machine, every message on the disk before it is acknowledged. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
+
+<!-- queues end -->
+
 ### What has been measured
 
 <!-- benchmarks: written by `cargo xtask bench publish` -->
@@ -257,7 +279,7 @@ The first report that compares Deras with other brokers, across eleven workloads
 
 ## Status
 
-The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. Of M2, queues and consumer groups work; limits for streams and conditional publish are next. The first release, 0.0.2, has all of it.
+The foundations (M0) are done: the workspace, CI, the I/O layer, the deterministic simulator, the release pipeline, and the [documentation site](https://deras.aprian1337.dev). So is M1, the single node: storage, the native protocol, streams, the Rust SDK, the command line, packages and a container image. And so is M2: queues, consumer groups, limits for streams and conditional publish. The first release, 0.0.2, has all of it and is next.
 
 Each milestone from M2 ships as one release on the 0.0 line: M1 and M2 as 0.0.2, then 0.0.3 and onward, with fix releases in between for security and data-loss bugs. While on 0.0.x, formats and APIs can still change between releases, always with upgrade notes, and Deras is not yet recommended for production data. Version 0.1.0 is the first release that promises compatibility, after external reviews and stable formats ([PLAN.md](PLAN.md), section 12).
 
@@ -265,7 +287,7 @@ Each milestone from M2 ships as one release on the 0.0 line: M1 and M2 as 0.0.2,
 |---|---|
 | M0 | Workspace, CI, I/O abstraction, simulator, release pipeline (done, not released) |
 | M1 | Single-node storage engine, native protocol, Rust SDK, CLI (done) |
-| M2 | Share groups and consumer groups; first release, 0.0.2 |
+| M2 | Share groups and consumer groups; first release, 0.0.2 (done) |
 | M3 | Admin API, HTTP gateway, web console, observability |
 | M4 | Replication and clustering: placement, balancing, partition splits, Helm chart |
 | M5 | Security, multi-tenancy, first public benchmark report |

@@ -6,9 +6,9 @@
 //!
 //! Each producer has a thread that sleeps until its next record is due, and
 //! a task for each partition that waits for the acknowledgements, which come
-//! in order there. A record carries the time it was due in its first eight
-//! bytes, so whoever reads it knows how long it took from end to end. All of
-//! it runs in one process, on one clock.
+//! in order there. A record carries the time it was due and its number in its
+//! first bytes, so whoever reads it knows how long it took from end to end.
+//! All of it runs in one process, on one clock.
 
 use std::collections::HashMap;
 use std::future::poll_fn;
@@ -18,16 +18,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use deras::{Client, Compression, Consumer, Delivery, Message, Preset, Producer};
+use deras::{Client, Compression, Consumer, Delivery, Message, Preset, Producer, QueueConsumer};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::node::Usage;
+use crate::queue::{self, Bench, Book, Handled, Job};
 use crate::record::{self, Recorder, Tally, Window};
+use crate::work::Work;
 
-/// Every record starts with the time it was due.
-const STAMP: usize = 8;
+/// Every record starts with the time it was due and its number.
+const STAMP: usize = 16;
 /// Values start at random places in this much noise, so that a file system
 /// or disk that compresses has nothing to gain.
 const NOISE: usize = 1 << 20;
@@ -42,6 +44,9 @@ const ANSWERS: usize = 256;
 const DRAIN: Duration = Duration::from_secs(30);
 /// A run that is this far behind will not catch up.
 const HOPELESS: Duration = Duration::from_secs(5);
+/// How many messages wait in a queue at most while its producers send as
+/// fast as its workers go.
+const WAITING: u64 = 16_384;
 
 /// The load of one run.
 #[derive(Clone, Debug)]
@@ -53,6 +58,8 @@ pub(crate) struct Load {
     pub(crate) producers: usize,
     pub(crate) consumers: usize,
     pub(crate) preset: Preset,
+    /// What the consumers do if they are the workers of a queue.
+    pub(crate) job: Option<Job>,
     /// Records per second of all producers together. `None` sends as fast as
     /// the node takes them (a closed loop), which says how much that is and
     /// nothing about latency.
@@ -95,14 +102,20 @@ pub(crate) struct Outcome {
     pub(crate) window: Duration,
     /// Whether the backlog stayed under a second of load throughout.
     pub(crate) kept_up: bool,
+    /// What the workers did, if it was a queue.
+    pub(crate) handled: Option<Handled>,
 }
 
 /// The time since the load started, in nanoseconds.
 #[derive(Clone, Copy, Debug)]
-struct Clock(Instant);
+pub(crate) struct Clock(Instant);
 
 impl Clock {
-    fn now(self) -> u64 {
+    pub(crate) fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    pub(crate) fn now(self) -> u64 {
         u64::try_from(self.0.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 }
@@ -121,7 +134,18 @@ struct Sending {
     due: AtomicU64,
     /// Those of them due in the window.
     due_in_window: AtomicU64,
+    /// Messages a queue delivered, if the producers wait for its workers.
+    worked: Option<Arc<AtomicU64>>,
     failures: Failures,
+}
+
+impl Sending {
+    /// Whether as much waits in the queue as may.
+    fn is_full(&self) -> bool {
+        self.worked.as_ref().is_some_and(|worked| {
+            self.due.load(Ordering::Relaxed) > worked.load(Ordering::Relaxed) + WAITING
+        })
+    }
 }
 
 #[derive(Default)]
@@ -169,9 +193,34 @@ impl Schedule {
     }
 }
 
-/// Runs `load`; `usage` says what the node has used so far.
-pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcome, String> {
-    let failed = |what: &str, e: &deras::Error| format!("{what}: {e}");
+/// When the record with this value was due, and its number.
+pub(crate) fn stamp(value: &[u8]) -> (u64, u64) {
+    let part = |at: usize| {
+        let bytes = value.get(at..).and_then(|rest| rest.first_chunk());
+        bytes.map_or(0, |bytes| u64::from_le_bytes(*bytes))
+    };
+    (part(0), part(8))
+}
+
+/// The consumers of one run.
+enum Readers {
+    Stream(Vec<Consumer>),
+    Queue(Vec<QueueConsumer>, Job),
+}
+
+/// The clients of one run, and what runs over them.
+struct Cast {
+    clients: Vec<Client>,
+    producers: Vec<Producer>,
+    readers: Readers,
+}
+
+fn failed(what: &str, e: &deras::Error) -> String {
+    format!("{what}: {e}")
+}
+
+/// Connects every producer and consumer with a client of its own.
+async fn assemble(load: &Load) -> Result<Cast, String> {
     let connect = async || {
         let client = Client::builder(&load.url)
             .environment(false)
@@ -188,16 +237,65 @@ pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcom
         producers.push(producer.map_err(|e| failed("a producer could not start", &e))?);
         clients.push(client);
     }
-    let mut consumers = Vec::new();
+    let mut readers = load.job.map_or_else(
+        || Readers::Stream(Vec::new()),
+        |job| Readers::Queue(Vec::new(), job),
+    );
     for index in 0..load.consumers {
         let client = connect().await?;
-        let own = (0..load.partitions).filter(|p| *p as usize % load.consumers == index);
-        let consumer = client.stream(&load.stream).consumer().partitions(own);
-        let consumer = consumer.build().await;
-        consumers.push(consumer.map_err(|e| failed("a consumer could not start", &e))?);
+        let could_not = |e: deras::Error| failed("a consumer could not start", &e);
+        match &mut readers {
+            Readers::Stream(consumers) => {
+                let own = (0..load.partitions).filter(|p| *p as usize % load.consumers == index);
+                let consumer = client.stream(&load.stream).consumer().partitions(own);
+                consumers.push(consumer.build().await.map_err(could_not)?);
+            }
+            Readers::Queue(workers, _) => {
+                let worker = queue::worker(&client, &load.stream).await;
+                workers.push(worker.map_err(could_not)?);
+            }
+        }
         clients.push(client);
     }
+    Ok(Cast {
+        clients,
+        producers,
+        readers,
+    })
+}
 
+/// Starts a thread for each producer.
+fn start(
+    load: &Load,
+    producers: Vec<Producer>,
+    acks: &[Arc<Recorder>],
+    sending: &Arc<Sending>,
+) -> Result<Vec<thread::JoinHandle<()>>, String> {
+    let threads = producers.into_iter().zip(acks).zip(0_u64..);
+    threads
+        .map(|((producer, recorder), index)| {
+            let schedule = load.rate.map(|rate| Schedule {
+                next: index,
+                producers: load.producers as u64,
+                rate,
+            });
+            let (sending, recorder) = (Arc::clone(sending), Arc::clone(recorder));
+            let handle = Handle::current();
+            thread::Builder::new()
+                .name(format!("producer-{index}"))
+                .spawn(move || handle.block_on(produce(&producer, schedule, &sending, &recorder)))
+                .map_err(|e| format!("cannot start a thread: {e}"))
+        })
+        .collect()
+}
+
+/// Runs `load`; `usage` says what the node has used so far.
+pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcome, String> {
+    let Cast {
+        clients,
+        producers,
+        readers,
+    } = assemble(load).await?;
     let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
     let window = Window {
         from: nanos(load.warm_up),
@@ -205,8 +303,10 @@ pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcom
     };
     let mut noise = vec![0; NOISE + load.value_bytes];
     fastrand::fill(&mut noise);
+    let done = Arc::new(AtomicU64::new(0));
+    let waits = load.job.is_some() && load.rate.is_none();
     let sending = Arc::new(Sending {
-        clock: Clock(Instant::now()),
+        clock: Clock::start(),
         noise,
         value_bytes: load.value_bytes.max(STAMP),
         end: window.to,
@@ -214,6 +314,7 @@ pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcom
         stop: AtomicBool::new(false),
         due: AtomicU64::new(0),
         due_in_window: AtomicU64::new(0),
+        worked: waits.then(|| Arc::clone(&done)),
         failures: Failures::default(),
     });
     let recorders = |count| -> Vec<Arc<Recorder>> {
@@ -223,26 +324,32 @@ pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcom
     };
     let (acks, reads) = (recorders(load.producers), recorders(load.consumers));
 
+    let book = Arc::new(Book::new());
+    let settled = recorders(load.job.map_or(0, |_| load.consumers));
     let mut reading = JoinSet::new();
-    for (consumer, recorder) in consumers.into_iter().zip(&reads) {
-        reading.spawn(consume(consumer, sending.clock, Arc::clone(recorder)));
+    match readers {
+        Readers::Stream(consumers) => {
+            for (consumer, recorder) in consumers.into_iter().zip(&reads) {
+                reading.spawn(consume(consumer, sending.clock, Arc::clone(recorder)));
+            }
+        }
+        Readers::Queue(workers, job) => {
+            let work = Work::new(job.takes);
+            for (worker, (reads, settled)) in workers.into_iter().zip(reads.iter().zip(&settled)) {
+                let bench = Bench {
+                    clock: sending.clock,
+                    job,
+                    work: work.clone(),
+                    book: Arc::clone(&book),
+                    done: Arc::clone(&done),
+                    reads: Arc::clone(reads),
+                    settled: Arc::clone(settled),
+                };
+                reading.spawn(queue::work(worker, bench));
+            }
+        }
     }
-    let threads = producers.into_iter().zip(&acks).zip(0_u64..);
-    let threads: Vec<_> = threads
-        .map(|((producer, recorder), index)| {
-            let schedule = load.rate.map(|rate| Schedule {
-                next: index,
-                producers: load.producers as u64,
-                rate,
-            });
-            let (sending, recorder) = (Arc::clone(&sending), Arc::clone(recorder));
-            let handle = Handle::current();
-            thread::Builder::new()
-                .name(format!("producer-{index}"))
-                .spawn(move || handle.block_on(produce(&producer, schedule, &sending, &recorder)))
-                .map_err(|e| format!("cannot start a thread: {e}"))
-        })
-        .collect::<Result<_, _>>()?;
+    let threads = start(load, producers, &acks, &sending)?;
 
     let mut watch = Watch::new(load, &sending, usage);
     watch.until_the_end(&acks, &reads).await;
@@ -251,7 +358,7 @@ pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcom
     if !matches!(joined.await, Ok(true)) {
         return Err("a producer thread panicked".into());
     }
-    watch.drain(&acks, &reads).await;
+    watch.drain(&acks, &reads, &book).await;
     if let Some(Ok(Err(error))) = reading.try_join_next() {
         return Err(failed("a consumer stopped", &error));
     }
@@ -259,7 +366,15 @@ pub(crate) async fn run(load: &Load, usage: impl Fn() -> Usage) -> Result<Outcom
     for client in clients {
         let _ = client.close().await;
     }
-    Ok(watch.outcome(&acks, &reads))
+    let mut outcome = watch.outcome(&acks, &reads);
+    outcome.handled = load.job.map(|_| {
+        let lost = outcome
+            .acked
+            .records
+            .saturating_sub(outcome.consumed.records);
+        book.close(record::window(settled.iter().map(|r| &**r)), lost)
+    });
+    Ok(outcome)
 }
 
 /// Sends the records of one producer when they are due, and waits until all
@@ -274,6 +389,10 @@ async fn produce(
     let mut waiting = HashMap::new();
     let mut answers = JoinSet::new();
     while !sending.stop.load(Ordering::Relaxed) {
+        if sending.is_full() && clock.now() < sending.end {
+            thread::sleep(Duration::from_nanos(PAUSE));
+            continue;
+        }
         let due = schedule.map_or_else(|| clock.now(), |s| s.due());
         if due >= sending.end {
             break;
@@ -288,12 +407,13 @@ async fn produce(
         if let Some(schedule) = &mut schedule {
             schedule.advance();
         }
-        sending.due.fetch_add(1, Ordering::Relaxed);
+        let number = sending.due.fetch_add(1, Ordering::Relaxed);
         if sending.window.holds(due) {
             sending.due_in_window.fetch_add(1, Ordering::Relaxed);
         }
         let mut value = Vec::with_capacity(sending.value_bytes);
         value.extend_from_slice(&due.to_le_bytes());
+        value.extend_from_slice(&number.to_le_bytes());
         let at = fastrand::usize(..NOISE);
         let rest = sending.value_bytes - STAMP;
         value.extend_from_slice(&sending.noise[at..at + rest]);
@@ -356,8 +476,7 @@ async fn consume(
 ) -> Result<(), deras::Error> {
     loop {
         let record = consumer.recv().await?;
-        let stamp = record.value().first_chunk::<STAMP>();
-        recorder.record(stamp.map_or(0, |due| u64::from_le_bytes(*due)), clock.now());
+        recorder.record(stamp(record.value()).0, clock.now());
     }
 }
 
@@ -443,13 +562,14 @@ impl<'a, U: Fn() -> Usage> Watch<'a, U> {
         self.by_second.push((acked.latencies, consumed.latencies));
     }
 
-    /// Waits until everything that was acknowledged has been read.
-    async fn drain(&mut self, acks: &[Arc<Recorder>], reads: &[Arc<Recorder>]) {
+    /// Waits until everything that was acknowledged has been read, and what
+    /// was handed back has come again.
+    async fn drain(&mut self, acks: &[Arc<Recorder>], reads: &[Arc<Recorder>], book: &Book) {
         let started = Instant::now();
         let window =
             |recorders: &[Arc<Recorder>]| record::window(recorders.iter().map(|r| &**r)).records;
         let acked = window(acks);
-        while window(reads) < acked && started.elapsed() < DRAIN {
+        while (window(reads) < acked || !book.is_settled()) && started.elapsed() < DRAIN {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -466,6 +586,7 @@ impl<'a, U: Fn() -> Usage> Watch<'a, U> {
             usage: (self.began.unwrap_or(self.ended), self.ended),
             window: self.load.window,
             kept_up: self.kept_up,
+            handled: None,
         }
     }
 }

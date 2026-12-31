@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use deras_core::share::journal::{Range, Reason};
 use deras_core::share::{Group, Handed, How, Settlement};
-use deras_core::subject::{Filtered, cut};
+use deras_core::subject::Filtered;
 use deras_io::{Fs, Instant};
 use deras_proto::api::Delivery;
 use deras_proto::batch::{
@@ -87,6 +87,11 @@ impl<R> Seat<R> {
             tries: 0,
             told: false,
         }
+    }
+
+    /// Has it hear once more that messages wait, if it has no room for them.
+    pub(super) const fn tell_again(&mut self) {
+        self.told = false;
     }
 
     /// Forgets what is on its way to it.
@@ -266,7 +271,7 @@ impl<R: Clone> Member<R> {
             if push.data.len() >= room {
                 return;
             }
-            let found = shard.stretch.find(
+            let found = shard.stretches.find(
                 home,
                 first,
                 &mut shard.reads,
@@ -274,7 +279,7 @@ impl<R: Clone> Member<R> {
                 &mut seat.tries,
             );
             match found.await {
-                Found::Here(at) => self.add_batch(seat, push, at, home.log.partition(), shard),
+                Found::Here(at) => self.add_batch(seat, push, at, shard),
                 Found::Later => return,
                 Found::Damaged(damage) => {
                     self.lose(first, &damage);
@@ -316,11 +321,10 @@ impl<R: Clone> Member<R> {
         seat: &mut Seat<R>,
         push: &mut Push,
         at: usize,
-        partition: PartitionUid,
         shard: &mut Shard<'_, R>,
     ) {
-        let there = shard.stretch.offsets(at, partition, shard.scratch);
-        let (_, last, bytes) = shard.stretch.batch(at);
+        let there = shard.stretches.offsets(at, shard.scratch);
+        let (_, last, _) = shard.stretches.batch(at);
         let added = push.deliveries.len();
         while let Some(&out) = seat.out.front().filter(|out| out.range.base <= last) {
             seat.out.pop_front();
@@ -356,20 +360,19 @@ impl<R: Clone> Member<R> {
         if runs.is_empty() {
             return;
         }
-        let Some(view) = shard.stretch.view(at, partition) else {
-            push.deliveries.truncate(added);
-            return;
-        };
-        let result = cut(
-            &view,
-            |offset| has(runs, offset.get()),
-            shard.scratch,
-            &Limits::DEFAULT,
-            shard.buffers,
-            &mut push.data,
-        );
-        match result {
-            Ok(Filtered::Unchanged) => push.data.extend_from_slice(bytes),
+        let count: u32 = runs.iter().map(|run| run.count).sum();
+        let runs = runs.iter().map(|run| {
+            let last = run.base_offset.get() + u64::from(run.count) - 1;
+            (run.base_offset, Offset::new(last))
+        });
+        let buffers = (&mut *shard.scratch, &mut *shard.buffers);
+        match shard
+            .stretches
+            .cut(at, (runs, count), buffers, &mut push.data)
+        {
+            Ok(Filtered::Unchanged) => {
+                push.data.extend_from_slice(shard.stretches.batch(at).2);
+            }
             Ok(Filtered::Reencoded { .. }) => {}
             // It was read when the group looked at it, so this does not
             // happen. The locks run out.
@@ -420,7 +423,7 @@ impl<R: Clone> Member<R> {
                 text,
             };
             let mut tries = u8::MAX;
-            let found = shard.stretch.find(
+            let found = shard.stretches.find(
                 home,
                 offset,
                 &mut shard.reads,
@@ -428,7 +431,7 @@ impl<R: Clone> Member<R> {
                 &mut tries,
             );
             let copied = match found.await {
-                Found::Here(at) => copy(&mut builder, at, partition, &tag, shard),
+                Found::Here(at) => copy(&mut builder, at, &tag, shard),
                 Found::Damaged(_) | Found::Gone | Found::Nothing(_) => Copied::Lost,
                 Found::Later | Found::Failed(_) | Found::Unfit(_) => Copied::Not,
             };
@@ -485,15 +488,6 @@ fn note(runs: &mut Vec<Delivery>, from: usize, offset: u64, out: &Out) {
     runs.push(Delivery::new(base, 1, out.attempt, out.deliveries));
 }
 
-/// Whether `runs`, by offset, have `offset`.
-fn has(runs: &[Delivery], offset: u64) -> bool {
-    let at = runs.partition_point(|run| run.base_offset.get() <= offset);
-    at.checked_sub(1).is_some_and(|at| {
-        let run = &runs[at];
-        offset - run.base_offset.get() < u64::from(run.count)
-    })
-}
-
 /// Forgets the messages below `offset`.
 fn drop_below(out: &mut VecDeque<Out>, offset: u64) {
     out.retain_mut(|out| {
@@ -524,11 +518,10 @@ struct Tag<'a> {
 fn copy<R>(
     builder: &mut BatchBuilder,
     at: usize,
-    partition: PartitionUid,
     tag: &Tag<'_>,
     shard: &mut Shard<'_, R>,
 ) -> Copied {
-    let Some(view) = shard.stretch.view(at, partition) else {
+    let Some(view) = shard.stretches.view(at) else {
         return Copied::Lost;
     };
     let base = view.base_offset().get();

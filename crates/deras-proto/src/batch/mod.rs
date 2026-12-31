@@ -92,8 +92,8 @@ mod view;
 pub use builder::{BatchBuilder, NewRecord, Seal};
 pub use encode::{BatchEncoder, set_log_append_time, set_position, set_synced_before};
 pub use producer::{ProducerBatch, producer_of, set_producer};
-pub use record::{Header, Headers, Record, RecordView, Records};
-pub use view::{BatchView, Decoded, HeaderInfo, PackedRecords, decode, decode_header};
+pub use record::{Header, Headers, Layout, RawRecord, RawRecords, Record, RecordView, Records};
+pub use view::{BatchView, Decoded, HeaderInfo, PackedRecords, decode, decode_header, view_again};
 
 /// The magic every batch starts with.
 pub const MAGIC: [u8; 4] = *b"DRSB";

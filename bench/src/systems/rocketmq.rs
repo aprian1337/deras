@@ -29,9 +29,19 @@ const IN_FLIGHT: usize = 512 << 10;
 const PULL: u32 = 11;
 const CREATE_TOPIC: u32 = 17;
 const SEND_BATCH: u32 = 320;
+const POP: u32 = 200_050;
+const ACK: u32 = 200_051;
 const SUCCESS: u64 = 0;
 const PULL_NOT_FOUND: u64 = 19;
 const PULL_RETRY: u64 = 20;
+const POP_TIMED_OUT: u64 = 210;
+/// Messages a pop brings at most: the broker refuses to give more.
+pub const POP_MOST: u32 = 32;
+/// The numbers of a worker's requests, by which it tells the answers apart.
+const POPPED: u32 = 1;
+const ACKED: u32 = 2;
+/// How long a message stays with the worker that popped it, in milliseconds.
+const HIDDEN: &str = "60000";
 /// The server may wait for messages, and the request says what it wants.
 const PULL_FLAGS: u32 = 0b110;
 
@@ -171,8 +181,15 @@ fn encode(batch: &mut Vec<u8>, value: &[u8]) {
     batch.extend_from_slice(&[0; 2]);
 }
 
-/// The values of the messages in `body`, as the broker keeps them.
-fn values(body: &[u8]) -> impl Iterator<Item = &[u8]> {
+/// A message as the broker keeps it.
+struct Kept<'a> {
+    queue: u32,
+    offset: u64,
+    value: &'a [u8],
+}
+
+/// The messages in `body`.
+fn messages(body: &[u8]) -> impl Iterator<Item = Kept<'_>> {
     const LENGTH: usize = 84;
     let number = |bytes: &[u8]| {
         let bytes = bytes.first_chunk::<4>();
@@ -183,8 +200,77 @@ fn values(body: &[u8]) -> impl Iterator<Item = &[u8]> {
         let (message, after) = rest.split_at_checked(number(rest).max(4))?;
         rest = after;
         let value = message.get(LENGTH..)?;
-        value.get(4..4 + number(value))
+        Some(Kept {
+            queue: u32::from_be_bytes(*message.get(12..)?.first_chunk()?),
+            offset: u64::from_be_bytes(*message.get(20..)?.first_chunk()?),
+            value: value.get(4..4 + number(value))?,
+        })
     })
+}
+
+/// What an answer to a pop says about all of its messages, which has to be
+/// in the acknowledgement of each.
+struct Pop {
+    /// When they were popped, for how long, and where the broker wrote it
+    /// down.
+    receipt: String,
+    /// The first offset of each queue.
+    starts: HashMap<u32, String>,
+}
+
+impl Pop {
+    fn read(fields: &Map<String, Value>) -> Option<Self> {
+        let field = |name| fields.get(name).and_then(Value::as_str);
+        let starts = field("startOffsetInfo")?.split(';').filter_map(|queue| {
+            // Whether it is the topic or the one for retries, the queue, and
+            // the offset.
+            let mut parts = queue.split(' ').skip(1);
+            Some((parts.next()?.parse().ok()?, parts.next()?.to_owned()))
+        });
+        Some(Self {
+            receipt: format!(
+                "{} {} {}",
+                field("popTime")?,
+                field("invisibleTime")?,
+                field("reviveQid")?
+            ),
+            starts: starts.collect(),
+        })
+    }
+
+    /// The request that acknowledges the message at `offset` of `queue`.
+    fn ack(&self, queue: u32, offset: u64) -> Result<Vec<u8>, String> {
+        let start = self.starts.get(&queue).ok_or("a pop without its start")?;
+        let fields = json!({
+            "consumerGroup": "workers",
+            "topic": TOPIC,
+            "queueId": queue.to_string(),
+            "offset": offset.to_string(),
+            "extraInfo": format!("{start} {} 0 bench {queue} {offset}", self.receipt),
+        });
+        frame(ACK, ACKED, &fields, &[])
+    }
+}
+
+/// Asks for messages of any queue.
+async fn pop(write: &mut OwnedWriteHalf) -> Result<(), String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let fields = json!({
+        "consumerGroup": "workers",
+        "topic": TOPIC,
+        "queueId": "-1",
+        "maxMsgNums": POP_MOST.to_string(),
+        "invisibleTime": HIDDEN,
+        "pollTime": "5000",
+        "bornTime": now.map_or(0, |now| now.as_millis()).to_string(),
+        // From the first message there is.
+        "initMode": "0",
+        "expType": "TAG",
+        "exp": "*",
+        "order": "false",
+    });
+    let request = frame(POP, POPPED, &fields, &[])?;
+    write.write_all(&request).await.map_err(|e| e.to_string())
 }
 
 impl System for RocketMq {
@@ -253,11 +339,51 @@ impl System for RocketMq {
                 // The next request goes out before these are looked at, as
                 // clients that read ahead do.
                 pull(&mut write, queue, next).await?;
-                dues.extend(values(&answer.body).map(due));
+                dues.extend(messages(&answer.body).map(|message| due(message.value)));
                 reads.read_all(&dues);
                 dues.clear();
             }
         })
+    }
+
+    async fn worker(
+        &self,
+        _index: usize,
+        _partitions: Vec<u32>,
+        reads: Reads,
+    ) -> Result<impl Future<Output = Result<(), String>> + Send + 'static, String> {
+        Ok(work(reads))
+    }
+}
+
+/// Pops messages and acknowledges each by itself. It asks for more before
+/// the acknowledgements are answered, but for those of one pop only:
+/// the broker refuses all that wait for 3 s in its queue.
+async fn work(reads: Reads) -> Result<(), String> {
+    let (mut read, mut write) = open().await?;
+    pop(&mut write).await?;
+    let (mut unanswered, mut asked) = (0, true);
+    loop {
+        let answer = Answer::read(&mut read).await?;
+        match (answer.opaque, answer.code) {
+            (ACKED, SUCCESS) => unanswered -= 1,
+            (POPPED, SUCCESS) => {
+                asked = false;
+                let popped = Pop::read(&answer.fields).ok_or("a pop that says nothing")?;
+                for message in messages(&answer.body) {
+                    reads.work_on(message.value).await;
+                    let ack = popped.ack(message.queue, message.offset)?;
+                    write.write_all(&ack).await.map_err(|e| e.to_string())?;
+                    unanswered += 1;
+                }
+            }
+            (POPPED, PULL_NOT_FOUND | PULL_RETRY | POP_TIMED_OUT) => asked = false,
+            (_, code) => return Err(format!("{code}: {}", answer.remark)),
+        }
+        if !asked && unanswered <= POP_MOST {
+            pop(&mut write).await?;
+            asked = true;
+        }
     }
 }
 
@@ -367,6 +493,22 @@ mod tests {
     }
 
     #[test]
+    fn an_acknowledgement_says_where_its_message_was() {
+        let fields = json!({
+            "popTime": "77",
+            "invisibleTime": "60000",
+            "reviveQid": "3",
+            "startOffsetInfo": "0 0 10;0 5 20",
+        });
+        let popped = Pop::read(fields.as_object().unwrap()).unwrap();
+        let ack = popped.ack(5, 21).unwrap();
+        let ack = Answer::decode(ack[4..].to_vec()).unwrap();
+        assert_eq!(ack.fields["extraInfo"], "20 77 60000 3 0 bench 5 21");
+        assert!(popped.ack(6, 21).is_err());
+        assert!(Pop::read(&Map::new()).is_none());
+    }
+
+    #[test]
     fn values_are_found_in_what_the_broker_keeps() {
         let kept = |value: &[u8]| {
             let mut message = vec![0; 84];
@@ -378,8 +520,9 @@ mod tests {
             message
         };
         let body = [kept(b"one"), kept(b"three")].concat();
-        assert_eq!(values(&body).collect::<Vec<_>>(), [&b"one"[..], b"three"]);
-        assert_eq!(values(&body[..5]).count(), 0, "cut off");
+        let values: Vec<_> = messages(&body).map(|message| message.value).collect();
+        assert_eq!(values, [&b"one"[..], b"three"]);
+        assert_eq!(messages(&body[..5]).count(), 0, "cut off");
     }
 
     #[test]

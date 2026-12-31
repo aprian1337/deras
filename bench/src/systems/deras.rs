@@ -9,13 +9,15 @@ use std::path::Path;
 use deras::{Client, Compression, Delivery, Message, Preset, Producer};
 use futures_util::FutureExt as _;
 
-use super::{InOrder, Safety, Use, patiently};
+use super::{InOrder, PREFETCH, Safety, Use, patiently};
 use crate::load::{Answers, GLANCE_READS, Reads, Sink, System, due};
 use crate::server::Spec;
 
 const PORT: u16 = 7710;
 const SERVER: &str = "deras://127.0.0.1:7710";
 const STREAM: &str = "bench";
+/// The subscription of the workers of a queue.
+const WORKERS: &str = "workers";
 
 pub fn spec(program: &Path) -> Spec {
     let args = ["start", "--data-dir", "/data", "--listen", "127.0.0.1:7710"];
@@ -50,6 +52,10 @@ pub async fn connect(how: Use) -> Result<Deras, String> {
         create = create.setting("fsync", "interval:1000");
     }
     create.create().await.map_err(|e| e.to_string())?;
+    if how.queue {
+        let queue = client.queue(STREAM).subscription(WORKERS);
+        queue.create().await.map_err(|e| e.to_string())?;
+    }
     let _ = client.close().await;
     Ok(Deras {
         preset: if how.low_latency {
@@ -98,6 +104,27 @@ impl System for Deras {
                 }
                 reads.read_all(&dues);
                 dues.clear();
+            }
+        })
+    }
+
+    async fn worker(
+        &self,
+        _index: usize,
+        _partitions: Vec<u32>,
+        reads: Reads,
+    ) -> Result<impl Future<Output = Result<(), String>> + Send + 'static, String> {
+        let client = client().await?;
+        let worker = client.queue(STREAM).subscription(WORKERS).consumer();
+        let worker = worker.max_in_flight(PREFETCH).build().await;
+        let mut worker = worker.map_err(|e| e.to_string())?;
+        Ok(async move {
+            let _client = client;
+            loop {
+                let message = worker.recv().await.map_err(|e| e.to_string())?;
+                reads.work_on(message.value()).await;
+                // It goes out by itself; the next message does not wait.
+                drop(message.ack());
             }
         })
     }

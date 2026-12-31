@@ -4,7 +4,7 @@ description = "One log, many ways to read it."
 weight = 1
 +++
 
-> This page describes the whole design. The log, streams, partitions, subjects and live tail work today on a single node. So do queues, from the command line and the Rust SDK. Consumer groups arrive with M2, replication with M4, and namespaces with M5.
+> This page describes the whole design. The log, streams, partitions, subjects, live tail, queues and consumer groups work today on a single node, from the command line and the Rust SDK. Replication arrives with M4, and namespaces with M5.
 
 Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
 

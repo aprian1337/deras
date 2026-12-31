@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::results::{Results, Run, median};
+use crate::results::{HandledOf, Results, Run, median};
 use crate::workload::{self, MB, Workload};
 
 /// Runs of one workload under the same conditions.
@@ -93,6 +93,17 @@ pub(crate) fn readme(readme: &str, results: &Results) -> Result<String, String> 
             run.peak_rss_kib / 1024,
         );
     }
+    if let Some((run, handled)) = scheduled(results) {
+        let _ = writeln!(
+            out,
+            "\n{} messages scheduled over {}: half came within {} ms of their time and 99% within {} ms, {}.",
+            grouped(run.due),
+            span(run),
+            ms(run.end_to_end.p50),
+            ms(run.end_to_end.p99),
+            faults(handled),
+        );
+    }
     let machine = &results.machine;
     let _ = write!(
         out,
@@ -122,6 +133,9 @@ fn subject(workload: Workload) -> String {
 
 /// How fast a run was, in the unit that says most.
 fn speed(run: &Run) -> String {
+    if run.handled.is_some() {
+        return format!("{:.1} thousand/s", run.consumed_rate / 1e3);
+    }
     let rate = run.target_rate.map_or_else(
         || run.megabytes(),
         |rate| bytes(rate * run.value_bytes as u64),
@@ -166,6 +180,8 @@ fn best(results: &Results) -> Vec<(Workload, Group<'_>)> {
                 let fastest = plain.max_by_key(|group| group.median.target_rate);
                 best.extend(fastest.map(|group| (workload, group)));
             }
+            // It has no rate to keep up with, and a line of its own.
+            workload::Rates::Later(_) => {}
         }
     }
     best
@@ -246,7 +262,158 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
     out
 }
 
+/// The run of scheduled messages, if there is one.
+fn scheduled(results: &Results) -> Option<(&Run, &HandledOf)> {
+    let later = |w: &Workload| matches!(w.rates, workload::Rates::Later(_));
+    let workload = workload::ALL.into_iter().find(later)?;
+    let mut runs = results
+        .runs
+        .iter()
+        .filter(|run| run.workload == workload.id);
+    let run = runs.next()?;
+    Some((run, run.handled.as_ref()?))
+}
+
+/// The time the messages of `run` were spread over.
+fn span(run: &Run) -> String {
+    let seconds = run.due / run.target_rate.unwrap_or(1).max(1);
+    match seconds.div_ceil(60) {
+        58..=62 => "an hour".to_owned(),
+        minutes => format!("{minutes} minutes"),
+    }
+}
+
+/// `number` with a comma after each thousand.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What went wrong with the messages of a queue, which is nothing.
+fn faults(handled: &HandledOf) -> String {
+    if handled.is_right() {
+        return "none came early, twice, or never".to_owned();
+    }
+    format!(
+        "{} came early, {} twice, and {} never",
+        grouped(handled.early),
+        grouped(handled.twice),
+        grouped(handled.lost + handled.handed_back.saturating_sub(handled.again)),
+    )
+}
+
+/// The section of a workload with a queue.
+fn queue_section(out: &mut String, workload: Workload, results: &Results) {
+    if matches!(workload.rates, workload::Rates::Later(_)) {
+        if let Some((run, handled)) = scheduled(results) {
+            later_section(out, workload, run, handled);
+        }
+        return;
+    }
+    let groups = shown(results, workload);
+    let Some(job) = workload.job.filter(|_| !groups.is_empty()) else {
+        return;
+    };
+    let _ = write!(
+        out,
+        "\n## {}: {}\n\n\
+         A queue of {} partitions, {} producers, and {} workers with a connection each. A worker takes {} ms \
+         for a message of {} bytes and acknowledges it by itself; one message in {} it hands back the first \
+         time, to come again after {} s. The rate is the highest the workers kept up with.\n\n\
+         | Load | Published p50 | p99 | At a worker p50 | p99 | Settled p50 | p99 | Came again, late by p50 | p99 | Node CPUs | Peak memory |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        workload.id,
+        workload.title.to_lowercase(),
+        workload.partitions,
+        workload.producers,
+        workload.consumers,
+        job.takes.as_millis(),
+        workload.value_bytes,
+        job.hands_back,
+        job.comes_again.as_secs(),
+    );
+    let mut verdicts: Vec<&HandledOf> = Vec::new();
+    for Group { median: run, runs } in &groups {
+        let Some(handled) = &run.handled else {
+            continue;
+        };
+        let timed = run.target_rate.is_some() && runs.iter().all(|run| run.kept_up);
+        let latency = |us: f64| if timed { ms(us) } else { String::new() };
+        let _ = writeln!(
+            out,
+            "| {}{} | {} | {} | {} | {} | {} | {} | {} | {} | {:.2} | {} MiB |",
+            speed(run),
+            if timed { "" } else { ", as fast as it goes" },
+            latency(run.ack.p50),
+            latency(run.ack.p99),
+            latency(run.end_to_end.p50),
+            latency(run.end_to_end.p99),
+            ms(handled.settled.p50),
+            ms(handled.settled.p99),
+            ms(handled.late.p50),
+            ms(handled.late.p99),
+            run.node_cpus_busy,
+            run.peak_rss_kib / 1024,
+        );
+        verdicts.extend(runs.iter().filter_map(|run| run.handled.as_ref()));
+    }
+    let right = verdicts.iter().filter(|handled| handled.is_right()).count();
+    let _ = write!(
+        out,
+        "\nMilliseconds, of the run with the middle p99. Settled is from the acknowledgement of a worker to \
+         the word that the node has it on disk. "
+    );
+    if right == verdicts.len() {
+        out.push_str(
+            "In every run each message was delivered once, and those handed back once more, not before their time.\n",
+        );
+    } else {
+        for handled in verdicts.iter().filter(|handled| !handled.is_right()) {
+            let _ = write!(out, "In one run {}. ", faults(handled));
+        }
+        out.push('\n');
+    }
+}
+
+fn later_section(out: &mut String, workload: Workload, run: &Run, handled: &HandledOf) {
+    let _ = write!(
+        out,
+        "\n## {}: {}\n\n\
+         {} messages of {} bytes, all published before the first is due, and each due at a time of its own \
+         over {}. {} workers wait for them.\n\n\
+         | How late p50 | p90 | p99 | p99.9 | Most | Node CPUs | Peak memory |\n\
+         | --- | --- | --- | --- | --- | --- | --- |\n\
+         | {} | {} | {} | {} | {} | {:.3} | {} MiB |\n\n\
+         Milliseconds, from the time a message was due to when a worker had it: {}.\n",
+        workload.id,
+        workload.title.to_lowercase(),
+        grouped(run.due),
+        run.value_bytes,
+        span(run),
+        run.consumers,
+        ms(run.end_to_end.p50),
+        ms(run.end_to_end.p90),
+        ms(run.end_to_end.p99),
+        ms(run.end_to_end.p999),
+        ms(run.end_to_end.max),
+        run.node_cpus_busy,
+        run.peak_rss_kib / 1024,
+        faults(handled),
+    );
+}
+
 fn section(out: &mut String, workload: Workload, results: &Results) {
+    if workload.job.is_some() {
+        queue_section(out, workload, results);
+        return;
+    }
     let groups = shown(results, workload);
     if groups.is_empty() {
         return;
@@ -264,7 +431,7 @@ fn section(out: &mut String, workload: Workload, results: &Results) {
     );
     out.push_str(match workload.rates {
         workload::Rates::Highest => ". The rate is the highest the consumers kept up with.\n\n",
-        workload::Rates::Fixed(_) => ", at fixed rates.\n\n",
+        workload::Rates::Fixed(_) | workload::Rates::Later(_) => ", at fixed rates.\n\n",
     });
     out.push_str(
         "| Load | Driver | Ack p50 | p99 | p99.9 | p99.99 | Consumed p99 | Node CPUs | Peak memory | Written per byte |\n\

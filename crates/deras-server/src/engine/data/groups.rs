@@ -41,7 +41,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 cold: &mut self.cold,
             },
             no_tail: &mut self.no_tail,
-            stretch: &mut self.stretch,
+            stretches: &mut self.stretches,
             scratch: &mut self.scratch,
             buffers: &mut self.filter_buffers,
             pool: &self.pool,
@@ -55,6 +55,12 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             wall_ms,
         };
         (&mut self.served, shard, &mut self.notices)
+    }
+
+    /// Has the groups of a partition read its log anew.
+    #[cfg(test)]
+    pub(in crate::engine) fn forget_reads(&mut self, partition: PartitionUid) {
+        self.stretches.forget(partition);
     }
 
     /// Has a partition's share groups be those of `stream`'s subscriptions,

@@ -516,6 +516,16 @@ fn consumers_share_the_messages_and_hear_that_more_wait() {
         "nor are the others: {:?}",
         world.done
     );
+    // Unless its room changed: it may have thought that none wait.
+    let op = SettleOp {
+        partition: P,
+        subscription: SUB,
+        settlements: Vec::new(),
+        capacity: Some((SubscriptionId(3), 0, 1 << 30)),
+        answered: false,
+    };
+    world.submit(DataOp::Settle(op), 5);
+    assert_eq!(notices(&mut world), 1);
 }
 
 #[test]
@@ -1419,6 +1429,7 @@ fn messages_damaged_while_they_were_out_hold_up_no_others() {
     world.consume(1, 10).unwrap();
     assert_eq!(world.offsets(1), [0, 1, 2]);
     damage_first(&world);
+    world.shard.forget_reads(P);
     // The group knows them all, so only the delivery finds out.
     world.leave(1, true);
     world.consume(2, 10).unwrap();

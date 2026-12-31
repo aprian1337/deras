@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::record::{self, Recorder, Tally, Window};
 use crate::server::Usage;
+use crate::work::Work;
 
 /// Every record starts with the time it was due.
 const STAMP: usize = 8;
@@ -29,8 +30,13 @@ const IN_FLIGHT: usize = 32_768;
 /// Without a fixed rate, producers wait while consumers are further behind
 /// than this, so that what is measured is what a system does with both.
 const BEHIND_BYTES: usize = 128 << 20;
-/// How long a producer with nothing to do sleeps.
+/// The same for a queue, in messages.
+const WAITING: usize = 65_536;
+/// How long a producer that has to wait sleeps, with a schedule to keep.
 const PAUSE: Duration = Duration::from_micros(50);
+/// The same without one, where much is under way: waking up takes the CPU
+/// that the clients need.
+const LONG_PAUSE: Duration = Duration::from_millis(1);
 /// How many records a producer without a schedule sends between two looks at
 /// the clock, and how many a consumer counts with one.
 const GLANCE: u64 = 32;
@@ -74,6 +80,20 @@ pub trait System: Send + Sync {
     ) -> impl Future<
         Output = Result<impl Future<Output = Result<(), String>> + Send + 'static, String>,
     > + Send;
+
+    /// A worker of a queue over all `partitions`, with a connection of its
+    /// own: it works on one message after the other and acknowledges each by
+    /// itself.
+    fn worker(
+        &self,
+        _index: usize,
+        _partitions: Vec<u32>,
+        _reads: Reads,
+    ) -> impl Future<
+        Output = Result<impl Future<Output = Result<(), String>> + Send + 'static, String>,
+    > + Send {
+        async { Err::<std::future::Pending<_>, _>("it has no queues".to_owned()) }
+    }
 }
 
 /// One producer. What it sends is answered through its [`Answers`].
@@ -146,6 +166,7 @@ impl Answers {
 pub struct Reads {
     shared: Arc<Shared>,
     recorder: Arc<Recorder>,
+    work: Option<Work>,
 }
 
 impl Reads {
@@ -155,6 +176,15 @@ impl Reads {
         self.shared
             .read
             .fetch_add(dues.len() as u64, Ordering::Relaxed);
+    }
+
+    /// The message with this value came in just now, and this returns when
+    /// the work on it is done.
+    pub async fn work_on(&self, value: &[u8]) {
+        self.read_all(&[due(value)]);
+        if let Some(work) = &self.work {
+            work.once().await;
+        }
     }
 
     /// Whether the run is over, for consumers that block a thread.
@@ -180,6 +210,9 @@ pub struct Load {
     /// Records per second of all producers together. `None` sends as fast
     /// as the system and its consumers take them.
     pub rate: Option<u64>,
+    /// How long the consumers work on a message, if they are the workers of
+    /// a queue.
+    pub work: Option<Duration>,
     pub warm_up: Duration,
     pub window: Duration,
 }
@@ -242,11 +275,13 @@ pub async fn run<S: System>(
         failed: AtomicU64::new(0),
         first_failure: OnceLock::new(),
     });
+    // Whoever sends to a queue or works on it does so with all of it.
     let own = |index: usize, of: usize| {
         let all = 0..load.partitions;
-        all.filter(|p| *p as usize % of == index)
+        all.filter(|p| load.work.is_some() || *p as usize % of == index)
             .collect::<Vec<_>>()
     };
+    let work = load.work.map(Work::new);
     let recorders = |count: usize| {
         (0..count)
             .map(|_| Arc::new(Recorder::new(window)))
@@ -259,9 +294,17 @@ pub async fn run<S: System>(
         let to = Reads {
             shared: Arc::clone(&shared),
             recorder: Arc::clone(recorder),
+            work: work.clone(),
         };
-        let source = system.source(own(index, load.consumers), to).await;
-        reading.spawn(source.map_err(|e| format!("a consumer could not start: {e}"))?);
+        let could_not = |e: String| format!("a consumer could not start: {e}");
+        let partitions = own(index, load.consumers);
+        if work.is_some() {
+            let worker = system.worker(index, partitions, to).await;
+            reading.spawn(worker.map_err(could_not)?);
+        } else {
+            let source = system.source(partitions, to).await;
+            reading.spawn(source.map_err(could_not)?);
+        }
     }
     let mut sinks = Vec::new();
     for (index, recorder) in acks.iter().enumerate() {
@@ -283,7 +326,9 @@ pub async fn run<S: System>(
     let bounds = Bounds {
         in_flight: (IN_FLIGHT_BYTES / load.value_bytes).min(system.in_flight(load.value_bytes))
             as u64,
-        behind: (BEHIND_BYTES / load.value_bytes) as u64,
+        behind: load
+            .work
+            .map_or(BEHIND_BYTES / load.value_bytes, |_| WAITING) as u64,
         keeps: system.keeps(),
         window,
         value_bytes: load.value_bytes.max(STAMP),
@@ -400,7 +445,7 @@ async fn produce(
                 shared.fail(under_way(sent), "no answer came");
                 return;
             }
-            thread::sleep(PAUSE);
+            thread::sleep(if free_running { LONG_PAUSE } else { PAUSE });
             now = shared.now();
         }
         // Without a schedule, a record is due when there is room for it.

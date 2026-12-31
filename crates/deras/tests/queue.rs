@@ -22,6 +22,8 @@ use deras::{
 };
 use deras_embedded::Broker;
 use support::{Network, eventually, quick, try_quick};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -503,6 +505,33 @@ async fn a_consumer_with_less_room_than_partitions_serves_them_all() {
 /// Issue #199: a handler that crashes, hangs, returns an error or cannot
 /// decode loses nothing, through a network that loses answers and
 /// connections.
+/// Consumers hear of messages that others take meanwhile, and must not wait
+/// for those while the messages of other partitions wait for them.
+#[tokio::test]
+async fn many_consumers_with_little_room_leave_no_partition_behind() {
+    const CONSUMERS: u32 = 8;
+    const MESSAGES: u32 = 4_000;
+    let (_broker, client, queue) = jobs(16).await;
+    let mut consumers = JoinSet::new();
+    let left = Arc::new(Semaphore::new(0));
+    for _ in 0..CONSUMERS {
+        let consumer = queue.consumer().max_in_flight(8).build().await;
+        let (mut consumer, left) = (consumer.unwrap(), Arc::clone(&left));
+        consumers.spawn(async move {
+            loop {
+                let message = consumer.recv().await.unwrap();
+                drop(message.ack());
+                left.add_permits(1);
+            }
+        });
+    }
+    numbers(&queue, 0..MESSAGES, 64).await;
+    let all = timeout(Duration::from_secs(20), left.acquire_many(MESSAGES));
+    let done = all.await.is_ok();
+    assert!(done, "{} of {MESSAGES}", left.available_permits());
+    drop(client);
+}
+
 #[tokio::test]
 async fn nothing_is_lost_through_an_unreliable_network() {
     let broker = Broker::start().await.unwrap();

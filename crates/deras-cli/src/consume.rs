@@ -86,11 +86,20 @@ async fn as_member(group: &str, args: &Consume, out: Out) -> Outcome {
         let partitions = names(partitions);
         out.note(|p| format!("{what} {}\n", p.plain(&partitions)));
     };
+    // It may have its partitions before it is known to have joined, and says
+    // so after that.
+    let (joined, has_joined) = tokio::sync::watch::channel(false);
     let mut consumer = stream
         .consumer()
         .group(group)
         .start(args.from.start(SystemTime::now()))
-        .on_assign(move |partitions| async move { told("got", &partitions) })
+        .on_assign(move |partitions| {
+            let mut has_joined = has_joined.clone();
+            async move {
+                let _ = has_joined.wait_for(|joined| *joined).await;
+                told("got", &partitions);
+            }
+        })
         .on_revoke(move |revoked| async move {
             told("gave up", &revoked.partitions());
         });
@@ -109,6 +118,7 @@ async fn as_member(group: &str, args: &Consume, out: Out) -> Outcome {
             p.paint(Style::Literal, "Ctrl-C")
         )
     });
+    joined.send_replace(true);
     let mut printer = Printer::new(out, &args.select.stream, args.select.verbose);
     let mut ended = Ok(());
     let mut stop = std::pin::pin!(crate::dev::stopped());
