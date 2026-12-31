@@ -21,7 +21,7 @@ use std::io::Read;
 
 use deras_proto::batch::{
     BatchEncoder, BatchInfo, BatchView, Compression, Decoded, HEADER_LEN, Header, Limits,
-    MIN_BATCH_LEN, Record, RecordView, decode, set_position,
+    MIN_BATCH_LEN, Record, RecordView, decode, set_position, set_synced_before,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -114,6 +114,11 @@ fn check_re_encoding(view: &BatchView<'_>, bytes: &[u8]) {
         // A batch over the default limits, or one that compresses better than
         // the original encoder managed.
         return;
+    }
+    // The log says that a batch was synced before, not the encoder.
+    if let Some(header) = wire.first_chunk_mut() {
+        set_synced_before(header, view.synced_before());
+        set_position(header, view.base_offset(), view.term(), view.prev_link());
     }
     let Ok(Decoded::Batch(again, _)) = decode(&wire, view.partition_uid(), &Limits::DEFAULT) else {
         panic!("a re-encoded batch does not decode");
