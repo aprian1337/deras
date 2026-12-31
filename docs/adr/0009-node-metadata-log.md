@@ -9,7 +9,7 @@
 
 A single node has to remember which streams exist, their settings, their partitions, and which of them are being deleted (#85). PLAN 5.7 puts that in the metadata log of a controller Raft group, which arrives with clustering. Until then, and for each node's own copy of that log afterwards, the node needs a log of its own on disk.
 
-What it holds decides whether data lives. PLAN 5.18 and `CLAUDE.md` say:
+What it holds decides whether data lives. PLAN 5.18 and `AGENTS.md` say:
 
 - Corrupted metadata never causes data deletion. Deleting a stream requires a committed decision in the metadata log, and a node that cannot read its metadata quarantines files instead of removing them.
 - A checksum failure is never taken for the end of the log.

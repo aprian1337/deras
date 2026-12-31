@@ -120,7 +120,7 @@ fn hand_out_in_order(mut run: Run) -> Run {
     black_box(run)
 }
 
-// Handing a message out and acking it must not allocate (CLAUDE.md,
+// Handing a message out and acking it must not allocate (AGENTS.md,
 // architecture rule 4): DHAT fails the run if it does.
 library_benchmark_group!(
     name = shared;

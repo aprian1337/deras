@@ -13,7 +13,7 @@ So a request often reaches a shard that does not serve what it names: a client o
 
 Facts this decision relies on:
 
-- Rule 2 of `CLAUDE.md`: no locks and no `tokio` in the data plane; shards talk by message passing only. Rule 5: every queue is bounded and has a backpressure path. Rule 4: no allocation on the produce and fetch hot path.
+- Rule 2 of `AGENTS.md`: no locks and no `tokio` in the data plane; shards talk by message passing only. Rule 5: every queue is bounded and has a backpressure path. Rule 4: no allocation on the produce and fetch hot path.
 - The session code that parses frames and builds answers is sans-I/O (ADR 0002), so the simulator can run it. What it needs done must therefore come out of it as values, not as calls into a runtime.
 - ScyllaDB and Redpanda, both thread-per-core on Seastar, forward a request to the owning core over per-core-pair queues and answer the client from the core it reached (Seastar's `smp::submit_to`). Redpanda bounds each queue and refuses past it.
 - `Subscribe` holds a stream of pushes open for a long time. Forwarding each push would put every pushed byte on a ring and keep two shards busy for one consumer.

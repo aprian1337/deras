@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Contributing to Deras
 
-Thanks for your interest. Deras is in early development; the design lives in [PLAN.md](PLAN.md), and the working rules in [CLAUDE.md](CLAUDE.md) apply to every contributor, human or agent.
+Thanks for your interest. Deras is in early development; the design lives in [PLAN.md](PLAN.md), and the working rules in [AGENTS.md](AGENTS.md) apply to every contributor, human or agent.
 
 ## Before you start
 
@@ -16,7 +16,7 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 ## Making a change
 
 1. Install the toolchain from `rust-toolchain.toml` (rustup does this on first build).
-2. Make the change with tests at the layer `CLAUDE.md` requires.
+2. Make the change with tests at the layer `AGENTS.md` requires.
 3. Run `cargo xtask ci` until it passes.
 4. Commit each meaningful change on its own; an issue usually takes several commits. Every commit is a Conventional Commit and references its issue:
 
@@ -215,7 +215,7 @@ Pull requests run short versions of the long checks. Every night, `.github/workf
 
 Nightly results never block a pull request. Instead, each distinct failure gets one issue, labelled `bug`, with the exact command that reproduces it: a seed for the simulator, the crash input itself (base64, small enough to paste) for a fuzz target, a `cargo mutants` command for a survivor, a seed and a cycle count for the crash tests. A failure that comes back the next night updates the same issue rather than opening another. Before each night's new work, the seeds and inputs of open issues run again, and an issue closes itself only when its own failure passes. A check that does not finish gets an issue too, labelled `area/ci`. The run's summary says how many seeds, inputs, and mutants ran.
 
-To fix a nightly failure, fix the bug and add the seed or input as a regression test in the same pull request (see "Testing requirements" in `CLAUDE.md`): a test in `crates/deras-sim/tests/` that runs the seed, or a unit test with the input plus the input in `fuzz/corpus/<target>/`. The night after it merges, the issue closes.
+To fix a nightly failure, fix the bug and add the seed or input as a regression test in the same pull request (see "Testing requirements" in `AGENTS.md`): a test in `crates/deras-sim/tests/` that runs the seed, or a unit test with the input plus the input in `fuzz/corpus/<target>/`. The night after it merges, the issue closes.
 
 Maintainers can start a run from the Actions tab with other sizes or a fixed seed range. A run on a branch only reports what it would change in issues, unless "Open and close issues" is ticked. The logic lives in `.github/scripts/nightly.py`, tested in `.github/scripts/tests/test_nightly.py`.
 
