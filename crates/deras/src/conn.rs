@@ -787,6 +787,11 @@ async fn write(
             }
             () = shared.stopped() => return,
         }
+        if batch.iter().all(|frame| frame.data.is_empty()) {
+            // Acks and other small words come from many tasks at once: those
+            // that are ready speak first, and all of it goes in one write.
+            tokio::task::yield_now().await;
+        }
         fill(&mut batch, &mut queue);
         let written = tokio::select! {
             written = write_all(&mut writer, &mut batch) => written,

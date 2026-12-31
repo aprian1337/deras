@@ -76,6 +76,8 @@ pub(crate) struct Shared {
     /// How much each partition may hold.
     rooms: Mutex<Vec<Room>>,
     since: Instant,
+    /// Whose turn is first: another partition's at each consumer.
+    first: usize,
     /// Set to when the handlers have to be done once the consumer stops.
     stop: watch::Sender<Option<Instant>>,
     /// Partitions still served.
@@ -203,6 +205,7 @@ impl Shared {
             metrics: Metrics::default(),
             rooms: Mutex::default(),
             since: Instant::now(),
+            first: fastrand::usize(..1 << 16),
             stop: watch::Sender::new(None),
             live: watch::Sender::new(0),
             handling: AtomicBool::new(false),
@@ -273,9 +276,13 @@ impl Shared {
         if self.stopping().is_some() {
             return;
         }
+        // Mostly nothing waits for room, and all of it stays where it is.
+        if rooms.iter().all(|room| room.part.waiting == 0) {
+            return;
+        }
         let parts: Vec<_> = rooms.iter().map(|room| room.part).collect();
         let turn = self.since.elapsed().as_millis() / TURN.as_millis();
-        let turn = usize::try_from(turn).unwrap_or(0);
+        let turn = usize::try_from(turn).unwrap_or(0) + self.first;
         for (at, share) in balance::plan(self.settings.max_in_flight, &parts, turn) {
             let room = &mut rooms[at];
             // The server may believe more from the moment it is told.

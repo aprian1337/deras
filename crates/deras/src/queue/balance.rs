@@ -25,37 +25,48 @@ impl Part {
         self.room.max(self.held)
     }
 
+    /// The messages that are there for it.
+    fn load(self) -> u32 {
+        self.held.saturating_add(self.waiting)
+    }
+
     fn wants(self, total: u32) -> u32 {
-        self.held.saturating_add(self.waiting).min(total)
+        self.load().min(total)
     }
 }
 
-/// How much room each partition should have of `total`. What nobody needs is
-/// spread over all, for what comes next. `turn` says who comes first where
+/// How much room each partition should have of `total`: more where more
+/// messages wait, so that all wait about as long. What nobody needs is spread
+/// over all, for what comes next. `turn` says who comes first where
 /// there is less room than partitions.
 pub(super) fn share_out(total: u32, parts: &[Part], turn: usize) -> Vec<u32> {
     let mut shares = vec![0_u32; parts.len()];
     let mut left = total;
-    let order = |n: usize| (n + turn) % parts.len();
+    // Every message moves room, so this makes no lists.
+    let first = turn.checked_rem(parts.len()).unwrap_or(0);
+    let order = || (first..parts.len()).chain(0..first);
     loop {
-        let hungry: Vec<_> = (0..parts.len())
-            .map(order)
-            .filter(|&at| shares[at] < parts[at].wants(total))
-            .collect();
-        if hungry.is_empty() || left == 0 {
+        let lacks = |at: usize, share: u32| parts[at].wants(total) - share;
+        let hungry = shares.iter().enumerate();
+        let hungry = hungry.filter(|&(at, &share)| lacks(at, share) > 0);
+        let load: u64 = hungry.map(|(at, _)| u64::from(parts[at].load())).sum();
+        if load == 0 || left == 0 {
             break;
         }
-        let each = (left / count(hungry.len())).max(1);
-        for at in hungry {
-            let more = each.min(parts[at].wants(total) - shares[at]).min(left);
+        let has = u64::from(left);
+        for at in order() {
+            // Less than what is left, so it fits.
+            let part = has * u64::from(parts[at].load()) / load;
+            let part = u32::try_from(part).unwrap_or(u32::MAX).max(1);
+            let more = part.min(lacks(at, shares[at])).min(left);
             shares[at] += more;
             left -= more;
         }
     }
     if !parts.is_empty() {
         let (each, over) = (left / count(parts.len()), left % count(parts.len()));
-        for n in 0..parts.len() {
-            shares[order(n)] += each + u32::from(count(n) < over);
+        for (n, at) in order().enumerate() {
+            shares[at] += each + u32::from(count(n) < over);
         }
     }
     shares
@@ -114,7 +125,8 @@ mod tests {
         let busy = [part(4, 1, 0), part(4, 4, 90), idle];
         assert_eq!(share_out(12, &busy, 0), [1, 11, 0]);
         let busy = [part(0, 0, 6), part(0, 0, 90), part(0, 0, 1)];
-        assert_eq!(share_out(15, &busy, 0), [6, 8, 1]);
+        assert_eq!(share_out(15, &busy, 0), [1, 13, 1], "by how many wait");
+        assert_eq!(share_out(100, &busy, 0), [7, 91, 2], "enough for all");
         assert_eq!(share_out(5, &[], 0), [] as [u32; 0]);
     }
 
@@ -150,8 +162,8 @@ mod tests {
     }
 
     proptest! {
-        /// Everything is given out, nobody starves while another has more
-        /// than its part, and changes never go over the total.
+        /// Everything is given out, no partition gets more than one where more
+        /// messages wait, and changes never go over the total.
         #[test]
         fn shares_add_up(
             total in 1_u32..300,
@@ -164,7 +176,7 @@ mod tests {
             let short = |at: usize| shares[at] < parts[at].wants(total);
             for a in 0..parts.len() {
                 for b in 0..parts.len() {
-                    if short(a) {
+                    if short(a) && parts[a].load() >= parts[b].load() {
                         prop_assert!(shares[b] <= shares[a] + 1, "{:?} of {:?}", shares, parts);
                     }
                 }
