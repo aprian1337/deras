@@ -35,7 +35,8 @@ use crate::wire::{self, Incoming, Refusal};
 use crate::{Error, Record, lock};
 
 /// How long partitions keep the room they have before others get their turn,
-/// where there is less room than partitions.
+/// where there is less room than messages, and how long a consumer believes
+/// that messages wait where it has room and none come.
 const TURN: Duration = Duration::from_millis(100);
 
 /// How long what was decided may still take to reach the server once the
@@ -272,6 +273,11 @@ impl Shared {
         if let Some(confirmed) = confirmed {
             // Only now is what it had before free for others.
             room.part.room = confirmed;
+            if room.part.held < confirmed {
+                // The server would have filled it, so others took what
+                // waited there. It says so if more waits without room.
+                room.part.waiting = 0;
+            }
         }
         if self.stopping().is_some() {
             return;
@@ -291,6 +297,16 @@ impl Shared {
                 room.station.changed.notify_one();
             }
         }
+    }
+
+    /// Whether messages are said to wait where there is room for them. The
+    /// server is about to send them, or others took them.
+    fn doubts(&self, station: &Station) -> bool {
+        let held = station.desk().len();
+        let waits = |room: &mut Room| {
+            room.part.waiting > 0 && held < usize::try_from(room.part.room).unwrap_or(usize::MAX)
+        };
+        room_of(&mut lock(&self.rooms), station).is_some_and(waits)
     }
 
     /// Notes that the server believes in no more room than `room`, if that
@@ -828,10 +844,15 @@ async fn report(
         }
         if lines.is_empty() && capacity.is_none() {
             let next = station.desk().next_touch();
+            let doubts = shared.doubts(station);
             tokio::select! {
                 () = station.changed.notified() => {}
                 _ = seats.changed() => {}
                 () = sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => {}
+                () = sleep(TURN), if doubts => {
+                    let held = station.desk().len();
+                    shared.note(station, held, Some(0), None);
+                }
             }
             continue;
         }

@@ -89,6 +89,11 @@ impl<R> Seat<R> {
         }
     }
 
+    /// Has it hear once more that messages wait, if it has no room for them.
+    pub(super) const fn tell_again(&mut self) {
+        self.told = false;
+    }
+
     /// Forgets what is on its way to it.
     pub(super) fn empty(&mut self) {
         self.out.clear();

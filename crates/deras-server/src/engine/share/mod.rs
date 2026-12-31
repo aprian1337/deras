@@ -622,6 +622,10 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         }
         if let Some((consumer, records, bytes)) = op.capacity {
             group.set_capacity(consumer.0, records, bytes);
+            // It moves its room between partitions by what waits in each, and
+            // has not heard of this one for as long as it had room here.
+            let seat = member.seats.iter_mut().find(|seat| seat.id == consumer);
+            seat.into_iter().for_each(Seat::tell_again);
         }
         self.active = true;
         Ok(lost)

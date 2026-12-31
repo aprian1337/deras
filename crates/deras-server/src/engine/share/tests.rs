@@ -516,6 +516,16 @@ fn consumers_share_the_messages_and_hear_that_more_wait() {
         "nor are the others: {:?}",
         world.done
     );
+    // Unless its room changed: it may have thought that none wait.
+    let op = SettleOp {
+        partition: P,
+        subscription: SUB,
+        settlements: Vec::new(),
+        capacity: Some((SubscriptionId(3), 0, 1 << 30)),
+        answered: false,
+    };
+    world.submit(DataOp::Settle(op), 5);
+    assert_eq!(notices(&mut world), 1);
 }
 
 #[test]
