@@ -144,7 +144,16 @@ async fn records_without_a_key_are_spread_and_an_explicit_partition_is_kept() {
     for _ in 0..6 {
         sticky.publish(Message::new("x")).await.unwrap();
     }
-    assert_eq!(spread(&client, "sticky").await, [2, 2, 2]);
+    let mut few = spread(&client, "sticky").await;
+    few.sort_unstable();
+    assert_eq!(few, [0, 0, 6], "too little to move on for");
+    for _ in 0..6 {
+        let large = Message::new(vec![b'x'; 16 * 1024]);
+        sticky.publish(large).await.unwrap();
+    }
+    let mut more = spread(&client, "sticky").await;
+    more.sort_unstable();
+    assert_eq!(more, [2, 2, 8]);
 
     let robin = client
         .stream("robin")

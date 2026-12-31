@@ -182,7 +182,9 @@ options! {
         /// and keeps the order of a partition's records across them.
         idempotence: bool = Some(true);
         /// How long a batch waits to fill before it is sent, in milliseconds;
-        /// 0 sends at once.
+        /// 0 sends at once. While others of its partition are on their way,
+        /// records less than half a millisecond apart share one a millisecond
+        /// in any case.
         linger_ms: u64 = Some(5);
         /// The most bytes of records in one batch, before compression. A
         /// stream with a smaller `max_message_bytes` lowers it.

@@ -134,7 +134,7 @@ const TAIL: &str = "
 
 Each partition owns an even share of the 64-bit hash space, and a message with a key goes to the partition whose share holds the key's xxh3 hash. Every message with the same key lands in the same partition, in order, and stays there across restarts. The hash function is recorded in each stream's metadata, so a later version of Deras can add another without moving the keys of streams that exist.
 
-Messages without a key are spread over the partitions in turn, one batch at a time.
+Messages without a key are spread over the partitions in turn. Each partition gets at least 16 KiB of them before the next one does, so that messages which come one by one still share writes.
 
 ## Adding partitions
 

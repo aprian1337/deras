@@ -121,7 +121,7 @@ pub enum OnBufferFull {
 #[non_exhaustive]
 pub enum Partitioner {
     /// The same key always goes to the same partition. Records without a key
-    /// fill a batch of one partition, then move to the next.
+    /// go to one partition until it got 16 KiB, then to the next.
     KeyHash,
     /// Every record goes to the next partition in turn, whatever its key:
     /// records of one key are spread, so their order is not kept.

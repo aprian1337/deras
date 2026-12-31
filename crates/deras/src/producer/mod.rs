@@ -45,6 +45,12 @@ const REQUEST_ROOM: usize = 1024;
 /// does not fit it to have it asked again.
 const DOUBT_AFTER: Duration = Duration::from_secs(1);
 
+/// What a partition gets of the records without a key before it is the turn
+/// of the next one. Records that come one at a time then share batches, once
+/// as many are on their way as there may be, and commits: spread over all
+/// partitions, each would take a request and a write of its own.
+const KEYLESS_BYTES: u32 = 16 * 1024;
+
 /// Publishes to one stream.
 ///
 /// It gathers records into batches, sends them to the partitions their keys
@@ -108,8 +114,9 @@ struct Current {
     /// The newest generation of any stream when `target` was last compared
     /// with what the client knows.
     seen: u64,
-    /// The partition records without a key go to, and whether any did.
-    keyless: (u32, bool),
+    /// The partition that records without a key go to, and the bytes it got
+    /// since it is its turn.
+    keyless: (u32, u32),
     closed: bool,
 }
 
@@ -517,7 +524,7 @@ impl Inner {
             if current.closed {
                 return Err(Error::Closed);
             }
-            let index = self.partition_of(message, &mut current);
+            let index = self.partition_of(message, checked.room, &mut current);
             (self.lane(index, &mut current)?, current.target.max_batch)
         };
         let settings = &self.context.settings;
@@ -534,7 +541,7 @@ impl Inner {
         )
     }
 
-    fn partition_of(&self, message: &Message, current: &mut Current) -> u32 {
+    fn partition_of(&self, message: &Message, room: u32, current: &mut Current) -> u32 {
         if let Some(partition) = message.partition {
             return partition;
         }
@@ -544,23 +551,24 @@ impl Inner {
         match (self.context.settings.partitioner, &message.key) {
             (Partitioner::KeyHash, Some(key)) => router.partition_of_key(key),
             (Partitioner::KeyHash, None) => {
-                // The next partition once the last one's batch is on its way.
-                let (at, used) = current.keyless;
+                // The next partition once the last one got enough and its batch
+                // is on its way.
+                let (at, sent) = current.keyless;
                 let filling = usize::try_from(at)
                     .ok()
                     .and_then(|at| current.lanes.get(at)?.as_ref())
                     .is_some_and(|lane| lane.is_filling());
-                let at = if used && !filling {
-                    next(at)
+                let (at, sent) = if sent >= KEYLESS_BYTES && !filling {
+                    (next(at), 0)
                 } else {
-                    at % count
+                    (at % count, sent)
                 };
-                current.keyless = (at, true);
+                current.keyless = (at, sent.saturating_add(room));
                 at
             }
             (Partitioner::RoundRobin, _) => {
                 let at = next(current.keyless.0);
-                current.keyless = (at, true);
+                current.keyless = (at, 0);
                 at
             }
         }
@@ -831,7 +839,7 @@ impl ProducerBuilder {
                     target: Arc::new(target),
                     lanes: (0..partitions).map(|_| None).collect(),
                     seen: 0,
-                    keyless: (fastrand::u32(..count), false),
+                    keyless: (fastrand::u32(..count), 0),
                     closed: false,
                 }),
                 refreshing: tokio::sync::Mutex::default(),
@@ -941,12 +949,18 @@ mod tests {
         let at = |keyless| {
             let mut current = lock(&orders.inner.current);
             current.keyless = keyless;
-            orders.inner.partition_of(&Message::new("x"), &mut current)
+            orders
+                .inner
+                .partition_of(&Message::new("x"), 100, &mut current)
         };
-        assert_eq!(at((2, false)), 2, "the first record starts there");
-        assert_eq!(at((2, true)), 0, "nothing is being filled there");
-        lock(&orders.inner.current).keyless = (2, false);
-        for _ in 0..5 {
+        assert_eq!(at((2, 0)), 2, "the first record starts there");
+        assert_eq!(at((2, KEYLESS_BYTES - 1)), 2, "it has not got enough");
+        assert_eq!(lock(&orders.inner.current).keyless.1, KEYLESS_BYTES + 99);
+        assert_eq!(at((2, KEYLESS_BYTES)), 0, "nothing is being filled there");
+        assert_eq!(lock(&orders.inner.current).keyless.1, 100);
+        for sent in [0, KEYLESS_BYTES, KEYLESS_BYTES] {
+            // The batch there is being filled, whatever it got.
+            lock(&orders.inner.current).keyless = (2, sent);
             let delivery = orders.enqueue(Message::new("x")).await.unwrap();
             assert_eq!(delivery.partition(), 2);
         }
