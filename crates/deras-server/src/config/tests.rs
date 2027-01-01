@@ -5,6 +5,9 @@ use std::os::unix::ffi::OsStringExt as _;
 
 use super::*;
 
+/// What the process may use: 16 GiB.
+const MEMORY: u64 = 16 << 30;
+
 fn cores(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
@@ -38,6 +41,7 @@ fn run(
         env: &env,
         flags: &flags,
         cores: cores(8),
+        memory: Some(MEMORY),
     })
 }
 
@@ -70,6 +74,8 @@ fn defaults_need_no_input() {
             driver: Driver::Auto,
             drain_timeout: Duration::from_secs(5),
             space: deras_storage::SpaceConfig::DEFAULT,
+            memory: Some(MEMORY),
+            cache_bytes: MEMORY / 4,
             scrub_bytes_per_sec: 8 << 20,
         }
     );
@@ -266,6 +272,7 @@ fn environment_values_must_be_utf8() {
         env: &env,
         flags: &[],
         cores: cores(1),
+        memory: Some(MEMORY),
     })
     .unwrap_err()
     .problems;
@@ -281,7 +288,8 @@ fn environment_values_must_be_utf8() {
             file: None,
             env: &env,
             flags: &[],
-            cores: cores(1)
+            cores: cores(1),
+            memory: Some(MEMORY),
         })
         .is_ok()
     );
@@ -348,6 +356,51 @@ fn the_data_directory_may_be_missing_but_not_a_file() {
         "{text}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn caches_take_a_quarter_of_the_memory() {
+    let mut config = Config::default();
+    assert_eq!(config.cache_bytes(6, Some(MEMORY)), 4 << 30);
+    // Each shard needs a little, and not every system says what it has.
+    assert_eq!(config.cache_bytes(6, Some(256 << 20)), 96 << 20);
+    assert_eq!(config.cache_bytes(3, None), 384 << 20);
+    config.cache.value = CacheSize::Bytes(7);
+    assert_eq!(config.cache_bytes(6, Some(MEMORY)), 7);
+}
+
+#[test]
+fn a_shard_gets_its_part_of_the_caches() {
+    let env = [("DERAS_STORAGE_CACHE_BYTES", "2147483648")];
+    let data = run(None, &env, &[]).unwrap().node.data();
+    // Of 6 shards on 8 CPUs, and the newest batches get most of it.
+    let each = (2 << 30) / 6;
+    assert_eq!(data.segment_cache.capacity_bytes, each / 4);
+    assert_eq!(data.tail_cache_bytes, each - each / 4);
+    assert_eq!(data.memory_bytes() >> 30, 0);
+}
+
+#[test]
+fn caches_that_cannot_work_are_refused() {
+    let problem = |bytes: &str| {
+        let env = [("DERAS_STORAGE_CACHE_BYTES", bytes)];
+        problems(run(None, &env, &[]))
+    };
+    // The least it may be for 6 shards.
+    let least = [("DERAS_STORAGE_CACHE_BYTES", "100663296")];
+    assert!(run(None, &least, &[]).is_ok());
+    insta::assert_snapshot!(problem("1000000"), @"
+    storage.cache_bytes (environment variable DERAS_STORAGE_CACHE_BYTES): 1000000 bytes are too few for the caches of 6 shards
+      fix: use at least 100663296, 16 MiB for each shard, or fewer shards
+    ");
+    insta::assert_snapshot!(problem("17179869184"), @r#"
+    storage.cache_bytes (environment variable DERAS_STORAGE_CACHE_BYTES): 17179869184 bytes are all of the 17179869184 bytes of memory the node may use
+      fix: use 8589934592 or less, half of it, or "auto"
+    "#);
+    insta::assert_snapshot!(problem("2GiB"), @r#"
+    storage.cache_bytes (environment variable DERAS_STORAGE_CACHE_BYTES): `2GiB` is not accepted
+      fix: set it to "auto" or a whole number of bytes, at least 16 MiB for each shard
+    "#);
 }
 
 #[test]

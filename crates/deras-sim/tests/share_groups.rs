@@ -45,6 +45,7 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         total.halts += t.halts;
         total.squeezes += t.squeezes;
         total.no_room += t.no_room;
+        total.rests += t.rests;
     }
     for (what, count) in [
         ("messages handed out again", total.again),
@@ -58,24 +59,26 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
     ] {
         assert!(count >= 30, "too few {what}: {total:?}");
     }
+    assert!(total.rests >= 5, "too few rests at the end: {total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ShareTally {
-        messages: 31554,
-        handed: 69716,
-        again: 23432,
-        settled: 56278,
-        refused: 6948,
-        acked: 35051,
-        dropped: 4303,
-        letters: 2442,
-        left: 445,
-        cuts: 1548,
-        crashes: 243,
-        halts: 56,
-        squeezes: 124,
-        no_room: 259,
+        messages: 31707,
+        handed: 69352,
+        again: 22824,
+        settled: 59208,
+        refused: 6738,
+        acked: 34472,
+        dropped: 4542,
+        letters: 2642,
+        left: 450,
+        cuts: 1603,
+        crashes: 273,
+        halts: 68,
+        squeezes: 108,
+        no_room: 208,
+        rests: 12,
     }
-    digest 299cf3a0d6a79dca
+    digest 61bc050f6323c674
     ");
 }
 
@@ -126,5 +129,42 @@ fn planted_flaws_are_caught() {
             })
             .count();
         assert!(caught >= 6, "{plant:?} caught on {caught} of 8 seeds");
+    }
+}
+
+/// Seeds that failed in a nightly run (issue #218), each for one of these
+/// reasons:
+///
+/// - Dying messages piled up into a batch larger than any partition takes,
+///   and stayed.
+/// - The checks held the node to what it knew before a crash or a full disk.
+#[test]
+fn seeds_that_failed_once_hold() {
+    for seed in [
+        24_981_617_162,
+        24_981_628_968,
+        24_981_771_083,
+        24_981_780_973,
+        24_981_810_405,
+        24_981_898_717,
+        24_981_930_334,
+        24_981_971_128,
+        24_981_993_208,
+        24_982_167_777,
+        24_982_279_216,
+        24_982_302_869,
+        24_982_399_004,
+        24_982_544_375,
+        24_982_668_081,
+        24_982_701_264,
+        24_982_730_360,
+        24_982_793_882,
+    ] {
+        let run = scenario::share_groups(seed);
+        assert!(
+            run.outcome.result.is_ok(),
+            "seed {seed} failed: {:?}\nreplay with: cargo xtask sim --seed {seed}",
+            run.outcome.result
+        );
     }
 }

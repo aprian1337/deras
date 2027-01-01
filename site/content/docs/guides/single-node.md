@@ -1,7 +1,7 @@
 +++
 title = "Deploy one node"
 description = "Run a node that keeps its data and starts with the machine: from a package under systemd, or in a container."
-weight = 5
+weight = 6
 needs_release = true
 +++
 

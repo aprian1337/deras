@@ -9,7 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 - Date: 2026-12-31, against `main` at `5c80d19`
 - Milestone: M3, with parts in M5 and M7 (section 9). PLAN.md 5.12 has the summary.
 - Becomes, when the work starts: an ADR for the decisions in section 2, changes to PLAN.md 5.10, and a new component in `docs/security/threat-model.md`
-- Open: whether the lock of 5.3 is on by default or turned on by the operator (section 10)
+- Decided: the lock of 5.3 is off until an operator turns it on (section 10)
 
 Text marked **(inferred)** is our reasoning and not something a source says. Thresholds in section 6 are starting values, to be set by the planted-fault tests of 6.6.
 
@@ -21,7 +21,7 @@ An assistant connected to Deras should answer "why is this queue stuck?" with th
 2. **One engine, four doors.** `deras diagnose`, the console, the admin API and MCP return the same findings. MCP is an adapter, not the feature.
 3. **The broker enforces safety, not the MCP server.** The adapter runs on the agent's side, so nothing in it can be trusted.
 4. **A person approves a plan in the console, and the broker carries it out.** The model never receives a token, a code or anything else it could present, replay or leak.
-5. **Honest limit in M3.** The native protocol has no authentication until M5, and anyone who can connect can read, write and delete [3]. In M3 the approval lock stops mistakes and injected instructions that go through the admin operations. It does not stop a program with network access that consumes and acknowledges messages directly. Section 5.4 says exactly what holds when.
+5. **Honest limit in M3.** The native protocol has no authentication until M5, and anyone who can connect can read, write and delete [3]. Agents that use MCP always need an approval. The lock that asks for one from every client is off until an operator turns it on, so without it a shell can still delete a stream. Even with it, M3 does not stop a program with network access that consumes and acknowledges messages directly. Section 5.4 says exactly what holds when.
 
 Deras itself never calls a model and sends nothing to one.
 
@@ -30,7 +30,7 @@ Deras itself never calls a model and sends nothing to one.
 | First proposal | Now | Why |
 |---|---|---|
 | A person approves destructive actions through the CLI | Only in the console, with a fresh proof of identity. The CLI can list and refuse plans, never approve them | An agent with a shell can run any command the person can, and can drive a terminal prompt |
-| The gate belongs to the MCP server | The gate is in the broker, for the CLI, the SDK, the native protocol and HTTP alike | Otherwise `deras stream delete orders --yes` walks around it |
+| The gate belongs to the MCP server | The gate is in the broker. Agents always pass it; with the lock on, so do the CLI, the SDK, the native protocol and HTTP | A gate in the MCP server could be left out by whoever runs it. The lock closes the way around through `deras stream delete orders --yes` |
 | An MCP endpoint in M3 | `deras mcp`, a local command over stdio, in M3. The network endpoint follows in M5 | A network endpoint needs TLS and OAuth, which are M5 |
 | Delete, purge and position reset are destructive | Also: redrive, shorter retention, weaker `fsync`, turning off dead letters, lower delivery limits, more partitions | Each loses messages, repeats work or cannot be undone |
 | Payloads are hidden | Also hidden or marked: headers, keys, subjects, reject reasons, consumer names | All of them are written by producers and consumers, so all can carry instructions |
@@ -68,7 +68,7 @@ Not covered: Solace (its repository could not be cloned from here) and NATS (a s
 **What makes Deras better, not equal (inferred):**
 
 - Causes instead of numbers, for the broker itself, with the causes that were ruled out.
-- The approval is enforced where the data is, for every client.
+- The approval is enforced where the data is, and one setting extends it to every client.
 - One binary. There is no separate package that someone could imitate, as happened with a fake Postmark server on npm [16].
 - Quality is measured in public: planted faults, with the hit rate per rule in the docs.
 
@@ -175,11 +175,18 @@ The class follows from **the effect of the arguments**, not from the name of the
 
 Then the broker executes it once. A plan is approved, refused, withdrawn, expired or failed, and never waits again.
 
-**The lock.** `admin.approvals = "required"` makes the broker refuse the operations of 5.2 from every client without an approved plan. That covers `DeleteStream`, `PurgeStream`, `DeleteSubscription`, `PurgeSubscription`, `SeekSubscription` without `dry_run`, and the listed changes in `AlterStream` and `AlterSubscription`, on the native protocol and on HTTP.
+**Who needs a plan.** `admin.approvals` in the configuration has two values:
 
-- `deras stream delete orders` then files a plan, prints its effect and the address of the page, and ends with exit status 3. `--wait` waits for the person.
+- `"agents"`, the default: a credential of kind agent always needs an approved plan. Everyone else deletes and purges as today, with the question on the terminal or `--yes`.
+- `"everyone"`: **the lock.** The broker refuses the operations of 5.2 from every client without an approved plan.
+
+Deleting stays direct unless an operator asks for more (decided 2027-01-01). The price is that the default does not stop an agent with a shell from running `deras stream delete orders --yes`. So the "Connect an assistant" page and the node's `overview` say whether the lock is on, `deras doctor` suggests it when an agent credential exists, and the trash below is always on.
+
+The lock covers `DeleteStream`, `PurgeStream`, `DeleteSubscription`, `PurgeSubscription`, `SeekSubscription` without `dry_run`, and the listed changes in `AlterStream` and `AlterSubscription`, on the native protocol and on HTTP.
+
+- With the lock on, `deras stream delete orders` files a plan, prints its effect and the address of the page, and ends with exit status 3. `--wait` waits for the person.
 - The setting is in the configuration file only, which root owns in the packages. No API changes it.
-- `deras dev`, the embedded node and Testcontainers have it off.
+- `deras dev`, the embedded node and Testcontainers ignore it.
 - For automation, a person can allow a credential in the console to do one kind of action on matching names, such as deleting `ci-*`, with an end date and a rate. Agent credentials cannot get this.
 - Redrive has to become one operation of the broker. Today the client consumes the dead letters and publishes them again, which the broker cannot tell from ordinary work.
 
@@ -192,7 +199,7 @@ This was the hole in the first proposal. An approval only means something if the
 | The agent has | In M3 | From M5 |
 |---|---|---|
 | Only the MCP tools | Holds | Holds |
-| A shell as a user other than the node's, and the native port in reach | The lock holds for the operations of 5.3. **It does not hold for the data itself:** the agent can read any stream, and can consume and acknowledge a queue until it is empty | Holds, if that user has no credential for the data. The native protocol asks for one |
+| A shell as a user other than the node's, and the native port in reach | **By default nothing stops it:** the CLI deletes with `--yes`. With the lock on, the operations of 5.3 hold, **but the data itself does not:** the agent can read any stream, and can consume and acknowledge a queue until it is empty | Holds, with or without the lock, if that user has no credential for the data or for administration. The native protocol asks for one |
 | A shell as the person who approves, with their browser signed in | A stolen session is not enough, because the password is asked again. A program that logs keys or alters the browser can still get through | A passkey that requires user verification needs the person's finger, face or PIN. An altered page could still show one plan and approve another. Approving from a second device closes that |
 | The node's own user, root, `sudo`, or the Docker socket | **Nothing in Deras holds.** It can delete the files | The same. Only separation by the operating system, backups and replicas on other machines help |
 | `deras dev` | Not protected, by design. It says so | The same |
@@ -209,7 +216,7 @@ What Deras does about the rest:
 
 | # | Rule | Test |
 |---|---|---|
-| S1 | Without an approved plan, no destructive operation runs on a locked node, from any client | A table of every API, setting and direction runs on the native protocol, HTTP, SDK, CLI and MCP. Each destructive row is refused and the data is byte for byte the same. A new API or setting without a row fails the build |
+| S1 | Without an approved plan, no destructive operation runs for an agent credential on any node, nor for any client on a locked node | A table of every API, setting and direction runs on the native protocol, HTTP, SDK, CLI and MCP, with the lock off and on. Each destructive row that needs a plan is refused, and the data is byte for byte the same. A new API or setting without a row fails the build |
 | S2 | An agent credential cannot approve, make or change credentials, open contents, or change the lock, whatever role it gets | A property test gives it random role sets and calls every endpoint |
 | S3 | Contents, headers, keys and reject reasons leave only for a stream that a person opened to that credential, for a limited time, and only through `peek_messages`. Peeking consumes nothing | Canary strings in every such field; every tool, error, event and log is searched for them. The subscription's state is the same after a peek |
 | S4 | Foreign text only appears in fields named for it, at most 128 characters, with control, direction, zero-width and tag characters escaped. `summary`, `cause`, `impact` and `next_steps` are our words | Fuzzing of every name and text field; a snapshot test on the shape of every answer; a lint that sentences take foreign text only through one type |
@@ -424,7 +431,7 @@ M3 needs one thing that PLAN has in M5: credentials for the admin API with a kin
 - [ ] No allocation is added to the hot path, no instruction count rises by more than 2%, and W1, W3 and W6 stay within the run-to-run spread.
 - [ ] The history stays within its limit with 20,000 partitions, and the idle memory budget holds.
 - [ ] A fresh node has AI access off. Turned on, it lists only read tools.
-- [ ] On a locked node every destructive operation is refused on every protocol without a plan (S1), and the class table covers every API and setting or the build fails.
+- [ ] The lock is off by default. An agent credential needs a plan for every destructive operation anyway. With the lock on, every client does, on every protocol (S1), and the class table covers every API and setting or the build fails.
 - [ ] An agent credential can never approve (S2), and no CLI command, API token or MCP answer can.
 - [ ] An approval asks for the password again and types the target's name; the plan runs once, for the same target and effect (S7).
 - [ ] A deleted stream can be restored with its subscriptions, also after a crash (S8).
@@ -438,10 +445,10 @@ M3 needs one thing that PLAN has in M5: credentials for the admin API with a kin
 
 | Choice | Recommendation | What it costs |
 |---|---|---|
-| **Is the lock on by default for `deras start`, also for people?** Open, not decided | Yes. In most incidents of [27] the stop existed but was off, bypassed or only a sentence in a prompt. A lock that has to be found first protects nobody | Deleting a stream takes a visit to the console. Scripts need an automation rule. It breaks existing scripts, which the 0.0 line allows with a note |
+| ~~Is the lock on by default for `deras start`, also for people?~~ | **Decided on 2027-01-01: no, an operator turns it on.** Agents need a plan in any case (5.3) | Until it is on, an agent with a shell can delete with the CLI. The docs, the console and `deras doctor` say so |
 | Passkeys in M5 instead of M7 | Yes. The password is the weak point of 5.4. `webauthn-rs` 0.6.3 brings no OpenSSL and its tree has no C code; its license, MPL-2.0, is allowed | Some work moves forward |
 | How long the trash keeps a stream | 72 hours, so that a mistake on a Friday is found on Monday | Deleting frees disk space later, unless one erases at once |
-| Destructive actions for agents in M3, or only from M5 | In M3, off until turned on. The lock covers these operations then; what it does not cover, an agent can reach without MCP as well | The docs have to be plain about 5.4 |
+| Destructive actions for agents in M3, or only from M5 | In M3, off until turned on. They always need a plan. What a plan does not cover, an agent can reach without MCP as well | The docs have to be plain about 5.4 |
 | CPU profiles | Activity times first. A sampler uses signals and `unsafe` inside a dependency, so it needs an ADR of its own | Function names may come only in M5 |
 | Changes for agents without a plan | Yes, for the four tools of section 7, once turned on | A paused subscription stops work until someone resumes it. The event log shows who did it |
 

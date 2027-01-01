@@ -236,10 +236,7 @@ pub(crate) struct Wiring {
 
 impl Config {
     pub(crate) fn new(node: &Node, index: usize, wiring: Wiring) -> Self {
-        let mut data = DataConfig::DEFAULT;
-        data.space = node.space;
-        // The rate is the node's, for its one disk.
-        data.scrub_bytes_per_sec = node.scrub_bytes_per_sec.div_ceil(node.shards.max(1) as u64);
+        let data = node.data();
         Self {
             index,
             core: Some(cpus::of_shard(index, node.cores.get())),

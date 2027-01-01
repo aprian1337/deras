@@ -901,6 +901,7 @@ fn a_session_with_a_queue() {
       max_deliveries              1                        subscription
       max_in_flight               2000                     default
       max_in_flight_per_consumer  1000                     default
+      pause_at_failures           -1                       default
       paused                      false                    default
       rebalance_timeout_ms        60000                    default
       retry                       exponential:1000:300000  default
@@ -1033,6 +1034,7 @@ fn a_session_with_subscriptions() {
       max_deliveries              3                        subscription
       max_in_flight               2000                     default
       max_in_flight_per_consumer  1000                     default
+      pause_at_failures           -1                       default
       paused                      false                    default
       rebalance_timeout_ms        60000                    default
       retry                       exponential:1000:300000  default
@@ -1056,7 +1058,7 @@ fn a_session_with_subscriptions() {
         args.extend(["--output", "json"]);
         steady(&dev.run(&args).0)
     };
-    insta::assert_snapshot!(json(&["subscription", "describe", "orders", "eu"]), @r#"{"kind":"subscription","schema":1,"stream":"orders","name":"eu","id":"ID","mode":"key-shared","filter":null,"consumers":0,"backlog":1,"oldest_timestamp_ms":0,"settings":[{"name":"dead_letter","value":"true","source":"default"},{"name":"dead_letter_expired","value":"false","source":"default"},{"name":"expire_after_ms","value":"604800000","source":"default"},{"name":"lock_max_ms","value":"43200000","source":"default"},{"name":"lock_min_ms","value":"1000","source":"default"},{"name":"max_consumers","value":"-1","source":"default"},{"name":"max_deliveries","value":"3","source":"subscription"},{"name":"max_in_flight","value":"2000","source":"default"},{"name":"max_in_flight_per_consumer","value":"1000","source":"default"},{"name":"paused","value":"false","source":"default"},{"name":"rebalance_timeout_ms","value":"60000","source":"default"},{"name":"retry","value":"exponential:1000:300000","source":"default"},{"name":"session_timeout_ms","value":"30000","source":"default"}],"partitions":[{"partition":0,"backlog":0,"ready":0,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":null},{"partition":1,"backlog":1,"ready":1,"in_flight":0,"waiting":0,"dying":0,"oldest_offset":0,"oldest_timestamp_ms":0}]}"#);
+    insta::assert_snapshot!(json(&["subscription", "describe", "orders", "eu"]), @r#"{"kind":"subscription","schema":1,"stream":"orders","name":"eu","id":"ID","mode":"key-shared","filter":null,"consumers":0,"backlog":1,"oldest_timestamp_ms":0,"settings":[{"name":"dead_letter","value":"true","source":"default"},{"name":"dead_letter_expired","value":"false","source":"default"},{"name":"expire_after_ms","value":"604800000","source":"default"},{"name":"lock_max_ms","value":"43200000","source":"default"},{"name":"lock_min_ms","value":"1000","source":"default"},{"name":"max_consumers","value":"-1","source":"default"},{"name":"max_deliveries","value":"3","source":"subscription"},{"name":"max_in_flight","value":"2000","source":"default"},{"name":"max_in_flight_per_consumer","value":"1000","source":"default"},{"name":"pause_at_failures","value":"-1","source":"default"},{"name":"paused","value":"false","source":"default"},{"name":"rebalance_timeout_ms","value":"60000","source":"default"},{"name":"retry","value":"exponential:1000:300000","source":"default"},{"name":"session_timeout_ms","value":"30000","source":"default"}],"partitions":[{"partition":0,"backlog":0,"ready":0,"in_flight":0,"waiting":0,"dying":0,"dead_letter_error":null,"dead_letters_refused":0,"rests_until_ms":null,"oldest_offset":0,"oldest_timestamp_ms":null},{"partition":1,"backlog":1,"ready":1,"in_flight":0,"waiting":0,"dying":0,"dead_letter_error":null,"dead_letters_refused":0,"rests_until_ms":null,"oldest_offset":0,"oldest_timestamp_ms":0}]}"#);
     insta::assert_snapshot!(json(&["subscription", "list", "orders"]), @r#"{"kind":"subscription_list","schema":1,"stream":"orders","subscriptions":[{"name":"eu","id":"ID","mode":"key-shared","backlog":1,"in_flight":0}]}"#);
     insta::assert_snapshot!(json(&["subscription", "purge", "orders", "eu", "--yes"]), @r#"{"kind":"purged","schema":1,"stream":"orders","subscription":"eu","messages":1}"#);
     insta::assert_snapshot!(json(&["subscription", "delete", "orders", "eu", "--yes"]), @r#"{"kind":"subscription_deleted","schema":1,"stream":"orders","name":"eu"}"#);

@@ -10,6 +10,7 @@ use crate::api::{
     ConfigChange, ConfigEntry, ConfigValue, Credits, List, MessageError, StreamRef, enum_wire,
     message, variant, variant_shape, wire_enum,
 };
+use crate::error::ErrorCode;
 use crate::frame::RequestId;
 use crate::wire::{EnumShape, Field, Reader, Wire, wire_struct};
 use crate::{MemberId, Offset, PartitionUid, RequestToken, StreamUid, SubscriptionUid};
@@ -102,6 +103,22 @@ wire_struct! {
         pub dying: u64,
         /// Consumers attached.
         pub consumers: u32,
+    }
+}
+
+wire_struct! {
+    /// What keeps a subscription from its messages on one partition.
+    pub struct SubscriptionTrouble {
+        /// The partition's index in the stream.
+        pub index: u32,
+        /// Why the dead-letter stream does not take all dead letters.
+        pub dead_letter_error: Option<ErrorCode>,
+        /// Dead letters that it refused by themselves. Each is tried again
+        /// every minute, and holds back no other.
+        pub refused: u64,
+        /// When messages are handed out again after too many deliveries
+        /// failed, in ms since the Unix epoch; 0 if they are.
+        pub rests_until_ms: i64,
     }
 }
 
@@ -258,6 +275,12 @@ message! {
         /// The subscription; `None` on error.
         pub subscription: Option<SubscriptionDescription<'a>>,
     }
+    tagged {
+        16 =>
+        /// The partitions where something is wrong, in index order. It is
+        /// left out if there are none.
+        pub troubles: List<'a, SubscriptionTrouble>,
+    }
 }
 
 message! {
@@ -295,6 +318,13 @@ message! {
         /// `lock_min_ms` and `lock_max_ms`.
         pub lock_ms: u32,
     }
+    tagged {
+        0 =>
+        /// A number that the consumer drew for all of its partitions. The
+        /// server orders the consumers of a partition by it, and says with
+        /// each push which one this is.
+        pub member: u64,
+    }
 }
 
 message! {
@@ -319,6 +349,17 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// Where a consumer stands among those of a partition that attached with
+    /// a `member`.
+    pub struct ConsumerPlace {
+        /// How many there are.
+        pub consumers: u32,
+        /// How many of them have a smaller `member`.
+        pub place: u32,
+    }
+}
+
 message! {
     /// Messages handed to a consumer, in batches in the frame's `data`. A
     /// push without batches only says how many messages are ready.
@@ -333,6 +374,14 @@ message! {
         pub ready: u32,
         /// The messages, by offset.
         pub deliveries: List<'a, Delivery>,
+    }
+    tagged {
+        0 =>
+        /// Where the consumer stands among those of the partition, if it
+        /// attached with a `member`. All partitions that have the same
+        /// consumers say the same, so each consumer can tell which partitions
+        /// the others look after.
+        pub place: ConsumerPlace,
     }
 }
 

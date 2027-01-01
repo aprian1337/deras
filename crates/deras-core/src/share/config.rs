@@ -140,6 +140,9 @@ pub struct GroupConfig {
     pub dead_letter_expired: bool,
     /// Whether nothing is handed out for now.
     pub paused: bool,
+    /// Failures among a hundred deliveries at which nothing is handed out for
+    /// a minute, or 0 for no limit.
+    pub pause_at_failures: u32,
 }
 
 impl GroupConfig {
@@ -157,6 +160,7 @@ impl GroupConfig {
         dead_letter: true,
         dead_letter_expired: false,
         paused: false,
+        pause_at_failures: 0,
     };
 
     /// The most slots of the window: past them its front makes way.

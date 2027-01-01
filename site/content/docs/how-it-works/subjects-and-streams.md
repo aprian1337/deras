@@ -6,13 +6,7 @@ weight = 2
 
 A producer names a **subject**, such as `orders.eu.created`. A **stream** keeps every message whose subject it captures. Readers read a stream, all of it or only some of its subjects. So the names your code publishes to can be as fine as you like, while the number of logs on disk stays as small as you choose.
 
-```text
-publish                      stream              read
-orders.eu.created  ──┐
-orders.eu.paid     ──┼──▶  orders            ──▶ everything
-orders.us.created  ──┘     captures orders,  ──▶ orders.eu.>
-                           orders.>          ──▶ orders.*.created
-```
+![Three subjects, orders.eu.created, orders.eu.paid and orders.us.created, are published to and kept in one stream named orders, at offsets 0, 1 and 2. One reader takes the whole stream, one the messages of orders.eu.>, which are 0 and 1, and one those of orders.*.created, which are 0 and 2.](@/diagrams/subjects.svg)
 
 ## Subjects
 

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 216">
+  <text class="s" x="0" y="96">Key</text>
+  <rect class="night" x="84" y="4" width="60" height="206" rx="8"/>
+  <text class="mb inv" x="114" y="111.8" text-anchor="middle">hash</text>
+  <text class="s" x="200" y="36">partition 0</text>
+  <rect class="done" x="200" y="43" width="26" height="26" rx="3"/>
+  <text class="n ink" x="213" y="60.1" text-anchor="middle">0</text>
+  <rect class="done" x="228" y="43" width="26" height="26" rx="3"/>
+  <text class="n ink" x="241" y="60.1" text-anchor="middle">1</text>
+  <rect class="done" x="256" y="43" width="26" height="26" rx="3"/>
+  <text class="n ink" x="269" y="60.1" text-anchor="middle">2</text>
+  <rect class="done" x="284" y="43" width="26" height="26" rx="3"/>
+  <text class="n ink" x="297" y="60.1" text-anchor="middle">3</text>
+  <text class="s" x="200" y="102">partition 1</text>
+  <rect class="done" x="200" y="109" width="26" height="26" rx="3"/>
+  <text class="n ink" x="213" y="126.1" text-anchor="middle">0</text>
+  <rect class="done" x="228" y="109" width="26" height="26" rx="3"/>
+  <text class="n ink" x="241" y="126.1" text-anchor="middle">1</text>
+  <rect class="done" x="256" y="109" width="26" height="26" rx="3"/>
+  <text class="n ink" x="269" y="126.1" text-anchor="middle">2</text>
+  <rect class="mark" x="0" y="107" width="52" height="30" rx="6"/>
+  <text class="m on" x="26" y="126.5" text-anchor="middle">ana</text>
+  <path class="flow" d="M52 122L75 122"/>
+  <path class="tip" d="M82 122L75 126L75 118Z"/>
+  <path class="flow" d="M144 122L187 122"/>
+  <path class="tip" d="M194 122L187 126L187 118Z"/>
+  <rect class="mark" x="284" y="109" width="26" height="26" rx="3"/>
+  <text class="n on" x="297" y="126.1" text-anchor="middle">3</text>
+  <text class="s" x="200" y="168">partition 2</text>
+  <rect class="done" x="200" y="175" width="26" height="26" rx="3"/>
+  <text class="n ink" x="213" y="192.1" text-anchor="middle">0</text>
+  <rect class="done" x="228" y="175" width="26" height="26" rx="3"/>
+  <text class="n ink" x="241" y="192.1" text-anchor="middle">1</text>
+  <rect class="done" x="256" y="175" width="26" height="26" rx="3"/>
+  <text class="n ink" x="269" y="192.1" text-anchor="middle">2</text>
+  <rect class="done" x="284" y="175" width="26" height="26" rx="3"/>
+  <text class="n ink" x="297" y="192.1" text-anchor="middle">3</text>
+  <rect class="done" x="312" y="175" width="26" height="26" rx="3"/>
+  <text class="n ink" x="325" y="192.1" text-anchor="middle">4</text>
+  <rect class="mark" x="0" y="173" width="52" height="30" rx="6"/>
+  <text class="m on" x="26" y="192.5" text-anchor="middle">bo</text>
+  <path class="flow" d="M52 188L75 188"/>
+  <path class="tip" d="M82 188L75 192L75 184Z"/>
+  <path class="flow" d="M144 188L187 188"/>
+  <path class="tip" d="M194 188L187 192L187 184Z"/>
+  <rect class="mark" x="340" y="175" width="26" height="26" rx="3"/>
+  <text class="n on" x="353" y="192.1" text-anchor="middle">5</text>
+</svg>

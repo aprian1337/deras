@@ -11,6 +11,7 @@ use deras_proto::api::{
 };
 
 use super::*;
+use crate::engine::Standing;
 
 impl Client {
     pub(super) fn subscribe_to(
@@ -555,4 +556,50 @@ fn a_consumer_keeps_its_connection_and_ends_with_its_subscription() {
     client.session.drain(&[], &mut client.out);
     assert_eq!(client.one().code(), ErrorCode::SHUTTING_DOWN);
     assert_eq!(client.session.in_flight(), 0);
+}
+
+#[test]
+fn a_subscription_says_where_something_is_wrong() {
+    let mut client = client_on(0, limits());
+    let (stream, _) = client.create("orders", "orders.>", 4);
+    let got = client.subscribe_to(stream, "work", SubscriptionMode::Shared, &[]);
+    let uid = created(&got);
+    let troubles = |client: &mut Client| {
+        let request = DescribeSubscriptionRequest::new(StreamRef::Name("orders"), "work");
+        client.send(Flags::EMPTY, &request, &[]);
+        let got = client.one();
+        let Response::DescribeSubscription(described) = got.response() else {
+            panic!("{got:?}");
+        };
+        described.troubles.map(|list| {
+            let each = |t: deras_proto::api::SubscriptionTrouble| {
+                (t.index, t.dead_letter_error, t.refused, t.rests_until_ms)
+            };
+            list.iter().map(each).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(troubles(&mut client), None);
+
+    let view = Arc::clone(client.node.view());
+    let work = view.named("orders").unwrap().subscription(uid).unwrap();
+    work.standings[1].set(Standing {
+        dead_letter_error: Some(ErrorCode::STREAM_FULL),
+        ..Standing::default()
+    });
+    work.standings[3].set(Standing {
+        dead_letter_error: Some(ErrorCode::BATCH_TOO_LARGE),
+        refused: 2,
+        rests_until_ms: 1_700_000_000_000,
+        ..Standing::default()
+    });
+    work.standings[2].set(Standing {
+        rests_until_ms: 5,
+        ..Standing::default()
+    });
+    let expected = vec![
+        (1, Some(ErrorCode::STREAM_FULL), 0, 0),
+        (2, None, 0, 5),
+        (3, Some(ErrorCode::BATCH_TOO_LARGE), 2, 1_700_000_000_000),
+    ];
+    assert_eq!(troubles(&mut client), Some(expected));
 }

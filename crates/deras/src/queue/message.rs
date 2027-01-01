@@ -189,6 +189,23 @@ impl QueueMessage {
         Settling(Answer::Settled(self.ticket.clone()))
     }
 
+    /// The same message once more, for a handler that gets it again.
+    pub(super) fn again(&self) -> Self {
+        Self {
+            record: self.record.clone(),
+            attempt: self.attempt,
+            deliveries: self.deliveries,
+            ticket: self.ticket.clone(),
+            given: false,
+        }
+    }
+
+    /// Dropping it says that its work failed.
+    pub(super) fn unsupervised(mut self) -> Self {
+        self.given = true;
+        self
+    }
+
     pub(super) const fn ticket(&self) -> &Ticket {
         &self.ticket
     }
@@ -382,5 +399,97 @@ impl<T: IntoOutcome, E: fmt::Display> IntoOutcome for Result<T, E> {
     fn into_outcome(self) -> Result<Outcome, String> {
         self.map_err(|e| e.to_string())
             .and_then(IntoOutcome::into_outcome)
+    }
+}
+
+/// What became of the messages of a batch, for a handler that knows it of each.
+///
+/// They are all acked unless it says otherwise:
+///
+/// ```
+/// use deras::{Outcome, Outcomes};
+/// # struct Row; struct Conflict { row: usize }
+/// # async fn insert(_: &[Row]) -> Result<Vec<Conflict>, std::io::Error> { Ok(vec![]) }
+///
+/// async fn handle(rows: Vec<Row>) -> Result<Outcomes, std::io::Error> {
+///     let mut outcomes = Outcomes::default();
+///     for conflict in insert(&rows).await? {
+///         outcomes.set(conflict.row, Outcome::Reject("it is there already".into()));
+///     }
+///     Ok(outcomes)
+/// }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcomes {
+    all: Outcome,
+    but: Vec<(usize, Outcome)>,
+}
+
+impl Default for Outcomes {
+    fn default() -> Self {
+        Self::all(Outcome::Ack)
+    }
+}
+
+impl Outcomes {
+    /// The same for all of them.
+    #[must_use]
+    pub const fn all(outcome: Outcome) -> Self {
+        Self {
+            all: outcome,
+            but: Vec::new(),
+        }
+    }
+
+    /// Another one for the message at `place`, counted from 0 in the batch the
+    /// handler got. The last word on a message counts.
+    pub fn set(&mut self, place: usize, outcome: Outcome) {
+        self.but.push((place, outcome));
+    }
+
+    /// The outcome of each of `count` messages, or the first place that is
+    /// not one of theirs.
+    pub(super) fn of(self, count: usize) -> Result<Vec<Outcome>, usize> {
+        let mut each = vec![self.all; count];
+        for (place, outcome) in self.but {
+            *each.get_mut(place).ok_or(place)? = outcome;
+        }
+        Ok(each)
+    }
+}
+
+/// What the handler of a batch returns: nothing, an [`Outcome`] for all of
+/// its messages, [`Outcomes`] for each, or a `Result` of these.
+pub trait IntoOutcomes {
+    /// What became of the messages.
+    ///
+    /// # Errors
+    ///
+    /// Why the handler failed, if it does not know which message did it.
+    fn into_outcomes(self) -> Result<Outcomes, String>;
+}
+
+impl IntoOutcomes for () {
+    fn into_outcomes(self) -> Result<Outcomes, String> {
+        Ok(Outcomes::default())
+    }
+}
+
+impl IntoOutcomes for Outcome {
+    fn into_outcomes(self) -> Result<Outcomes, String> {
+        Ok(Outcomes::all(self))
+    }
+}
+
+impl IntoOutcomes for Outcomes {
+    fn into_outcomes(self) -> Result<Outcomes, String> {
+        Ok(self)
+    }
+}
+
+impl<T: IntoOutcomes, E: fmt::Display> IntoOutcomes for Result<T, E> {
+    fn into_outcomes(self) -> Result<Outcomes, String> {
+        self.map_err(|e| e.to_string())
+            .and_then(IntoOutcomes::into_outcomes)
     }
 }

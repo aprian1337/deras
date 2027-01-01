@@ -80,6 +80,14 @@ pub const SUBSCRIPTION_SETTINGS: &[Setting] = &[
         description: "How many of them one consumer can have, whatever it asks for.",
     },
     Setting {
+        name: "pause_at_failures",
+        default: "-1",
+        expected: "a whole number from 1 to 100, or -1 for no limit",
+        description: "Hand nothing out for a minute once this many of a partition's last 100 \
+                      deliveries failed, and then try 10 messages before going on. A delivery \
+                      fails if the message is nacked or rejected, or its lock runs out.",
+    },
+    Setting {
         name: "paused",
         default: "false",
         expected: "`true` or `false`",
@@ -124,6 +132,7 @@ enum Value {
     MaxDeliveries(u32),
     MaxInFlight(u32),
     MaxInFlightPerConsumer(u32),
+    PauseAtFailures(u32),
     Paused(bool),
     RebalanceTimeout(Duration),
     Retry(Retry),
@@ -180,6 +189,11 @@ fn retry(value: &str) -> Option<Retry> {
     (!min.is_zero() && min <= max).then_some(Retry::Exponential { min, max })
 }
 
+/// A count of a hundred, or 0 for `-1`.
+fn percent(value: &str) -> Option<u32> {
+    up_to(value).filter(|&count| count <= 100)
+}
+
 fn parse(name: &str, value: &str) -> Option<Value> {
     Some(match name {
         "dead_letter" => Value::DeadLetter(flag(value)?),
@@ -191,6 +205,7 @@ fn parse(name: &str, value: &str) -> Option<Value> {
         "max_deliveries" => Value::MaxDeliveries(up_to(value)?),
         "max_in_flight" => Value::MaxInFlight(within(value, 100_000)?),
         "max_in_flight_per_consumer" => Value::MaxInFlightPerConsumer(within(value, 100_000)?),
+        "pause_at_failures" => Value::PauseAtFailures(percent(value)?),
         "paused" => Value::Paused(flag(value)?),
         "rebalance_timeout_ms" => Value::RebalanceTimeout(lock(value)?),
         "retry" => Value::Retry(retry(value)?),
@@ -290,6 +305,7 @@ impl SubscriptionMeta {
                 Some(Value::MaxDeliveries(n)) => config.max_deliveries = n,
                 Some(Value::MaxInFlight(n)) => config.max_in_flight = n,
                 Some(Value::MaxInFlightPerConsumer(n)) => config.max_in_flight_per_consumer = n,
+                Some(Value::PauseAtFailures(n)) => config.pause_at_failures = n,
                 Some(Value::Paused(on)) => config.paused = on,
                 Some(Value::RebalanceTimeout(time)) => timeouts.rebalance = time,
                 Some(Value::Retry(retry)) => config.retry = retry,
@@ -344,6 +360,7 @@ mod tests {
             ("max_deliveries", "-1"),
             ("max_in_flight", "7"),
             ("max_in_flight_per_consumer", "6"),
+            ("pause_at_failures", "100"),
             ("paused", "true"),
             ("retry", "schedule:0,10,7776000000"),
         ]);
@@ -362,6 +379,7 @@ mod tests {
             (config.max_in_flight, config.max_in_flight_per_consumer),
             (7, 6)
         );
+        assert_eq!(config.pause_at_failures, 100);
         let waits = [ms(0), ms(10), deras_core::share::MAX_DELAY];
         assert_eq!(config.retry, Retry::Schedule(waits.into()));
         let above = with(&[("lock_min_ms", "50000"), ("lock_max_ms", "10")]);
@@ -394,6 +412,8 @@ mod tests {
             ("max_deliveries", "1000001"),
             ("max_in_flight", "100001"),
             ("max_in_flight_per_consumer", "-1"),
+            ("pause_at_failures", "0"),
+            ("pause_at_failures", "101"),
             ("retry", "exponential:0:10"),
             ("retry", "exponential:11:10"),
             ("retry", "exponential:10"),

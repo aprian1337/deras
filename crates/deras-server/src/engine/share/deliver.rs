@@ -1,36 +1,22 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What leaves a partition for its share groups: messages for consumers, and
-//! copies of dying ones for the dead-letter stream.
+//! What leaves a partition for the consumers of its share groups.
 
 use std::collections::VecDeque;
 
-use deras_core::share::journal::{Range, Reason};
+use deras_core::share::journal::Range;
 use deras_core::share::{Group, Handed, How, Settlement};
 use deras_core::subject::Filtered;
 use deras_io::{Fs, Instant};
-use deras_proto::api::Delivery;
-use deras_proto::batch::{
-    BatchBuilder, BatchEncoder, Compression, Header, Limits, NewRecord, RecordView, Seal, reserved,
-};
+use deras_proto::api::{ConsumerPlace, Delivery};
 use deras_proto::{Offset, PartitionUid};
 
 use super::stretch::Found;
-use super::{Burial, Home, Member, Shard, past};
+use super::{Home, Member, Shard, past};
 use crate::engine::budget::{Claim, Share};
 use crate::engine::data::{Done, Failure, SubscriptionId, room_for};
 use crate::engine::error::storage_failure;
-
-/// Dying messages copied in one batch.
-const MAX_BURIED: usize = 100;
-
-/// Bytes of messages after which such a batch takes no more.
-const MAX_BURIED_BYTES: usize = 1 << 20;
-
-/// How long a dying message waits when its subscription has no dead-letter
-/// stream, though it wants one.
-const NO_STREAM_WAIT: core::time::Duration = core::time::Duration::from_secs(5);
 
 /// Messages handed to a consumer.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +29,8 @@ pub struct HandedDone {
     pub lock_ms: u32,
     /// Messages that wait for a consumer with room.
     pub ready: u32,
+    /// Where the consumer stands among the others.
+    pub place: Option<ConsumerPlace>,
     /// Which messages, by offset.
     pub deliveries: Vec<Delivery>,
     /// The batches, cut to those messages, back to back.
@@ -56,6 +44,11 @@ pub struct HandedDone {
 pub(super) struct Seat<R> {
     pub(super) id: SubscriptionId,
     pub(super) reply: R,
+    /// What the consumers are ordered by, which each chose for all of its
+    /// partitions.
+    number: Option<u64>,
+    /// Where that puts it.
+    place: Option<ConsumerPlace>,
     /// Handed out and not pushed yet, by offset.
     out: VecDeque<Out>,
     /// Pushed and not sent yet.
@@ -77,10 +70,12 @@ struct Out {
 }
 
 impl<R> Seat<R> {
-    pub(super) fn new(id: SubscriptionId, reply: R) -> Self {
+    pub(super) fn new(id: SubscriptionId, number: Option<u64>, reply: R) -> Self {
         Self {
             id,
             reply,
+            number,
+            place: None,
             out: VecDeque::new(),
             unsent: Share::default(),
             typical: 0,
@@ -140,6 +135,20 @@ struct Push {
     until: Option<Instant>,
 }
 
+/// Orders the consumers by their numbers, so that those of all partitions
+/// agree on who stands where.
+pub(super) fn order<R>(seats: &mut [Seat<R>]) {
+    let mut numbers: Vec<_> = seats.iter().filter_map(|seat| seat.number).collect();
+    numbers.sort_unstable();
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    for seat in seats {
+        seat.place = seat.number.map(|number| {
+            let place = numbers.partition_point(|&other| other < number);
+            ConsumerPlace::new(count(numbers.len()), count(place))
+        });
+    }
+}
+
 impl<R: Clone> Member<R> {
     /// Puts what was handed out on its way to its consumer.
     pub(super) fn assign(&mut self, handed: &Handed, now: Instant) {
@@ -172,8 +181,8 @@ impl<R: Clone> Member<R> {
         let mut delivered = Delivered::default();
         let partition = home.log.partition();
         let mut seats = core::mem::take(&mut self.seats);
+        let waiting = self.waiting(end);
         for seat in &mut seats {
-            let waiting = self.waiting(end);
             if seat.out.is_empty() {
                 self.tell(seat, waiting, partition, shard);
                 continue;
@@ -206,6 +215,7 @@ impl<R: Clone> Member<R> {
                 batch_count: push.batches,
                 lock_ms: u32::try_from(lock.as_millis()).unwrap_or(u32::MAX),
                 ready: waiting,
+                place: seat.place,
                 deliveries: push.deliveries,
                 claim: shard.unsent.claim_for(Some(&seat.unsent), data.capacity()),
                 data,
@@ -221,15 +231,18 @@ impl<R: Clone> Member<R> {
     /// Messages that wait for a consumer with room, as far as the group
     /// knows without a look at them.
     fn waiting(&self, end: u64) -> u32 {
-        if self.group.config().paused {
+        if self.group.is_paused() {
             return 0;
         }
         let unseen = end.saturating_sub(self.group.end());
         let waiting = self.group.stats().available.saturating_add(unseen);
+        // What the consumers have room for is about to go out.
+        let waiting = waiting.saturating_sub(self.group.room_left());
         u32::try_from(waiting).unwrap_or(u32::MAX)
     }
 
-    /// Tells a consumer that has no room, once, that messages wait.
+    /// Tells a consumer that has no room, once, that messages wait, and then
+    /// that none do any more.
     fn tell(
         &self,
         seat: &mut Seat<R>,
@@ -237,15 +250,18 @@ impl<R: Clone> Member<R> {
         partition: PartitionUid,
         shard: &mut Shard<'_, R>,
     ) {
-        if waiting == 0 {
-            seat.told = false;
-        } else if !seat.told && self.group.is_full(seat.id.0) {
-            seat.told = true;
+        if seat.told == (waiting > 0) {
+            return;
+        }
+        let is_full = self.group.is_full(seat.id.0);
+        seat.told = waiting > 0 && is_full;
+        if is_full {
             let notice = HandedDone {
                 partition,
                 batch_count: 0,
                 lock_ms: 0,
                 ready: waiting,
+                place: seat.place,
                 deliveries: Vec::new(),
                 data: Vec::new(),
                 claim: Claim::none(),
@@ -383,96 +399,6 @@ impl<R: Clone> Member<R> {
         }
         push.batches += 1;
     }
-
-    /// Takes dying messages off the group's hands: copies them for the
-    /// dead-letter stream. Returns whether the group changed.
-    pub(super) async fn bury<S: Fs + Clone>(
-        &mut self,
-        home: &mut Home<'_, S>,
-        shard: &mut Shard<'_, R>,
-    ) -> bool {
-        if self.burying > 0
-            || !self.group.has_burials()
-            || self.bury_at.is_some_and(|at| at > shard.now)
-        {
-            return false;
-        }
-        self.bury_at = None;
-        let (stream, partition) = (home.stream, home.log.partition());
-        let index = stream.index_of(partition).unwrap_or(0);
-        let Some(to) = stream.dead_letters_of(index) else {
-            // A stream with that name brings a new view, which wakes the
-            // group sooner.
-            self.bury_at = Some(shard.now.saturating_add(NO_STREAM_WAIT));
-            return false;
-        };
-        let mut changed = false;
-        let mut builder = BatchBuilder::new();
-        let mut offsets = Vec::new();
-        while offsets.len() < MAX_BURIED && builder.batch_len() < MAX_BURIED_BYTES {
-            let Some((offset, deliveries, reason, text)) = self.group.next_burial() else {
-                break;
-            };
-            let tag = Tag {
-                stream: &stream.name,
-                partition: index,
-                offset,
-                subscription: &self.view.name,
-                deliveries,
-                reason,
-                text,
-            };
-            let mut tries = u8::MAX;
-            let found = shard.stretches.find(
-                home,
-                offset,
-                &mut shard.reads,
-                (&mut *shard.scratch, &mut *shard.buffers),
-                &mut tries,
-            );
-            let copied = match found.await {
-                Found::Here(at) => copy(&mut builder, at, &tag, shard),
-                Found::Damaged(_) | Found::Gone | Found::Nothing(_) => Copied::Lost,
-                Found::Later | Found::Failed(_) | Found::Unfit(_) => Copied::Not,
-            };
-            match copied {
-                Copied::Yes => offsets.push(offset),
-                Copied::Lost => {
-                    self.group.remove(Range::one(offset));
-                    changed = true;
-                }
-                Copied::Not => {
-                    self.group.bury_again(offset);
-                    self.rest_burials(shard.now);
-                    break;
-                }
-            }
-        }
-        if offsets.is_empty() {
-            return changed;
-        }
-        let seal = Seal {
-            partition_uid: to,
-            compression: Compression::None,
-            producer: None,
-        };
-        let Ok(batch) = builder.finish(&seal, &mut BatchEncoder::new()) else {
-            for offset in offsets {
-                self.group.bury_again(offset);
-            }
-            self.rest_burials(shard.now);
-            return changed;
-        };
-        self.burying = offsets.len();
-        shard.burials.push(Burial {
-            from: partition,
-            subscription: self.view.uid,
-            offsets,
-            to,
-            batch,
-        });
-        changed
-    }
 }
 
 /// Adds a message to the runs of a push that begin at `from`.
@@ -494,96 +420,4 @@ fn drop_below(out: &mut VecDeque<Out>, offset: u64) {
         out.range.base = out.range.base.max(offset);
         out.range.base <= out.range.last
     });
-}
-
-enum Copied {
-    Yes,
-    /// The log does not have it.
-    Lost,
-    Not,
-}
-
-/// Where a dead letter comes from.
-struct Tag<'a> {
-    stream: &'a str,
-    partition: usize,
-    offset: u64,
-    subscription: &'a str,
-    deliveries: u32,
-    reason: Reason,
-    text: Option<&'a str>,
-}
-
-/// Adds a copy of the message that `tag` names to `builder`.
-fn copy<R>(
-    builder: &mut BatchBuilder,
-    at: usize,
-    tag: &Tag<'_>,
-    shard: &mut Shard<'_, R>,
-) -> Copied {
-    let Some(view) = shard.stretches.view(at) else {
-        return Copied::Lost;
-    };
-    let base = view.base_offset().get();
-    let Ok(records) = view.records(shard.scratch, &Limits::DEFAULT) else {
-        return Copied::Lost;
-    };
-    for record in records {
-        let Ok(record) = record else {
-            return Copied::Lost;
-        };
-        if base.saturating_add_signed(record.offset_delta.into()) == tag.offset {
-            let timestamp_ms = view.base_timestamp().saturating_add(record.timestamp_delta);
-            return copy_record(builder, &record, timestamp_ms, tag);
-        }
-    }
-    Copied::Lost
-}
-
-fn copy_record(
-    builder: &mut BatchBuilder,
-    record: &RecordView<'_>,
-    timestamp_ms: i64,
-    tag: &Tag<'_>,
-) -> Copied {
-    let partition = tag.partition.to_string();
-    let offset = tag.offset.to_string();
-    let deliveries = tag.deliveries.to_string();
-    let mut headers: Vec<Header<'_>> = record
-        .headers
-        .clone()
-        // Its time was up to the subscription, and it is no duplicate.
-        .filter(|header| {
-            ![
-                reserved::DELIVER_AT,
-                reserved::EXPIRES_AT,
-                reserved::DEDUP_ID,
-            ]
-            .contains(&header.key)
-        })
-        .collect();
-    let named = [
-        (&b"x-deras-origin-stream"[..], tag.stream),
-        (b"x-deras-origin-partition", &partition),
-        (b"x-deras-origin-offset", &offset),
-        (b"x-deras-origin-subscription", tag.subscription),
-        (b"x-deras-origin-deliveries", &deliveries),
-        (b"x-deras-origin-reason", tag.reason.as_str()),
-    ];
-    let text = tag
-        .text
-        .map(|text| (&b"x-deras-origin-reason-text"[..], text));
-    headers.extend(named.into_iter().chain(text).map(|(key, value)| Header {
-        key,
-        value: Some(value.as_bytes()),
-    }));
-    let record = NewRecord {
-        timestamp_ms,
-        key: record.key,
-        value: record.value,
-    };
-    match builder.push(&record, headers.iter().copied()) {
-        Ok(_) => Copied::Yes,
-        Err(_) => Copied::Not,
-    }
 }

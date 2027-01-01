@@ -1,10 +1,12 @@
 +++
 title = "Handle dead letters"
 description = "See which messages a queue gave up on and why, repair the cause, and publish them again or drop them."
-weight = 3
+weight = 4
 +++
 
 A queue gives up on a message when a consumer rejects it, or when it was delivered `max_deliveries` times without an ack. It then copies the message, with the reason, to a stream named after the queue's stream: `<stream>.dlq`. The copy is on disk before the queue drops the message, so nothing disappears.
+
+![The way of a dead letter. The queue invoices hands a message to a consumer. Rejected or out of tries, it goes to the stream invoices.dlq with the reason. You look at it there, repair the program, and redrive it to the queue, where it has all of its tries again.](@/diagrams/dead-letters.svg)
 
 This guide uses a queue with one bad message in it:
 
@@ -97,6 +99,17 @@ deras subscription alter invoices invoices --set dead_letter=false | grep 'dead_
 ```text
   dead_letter                 false                    subscription
 ```
+
+## When they do not arrive
+
+The queue keeps a message until its copy is on disk. If the dead-letter stream does not take one, `deras queue describe invoices` ends with the reason:
+
+```text
+Problems:
+  partition 0: the dead-letter stream answers batch_too_large to 1 of its dead letters: they are kept and tried again every minute
+```
+
+A message that the stream refuses by itself waits alone, and the others go on. If the stream takes nothing, for example because it is full and refuses messages, all dead letters wait. Either way nothing is lost: change the [limits](@/docs/reference/streams.md) of `invoices.dlq`, and they arrive within a minute.
 
 ## Clean up
 

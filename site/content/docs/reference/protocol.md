@@ -16,6 +16,8 @@ Each side first sends an 8-byte preamble: the magic `DRSP`, the framing version,
 
 Every frame starts with a 24-byte header. All integers are little-endian.
 
+![A frame is a header, then meta, then data with record batches. The header has 24 bytes: frame_len at 0, kind at 4, flags at 5, header_len at 6, api_key at 8, api_version at 10, request_id at 12, meta_len at 16 and deadline_ms at 20.](@/diagrams/protocol-frame.svg)
+
 | Bytes | Field | Meaning |
 |---|---|---|
 | 0..4 | `frame_len` | The whole frame in bytes, this header included. At most `max_frame_bytes` from `Hello`, 16 MiB by default. |
@@ -370,6 +372,7 @@ Response `DescribeSubscriptionResponse`, version 0. The subscription asked for.
 |---|---|---|
 | `status` | [`Status`](#status) | Success, or the error and its hints. |
 | `subscription` | optional [`SubscriptionDescription`](#subscriptiondescription) | The subscription; `None` on error. |
+| `troubles`, tag 16 | list of [`SubscriptionTrouble`](#subscriptiontrouble) | The partitions where something is wrong, in index order. It is left out if there are none. |
 
 ### ListSubscriptions
 
@@ -396,6 +399,7 @@ Request `ConsumeRequest`, version 0. Attaches a consumer to one partition of a s
 | `subscription_uid` | `uid` | The subscription. |
 | `capacity` | [`Credits`](#credits) | How much the consumer holds from this partition at once: messages handed to it and not settled. The message that passes `bytes` is still handed out. |
 | `lock_ms` | `u32` | How long each message stays locked, between the subscription's `lock_min_ms` and `lock_max_ms`. |
+| `member`, tag 0 | `u64` | A number that the consumer drew for all of its partitions. The server orders the consumers of a partition by it, and says with each push which one this is. |
 
 Response `ConsumeResponse`, version 0. Accepts or ends a consumer. The first response, without `end`, attaches it; the last, with `end`, says why it is detached.
 
@@ -412,6 +416,7 @@ Push `ConsumePush`, version 0. Messages handed to a consumer, in batches in the 
 | `lock_ms` | `u32` | How long they are locked from here on. |
 | `ready` | `u32` | How many more messages were ready and went to nobody. |
 | `deliveries` | list of [`Delivery`](#delivery) | The messages, by offset. |
+| `place`, tag 0 | [`ConsumerPlace`](#consumerplace) | Where the consumer stands among those of the partition, if it attached with a `member`. All partitions that have the same consumers say the same, so each consumer can tell which partitions the others look after. |
 
 ### Settle
 
@@ -725,6 +730,17 @@ A subscription, its configuration, and where it stands.
 | `partitions` | list of [`SubscriptionPartition`](#subscriptionpartition) | Where it stands on each partition, in index order. |
 | `members` | list of [`GroupMember`](#groupmember) | The members of a consumer group, in the order they joined. |
 
+### SubscriptionTrouble
+
+What keeps a subscription from its messages on one partition.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `index` | `u32` | The partition's index in the stream. |
+| `dead_letter_error` | optional `u16` | Why the dead-letter stream does not take all dead letters. |
+| `refused` | `u64` | Dead letters that it refused by themselves. Each is tried again every minute, and holds back no other. |
+| `rests_until_ms` | `i64` | When messages are handed out again after too many deliveries failed, in ms since the Unix epoch; 0 if they are. |
+
 ### SubscriptionSummary
 
 A subscription in a list.
@@ -749,6 +765,15 @@ Messages of one batch that were handed out together.
 | `count` | `u32` | How many follow each other from there. |
 | `attempt` | `u32` | The number of this attempt on each, which settles them. |
 | `deliveries` | `u32` | How many of the attempts count towards `max_deliveries`, this one included. |
+
+### ConsumerPlace
+
+Where a consumer stands among those of a partition that attached with a `member`.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `consumers` | `u32` | How many there are. |
+| `place` | `u32` | How many of them have a smaller `member`. |
 
 ### Settlement
 

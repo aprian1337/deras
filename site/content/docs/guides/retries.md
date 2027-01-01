@@ -10,6 +10,8 @@ A handler that returns an error, or panics, gives its message back to the queue,
 
 By default a message waits one second after its first failure, then twice as long after each, up to five minutes, with some jitter so that messages that failed together do not come back together. After ten deliveries the queue gives up and puts it with the [dead letters](@/docs/guides/dead-letters.md).
 
+![The waits between ten tries on one time line. They double from one second to 256 seconds, and after the tenth try the message is a dead letter. Jitter takes up to half off each wait, so the ten tries take between 4 and 9 minutes.](@/diagrams/retries-waits.svg)
+
 These are settings of the queue's subscription, so they hold for all of its consumers. A consumer that creates the queue can bring them:
 
 ```rust
@@ -105,6 +107,20 @@ deras queue resume payments
 paused payments
 resumed payments
 ```
+
+The queue can do that by itself. Tell it how many of the last 100 deliveries may fail:
+
+```sh
+deras subscription alter payments payments --set pause_at_failures=50 | grep pause_at_failures
+```
+
+```text
+  pause_at_failures           50                       subscription
+```
+
+Once 50 of the last 100 deliveries of a partition failed, it hands nothing out for a minute. Then it tries 10 messages. If fewer than half of them fail, it goes on, and otherwise it waits for another minute. `deras queue describe payments` says while it does. It is off unless you turn it on, for a queue whose messages often fail for reasons of their own would stop for no good reason. A nack, a reject and a lock that runs out all count as failures, and a release does not.
+
+![The brake of a queue. When 50 of the last 100 deliveries failed, it pauses for a minute and then tries 10 messages. If fewer than half of them fail it goes on as usual, and otherwise it pauses again.](@/diagrams/retries-pause.svg)
 
 The consumers stay connected and get nothing meanwhile. Publishing goes on, and messages wait without losing a try. A handler can also return `Outcome::Release`, which gives a message back at once as if it had never been delivered. That is for work it did not begin, and not for failures: the message comes straight back.
 

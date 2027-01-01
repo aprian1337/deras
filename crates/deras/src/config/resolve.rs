@@ -27,6 +27,8 @@ const MAX_MS: u64 = 86_400_000;
 /// The most handlers of one consumer, and half of what it may hold: what a
 /// subscription lets out of each partition at most.
 const MAX_HANDLERS: u64 = 100_000;
+/// The most messages of a batch for a handler.
+const MAX_BATCH: u64 = 100_000;
 
 /// The options each place sets, lowest first: defaults, preset, then what
 /// the application added.
@@ -189,6 +191,10 @@ pub(crate) struct QueueSettings {
     pub(crate) concurrency: usize,
     pub(crate) max_in_flight: u32,
     pub(crate) max_in_flight_bytes: u64,
+    /// How many messages a handler of batches gets, if there is one.
+    pub(crate) batch: Option<usize>,
+    pub(crate) batch_bytes: usize,
+    pub(crate) batch_wait: Duration,
     pub(crate) lock: Duration,
     /// How long locks are renewed; not at all without.
     pub(crate) auto_touch: Option<Duration>,
@@ -442,10 +448,31 @@ impl Layers {
         let ms = |get: fn(&Config) -> Option<u64>| self.pick(get).unwrap_or_default();
         let concurrency = self.pick(|c| c.queue.concurrency).unwrap_or(1);
         check.range("queue.concurrency", concurrency.into(), 1, MAX_HANDLERS);
-        let records = self
-            .pick(|c| c.queue.max_in_flight)
-            .unwrap_or(concurrency.saturating_mul(2));
+        let batch = self.pick(|c| c.queue.batch_messages);
+        if let Some(batch) = batch {
+            check.range("queue.batch_messages", batch.into(), 1, MAX_BATCH);
+        }
+        let batch_bytes = ms(|c| c.queue.batch_bytes);
+        check.range("queue.batch_bytes", batch_bytes, MIN_BYTES, u64::MAX);
+        let wait = ms(|c| c.queue.batch_wait_ms);
+        check.range("queue.batch_wait_ms", wait, 0, MAX_MS);
+        let most = u32::try_from(2 * MAX_HANDLERS).unwrap_or(u32::MAX);
+        let records = self.pick(|c| c.queue.max_in_flight).unwrap_or_else(|| {
+            let twice = concurrency.saturating_mul(2);
+            twice
+                .saturating_mul(batch.unwrap_or(1))
+                .min(most.max(twice))
+        });
         check.range("queue.max_in_flight", records.into(), 1, 2 * MAX_HANDLERS);
+        if let Some(batch) = batch.filter(|&batch| records < batch) {
+            check.problem(
+                "queue.max_in_flight",
+                format!(
+                    "is {records}, under `queue.batch_messages`, which is {batch}, so no batch \
+                     would ever be full: raise the first or lower the second"
+                ),
+            );
+        }
         if records < concurrency {
             check.problem(
                 "queue.max_in_flight",
@@ -469,6 +496,9 @@ impl Layers {
             concurrency: usize::try_from(concurrency).unwrap_or(usize::MAX),
             max_in_flight: records,
             max_in_flight_bytes: bytes,
+            batch: batch.map(|batch| usize::try_from(batch).unwrap_or(usize::MAX)),
+            batch_bytes: usize::try_from(batch_bytes).unwrap_or(usize::MAX),
+            batch_wait: Duration::from_millis(wait),
             lock: Duration::from_millis(lock),
             auto_touch: auto_touch.then(|| Duration::from_millis(touch)),
             ack: self.pick(|c| c.queue.ack).unwrap_or(AckMode::Auto),

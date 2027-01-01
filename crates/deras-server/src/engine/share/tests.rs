@@ -5,7 +5,7 @@
 //! that take what they get apart.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use deras_core::members::Timeouts;
 use deras_core::share::Retry;
@@ -13,7 +13,7 @@ use deras_core::share::journal::Reason;
 use deras_io::mem::{MemFs, block_on};
 use deras_meta::{Explicit, StreamSettings};
 use deras_proto::StreamUid;
-use deras_proto::api::{Acks, Delivery};
+use deras_proto::api::{Acks, ConsumerPlace, Delivery};
 use deras_proto::batch::{self, BatchBuilder, BatchEncoder, Decoded, Header, NewRecord, Seal};
 use deras_proto::subject::Pattern;
 use deras_storage::{LogConfig, Partition, PartitionConfig, SegmentCache, SegmentCacheConfig};
@@ -32,11 +32,13 @@ const DLQ: PartitionUid = PartitionUid::new(0x99);
 const SUB: SubscriptionUid = SubscriptionUid::new(5);
 const OTHER: SubscriptionUid = SubscriptionUid::new(6);
 const WALL: i64 = 1_700_000_000_000;
+const MAX_BATCH: u32 = 2 << 20;
 
 /// A new file costs memory for all that it allocates ahead.
 fn log_config() -> LogConfig {
     let mut config = LogConfig::DEFAULT;
     config.segment.preallocate_bytes = 64 << 10;
+    config.segment.limits.max_batch_len = MAX_BATCH;
     config
 }
 
@@ -109,6 +111,8 @@ struct World {
     now: u64,
     /// Of the messages published.
     subject: &'static str,
+    /// What consumers that attach are ordered by.
+    number: Option<u64>,
     config: DataConfig,
     done: Vec<(u32, Done)>,
 }
@@ -143,6 +147,7 @@ impl World {
             stream: stream(settings, subscriptions),
             now: 0,
             subject: "orders.eu",
+            number: None,
             config,
             done: Vec::new(),
         };
@@ -273,14 +278,7 @@ impl World {
         id: u32,
         records: u32,
     ) -> Result<(), ErrorCode> {
-        let op = ConsumeOp {
-            partition: P,
-            subscription,
-            id: SubscriptionId(id.into()),
-            records,
-            bytes: 1 << 30,
-            lock: Duration::from_secs(10),
-        };
+        let op = self.attachment(subscription, id, records);
         self.submit(DataOp::Consume(op), id);
         let answer = self
             .done
@@ -290,6 +288,18 @@ impl World {
             unreachable!("it was just looked for");
         };
         result.map_err(|failure| failure.code)
+    }
+
+    fn attachment(&self, subscription: SubscriptionUid, id: u32, records: u32) -> ConsumeOp {
+        ConsumeOp {
+            partition: P,
+            subscription,
+            id: SubscriptionId(id.into()),
+            records,
+            bytes: 1 << 30,
+            lock: Duration::from_secs(10),
+            number: self.number,
+        }
     }
 
     /// What a consumer got since it last looked.
@@ -526,6 +536,54 @@ fn consumers_share_the_messages_and_hear_that_more_wait() {
     };
     world.submit(DataOp::Settle(op), 5);
     assert_eq!(notices(&mut world), 1);
+    // And once more when all of them are taken.
+    world.consume(4, 10).unwrap();
+    let ready = |done: &[(u32, Done)]| {
+        let full = done.iter().filter(|(reply, _)| *reply < 4);
+        let handed = full.filter_map(|(_, done)| match done {
+            Done::Handed(handed) => Some((handed.batch_count, handed.ready)),
+            _ => None,
+        });
+        handed.collect::<Vec<_>>()
+    };
+    assert_eq!(ready(&world.done), [(0, 0); 3]);
+    world.done.clear();
+    world.wait(1000);
+    assert_eq!(ready(&world.done), []);
+}
+
+#[test]
+fn consumers_with_a_number_hear_where_they_stand() {
+    /// What the latest push to each of the consumers said.
+    fn places(world: &mut World) -> [Option<ConsumerPlace>; 4] {
+        let done = core::mem::take(&mut world.done);
+        [1, 2, 3, 4].map(|id| {
+            let pushed = done.iter().rev().find(|(reply, _)| *reply == id);
+            match pushed {
+                Some((_, Done::Handed(handed))) => handed.place,
+                _ => None,
+            }
+        })
+    }
+    let of = |consumers, place| Some(ConsumerPlace::new(consumers, place));
+    for mode in [Mode::Shared, Mode::Failover] {
+        let mut world = World::new(vec![with(|config| config.mode = mode)]);
+        for (id, number) in [(1, Some(30)), (2, None), (3, Some(10)), (4, Some(20))] {
+            world.number = number;
+            world.consume(id, 1).unwrap();
+        }
+        world.publish(&["a", "b", "c", "d", "e", "f", "g"]);
+        if mode == Mode::Failover {
+            assert_eq!(places(&mut world), [None; 4], "one has all of them");
+            continue;
+        }
+        assert_eq!(places(&mut world), [of(3, 2), None, of(3, 0), of(3, 1)]);
+        world.leave(3, false);
+        for offset in 0..4 {
+            world.settle(offset, 1, 1, How::Ack);
+        }
+        assert_eq!(places(&mut world), [of(2, 1), None, None, of(2, 0)]);
+    }
 }
 
 #[test]
@@ -676,7 +734,7 @@ fn open_burial(burial: &Burial) -> Vec<(String, Vec<(String, String)>)> {
             let record = record.unwrap();
             let headers = record.headers.clone();
             let headers = headers.map(|h| (text(h.key), text(h.value.unwrap())));
-            (text(record.value.unwrap()), headers.collect())
+            (text(record.value.unwrap_or_default()), headers.collect())
         })
         .collect()
 }
@@ -718,14 +776,14 @@ fn dying_messages_are_copied_until_the_copy_is_written() {
     // The copy fails, and is made again, later each time.
     let mut burial = burial;
     for wait in [1000, 2000, 4000] {
-        world.submit(burial.done(false), 0);
+        world.submit(burial.done(Some(Failure::busy("busy"))), 0);
         world.wait(wait - 1);
         assert_eq!(world.shard.take_burials().count(), 0);
         world.wait(1);
         burial = world.shard.take_burials().next().unwrap();
         assert_eq!(burial.offsets, [1]);
     }
-    world.submit(burial.done(true), 0);
+    world.submit(burial.done(None), 0);
     assert_eq!(world.standing().dying, 0);
     assert_eq!(world.settle(0, 1, 1, How::Ack), []);
     assert_eq!(world.standing().oldest, 2);
@@ -1040,7 +1098,7 @@ fn the_journal_keeps_to_a_snapshot_and_what_came_after() {
         }
         world.settle(base + 60, 40, 1, How::Ack);
         while let Some(burial) = { world.shard.take_burials().next() } {
-            world.submit(burial.done(true), 0);
+            world.submit(burial.done(None), 0);
         }
         let shares = world.shard.shares_of(P).unwrap();
         most = most.max(shares.journal.size_bytes());
@@ -1474,14 +1532,7 @@ fn groups_at_rest_ask_for_nothing() {
 fn a_push_that_has_all_leaves_nothing_to_do() {
     let mut world = World::new(vec![shared()]);
     world.publish(&["a"]);
-    let op = ConsumeOp {
-        partition: P,
-        subscription: SUB,
-        id: SubscriptionId(1),
-        records: 10,
-        bytes: 1 << 30,
-        lock: Duration::from_secs(10),
-    };
+    let op = world.attachment(SUB, 1, 10);
     world.shard.submit(DataOp::Consume(op), 1).unwrap();
     let mut steps = 0;
     while world.got(1).is_empty() {
@@ -1490,6 +1541,24 @@ fn a_push_that_has_all_leaves_nothing_to_do() {
         steps += 1;
     }
     assert!(!world.shard.has_work(at(0)), "after {steps} steps");
+}
+
+/// However small the batches are, a partition that fell behind catches up.
+#[test]
+fn a_step_takes_as_many_batches_as_the_consumers_have_room_for() {
+    let mut world = World::new(vec![shared()]);
+    for _ in 0..50 {
+        world.publish(&["a"]);
+    }
+    let op = world.attachment(SUB, 1, 40);
+    world.shard.submit(DataOp::Consume(op), 1).unwrap();
+    let mut got = Vec::new();
+    while got.is_empty() {
+        block_on(world.shard.step(at(0), WALL));
+        world.done.extend(world.shard.take_done());
+        got = world.offsets(1);
+    }
+    assert_eq!(got, (0..40).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1537,6 +1606,7 @@ fn a_consumer_gets_about_as_many_bytes_as_it_holds() {
         records: 10,
         bytes: 1500,
         lock: Duration::from_secs(10),
+        number: None,
     };
     world.submit(DataOp::Consume(op), 1);
     assert_eq!(world.offsets(1), [0, 1], "the one that passes it too");
@@ -1556,31 +1626,370 @@ fn a_group_looks_only_as_far_as_its_consumers_can_use() {
     }
 }
 
+/// One consumer can have thousands of messages.
+fn roomy() -> SubscriptionView {
+    with(|config| {
+        config.max_in_flight = 5000;
+        config.max_in_flight_per_consumer = 5000;
+    })
+}
+
 #[test]
 fn a_batch_of_dead_letters_has_a_limit() {
-    let mut world = World::new(vec![shared()]);
-    world.publish(&["x"; 101]);
-    world.consume(1, 200).unwrap();
-    world.settle(0, 101, 1, How::Reject(None));
+    let mut world = World::new(vec![roomy()]);
+    world.publish(&["x"; 1001]);
+    world.consume(1, 5000).unwrap();
+    world.settle(0, 1001, 1, How::Reject(None));
     let burial = world.shard.take_burials().next().unwrap();
-    assert_eq!(burial.offsets, (0..100).collect::<Vec<_>>());
-    assert_eq!(open_burial(&burial).len(), 100);
-    world.submit(burial.done(true), 0);
+    assert_eq!(burial.offsets, (0..1000).collect::<Vec<_>>());
+    assert_eq!(open_burial(&burial).len(), 1000);
+    world.submit(burial.done(None), 0);
     let burial = world.shard.take_burials().next().unwrap();
-    assert_eq!(burial.offsets, [100]);
-    world.submit(burial.done(true), 0);
+    assert_eq!(burial.offsets, [1000]);
+    world.submit(burial.done(None), 0);
 
     let large = "z".repeat(400_000);
     for _ in 0..4 {
         world.publish(&[&large]);
     }
-    world.settle(101, 4, 1, How::Reject(None));
+    world.settle(1001, 4, 1, How::Reject(None));
     let burial = world.shard.take_burials().next().unwrap();
     assert_eq!(
         burial.offsets,
-        [101, 102, 103],
+        [1001, 1002, 1003],
         "the one that passes it too"
     );
+}
+
+/// As large as the log takes them.
+fn large_messages() -> StreamSettings {
+    let mut settings = StreamSettings::default();
+    settings.max_message_bytes = NonZeroU32::new(MAX_BATCH).unwrap();
+    settings
+}
+
+/// Issue #218: a batch that no partition takes was tried again forever.
+#[test]
+fn dead_letters_fit_the_largest_batch() {
+    let mut world = World::on(DataConfig::small(), large_messages(), vec![shared()]);
+    let max = MAX_BATCH as usize;
+    let values = [max / 2 - 1000, max / 2 + 1000, 1].map(|len| "z".repeat(len));
+    for value in &values {
+        world.publish(&[value]);
+    }
+    world.consume(1, 10).unwrap();
+    world.settle(0, 3, 1, How::Reject(None));
+    for (offset, value) in (0..).zip(&values) {
+        let burial = world.shard.take_burials().next().unwrap();
+        assert_eq!(burial.offsets, [offset]);
+        assert!(burial.batch.len() <= max);
+        assert_eq!(open_burial(&burial)[0].0, *value);
+        // The next batch does not wait.
+        world.submit(burial.done(None), 0);
+    }
+    assert_eq!(world.standing().dying, 0);
+}
+
+/// The next burial, and nothing after it.
+fn burial(world: &mut World) -> Burial {
+    let mut burials: Vec<_> = world.shard.take_burials().collect();
+    assert_eq!(burials.len(), 1);
+    burials.remove(0)
+}
+
+fn notices(world: &mut World) -> Vec<Finding> {
+    world
+        .shard
+        .take_notices()
+        .map(|notice| notice.what)
+        .collect()
+}
+
+#[test]
+fn a_dead_letter_that_is_refused_holds_back_no_other() {
+    let refused = || {
+        Some(Failure::new(
+            ErrorCode::TOO_MANY_SUBJECTS,
+            "one subject too many",
+        ))
+    };
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b", "c"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 3, 1, How::Reject(None));
+    let first = burial(&mut world);
+    assert_eq!(first.offsets, [0, 1, 2]);
+    assert_eq!(notices(&mut world), []);
+    world.submit(first.done(refused()), 0);
+
+    // Each goes alone at once, to find the one at fault.
+    let first = burial(&mut world);
+    assert_eq!(first.offsets, [0]);
+    world.submit(first.done(None), 0);
+    let second = burial(&mut world);
+    assert_eq!(second.offsets, [1]);
+    world.submit(second.done(refused()), 0);
+    let third = burial(&mut world);
+    assert_eq!(third.offsets, [2]);
+    world.submit(third.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (1, 1));
+    assert_eq!(
+        standing.dead_letter_error,
+        Some(ErrorCode::TOO_MANY_SUBJECTS)
+    );
+    let said = Finding::Undelivered {
+        subscription: "work-5".into(),
+        why: "one subject too many".into(),
+        only: Some(1),
+    };
+    assert_eq!(notices(&mut world), [said]);
+
+    // The others go on, and it is tried again every minute.
+    world.publish(&["d", "e"]);
+    for offset in [3, 4] {
+        world.settle(offset, 1, 1, How::Reject(None));
+        let next = burial(&mut world);
+        assert_eq!(next.offsets, [offset]);
+        world.submit(next.done(None), 0);
+    }
+    world.wait(59_999);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    world.wait(1);
+    let again = burial(&mut world);
+    assert_eq!(again.offsets, [1]);
+    let error = world.standing().dead_letter_error;
+    assert_eq!(
+        error,
+        Some(ErrorCode::TOO_MANY_SUBJECTS),
+        "until it is there"
+    );
+    world.submit(again.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (0, 0));
+    assert_eq!(standing.dead_letter_error, None);
+    let taken = Finding::Delivered("work-5".into());
+    assert_eq!(notices(&mut world), [taken]);
+}
+
+#[test]
+fn dead_letters_that_were_refused_take_turns_with_the_others() {
+    let refused = || Some(Failure::new(ErrorCode::BATCH_TOO_LARGE, "too large"));
+    let mut world = World::new(vec![roomy()]);
+    world.publish(&vec!["x"; 3000]);
+    world.consume(1, 5000).unwrap();
+    world.settle(0, 3000, 1, How::Reject(None));
+    let mut came = Vec::new();
+    for _ in 0..6 {
+        let burial = burial(&mut world);
+        came.push((burial.offsets[0], burial.offsets.len()));
+        let failure = (burial.offsets[0] < 1000).then(refused).flatten();
+        world.submit(burial.done(failure), 0);
+    }
+    assert_eq!(
+        came,
+        [
+            (0, 1000),
+            (0, 1),
+            (1000, 1000),
+            (1, 1),
+            (2000, 1000),
+            (2, 1)
+        ]
+    );
+}
+
+#[test]
+fn a_dead_letter_that_retention_took_is_forgotten() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 1, 1, How::Reject(None));
+    let first = burial(&mut world);
+    let failure = Failure::new(ErrorCode::BATCH_TOO_LARGE, "too large");
+    world.submit(first.done(Some(failure)), 0);
+    let shares = world.shard.shares_of(P).unwrap();
+    shares.groups.get_mut(&SUB).unwrap().group.remove_below(1);
+    world.wait(60_000);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (0, 0));
+    assert_eq!(standing.dead_letter_error, None);
+}
+
+#[test]
+fn a_group_that_goes_back_tries_its_dead_letters_at_once() {
+    let refused = || Some(Failure::new(ErrorCode::BATCH_TOO_LARGE, "too large"));
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 1, 1, How::Reject(None));
+    let first = burial(&mut world);
+    world.submit(first.done(refused()), 0);
+    assert_eq!(notices(&mut world).len(), 1);
+    let full = std::io::ErrorKind::StorageFull;
+    world.fs.faults().fail_next_write(full);
+    let failure = world.try_settle(1, 1, 1, How::Ack).failure.unwrap();
+    assert_eq!(failure.code, ErrorCode::STORAGE_FULL);
+
+    // The group rests for a second, and has every message as it was written.
+    world.wait(1000);
+    assert_eq!(world.standing().refused, 0);
+    let again = burial(&mut world);
+    assert_eq!(again.offsets, [0]);
+    world.submit(again.done(refused()), 0);
+    assert_eq!(notices(&mut world), [], "it was said before");
+    world.wait(60_000);
+    let again = burial(&mut world);
+    world.submit(again.done(None), 0);
+    assert_eq!(world.standing().dying, 0);
+    let taken = Finding::Delivered("work-5".into());
+    assert_eq!(notices(&mut world), [taken]);
+}
+
+#[test]
+fn a_dead_letter_that_cannot_be_read_holds_back_no_other() {
+    // Everything is read from the disk.
+    let mut config = DataConfig::small();
+    config.tail_cache_bytes = 0;
+    config.segment_cache.capacity_bytes = 0;
+    let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
+    world.publish(&["a", "b"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 2, 1, How::Reject(None));
+    world.crash();
+    let other = std::io::ErrorKind::Other;
+    world.fs.faults().fail_next_read(other);
+    world.run();
+    let next = burial(&mut world);
+    assert_eq!(next.offsets, [1]);
+    world.submit(next.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.refused), (1, 1));
+    assert_eq!(standing.dead_letter_error, Some(ErrorCode::STORAGE_ERROR));
+
+    // It fails once more, and is tried again after that.
+    world.shard.forget_reads(P);
+    world.fs.faults().fail_next_read(other);
+    world.wait(60_000);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    assert_eq!(world.standing().refused, 1);
+    assert_eq!(
+        world.standing().dead_letter_error,
+        Some(ErrorCode::STORAGE_ERROR)
+    );
+    world.wait(60_000);
+    let again = burial(&mut world);
+    assert_eq!(again.offsets, [0]);
+    world.submit(again.done(None), 0);
+    assert_eq!(world.standing().dead_letter_error, None);
+}
+
+#[test]
+fn dead_letters_are_found_wherever_they_are_in_their_batches() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a", "b", "c", "d", "e"]);
+    world.publish(&["f", "g"]);
+    world.consume(1, 10).unwrap();
+    // One at the end of a batch, and one between two that are well.
+    for offset in [1, 4, 5, 6, 3] {
+        world.settle(offset, 1, 1, How::Reject(None));
+    }
+    let first = burial(&mut world);
+    assert_eq!(first.offsets, [1], "the first one did not wait");
+    world.submit(first.done(None), 0);
+    let rest = burial(&mut world);
+    assert_eq!(rest.offsets, [3, 4, 5, 6]);
+    let copies = open_burial(&rest);
+    let values: Vec<_> = copies.iter().map(|(value, _)| value.as_str()).collect();
+    assert_eq!(values, ["d", "e", "f", "g"]);
+    let origin = |at: usize| {
+        let mut headers = copies[at].1.iter();
+        let found = headers.find(|(name, _)| name == "x-deras-origin-offset");
+        found.map(|(_, offset)| offset.as_str())
+    };
+    assert_eq!([origin(0), origin(1), origin(3)], ["3", "4", "6"].map(Some));
+}
+
+#[test]
+fn a_shard_has_only_so_many_dead_letters_in_memory() {
+    let uids = || (1..=20).map(SubscriptionUid::new);
+    let subscriptions = uids().map(|uid| subscription(uid, GroupConfig::DEFAULT));
+    let mut world = World::new(subscriptions.collect());
+    world.publish(&["a"]);
+    for (id, subscription) in (1..).zip(uids()) {
+        world.consume_of(subscription, id, 1).unwrap();
+        let settlement = Settlement {
+            range: Range::one(0),
+            attempt: 1,
+            how: How::Reject(None),
+        };
+        let op = SettleOp {
+            partition: P,
+            subscription,
+            settlements: vec![settlement],
+            capacity: None,
+            answered: false,
+        };
+        world.submit(DataOp::Settle(op), 0);
+    }
+    let burials: Vec<_> = world.shard.take_burials().collect();
+    assert_eq!(burials.len(), 16);
+    for burial in burials {
+        world.submit(burial.done(None), 0);
+    }
+    world.wait(10);
+    assert_eq!(world.shard.take_burials().count(), 4);
+}
+
+#[test]
+fn a_subscription_rests_when_its_deliveries_fail() {
+    let config = with(|config| {
+        config.pause_at_failures = 100;
+        config.max_deliveries = 0;
+    });
+    let mut world = World::new(vec![config]);
+    world.publish(&["x"; 200]);
+    world.consume(1, 100).unwrap();
+    world.got(1);
+    world.settle(0, 100, 1, How::Nack(Some(Duration::ZERO)));
+    assert_eq!(world.got(1), []);
+    let until = world.wall() + 60_000;
+    assert_eq!(world.standing().rests_until_ms, until);
+    assert_eq!(notices(&mut world), [Finding::Rests("work-5".into())]);
+    world.wait(59_999);
+    assert_eq!(world.got(1), []);
+    world.wait(1);
+    assert_eq!(world.got(1).len(), 10);
+    assert_eq!(world.standing().rests_until_ms, 0);
+    assert_eq!(notices(&mut world), [Finding::Tries("work-5".into())]);
+}
+
+#[test]
+fn a_message_as_large_as_a_batch_leaves_its_origin() {
+    let mut world = World::on(DataConfig::small(), large_messages(), vec![shared()]);
+    let large = "z".repeat(MAX_BATCH as usize - 200);
+    world.publish_as(&[&large], Some("k"), &[]);
+    world.publish(&["small"]);
+    world.consume(1, 10).unwrap();
+    world.settle(0, 2, 1, How::Reject(None));
+    let burial = world.shard.take_burials().next().unwrap();
+    assert_eq!(burial.offsets, [0, 1]);
+    let copies = open_burial(&burial);
+    assert_eq!(copies[0].0, "");
+    let named = copies[0].1.iter().map(|(name, _)| name.as_str());
+    assert_eq!(
+        named.collect::<Vec<_>>(),
+        [
+            "x-deras-origin-stream",
+            "x-deras-origin-partition",
+            "x-deras-origin-offset",
+            "x-deras-origin-subscription",
+            "x-deras-origin-deliveries",
+            "x-deras-origin-reason",
+        ]
+    );
+    assert_eq!(copies[1].0, "small");
 }
 
 #[test]

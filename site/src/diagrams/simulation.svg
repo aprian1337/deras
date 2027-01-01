@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 344">
+  <rect class="mark" x="130" y="0" width="140" height="40" rx="8"/>
+  <text class="mb on" x="200" y="24.8" text-anchor="middle">seed 7</text>
+  <path class="flow" d="M200 40L200 54Q200 62 192 62L68.5 62Q63 62 63 67.5L63 73"/>
+  <path class="tip" d="M63 80L59 73L67 73Z"/>
+  <path class="flow" d="M200 40L200 73"/>
+  <path class="tip" d="M200 80L196 73L204 73Z"/>
+  <path class="flow" d="M200 40L200 54Q200 62 208 62L331.5 62Q337 62 337 67.5L337 73"/>
+  <path class="tip" d="M337 80L333 73L341 73Z"/>
+  <rect class="box" x="0" y="82" width="126" height="66" rx="8"/>
+  <text class="b" x="63" y="102.6" text-anchor="middle">Clock</text>
+  <text class="s" x="63" y="120.1" text-anchor="middle">moves only when</text>
+  <text class="s" x="63" y="137.3" text-anchor="middle">it is told to</text>
+  <path class="flow" d="M63 148L63 163"/>
+  <path class="tip" d="M63 170L59 163L67 163Z"/>
+  <rect class="box" x="137" y="82" width="126" height="66" rx="8"/>
+  <text class="b" x="200" y="102.6" text-anchor="middle">Network</text>
+  <text class="s" x="200" y="120.1" text-anchor="middle">late, lost,</text>
+  <text class="s" x="200" y="137.3" text-anchor="middle">out of order</text>
+  <path class="flow" d="M200 148L200 163"/>
+  <path class="tip" d="M200 170L196 163L204 163Z"/>
+  <rect class="box" x="274" y="82" width="126" height="66" rx="8"/>
+  <text class="b" x="337" y="102.6" text-anchor="middle">Disk</text>
+  <text class="s" x="337" y="120.1" text-anchor="middle">torn writes,</text>
+  <text class="s" x="337" y="137.3" text-anchor="middle">flipped bits</text>
+  <path class="flow" d="M337 148L337 163"/>
+  <path class="tip" d="M337 170L333 163L341 163Z"/>
+  <rect class="night" x="0" y="172" width="400" height="44" rx="8"/>
+  <text class="inv" x="200" y="198.8" text-anchor="middle">The same log, queue and group code that a node runs</text>
+  <path class="flow" d="M200 216L200 231"/>
+  <path class="tip" d="M200 238L196 231L204 231Z"/>
+  <rect class="water" x="0" y="240" width="400" height="36" rx="8"/>
+  <text x="200" y="262.8" text-anchor="middle">Every promise is checked while it runs</text>
+  <path class="flow" d="M200 276L200 291"/>
+  <path class="tip" d="M200 298L196 291L204 291Z"/>
+  <text class="m" x="200" y="316" text-anchor="middle">trace ec0b91b18817083a</text>
+  <text class="s" x="200" y="335" text-anchor="middle">the same for seed 7 on every machine</text>
+</svg>

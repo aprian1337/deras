@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use deras::{
     AckMode, Client, Error, ErrorCode, Message, OnDecodeError, Outcome, Preset, Queue,
-    QueueConsumer, QueueMessage, Retry, Start, SubscriptionMode,
+    QueueConsumer, QueueMessage, Retry, Start, SubscriptionMode, SubscriptionPartition,
 };
 use deras_embedded::Broker;
 use support::{Network, eventually, quick, try_quick};
@@ -1043,4 +1043,87 @@ async fn a_message_is_settled_once() {
     timeout(PATIENCE, work).await.unwrap().unwrap().unwrap();
     let metrics = handle.metrics();
     assert_eq!((metrics.acked, metrics.lost), (5, 0));
+}
+
+/// Rejects everything that the queue has, `count` messages.
+async fn reject_all(queue: &Queue, count: u32) {
+    let mut consumer = queue.consumer().build().await.unwrap();
+    for _ in 0..count {
+        next(&mut consumer).await.reject("no").await.unwrap();
+    }
+    consumer.close().await;
+}
+
+/// The queue's only partition, once `is` says that it is as it should be.
+async fn standing(queue: &Queue, is: impl Fn(&SubscriptionPartition) -> bool) {
+    let found = timeout(PATIENCE, async {
+        loop {
+            let found = queue.describe().await.unwrap().partitions[0];
+            if is(&found) {
+                return;
+            }
+            sleep(5 * MS).await;
+        }
+    });
+    let left = found.await;
+    let now = queue.describe().await.unwrap();
+    assert!(left.is_ok(), "{:?}", now.partitions);
+}
+
+#[tokio::test]
+async fn a_dead_letter_stream_with_limits_takes_what_it_can() {
+    let (_broker, client, queue) = jobs(1).await;
+    let limit = client.admin().alter_stream("jobs.dlq");
+    limit.setting("max_messages", "3").apply().await.unwrap();
+    numbers(&queue, 0..20, 1).await;
+    reject_all(&queue, 20).await;
+    standing(&queue, |now| now.backlog == 0).await;
+    let last = client.admin().describe_stream("jobs.dlq").await.unwrap();
+    assert_eq!(last.partitions[0].end_offset.get(), 20, "each got there");
+}
+
+#[tokio::test]
+async fn one_dead_letter_that_is_refused_is_kept_and_told() {
+    let (_broker, client, queue) = jobs(1).await;
+    let limit = client.admin().alter_stream("jobs.dlq");
+    limit.setting("max_bytes", "10000").apply().await.unwrap();
+    let large = "x".repeat(20_000);
+    client
+        .stream("jobs")
+        .publish(Message::new(large))
+        .await
+        .unwrap();
+    numbers(&queue, 0..5, 1).await;
+    reject_all(&queue, 6).await;
+    standing(&queue, |now| now.dying == 1 && now.refused == 1).await;
+    let found = queue.describe().await.unwrap();
+    let partition = &found.partitions[0];
+    assert_eq!(partition.oldest_offset.get(), 0);
+    assert_eq!(
+        partition.dead_letter_error,
+        Some(ErrorCode::BATCH_TOO_LARGE)
+    );
+    let shown = serde_json::to_string(partition).unwrap();
+    assert!(
+        shown.contains(r#""dead_letter_error":"batch_too_large","refused":1,"rests_until":null"#),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_rests_when_deliveries_fail() {
+    let (_broker, client, queue) = jobs(1).await;
+    let change = client.admin().alter_subscription("jobs", "jobs");
+    let change = change.setting("pause_at_failures", "50");
+    change.apply().await.unwrap();
+    numbers(&queue, 0..150, 1).await;
+    reject_all(&queue, 100).await;
+    standing(&queue, |now| now.rests_until.is_some()).await;
+    let mut consumer = queue.consumer().build().await.unwrap();
+    quiet(&mut consumer).await;
+    // Whoever changes the setting has looked at it.
+    let change = client.admin().alter_subscription("jobs", "jobs");
+    change.reset("pause_at_failures").apply().await.unwrap();
+    next(&mut consumer).await.ack().await.unwrap();
+    standing(&queue, |now| now.rests_until.is_none()).await;
 }

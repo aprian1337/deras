@@ -14,6 +14,10 @@ The messages stay in the stream, where other subscriptions and plain readers see
 
 A consumer attaches to a partition of the subscription and says how many messages and bytes it can hold. The node sends it messages up to that, and more as it settles them. Each message is locked for the consumer for a time the consumer chose, and carries an attempt number that goes up each time the message is handed out.
 
+Messages travel together when that costs nobody a wait. A consumer gets up to 8 at a time. If it is done with them in no time, piece after piece, the node sends it more at once, up to 64, and waits until half of its room is free again. As soon as one message takes longer or fails, it is back to 8, so that few messages wait behind a slow one while others have nothing to do.
+
+![The life of a message. It is ready, then handed out, which uses one try and locks it for one consumer. An ack ends it. After a nack it waits, for one second, then two, then four and so on, and is ready again. If the lock runs out it is ready at once. Rejected or out of tries, it goes to the dead letters.](@/diagrams/queue-message.svg)
+
 The consumer settles each message, or a range of them, with one of these:
 
 | Settlement | Meaning | What happens |
@@ -44,7 +48,7 @@ If the disk is full, the node refuses acks with an error instead of confirming w
 
 After a nack a message waits: one second at first, then twice as long each time, up to five minutes, with some jitter. The `retry` setting changes that, or lists the waits. A consumer can also name the wait itself.
 
-Once a message was delivered `max_deliveries` times without an ack, ten by default, it is copied to the stream `<stream>.dlq` with headers that say where it came from and why, and then dropped from the subscription. The copy is on disk before the message is dropped.
+Once a message was delivered `max_deliveries` times without an ack, ten by default, it is copied to the stream `<stream>.dlq` with headers that say where it came from and why, and then dropped from the subscription. The copy is on disk before the message is dropped. If the dead-letter stream refuses one message, that message is kept and tried again every minute, and [the others go on](@/docs/guides/dead-letters.md#when-they-do-not-arrive).
 
 A producer can hold a message back until a time, up to 90 days ahead, or let it expire. Messages that wait do not hold up the ones behind them, and neither does one that takes an hour to handle.
 
@@ -55,6 +59,8 @@ With the mode `shared`, messages go to whichever consumer has room, and order is
 - `key-shared` keeps the order of each key. A message waits until every earlier one with its key is done, or goes to the consumer that has them. If one fails, the later ones of its key that are out go back with it. Different keys run in parallel, and consumers can come and go without moving keys around.
 - `failover` keeps the order of the whole partition. One consumer gets everything, and the next in line takes over when it leaves.
 - `exclusive` does the same and allows only one consumer.
+
+![Five messages, a1, b1, a2, c1 and b2, and three consumers. In the mode shared, a1 and a2 go to two consumers and either can finish first. In the mode key-shared, a1 and a2 go to the same consumer, one after the other.](@/diagrams/queue-order.svg)
 
 A message that is rejected or out of deliveries leaves the order, so it does not block its key for good.
 
@@ -81,6 +87,8 @@ Messages leave the disk a segment at a time, so one message that waits for weeks
 Your program sees a handler that takes a message. Behind it, the SDK does what the protocol leaves to the consumer:
 
 - It attaches to every partition, and shares its room among them: `concurrency` handlers run at once, and as many messages again wait for one of them, so that no handler waits for the network. Where more messages wait than it has room for, a few partitions take turns with the room, so that messages come many at a time.
+- A consumer that gets 1,000 messages a second or more looks after a few of the partitions, and leaves the rest to the others, about 8 consumers to a partition. They settle that without talking to each other: each draws a number, and the server tells it how many of the others have a smaller one. If messages wait for a second elsewhere, whoever has little to do helps. Below that rate, every consumer takes messages from everywhere.
+- It can gather messages for a handler that [takes many at once](@/docs/guides/batches.md), and finds the one that made such a handler fail.
 - It renews the lock of every message it holds, those that wait included, until the message is settled or `auto_touch_max_ms` has passed.
 - It sends acks together, and does not hold them back until the node has answered for those before. If an answer is lost, it sends them again, and the node recognizes one it already has.
 - When a connection breaks, handlers go on. The consumer attaches again, and settles what they finished.

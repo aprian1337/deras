@@ -165,7 +165,7 @@ Whether the server drops the duplicates that retries can cause, and keeps the or
 
 ### `producer.linger_ms`
 
-How long a batch waits to fill before it is sent, in milliseconds; 0 sends at once.
+How long a batch waits to fill before it is sent, in milliseconds; 0 sends at once. While others of its partition are on their way, records less than half a millisecond apart share one a millisecond in any case.
 
 | | |
 |---|---|
@@ -345,7 +345,7 @@ Handlers that run at the same time in one consumer.
 
 ### `queue.max_in_flight`
 
-Messages the consumer holds at once: those being handled and those that wait for a free handler, so that it never waits for the network. Twice `queue.concurrency` if not set.
+Messages the consumer holds at once: those being handled and those that wait for a free handler, so that it never waits for the network. Twice `queue.concurrency` if not set, times `queue.batch_messages` if that is.
 
 | | |
 |---|---|
@@ -362,6 +362,36 @@ The same limit in bytes. The message that passes it still comes.
 | Accepts | a whole number |
 | Default | `16777216` (16 MiB) |
 | Environment | `DERAS_QUEUE_MAX_IN_FLIGHT_BYTES` |
+
+### `queue.batch_messages`
+
+Messages that a handler of batches gets at most. `consume_batch` needs it, and nothing else uses it but `queue.max_in_flight`.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | none |
+| Environment | `DERAS_QUEUE_BATCH_MESSAGES` |
+
+### `queue.batch_bytes`
+
+The same limit in bytes. A larger message comes by itself.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `4194304` (4 MiB) |
+| Environment | `DERAS_QUEUE_BATCH_BYTES` |
+
+### `queue.batch_wait_ms`
+
+How long messages wait for more to go with them while one handler of batches is at work and another one is free, in milliseconds. They go at once if there are enough for a batch, or if no handler is at work.
+
+| | |
+|---|---|
+| Accepts | a whole number |
+| Default | `10` |
+| Environment | `DERAS_QUEUE_BATCH_WAIT_MS` |
 
 ### `queue.lock_ms`
 

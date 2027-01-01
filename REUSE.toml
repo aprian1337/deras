@@ -21,6 +21,7 @@ path = [
   "assets/**",
   "site/content/**",
   "site/src/assets/**",
+  "site/src/diagrams/**",
   "site/public/favicon.svg",
   "site/public/img/**",
   "site/public/benchmarks/**",

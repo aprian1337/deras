@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use deras_io::compio::Driver;
 
-use super::{Config, Shards, Source};
+use super::{CacheSize, Config, Shards, Source};
 
 /// Most shards a node runs, whatever the machine or the configuration says.
 pub(crate) const MAX_SHARDS: usize = 1024;
@@ -29,6 +29,7 @@ pub(crate) const SHARDS: &str = "runtime.shards";
 /// The keys of the free-space settings, which the storage layer checks.
 pub(crate) const DISK_RESERVE_PERCENT: &str = "storage.disk_reserve_percent";
 pub(crate) const SCRUB_BYTES_PER_SEC: &str = "storage.scrub_bytes_per_sec";
+pub(crate) const CACHE_BYTES: &str = "storage.cache_bytes";
 pub(crate) const DISK_CHECK_INTERVAL: &str = "storage.disk_check_interval_ms";
 /// Longest time between two readings of free space.
 pub(crate) const MAX_DISK_CHECK_INTERVAL_MS: u64 = 3_600_000;
@@ -119,7 +120,7 @@ impl Spec {
 
 /// Every option, top-level keys first, then each table's keys together, in the
 /// order the reference and `config show` list them.
-pub(crate) static OPTIONS: [Spec; 9] = [
+pub(crate) static OPTIONS: [Spec; 10] = [
     Spec {
         key: "data_dir",
         env: "DERAS_DATA_DIR",
@@ -354,6 +355,42 @@ pub(crate) static OPTIONS: [Spec; 9] = [
             let interval = &config.disk_check_interval;
             let ms = u64::try_from(interval.value.as_millis()).unwrap_or(u64::MAX);
             (Value::Integer(ms), &interval.source)
+        },
+    },
+    Spec {
+        key: CACHE_BYTES,
+        env: "DERAS_STORAGE_CACHE_BYTES",
+        flag: None,
+        metavar: "BYTES",
+        help: "memory for caches, or auto",
+        kind: Kind::IntegerOrAuto,
+        default: "\"auto\"",
+        expected: "\"auto\" or a whole number of bytes, at least 16 MiB for each shard",
+        doc: "Memory that holds messages for consumers, for all shards together. \
+              Three quarters of it hold the newest messages, so consumers that are \
+              close to the end of a stream read nothing from the disk, and a \
+              quarter holds what was read of older ones. `\"auto\"` takes a \
+              quarter of the memory the process may use, which respects cgroup \
+              limits, or 128 MiB for each shard where the system does not say how \
+              much that is. Give a machine that runs nothing else more, such as \
+              half of its memory. It fills as messages arrive and is then kept. \
+              The node writes and reads past the page cache of the system, so this \
+              is all the memory its messages take once they are on the disk.",
+        set: |config, text, source| {
+            let size = if text == "auto" {
+                CacheSize::Auto
+            } else {
+                CacheSize::Bytes(text.parse().map_err(|_| Rejected)?)
+            };
+            config.cache.set(size, source);
+            Ok(())
+        },
+        get: |config| {
+            let value = match config.cache.value {
+                CacheSize::Auto => Value::String("auto".into()),
+                CacheSize::Bytes(bytes) => Value::Integer(bytes),
+            };
+            (value, &config.cache.source)
         },
     },
     Spec {

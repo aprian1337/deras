@@ -6,6 +6,8 @@ weight = 2
 
 The simulator runs a cluster of state machines on a virtual clock and delivers their messages through a simulated network. Every random choice comes from one seeded generator, so a run is fully decided by its seed: the same seed always produces the same events in the same order.
 
+![One seed decides what the simulated clock, network and disk do: when time moves, which messages are late, lost or out of order, and which writes are torn. They drive the same log, queue and group code that a node runs. Every promise is checked while it runs, and the run ends in a trace that is the same for that seed on every machine.](@/diagrams/simulation.svg)
+
 ## Run it
 
 ```sh

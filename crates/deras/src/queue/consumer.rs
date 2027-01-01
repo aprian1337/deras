@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 
 use super::desk::Lanes;
-use super::message::{FromMessage, IntoOutcome, QueueMessage};
+use super::message::{FromMessage, IntoOutcome, IntoOutcomes, QueueMessage};
 use super::station::{Attendant, Event, Shared, Station};
 use crate::Error;
 use crate::client::Client;
@@ -105,6 +105,12 @@ pub struct QueueMetrics {
     pub in_flight: u64,
     /// Handlers running now.
     pub running: u64,
+    /// Batches given to a handler, those included that a failed one was
+    /// divided into.
+    pub batches: u64,
+    /// Batches whose handler failed without a word on which message did it,
+    /// so that it was looked for.
+    pub searched: u64,
 }
 
 impl QueueConsumer {
@@ -138,11 +144,7 @@ impl QueueConsumer {
                 return Ok(message);
             }
             match self.events.recv().await {
-                Some(Event::Messages(messages)) => self.arrived = messages.into_iter(),
-                Some(Event::Failed(error)) => {
-                    self.failed = Some(error.clone());
-                    return Err(error);
-                }
+                Some(event) => self.note(event)?,
                 None => {
                     return Err(self
                         .failed
@@ -152,6 +154,30 @@ impl QueueConsumer {
                 }
             }
         }
+    }
+
+    /// The next message, if it came already.
+    pub(super) fn at_hand(&mut self) -> Option<Result<QueueMessage, Error>> {
+        loop {
+            if let Some(message) = self.arrived.next() {
+                return Some(Ok(message));
+            }
+            let event = self.events.try_recv().ok()?;
+            if let Err(error) = self.note(event) {
+                return Some(Err(error));
+            }
+        }
+    }
+
+    fn note(&mut self, event: Event) -> Result<(), Error> {
+        match event {
+            Event::Messages(messages) => self.arrived = messages.into_iter(),
+            Event::Failed(error) => {
+                self.failed = Some(error.clone());
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     /// Stops the consumer from elsewhere, such as from a signal handler.
@@ -202,6 +228,8 @@ fn metrics(shared: &Shared) -> QueueMetrics {
         reattached: read(&metrics.reattached),
         in_flight: shared.held() as u64,
         running: metrics.running.load(Ordering::Relaxed) as u64,
+        batches: read(&metrics.batches),
+        searched: read(&metrics.searched),
     }
 }
 
@@ -289,6 +317,22 @@ impl QueueConsumerBuilder {
     /// Sets `queue.max_in_flight_bytes`.
     pub fn max_in_flight_bytes(self, size: ByteSize) -> Self {
         self.set(|c| c.max_in_flight_bytes = Some(size.as_u64()))
+    }
+
+    /// Sets `queue.batch_messages`: how many messages the handler of
+    /// [`consume_batch`](Self::consume_batch) gets at most.
+    pub fn batch(self, messages: u32) -> Self {
+        self.set(|c| c.batch_messages = Some(messages))
+    }
+
+    /// Sets `queue.batch_bytes`.
+    pub fn batch_bytes(self, size: ByteSize) -> Self {
+        self.set(|c| c.batch_bytes = Some(size.as_u64()))
+    }
+
+    /// Sets `queue.batch_wait_ms`.
+    pub fn batch_wait(self, wait: Duration) -> Self {
+        self.set(|c| c.batch_wait_ms = Some(millis(wait)))
     }
 
     /// Sets `queue.lock_ms`.
@@ -404,6 +448,22 @@ impl QueueConsumerBuilder {
         Fut: Future<Output: IntoOutcome> + Send + 'static,
     {
         self.build().await?.consume(handler).await
+    }
+
+    /// Attaches to the queue and runs `handler` on many of its messages at a
+    /// time until the consumer is stopped, as
+    /// [`QueueConsumer::consume_batch`] does.
+    ///
+    /// # Errors
+    ///
+    /// As for [`build`](Self::build) and [`QueueConsumer::consume_batch`].
+    pub async fn consume_batch<T, F, Fut>(self, handler: F) -> Result<(), Error>
+    where
+        T: FromMessage,
+        F: Fn(Vec<T>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output: IntoOutcomes> + Send + 'static,
+    {
+        self.build().await?.consume_batch(handler).await
     }
 
     /// Attaches to every partition of the queue and returns the consumer.

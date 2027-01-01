@@ -26,11 +26,7 @@ Ask what a failure means. If the ninth message must not be handled before the ei
 
 A stream can have any number of subscriptions, and each gets every message. An order can go to billing, to shipping and to a mailing list, each at its own pace, with its own retries and its own consumers:
 
-```text
-                      ┌▶ subscription "billing"   ▶ 2 consumers
-orders  0 1 2 3 4 5 ──┼▶ subscription "shipping"  ▶ 8 consumers
-                      └▶ subscription "mail-eu"   ▶ 1 consumer, only orders.eu.>
-```
+![One log of twelve orders, read by three subscriptions at their own pace. Billing is done with the first four and has two with its consumers. Shipping has six with its consumers. Mail-eu passes over every order that is not from orders.eu.](@/diagrams/subscriptions.svg)
 
 ```sh
 deras subscription create orders billing --mode key-shared

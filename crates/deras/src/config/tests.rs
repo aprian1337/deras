@@ -128,7 +128,7 @@ fn every_option_reads_from_a_file_and_from_the_environment_alike() {
         // follow from another.
         let value = (option.get)(&defaults).unwrap_or_else(|| match option.name {
             "servers" => "[\"a\"]".into(),
-            "queue.max_in_flight" => "7".into(),
+            "queue.max_in_flight" | "queue.batch_messages" => "7".into(),
             _ => "\"a\"".into(),
         });
         let toml = match option.name.split_once('.') {
@@ -408,6 +408,25 @@ fn the_options_of_a_queues_consumer_are_checked() {
     });
     assert_eq!(equal.unwrap().max_in_flight, 3);
 
+    // A consumer of batches holds two full ones for each handler.
+    assert_eq!((defaults.batch, defaults.batch_bytes), (None, 4 << 20));
+    assert_eq!(defaults.batch_wait, Duration::from_millis(10));
+    let holds = |batch: u32, most: Option<u32>| {
+        let mut layers = layers(|_| {});
+        let code = &mut layers.code().queue;
+        (code.batch_messages, code.max_in_flight) = (Some(batch), most);
+        let settings = layers.queue().map_err(|error| error.to_string());
+        settings.map(|settings| (settings.batch.unwrap(), settings.max_in_flight))
+    };
+    assert_eq!(holds(500, None), Ok((500, 8000)));
+    assert_eq!(holds(100_000, None), Ok((100_000, 200_000)), "no more");
+    assert_eq!(holds(50, Some(50)), Ok((50, 50)));
+    let error = holds(51, Some(50)).unwrap_err();
+    assert!(
+        error.contains("is 50, under `queue.batch_messages`, which is 51"),
+        "{error}"
+    );
+
     let problems = |code| {
         let error = queue(code).unwrap_err();
         let shown = error.problems.into_iter();
@@ -429,6 +448,9 @@ fn the_options_of_a_queues_consumer_are_checked() {
         c.queue.concurrency = Some(0);
         c.queue.max_in_flight = Some(200_001);
         c.queue.max_in_flight_bytes = Some(0);
+        c.queue.batch_messages = Some(0);
+        c.queue.batch_bytes = Some(0);
+        c.queue.batch_wait_ms = Some(86_400_001);
         c.queue.lock_ms = Some(0);
         c.queue.auto_touch_max_ms = Some(30 * 86_400_000 + 1);
         c.queue.shutdown_grace_ms = Some(86_400_001);
@@ -438,6 +460,9 @@ fn the_options_of_a_queues_consumer_are_checked() {
         named,
         [
             "queue.concurrency",
+            "queue.batch_messages",
+            "queue.batch_bytes",
+            "queue.batch_wait_ms",
             "queue.max_in_flight",
             "queue.max_in_flight_bytes",
             "queue.lock_ms",

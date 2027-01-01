@@ -11,6 +11,7 @@
 //! [`finish`](Shares::finish), after that, lets anything out: the answers to
 //! settlements, and the messages.
 
+mod bury;
 mod deliver;
 mod journal;
 mod stretch;
@@ -35,6 +36,7 @@ use deras_proto::subject::Subject;
 use deras_proto::{Offset, PartitionUid, SubscriptionUid};
 use deras_storage::{Damage, PartitionLog, StorageError, TailCache};
 
+use self::bury::Burials;
 use self::deliver::Seat;
 use self::journal::{Journal, JournalFailure, image_of};
 use self::stretch::Found;
@@ -45,6 +47,7 @@ pub use self::team::{Assignment, CommitOp, Expired, HeartbeatOp, JoinOp};
 use super::budget::{Budget, Claim};
 use super::data::{DataOp, Done, Failure, SubscribeOp, SubscriptionId};
 use super::error::{DISK_FULL_RETRY_MS, storage_failure};
+use super::health::Finding;
 use super::pool::Pool;
 use super::view::{Standing, StreamView, SubscriptionView};
 
@@ -63,9 +66,6 @@ const OWN_STRAYS: usize = 1000;
 /// their journal.
 const FULL_WAIT: Duration = Duration::from_secs(1);
 
-/// How long dead letters wait for another try, at first and at most.
-const BURIAL_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_mins(1));
-
 /// Attaches a consumer to one partition of a subscription.
 #[derive(Clone, Copy, Debug)]
 pub struct ConsumeOp {
@@ -81,6 +81,9 @@ pub struct ConsumeOp {
     pub bytes: u64,
     /// How long it wants each message locked.
     pub lock: Duration,
+    /// What the consumers of the partition are ordered by, which this one
+    /// chose for all of its partitions.
+    pub number: Option<u64>,
 }
 
 /// Says how the work on messages went.
@@ -170,14 +173,14 @@ pub struct Burial {
 
 impl Burial {
     /// What the partition the messages are of is told once the copy is
-    /// written, or not.
+    /// written, or why it is not.
     #[must_use]
-    pub fn done(self, written: bool) -> DataOp {
+    pub fn done(self, refused: Option<Failure>) -> DataOp {
         DataOp::Buried {
             partition: self.from,
             subscription: self.subscription,
             offsets: self.offsets,
-            written,
+            refused,
         }
     }
 }
@@ -196,6 +199,8 @@ pub(super) struct Shard<'a, R> {
     pub(super) max_push: usize,
     pub(super) done: &'a mut Vec<(R, Done)>,
     pub(super) burials: &'a mut Vec<Burial>,
+    pub(super) under_way: &'a mut usize,
+    pub(super) findings: &'a mut Vec<Finding>,
     pub(super) expired: &'a mut Vec<Expired>,
     pub(super) now: Instant,
     pub(super) wall_ms: i64,
@@ -212,11 +217,9 @@ struct Member<R> {
     waiting: Option<Box<(usize, Claim)>>,
     /// Reads for the group that waited for the disk.
     tries: u8,
-    /// Dying messages whose copy is under way.
-    burying: usize,
-    /// When dead letters are tried again, and how long to wait after that.
-    bury_at: Option<Instant>,
-    bury_wait: Duration,
+    burials: Burials,
+    /// Whether it was said that it rests.
+    said_rest: bool,
     /// What became of its messages before the group was last read back.
     counted: Counts,
     /// What the group had counted when the journal was last written.
@@ -468,7 +471,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             self.groups
                 .insert(view.uid, Box::new(Member::new(view, group)));
         }
-        self.publish(home.stream, home.log);
+        self.publish(home.stream, home.log, shard.now, shard.wall_ms);
         self.active = true;
         Ok(())
     }
@@ -514,7 +517,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             };
             if view.epoch != member.view.epoch {
                 member.group.set_config(view.config.clone());
-                member.bury_at = None;
+                member.burials.hurry();
             }
             // The gauges may be others too.
             member.view = Arc::clone(view);
@@ -566,7 +569,13 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             let failure = Failure::new(code, format!("subscription {}: {error}", member.view.name));
             failure.retry_after(1000)
         })?;
-        member.seats.push(Seat::new(op.id, reply.clone()));
+        // Where one consumer gets all of a partition, there is none to look
+        // after it with.
+        let shared = !member.group.config().mode.has_one_active();
+        let number = op.number.filter(|_| shared);
+        let seat = Seat::new(op.id, number, reply.clone());
+        member.seats.push(seat);
+        deliver::order(&mut member.seats);
         self.active = true;
         Ok(())
     }
@@ -829,6 +838,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         for member in self.groups.values_mut() {
             if let Some(at) = member.seats.iter().position(|seat| seat.id == id) {
                 let seat = member.seats.remove(at);
+                deliver::order(&mut member.seats);
                 if !releases {
                     // It never got these, so it cannot be at work on them.
                     seat.give_back(&mut member.group, now, wall_ms);
@@ -845,25 +855,15 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         &mut self,
         subscription: SubscriptionUid,
         offsets: &[u64],
-        written: bool,
+        refused: Option<Failure>,
         now: Instant,
     ) {
         let Some(member) = self.groups.get_mut(&subscription) else {
             return;
         };
-        member.burying = member.burying.saturating_sub(offsets.len());
-        for &offset in offsets {
-            if written {
-                member.group.buried(offset);
-            } else {
-                member.group.bury_again(offset);
-            }
-        }
-        if written {
-            member.bury_wait = BURIAL_WAITS.0;
-        } else {
-            member.rest_burials(now);
-        }
+        member
+            .burials
+            .done(&mut member.group, offsets, refused, now);
         self.active = true;
     }
 
@@ -975,6 +975,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             }
             let buried = member.bury(&mut home, shard).await;
             self.active |= buried;
+            member.report(shard.findings);
         }
         for (&subscription, team) in &mut self.teams {
             if team.tell(shard.now, shard.done) {
@@ -988,14 +989,13 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         // One that fails is tried again, and if the journal takes nothing
         // more, the next write says so.
         let _ = self.journal.tidy(shard.now, shard.wall_ms).await;
-        self.publish(home.stream, home.log);
+        self.publish(home.stream, home.log, shard.now, shard.wall_ms);
         self.next_at = self
             .groups
             .values()
             .flat_map(|member| {
-                // Without dying messages there is nothing to try again.
-                let bury_at = member.bury_at.filter(|_| member.group.has_burials());
-                [member.group.next_deadline(), bury_at]
+                let burial = member.burials.next_at(&member.group);
+                [member.group.next_deadline(), burial]
             })
             .chain(self.teams.values().map(|team| team.next_deadline()))
             .flatten()
@@ -1055,8 +1055,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             // What was not written did not happen.
             let written = core::mem::take(&mut member.written);
             add_counts(&mut member.counted, &written);
-            member.burying = 0;
-            member.bury_at = None;
+            member.burials.reset();
             for seat in &mut member.seats {
                 seat.empty();
                 if let Some(consumer) = before.consumer(seat.id.0) {
@@ -1098,7 +1097,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         })
     }
 
-    fn publish(&self, stream: &StreamView, log: &PartitionLog<S>) {
+    fn publish(&self, stream: &StreamView, log: &PartitionLog<S>, now: Instant, wall_ms: i64) {
         let Some(index) = stream.index_of(self.partition) else {
             return;
         };
@@ -1107,6 +1106,11 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             let stats = member.group.stats();
             let known = stats.available + stats.in_flight + stats.waiting + stats.dying;
             if let Some(standings) = member.view.standings.get(index) {
+                let rests = member.group.rests_until();
+                let rests_until_ms = rests.map_or(0, |until| {
+                    let left = until.saturating_duration_since(now).as_millis();
+                    wall_ms.saturating_add(i64::try_from(left).unwrap_or(i64::MAX))
+                });
                 standings.set(Standing {
                     oldest: member.group.oldest(),
                     backlog: known + end.saturating_sub(member.group.end()),
@@ -1114,6 +1118,9 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
                     waiting: stats.waiting,
                     dying: stats.dying,
                     consumers: member.group.consumers() as u64,
+                    refused: member.burials.refused(),
+                    dead_letter_error: member.burials.error(),
+                    rests_until_ms,
                 });
             }
         }
@@ -1151,9 +1158,8 @@ impl<R: Clone> Member<R> {
             seats: Vec::new(),
             waiting: None,
             tries: 0,
-            burying: 0,
-            bury_at: None,
-            bury_wait: BURIAL_WAITS.0,
+            burials: Burials::new(),
+            said_rest: false,
             counted: Counts::default(),
             written: Counts::default(),
         }
@@ -1170,9 +1176,20 @@ impl<R: Clone> Member<R> {
         }
     }
 
-    fn rest_burials(&mut self, now: Instant) {
-        self.bury_at = Some(now.saturating_add(self.bury_wait));
-        self.bury_wait = (self.bury_wait * 2).min(BURIAL_WAITS.1);
+    /// What the operator should know of it, once for each change.
+    fn report(&mut self, findings: &mut Vec<Finding>) {
+        let name = &self.view.name;
+        findings.extend(self.burials.finding(name));
+        let rests = self.group.rests_until().is_some();
+        if rests != self.said_rest {
+            self.said_rest = rests;
+            let name = name.as_str().into();
+            findings.push(if rests {
+                Finding::Rests(name)
+            } else {
+                Finding::Tries(name)
+            });
+        }
     }
 
     /// Reads the log on for as long as the group can use more messages.
@@ -1182,8 +1199,16 @@ impl<R: Clone> Member<R> {
         shard: &mut Shard<'_, R>,
     ) -> Looked {
         let mut looked = Looked::default();
+        if self.group.wants().is_none() {
+            return looked;
+        }
+        // One batch may be a part of what its consumers have room for. If the
+        // step went on with that, a partition that fell behind would get one
+        // small batch further with each step, however many wait.
+        let appetite = self.group.appetite();
         let mut left = LOOK_BYTES;
-        while let Some(from) = self.group.wants() {
+        while self.group.takes_more(appetite) {
+            let from = self.group.end();
             // The locks and waits of its own strays bring the group back.
             if self.group.strays() >= OWN_STRAYS && shard.waiting.is_spent() {
                 break;

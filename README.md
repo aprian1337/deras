@@ -102,18 +102,14 @@ A **queue** in Deras is a stream with a share group attached and queue-friendly 
 
 ## Architecture
 
-```
-                 ┌──────────────────────────── deras node ────────────────────────────┐
-                 │  one shard per CPU core, shared-nothing                             │
- SDK / CLI ────► │  ┌─────────┐ ┌─────────┐ ┌─────────┐          ┌─────────┐          │
-                 │  │ shard 0 │ │ shard 1 │ │ shard 2 │   ...    │ shard N │          │
-                 │  │ network │ │ network │ │ network │          │ network │          │
-                 │  │ queues  │ │ queues  │ │ queues  │          │ queues  │          │
-                 │  │ log     │ │ log     │ │ log     │          │ log     │          │
-                 │  └────┬────┘ └────┬────┘ └────┬────┘          └────┬────┘          │
-                 │       └──────── message passing between shards ─────┘              │
-                 └─────────────────────────────────────────────────────────────────────┘
-```
+The design that Deras is built towards:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <img src="assets/architecture-light.svg" alt="The architecture of Deras: clients, a cluster of nodes with one thread per core, object storage, and one log read as a stream and as a queue">
+</picture>
+
+One node of it runs today, and the [roadmap](#status) says when the rest arrives. What is inside that node:
 
 - **Shards.** Each CPU core runs its own event loop on completion-based I/O (`io_uring` on Linux). A shard owns a set of partitions end to end: sockets, disk, and memory.
 - **Storage engine.** Append-only segments with sparse offset and time indexes, caches that Deras manages, group commit for fsync, and recovery that only validates the tail.

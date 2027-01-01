@@ -71,6 +71,7 @@ pub fn config(data: &[u8]) {
         env: &env,
         flags: &flags,
         cores,
+        memory: None,
     };
     if std::env::var_os("DERAS_FUZZ_DEBUG").is_some() {
         let flags: Vec<_> = flags
@@ -654,6 +655,7 @@ fn round_trip(loaded: &Loaded, inputs: &Inputs<'_>, effective: bool) {
         env: &[],
         flags: &[],
         cores: inputs.cores,
+        memory: inputs.memory,
     }) {
         Ok(reloaded) => reloaded,
         Err(invalid) => panic!(
@@ -671,6 +673,9 @@ fn round_trip(loaded: &Loaded, inputs: &Inputs<'_>, effective: bool) {
         let (mut value, source) = (spec.get)(&loaded.config);
         if effective && spec.key == config::SHARDS {
             value = Value::Integer(u64::try_from(loaded.node.shards).unwrap_or(u64::MAX));
+        }
+        if effective && spec.key == config::CACHE_BYTES {
+            value = Value::Integer(loaded.node.cache_bytes);
         }
         let (again, again_source) = (spec.get)(&reloaded.config);
         let is_shown = effective || *source != Source::Default;

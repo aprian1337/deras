@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 268">
+  <text class="s" x="0" y="14">The range of key hashes</text>
+  <rect class="done" x="0" y="24" width="199" height="30" rx="4"/>
+  <text class="n ink" x="99.5" y="43.1" text-anchor="middle">partition 0</text>
+  <rect class="mark" x="201" y="24" width="199" height="30" rx="4"/>
+  <text class="n on" x="300.5" y="43.1" text-anchor="middle">partition 1</text>
+  <rect class="box" x="201" y="64" width="26" height="26" rx="3"/>
+  <text class="n" x="214" y="81.1" text-anchor="middle">0</text>
+  <rect class="box" x="229" y="64" width="26" height="26" rx="3"/>
+  <text class="n" x="242" y="81.1" text-anchor="middle">1</text>
+  <rect class="box" x="257" y="64" width="26" height="26" rx="3"/>
+  <text class="n" x="270" y="81.1" text-anchor="middle">2</text>
+  <rect class="box" x="285" y="64" width="26" height="26" rx="3"/>
+  <text class="n" x="298" y="81.1" text-anchor="middle">3</text>
+  <rect class="box" x="313" y="64" width="26" height="26" rx="3"/>
+  <text class="n" x="326" y="81.1" text-anchor="middle">4</text>
+  <rect class="box" x="341" y="64" width="26" height="26" rx="3"/>
+  <text class="n" x="354" y="81.1" text-anchor="middle">5</text>
+  <path class="flow" d="M372 60L372 94"/>
+  <text class="s" x="190" y="82" text-anchor="end">too busy, so it ends here</text>
+  <path class="flow" d="M250 98L250 133"/>
+  <path class="tip" d="M250 140L246 133L254 133Z"/>
+  <path class="flow" d="M350 98L350 133"/>
+  <path class="tip" d="M350 140L346 133L354 133Z"/>
+  <rect class="done" x="0" y="144" width="199" height="30" rx="4"/>
+  <text class="n ink" x="99.5" y="163.1" text-anchor="middle">partition 0</text>
+  <rect class="mark" x="201" y="144" width="98.5" height="30" rx="4"/>
+  <text class="n on" x="250.2" y="163.1" text-anchor="middle">2</text>
+  <rect class="mark" x="301.5" y="144" width="98.5" height="30" rx="4"/>
+  <text class="n on" x="350.8" y="163.1" text-anchor="middle">3</text>
+  <rect class="box" x="201" y="184" width="26" height="26" rx="3"/>
+  <text class="n" x="214" y="201.1" text-anchor="middle">0</text>
+  <rect class="box" x="229" y="184" width="26" height="26" rx="3"/>
+  <text class="n" x="242" y="201.1" text-anchor="middle">1</text>
+  <rect class="box" x="257" y="184" width="26" height="26" rx="3"/>
+  <text class="n" x="270" y="201.1" text-anchor="middle">2</text>
+  <rect class="box" x="301.5" y="184" width="26" height="26" rx="3"/>
+  <text class="n" x="314.5" y="201.1" text-anchor="middle">0</text>
+  <rect class="box" x="329.5" y="184" width="26" height="26" rx="3"/>
+  <text class="n" x="342.5" y="201.1" text-anchor="middle">1</text>
+  <text class="s" x="0" y="122">each half becomes a partition</text>
+  <text class="s" x="0" y="242">A consumer gets 2 and 3 after it has read 1 to the end,</text>
+  <text class="s" x="0" y="260">so messages with one key stay in order.</text>
+</svg>

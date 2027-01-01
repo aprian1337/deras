@@ -1,10 +1,12 @@
 +++
 title = "Publish only if nothing changed"
 description = "Write a decision only if nobody else wrote since you read, for event sourcing, unique names, and several writers of one entity."
-weight = 4
+weight = 5
 +++
 
 A program reads the events of an account, sees a balance of 50, and publishes a withdrawal of 40. If another program did the same a moment earlier, the account is overdrawn. A conditional publish prevents that: the message says which one it expects to be the last, and the node writes it only if that is so. It checks and writes in one step, so of any number of programs that expect the same message, one gets through.
+
+![Two programs read account 42 up to its last event, at offset 1, and both want to withdraw 40 of 50. Each publishes on the condition that 1 is still the last. The first is written at offset 2. The second is refused because 2 is the last now, and reads that one first.](@/diagrams/conditional-publish.svg)
 
 ## Try it
 
