@@ -235,10 +235,10 @@ exclude_re = [
   # Nothing is in the range that ends before it begins.
   'replace < with <= in Member<R>::gather',
   # Which partition comes first where there is less room than partitions: another one each time.
-  'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::note',
-  # Whether room is spread a millisecond later, and looking at rooms that stay as they are.
-  'queue/station\.rs:\d+:\d+: replace (< with <=|match guard room\.part\.waiting > 0 with true) in Shared::note',
-  'queue/station\.rs:\d+:\d+: replace == with != in Shared::note',
+  'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::everywhere',
+  # Whether room is spread or messages are given up a moment later, and telling a task that its room stays as it is.
+  'queue/station\.rs:\d+:\d+: replace < with <= in Shared::(everywhere|note)',
+  'queue/station\.rs:\d+:\d+: replace (== with !=|!= with ==) in Shared::note',
   # A partition that has its share gets nothing, whether it is asked or not.
   'queue/balance\.rs:\d+:\d+: replace < with <= in plan',
   # Where a message is looked for first. It is found all the same.

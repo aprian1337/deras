@@ -9,7 +9,7 @@ use deras_core::share::journal::Range;
 use deras_core::share::{Group, Handed, How, Settlement};
 use deras_core::subject::Filtered;
 use deras_io::{Fs, Instant};
-use deras_proto::api::Delivery;
+use deras_proto::api::{ConsumerPlace, Delivery};
 use deras_proto::{Offset, PartitionUid};
 
 use super::stretch::Found;
@@ -29,6 +29,8 @@ pub struct HandedDone {
     pub lock_ms: u32,
     /// Messages that wait for a consumer with room.
     pub ready: u32,
+    /// Where the consumer stands among the others.
+    pub place: Option<ConsumerPlace>,
     /// Which messages, by offset.
     pub deliveries: Vec<Delivery>,
     /// The batches, cut to those messages, back to back.
@@ -42,6 +44,11 @@ pub struct HandedDone {
 pub(super) struct Seat<R> {
     pub(super) id: SubscriptionId,
     pub(super) reply: R,
+    /// What the consumers are ordered by, which each chose for all of its
+    /// partitions.
+    number: Option<u64>,
+    /// Where that puts it.
+    place: Option<ConsumerPlace>,
     /// Handed out and not pushed yet, by offset.
     out: VecDeque<Out>,
     /// Pushed and not sent yet.
@@ -63,10 +70,12 @@ struct Out {
 }
 
 impl<R> Seat<R> {
-    pub(super) fn new(id: SubscriptionId, reply: R) -> Self {
+    pub(super) fn new(id: SubscriptionId, number: Option<u64>, reply: R) -> Self {
         Self {
             id,
             reply,
+            number,
+            place: None,
             out: VecDeque::new(),
             unsent: Share::default(),
             typical: 0,
@@ -124,6 +133,20 @@ struct Push {
     batches: u32,
     deliveries: Vec<Delivery>,
     until: Option<Instant>,
+}
+
+/// Orders the consumers by their numbers, so that those of all partitions
+/// agree on who stands where.
+pub(super) fn order<R>(seats: &mut [Seat<R>]) {
+    let mut numbers: Vec<_> = seats.iter().filter_map(|seat| seat.number).collect();
+    numbers.sort_unstable();
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    for seat in seats {
+        seat.place = seat.number.map(|number| {
+            let place = numbers.partition_point(|&other| other < number);
+            ConsumerPlace::new(count(numbers.len()), count(place))
+        });
+    }
 }
 
 impl<R: Clone> Member<R> {
@@ -192,6 +215,7 @@ impl<R: Clone> Member<R> {
                 batch_count: push.batches,
                 lock_ms: u32::try_from(lock.as_millis()).unwrap_or(u32::MAX),
                 ready: waiting,
+                place: seat.place,
                 deliveries: push.deliveries,
                 claim: shard.unsent.claim_for(Some(&seat.unsent), data.capacity()),
                 data,
@@ -217,7 +241,8 @@ impl<R: Clone> Member<R> {
         u32::try_from(waiting).unwrap_or(u32::MAX)
     }
 
-    /// Tells a consumer that has no room, once, that messages wait.
+    /// Tells a consumer that has no room, once, that messages wait, and then
+    /// that none do any more.
     fn tell(
         &self,
         seat: &mut Seat<R>,
@@ -225,15 +250,18 @@ impl<R: Clone> Member<R> {
         partition: PartitionUid,
         shard: &mut Shard<'_, R>,
     ) {
-        if waiting == 0 {
-            seat.told = false;
-        } else if !seat.told && self.group.is_full(seat.id.0) {
-            seat.told = true;
+        if seat.told == (waiting > 0) {
+            return;
+        }
+        let is_full = self.group.is_full(seat.id.0);
+        seat.told = waiting > 0 && is_full;
+        if is_full {
             let notice = HandedDone {
                 partition,
                 batch_count: 0,
                 lock_ms: 0,
                 ready: waiting,
+                place: seat.place,
                 deliveries: Vec::new(),
                 data: Vec::new(),
                 claim: Claim::none(),

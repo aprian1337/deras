@@ -291,14 +291,15 @@ proptest! {
         numbers in any::<[u32; 3]>(),
         ranges in vec((any::<u64>(), any::<u32>(), any::<u32>(), verdict()), 0..4),
         consumer in option::of(any::<u32>()),
+        member in option::of(any::<u64>()),
+        place in option::of(any::<(u32, u32)>()),
     ) {
         let (partition, subscription) =
             (PartitionUid::new(ids.0), SubscriptionUid::new(ids.1));
         let mut meta = Vec::new();
-        round_trip(
-            ConsumeRequest::new(partition, subscription, capacity, numbers[0]),
-            &mut meta,
-        );
+        let mut consume = ConsumeRequest::new(partition, subscription, capacity, numbers[0]);
+        consume.member = member;
+        round_trip(consume, &mut meta);
         let mut meta = Vec::new();
         round_trip(ConsumeResponse::new(status(&status_spec)), &mut meta);
         let deliveries: Vec<_> = ranges
@@ -306,12 +307,11 @@ proptest! {
             .map(|r| Delivery::new(Offset::new(r.0), r.1, r.2, r.2 / 2))
             .collect();
         let mut meta = Vec::new();
-        round_trip(
-            ConsumePush::new(
-                partition, numbers[0], numbers[1], numbers[2], List::new(&deliveries),
-            ),
-            &mut meta,
+        let mut push = ConsumePush::new(
+            partition, numbers[0], numbers[1], numbers[2], List::new(&deliveries),
         );
+        push.place = place.map(|(consumers, place)| ConsumerPlace::new(consumers, place));
+        round_trip(push, &mut meta);
         let settlements: Vec<_> = ranges
             .iter()
             .map(|(offset, count, attempt, verdict)| {

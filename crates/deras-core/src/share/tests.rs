@@ -20,6 +20,7 @@ mod edges;
 
 const GROUP: SubscriptionUid = SubscriptionUid::new(3);
 const SECOND: Duration = Duration::from_secs(1);
+const MS: Duration = Duration::from_millis(1);
 /// The wall clock at [`Instant::ZERO`].
 const WALL: i64 = 1_700_000_000_000;
 

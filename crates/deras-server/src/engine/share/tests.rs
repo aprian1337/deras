@@ -13,7 +13,7 @@ use deras_core::share::journal::Reason;
 use deras_io::mem::{MemFs, block_on};
 use deras_meta::{Explicit, StreamSettings};
 use deras_proto::StreamUid;
-use deras_proto::api::{Acks, Delivery};
+use deras_proto::api::{Acks, ConsumerPlace, Delivery};
 use deras_proto::batch::{self, BatchBuilder, BatchEncoder, Decoded, Header, NewRecord, Seal};
 use deras_proto::subject::Pattern;
 use deras_storage::{LogConfig, Partition, PartitionConfig, SegmentCache, SegmentCacheConfig};
@@ -111,6 +111,8 @@ struct World {
     now: u64,
     /// Of the messages published.
     subject: &'static str,
+    /// What consumers that attach are ordered by.
+    number: Option<u64>,
     config: DataConfig,
     done: Vec<(u32, Done)>,
 }
@@ -145,6 +147,7 @@ impl World {
             stream: stream(settings, subscriptions),
             now: 0,
             subject: "orders.eu",
+            number: None,
             config,
             done: Vec::new(),
         };
@@ -275,14 +278,7 @@ impl World {
         id: u32,
         records: u32,
     ) -> Result<(), ErrorCode> {
-        let op = ConsumeOp {
-            partition: P,
-            subscription,
-            id: SubscriptionId(id.into()),
-            records,
-            bytes: 1 << 30,
-            lock: Duration::from_secs(10),
-        };
+        let op = self.attachment(subscription, id, records);
         self.submit(DataOp::Consume(op), id);
         let answer = self
             .done
@@ -292,6 +288,18 @@ impl World {
             unreachable!("it was just looked for");
         };
         result.map_err(|failure| failure.code)
+    }
+
+    fn attachment(&self, subscription: SubscriptionUid, id: u32, records: u32) -> ConsumeOp {
+        ConsumeOp {
+            partition: P,
+            subscription,
+            id: SubscriptionId(id.into()),
+            records,
+            bytes: 1 << 30,
+            lock: Duration::from_secs(10),
+            number: self.number,
+        }
     }
 
     /// What a consumer got since it last looked.
@@ -528,6 +536,54 @@ fn consumers_share_the_messages_and_hear_that_more_wait() {
     };
     world.submit(DataOp::Settle(op), 5);
     assert_eq!(notices(&mut world), 1);
+    // And once more when all of them are taken.
+    world.consume(4, 10).unwrap();
+    let ready = |done: &[(u32, Done)]| {
+        let full = done.iter().filter(|(reply, _)| *reply < 4);
+        let handed = full.filter_map(|(_, done)| match done {
+            Done::Handed(handed) => Some((handed.batch_count, handed.ready)),
+            _ => None,
+        });
+        handed.collect::<Vec<_>>()
+    };
+    assert_eq!(ready(&world.done), [(0, 0); 3]);
+    world.done.clear();
+    world.wait(1000);
+    assert_eq!(ready(&world.done), []);
+}
+
+#[test]
+fn consumers_with_a_number_hear_where_they_stand() {
+    /// What the latest push to each of the consumers said.
+    fn places(world: &mut World) -> [Option<ConsumerPlace>; 4] {
+        let done = core::mem::take(&mut world.done);
+        [1, 2, 3, 4].map(|id| {
+            let pushed = done.iter().rev().find(|(reply, _)| *reply == id);
+            match pushed {
+                Some((_, Done::Handed(handed))) => handed.place,
+                _ => None,
+            }
+        })
+    }
+    let of = |consumers, place| Some(ConsumerPlace::new(consumers, place));
+    for mode in [Mode::Shared, Mode::Failover] {
+        let mut world = World::new(vec![with(|config| config.mode = mode)]);
+        for (id, number) in [(1, Some(30)), (2, None), (3, Some(10)), (4, Some(20))] {
+            world.number = number;
+            world.consume(id, 1).unwrap();
+        }
+        world.publish(&["a", "b", "c", "d", "e", "f", "g"]);
+        if mode == Mode::Failover {
+            assert_eq!(places(&mut world), [None; 4], "one has all of them");
+            continue;
+        }
+        assert_eq!(places(&mut world), [of(3, 2), None, of(3, 0), of(3, 1)]);
+        world.leave(3, false);
+        for offset in 0..4 {
+            world.settle(offset, 1, 1, How::Ack);
+        }
+        assert_eq!(places(&mut world), [of(2, 1), None, None, of(2, 0)]);
+    }
 }
 
 #[test]
@@ -1476,14 +1532,7 @@ fn groups_at_rest_ask_for_nothing() {
 fn a_push_that_has_all_leaves_nothing_to_do() {
     let mut world = World::new(vec![shared()]);
     world.publish(&["a"]);
-    let op = ConsumeOp {
-        partition: P,
-        subscription: SUB,
-        id: SubscriptionId(1),
-        records: 10,
-        bytes: 1 << 30,
-        lock: Duration::from_secs(10),
-    };
+    let op = world.attachment(SUB, 1, 10);
     world.shard.submit(DataOp::Consume(op), 1).unwrap();
     let mut steps = 0;
     while world.got(1).is_empty() {
@@ -1492,6 +1541,24 @@ fn a_push_that_has_all_leaves_nothing_to_do() {
         steps += 1;
     }
     assert!(!world.shard.has_work(at(0)), "after {steps} steps");
+}
+
+/// However small the batches are, a partition that fell behind catches up.
+#[test]
+fn a_step_takes_as_many_batches_as_the_consumers_have_room_for() {
+    let mut world = World::new(vec![shared()]);
+    for _ in 0..50 {
+        world.publish(&["a"]);
+    }
+    let op = world.attachment(SUB, 1, 40);
+    world.shard.submit(DataOp::Consume(op), 1).unwrap();
+    let mut got = Vec::new();
+    while got.is_empty() {
+        block_on(world.shard.step(at(0), WALL));
+        world.done.extend(world.shard.take_done());
+        got = world.offsets(1);
+    }
+    assert_eq!(got, (0..40).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1539,6 +1606,7 @@ fn a_consumer_gets_about_as_many_bytes_as_it_holds() {
         records: 10,
         bytes: 1500,
         lock: Duration::from_secs(10),
+        number: None,
     };
     world.submit(DataOp::Consume(op), 1);
     assert_eq!(world.offsets(1), [0, 1], "the one that passes it too");

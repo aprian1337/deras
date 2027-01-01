@@ -210,6 +210,7 @@ fn busy(records: usize) -> Busy {
         records: 10_000,
         bytes: 1 << 30,
         lock: Duration::from_secs(10),
+        number: None,
     };
     let _ = busy.shard.submit(DataOp::Consume(consume), CONSUMER);
     for _ in 0..WARM {

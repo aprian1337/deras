@@ -81,6 +81,9 @@ pub struct ConsumeOp {
     pub bytes: u64,
     /// How long it wants each message locked.
     pub lock: Duration,
+    /// What the consumers of the partition are ordered by, which this one
+    /// chose for all of its partitions.
+    pub number: Option<u64>,
 }
 
 /// Says how the work on messages went.
@@ -566,7 +569,13 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             let failure = Failure::new(code, format!("subscription {}: {error}", member.view.name));
             failure.retry_after(1000)
         })?;
-        member.seats.push(Seat::new(op.id, reply.clone()));
+        // Where one consumer gets all of a partition, there is none to look
+        // after it with.
+        let shared = !member.group.config().mode.has_one_active();
+        let number = op.number.filter(|_| shared);
+        let seat = Seat::new(op.id, number, reply.clone());
+        member.seats.push(seat);
+        deliver::order(&mut member.seats);
         self.active = true;
         Ok(())
     }
@@ -829,6 +838,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         for member in self.groups.values_mut() {
             if let Some(at) = member.seats.iter().position(|seat| seat.id == id) {
                 let seat = member.seats.remove(at);
+                deliver::order(&mut member.seats);
                 if !releases {
                     // It never got these, so it cannot be at work on them.
                     seat.give_back(&mut member.group, now, wall_ms);
@@ -1189,8 +1199,16 @@ impl<R: Clone> Member<R> {
         shard: &mut Shard<'_, R>,
     ) -> Looked {
         let mut looked = Looked::default();
+        if self.group.wants().is_none() {
+            return looked;
+        }
+        // One batch may be a part of what its consumers have room for. If the
+        // step went on with that, a partition that fell behind would get one
+        // small batch further with each step, however many wait.
+        let appetite = self.group.appetite();
         let mut left = LOOK_BYTES;
-        while let Some(from) = self.group.wants() {
+        while self.group.takes_more(appetite) {
+            let from = self.group.end();
             // The locks and waits of its own strays bring the group back.
             if self.group.strays() >= OWN_STRAYS && shard.waiting.is_spent() {
                 break;

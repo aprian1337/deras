@@ -14,6 +14,8 @@ The messages stay in the stream, where other subscriptions and plain readers see
 
 A consumer attaches to a partition of the subscription and says how many messages and bytes it can hold. The node sends it messages up to that, and more as it settles them. Each message is locked for the consumer for a time the consumer chose, and carries an attempt number that goes up each time the message is handed out.
 
+Messages travel together when that costs nobody a wait. A consumer gets up to 8 at a time. If it is done with them in no time, piece after piece, the node sends it more at once, up to 64, and waits until half of its room is free again. As soon as one message takes longer or fails, it is back to 8, so that few messages wait behind a slow one while others have nothing to do.
+
 The consumer settles each message, or a range of them, with one of these:
 
 | Settlement | Meaning | What happens |
@@ -81,6 +83,7 @@ Messages leave the disk a segment at a time, so one message that waits for weeks
 Your program sees a handler that takes a message. Behind it, the SDK does what the protocol leaves to the consumer:
 
 - It attaches to every partition, and shares its room among them: `concurrency` handlers run at once, and as many messages again wait for one of them, so that no handler waits for the network. Where more messages wait than it has room for, a few partitions take turns with the room, so that messages come many at a time.
+- A consumer that gets 1,000 messages a second or more looks after a few of the partitions, and leaves the rest to the others, about 8 consumers to a partition. They settle that without talking to each other: each draws a number, and the server tells it how many of the others have a smaller one. If messages wait for a second elsewhere, whoever has little to do helps. Below that rate, every consumer takes messages from everywhere.
 - It renews the lock of every message it holds, those that wait included, until the message is settled or `auto_touch_max_ms` has passed.
 - It sends acks together, and does not hold them back until the node has answered for those before. If an answer is lost, it sends them again, and the node recognizes one it already has.
 - When a connection breaks, handlers go on. The consumer attaches again, and settles what they finished.

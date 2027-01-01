@@ -14,16 +14,12 @@ use super::brake::Brake;
 use super::config::{GroupConfig, MAX_DELAY};
 use super::journal::{Change, Entry, Image, Range, Reason, Writer};
 use super::lanes::{Lanes, NOBODY};
+use super::pace::Pace;
 use super::record::{Outcome, Record, Settle, State};
 
 /// The lane of a message without a key is its own: its offset with this bit,
 /// which the hash of a key never has.
 const OWN_LANE: u64 = 1 << 63;
-
-/// Messages that a consumer with room for many gets in a turn, even if there
-/// are fewer than that for each: a push and an ack for each message by itself
-/// cost more than all else that is done with it.
-const AT_ONCE: u32 = 8;
 
 /// What the group has to know of a message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +194,7 @@ struct Seat {
     consumer: Consumer,
     out: u32,
     out_bytes: u64,
+    pace: Pace,
     gone: bool,
     /// Whether the seat is in [`Group::free_seats`].
     free: bool,
@@ -248,6 +245,8 @@ pub struct Group {
     attached: VecDeque<u32>,
     /// Consumers with room, in the order of their turns.
     hungry: VecDeque<u32>,
+    /// When to look at consumers that wait to have more of it done.
+    review: Option<Instant>,
     changes: Vec<Change>,
     counts: Counts,
     random: u64,
@@ -282,6 +281,7 @@ impl Group {
             free_seats: Vec::new(),
             attached: VecDeque::new(),
             hungry: VecDeque::new(),
+            review: None,
             changes: Vec::new(),
             counts: Counts::default(),
             random: seed,
@@ -530,6 +530,7 @@ impl Group {
             consumer,
             out: 0,
             out_bytes: 0,
+            pace: Pace::default(),
             gone: false,
             free: false,
             queued: false,
@@ -615,21 +616,40 @@ impl Group {
             .saturating_sub(seat.out)
     }
 
-    /// How many messages the consumer gets in a turn even if there are fewer
-    /// for each. A consumer holds twice what it handles at the same time, so
-    /// none of these waits for another one, up to half of what it may hold.
-    fn at_once(&self, at: u32) -> u32 {
-        let seat = &self.seats[at as usize];
-        (seat.consumer.records / 2)
-            .saturating_sub(seat.out)
-            .min(AT_ONCE)
+    /// Gives the consumer a turn if it has room, and enough of it to be worth
+    /// a push.
+    fn feed(&mut self, at: u32) {
+        let room = self.room(at);
+        let seat = &mut self.seats[at as usize];
+        if seat.queued || room == 0 {
+            return;
+        }
+        if seat
+            .pace
+            .waits_for_room(room, seat.consumer.records, seat.out)
+        {
+            let until = seat.pace.review_at();
+            self.review = Some(self.review.map_or(until, |at| at.min(until)));
+        } else {
+            seat.queued = true;
+            self.hungry.push_back(at);
+        }
     }
 
-    /// Gives the consumer a turn if it has room.
-    fn feed(&mut self, at: u32) {
-        if !self.seats[at as usize].queued && self.room(at) > 0 {
-            self.seats[at as usize].queued = true;
-            self.hungry.push_back(at);
+    /// Gives a turn to the consumers that wait for more room and take longer
+    /// for it than one that is quick.
+    fn review(&mut self, now: Instant) {
+        if self.review.is_none_or(|at| at > now) {
+            return;
+        }
+        self.review = None;
+        for n in 0..self.attached.len() {
+            let at = self.attached[n];
+            let seat = &mut self.seats[at as usize];
+            if !seat.queued && seat.pace.review_at() <= now {
+                seat.pace.slow();
+            }
+            self.feed(at);
         }
     }
 
@@ -835,12 +855,16 @@ impl Group {
             // that the consumer handles side by side.
             let share = self.available / (self.hungry.len() + 1);
             let share = u32::try_from(share).unwrap_or(u32::MAX);
-            let turn = share.max(self.at_once(at)).clamp(1, room);
+            let seat = &self.seats[at as usize];
+            let out = seat.out;
+            let at_once = seat.pace.at_once(seat.consumer.records, out);
+            let turn = share.max(at_once).clamp(1, room);
             let given = if self.is_active(at) {
                 self.serve(at, turn, now, wall_ms, handed)
             } else {
                 0
             };
+            self.seats[at as usize].pace.gave(given, out, now);
             idle = if given == 0 { idle + 1 } else { 0 };
             self.feed(at);
         }
@@ -1062,11 +1086,16 @@ impl Group {
             }
         };
         let deliveries = slot.record.deliveries();
-        let key = slot.key;
+        let (key, owner) = (slot.key, slot.owner);
         if settle != Settle::Release {
             self.judge(settle != Settle::Ack, now);
         }
         if was_out {
+            let pace = &mut self.seats[owner as usize].pace;
+            match settle {
+                Settle::Ack => pace.acked(now),
+                _ => pace.slow(),
+            }
             self.give_back(offset);
         } else {
             self.leave_available(offset);
@@ -1155,6 +1184,7 @@ impl Group {
     /// Ends the locks and the waits that are over.
     pub fn tick(&mut self, now: Instant) {
         self.brake.tick(now);
+        self.review(now);
         while let Some(&Reverse(lock)) = self.locks.peek()
             && lock.until <= now
         {
@@ -1182,7 +1212,10 @@ impl Group {
     pub fn next_deadline(&self) -> Option<Instant> {
         let lock = self.locks.peek().map(|&Reverse(lock)| lock.until);
         let due = self.due.first().map(|&(due, _)| due);
-        [lock, due, self.rests_until()].into_iter().flatten().min()
+        [lock, due, self.rests_until(), self.review]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn lose_lock(&mut self, offset: u64, now: Instant) {

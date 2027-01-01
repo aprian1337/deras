@@ -181,6 +181,148 @@ fn a_group_asks_for_nothing_for_a_consumer_that_waits_for_its_turn_and_got_full(
     assert_eq!(world.group.wants(), None);
 }
 
+/// Has consumer 1, alone so far, ack 4 turns of 8 messages at once.
+fn quick(count: usize, records: u32) -> (World, u64) {
+    let mut world = World::plain(count);
+    world.attach(1, records);
+    for turn in 0..4 {
+        let base = turn * 8;
+        load(&mut world, base..base + 8);
+        let mut handed = Vec::new();
+        world.group.fill(world.now, WALL, &mut handed);
+        assert_eq!(runs(&handed), [(1, base, base + 7, 1)]);
+        for offset in base..base + 8 {
+            world.give(offset, &handed[0]);
+        }
+        world.pass(MS);
+        assert_eq!(world.settle(base, base + 7, 1, How::Ack), []);
+    }
+    (world, 32)
+}
+
+#[test]
+fn a_consumer_that_is_quick_gets_larger_pieces() {
+    let (mut world, base) = quick(100, 24);
+    world.attach(2, 24);
+    load(&mut world, base..base + 24);
+    let mut handed = Vec::new();
+    world.group.fill(world.now, WALL, &mut handed);
+    handed.sort_by_key(|run| run.consumer);
+    let counts: Vec<_> = handed.iter().map(|run| run.range.count()).collect();
+    assert_eq!(counts.iter().sum::<u64>(), 24);
+    let first: u64 = handed
+        .iter()
+        .filter(|run| run.consumer == 1)
+        .map(|run| run.range.count())
+        .sum();
+    assert!(first >= 16, "{handed:?}");
+}
+
+#[test]
+fn a_quick_consumer_waits_until_it_has_room_for_a_piece_but_not_for_long() {
+    let fill = |world: &mut World| {
+        let mut handed = Vec::new();
+        world.group.fill(world.now, WALL, &mut handed);
+        for run in &handed {
+            for offset in run.range.base..=run.range.last {
+                world.give(offset, run);
+            }
+        }
+        runs(&handed)
+    };
+    let (mut world, base) = quick(100, 16);
+    load(&mut world, base..base + 50);
+    assert_eq!(fill(&mut world), [(1, 32, 47, 1)]);
+    world.settle(32, 38, 1, How::Ack);
+    assert_eq!(fill(&mut world), [], "7 of 16 are little");
+    assert!(!world.group.is_full(1));
+    let review = world.now.saturating_add(50 * MS);
+    assert_eq!(world.group.next_deadline(), Some(review));
+    world.settle(39, 39, 1, How::Ack);
+    assert_eq!(fill(&mut world), [(1, 48, 55, 1)]);
+    // The others take long: it gets what it has room for, as all do.
+    world.settle(40, 40, 1, How::Ack);
+    assert_eq!(fill(&mut world), []);
+    world.pass(49 * MS);
+    assert_eq!(fill(&mut world), []);
+    world.pass(MS);
+    assert_eq!(fill(&mut world), [(1, 56, 56, 1)]);
+    world.settle(41, 41, 1, How::Ack);
+    assert_eq!(fill(&mut world), [(1, 57, 57, 1)]);
+    // Nobody waits for one that left.
+    let (mut world, base) = quick(100, 16);
+    load(&mut world, base..base + 50);
+    fill(&mut world);
+    world.settle(32, 32, 1, How::Ack);
+    world.group.detach(1, false);
+    world.pass(50 * MS);
+    assert_eq!(fill(&mut world), []);
+}
+
+/// Each waits for as long as its own messages are away.
+#[test]
+fn one_that_takes_long_does_not_end_the_wait_of_another() {
+    let fill = |world: &mut World| {
+        let mut handed = Vec::new();
+        world.group.fill(world.now, WALL, &mut handed);
+        for run in &handed {
+            for offset in run.range.base..=run.range.last {
+                world.give(offset, run);
+            }
+        }
+        runs(&handed)
+    };
+    let (mut world, base) = quick(200, 16);
+    load(&mut world, base..base + 16);
+    assert_eq!(fill(&mut world), [(1, 32, 47, 1)]);
+    let began = world.now;
+    // The other one shows that it is quick while the first is full.
+    world.attach(2, 16);
+    for turn in 0..4 {
+        let base = 48 + turn * 8;
+        load(&mut world, base..base + 8);
+        assert_eq!(fill(&mut world), [(2, base, base + 7, 1)]);
+        world.pass(MS);
+        world.settle(base, base + 7, 1, How::Ack);
+    }
+    load(&mut world, 80..150);
+    assert_eq!(fill(&mut world), [(2, 80, 95, 1)]);
+    world.settle(32, 38, 1, How::Ack);
+    world.settle(80, 86, 1, How::Ack);
+    assert_eq!(fill(&mut world), []);
+    // The node looks a moment late.
+    world.now = began.saturating_add(50 * MS + MS / 2);
+    world.group.tick(world.now);
+    assert_eq!(fill(&mut world), [(1, 96, 102, 1)]);
+    world.now = began.saturating_add(54 * MS);
+    world.group.tick(world.now);
+    assert_eq!(fill(&mut world), [(2, 103, 109, 1)]);
+}
+
+#[test]
+fn a_message_that_fails_ends_the_larger_pieces() {
+    for how in [How::Nack(None), How::Release, How::Reject(None)] {
+        let (mut world, base) = quick(100, 24);
+        load(&mut world, base..base + 1);
+        let mut handed = Vec::new();
+        world.group.fill(world.now, WALL, &mut handed);
+        world.give(base, &handed[0]);
+        world.settle(base, base, 1, how);
+        world.attach(2, 24);
+        world.attach(3, 24);
+        load(&mut world, base + 1..base + 25);
+        handed.clear();
+        world.group.fill(world.now, WALL, &mut handed);
+        let mut counts: Vec<_> = handed
+            .iter()
+            .map(|run| (run.consumer, run.range.count()))
+            .collect();
+        counts.sort_unstable();
+        counts.dedup_by_key(|(id, _)| *id);
+        assert!(counts.iter().all(|&(_, count)| count <= 9), "{counts:?}");
+    }
+}
+
 #[test]
 fn nothing_is_read_past_a_front_that_waits() {
     let mut world = World::new(with(|c| c.mode = Mode::Exclusive), keyed(&[0; 4]));

@@ -34,3 +34,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0020](0020-limits-and-conditional-publish.md) | Limits, purges and conditional publish: a cut beside the log says what is there | Accepted |
 | [0021](0021-messages-travel-together.md) | Messages travel together once they come at a rate | Accepted |
 | [0022](0022-dead-letters-that-are-refused.md) | A dead letter that is refused holds back no other | Accepted |
+| [0023](0023-quick-consumers-on-fewer-partitions.md) | Consumers that are quick get larger pieces from fewer partitions | Accepted |

@@ -397,6 +397,7 @@ Request `ConsumeRequest`, version 0. Attaches a consumer to one partition of a s
 | `subscription_uid` | `uid` | The subscription. |
 | `capacity` | [`Credits`](#credits) | How much the consumer holds from this partition at once: messages handed to it and not settled. The message that passes `bytes` is still handed out. |
 | `lock_ms` | `u32` | How long each message stays locked, between the subscription's `lock_min_ms` and `lock_max_ms`. |
+| `member`, tag 0 | `u64` | A number that the consumer drew for all of its partitions. The server orders the consumers of a partition by it, and says with each push which one this is. |
 
 Response `ConsumeResponse`, version 0. Accepts or ends a consumer. The first response, without `end`, attaches it; the last, with `end`, says why it is detached.
 
@@ -413,6 +414,7 @@ Push `ConsumePush`, version 0. Messages handed to a consumer, in batches in the 
 | `lock_ms` | `u32` | How long they are locked from here on. |
 | `ready` | `u32` | How many more messages were ready and went to nobody. |
 | `deliveries` | list of [`Delivery`](#delivery) | The messages, by offset. |
+| `place`, tag 0 | [`ConsumerPlace`](#consumerplace) | Where the consumer stands among those of the partition, if it attached with a `member`. All partitions that have the same consumers say the same, so each consumer can tell which partitions the others look after. |
 
 ### Settle
 
@@ -761,6 +763,15 @@ Messages of one batch that were handed out together.
 | `count` | `u32` | How many follow each other from there. |
 | `attempt` | `u32` | The number of this attempt on each, which settles them. |
 | `deliveries` | `u32` | How many of the attempts count towards `max_deliveries`, this one included. |
+
+### ConsumerPlace
+
+Where a consumer stands among those of a partition that attached with a `member`.
+
+| Field | Encoding | Meaning |
+|---|---|---|
+| `consumers` | `u32` | How many there are. |
+| `place` | `u32` | How many of them have a smaller `member`. |
 
 ### Settlement
 

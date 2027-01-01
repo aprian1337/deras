@@ -112,11 +112,15 @@ fn hand_out_and_ack(mut run: Run) -> Run {
     black_box(run)
 }
 
+// The locks that are over are cleared away now and then, so one cycle alone
+// says little.
 #[library_benchmark]
-#[bench::key_shared(args = (Mode::KeyShared, 8, false), setup = setup)]
-#[bench::failover(args = (Mode::Failover, 2, false), setup = setup)]
+#[bench::key_shared_32(args = (Mode::KeyShared, 8, false), setup = setup)]
+#[bench::failover_32(args = (Mode::Failover, 2, false), setup = setup)]
 fn hand_out_in_order(mut run: Run) -> Run {
-    run.cycle();
+    for _ in 0..32 {
+        run.cycle();
+    }
     black_box(run)
 }
 
