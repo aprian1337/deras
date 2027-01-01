@@ -13,6 +13,8 @@ Placement happens at two levels, decided in two places:
 - **Which nodes** hold the replicas of a partition is decided by the controller, a small Raft group that keeps the cluster's metadata.
 - **Which core** of a node serves a replica is decided by that node. It reports its choice, so clients can still connect straight to the right core.
 
+![The partition orders-0 has three copies. The controller picks three nodes in three zones for them, and each node picks which of its cores serves its copy.](@/diagrams/scaling-placement.svg)
+
 The core count belongs to the machine, not to the cluster, so it stays out of cluster metadata. A partition's files live in their own directory rather than under a core, so moving a partition to another core of the same node copies no data: one core closes it and another opens it.
 
 ## Cores per node
@@ -66,7 +68,11 @@ The controller keeps three voters, or five once the cluster has at least five no
 
 Each partition owns a range of key hashes. A message with a key goes to the partition whose range holds the key's hash, so every message with the same key lands in the same partition, in order. Messages without a key are spread over the partitions in turn, one batch at a time.
 
-When a partition grows too busy, it can **split**: it stops taking writes at an offset, and two new partitions take half of its range each. Two quiet neighbors can **merge** into one the same way. Each new partition remembers where it came from.
+When a partition grows too busy, it can **split**: it stops taking writes at an offset, and two new partitions take half of its range each.
+
+![Partition 1 covers the upper half of the range of key hashes and is too busy. It ends at an offset, and partitions 2 and 3 take half of its range each, with offsets of their own. A consumer gets them after it has read partition 1 to the end.](@/diagrams/scaling-split.svg)
+
+Two quiet neighbors can **merge** into one the same way. Each new partition remembers where it came from.
 
 Order per key survives a split or merge because Deras hands a consumer the new partitions only after the old ones are read to the end. Your consumer code does not have to track this.
 

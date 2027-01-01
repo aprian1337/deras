@@ -4,9 +4,13 @@ description = "One log, many ways to read it."
 weight = 1
 +++
 
-> This page describes the whole design. The log, streams, partitions, subjects, live tail, queues and consumer groups work today on a single node, from the command line and the Rust SDK. Replication arrives with M4, and namespaces with M5.
-
 Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
+
+This is the design that Deras is built towards:
+
+![The architecture of Deras. Clients connect over the Deras protocol, the Kafka protocol, MQTT, HTTP or the console to a cluster of nodes that all run the same binary. In a node, a control plane stands beside a data plane with one thread for each core, and each core has its own connections, partitions, cache and part of the log. Each partition has a leader on one node and followers on the others, kept equal by Raft, and older segments move to object storage. Below, one log is read as a stream by consumer groups and as a queue by workers.](@/diagrams/architecture.svg)
+
+> One node of this works today, with the log, streams, partitions, subjects, live tail, queues and consumer groups, from the command line and the Rust SDK. The [roadmap](https://github.com/aprian1337/deras/blob/main/PLAN.md#11-roadmap) says when the rest arrives.
 
 ## The log
 

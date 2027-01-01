@@ -16,6 +16,8 @@ A consumer attaches to a partition of the subscription and says how many message
 
 Messages travel together when that costs nobody a wait. A consumer gets up to 8 at a time. If it is done with them in no time, piece after piece, the node sends it more at once, up to 64, and waits until half of its room is free again. As soon as one message takes longer or fails, it is back to 8, so that few messages wait behind a slow one while others have nothing to do.
 
+![The life of a message. It is ready, then handed out, which uses one try and locks it for one consumer. An ack ends it. After a nack it waits, for one second, then two, then four and so on, and is ready again. If the lock runs out it is ready at once. Rejected or out of tries, it goes to the dead letters.](@/diagrams/queue-message.svg)
+
 The consumer settles each message, or a range of them, with one of these:
 
 | Settlement | Meaning | What happens |
@@ -57,6 +59,8 @@ With the mode `shared`, messages go to whichever consumer has room, and order is
 - `key-shared` keeps the order of each key. A message waits until every earlier one with its key is done, or goes to the consumer that has them. If one fails, the later ones of its key that are out go back with it. Different keys run in parallel, and consumers can come and go without moving keys around.
 - `failover` keeps the order of the whole partition. One consumer gets everything, and the next in line takes over when it leaves.
 - `exclusive` does the same and allows only one consumer.
+
+![Five messages, a1, b1, a2, c1 and b2, and three consumers. In the mode shared, a1 and a2 go to two consumers and either can finish first. In the mode key-shared, a1 and a2 go to the same consumer, one after the other.](@/diagrams/queue-order.svg)
 
 A message that is rejected or out of deliveries leaves the order, so it does not block its key for good.
 

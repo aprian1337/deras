@@ -18,6 +18,8 @@ A stream keeps its messages until a rule you can read in its settings says other
 
 All limits hold for each partition on its own, as partitions do not know of each other.
 
+![Retention removes whole segment files from the old end, once all messages of one are too old or the size limit is reached without it. An exact limit, here of 12 messages, removes the oldest message as soon as there is one more.](@/diagrams/limits-retention.svg)
+
 ## Retention
 
 Retention is about space. It removes whole segment files from the old end, which costs next to nothing: a segment goes once its newest message is older than `retention_ms`, or once the partition is still at or over `retention_bytes` without it. A segment holds at most an eighth of what the limits keep, so a partition holds a little more than its limits, and never less.
@@ -32,6 +34,8 @@ A subscription that is not done with a segment keeps it, unless the stream has `
 
 - **`drop-oldest`** removes the oldest. This is a buffer: the newest values, a bounded log.
 - **`reject-publish`** refuses the new one with `stream_full`. The producer tries again until its delivery timeout, so whoever publishes slows down to the pace of whoever reads. This is a queue: nothing is lost to make room.
+
+![A full partition with seven messages gets one more. With drop-oldest it is written at once and the oldest is removed. With reject-publish it waits with its producer until the oldest is done.](@/diagrams/limits-full.svg)
 
 If you set neither, a stream with `delete_acked` refuses and every other drops. A queue cannot be told to drop, because a message that nobody handled would be gone without a word. For the same reason `drop-oldest` stops at the oldest message that a subscription still needs, and then refuses, unless the stream has `keep_unread=false`.
 

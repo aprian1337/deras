@@ -6,16 +6,7 @@ weight = 6
 
 A node runs one **shard** on each core it may use. A shard is one thread that owns some of the partitions, some of the connections, and its own memory. Shards share nothing and take no locks; they send each other messages. So a busy partition slows down its own core and not the node, and a node with more cores does more.
 
-```text
-             shard 0            shard 1            shard 2
-           ┌──────────┐       ┌──────────┐       ┌──────────┐
-port 7400 ─┤ clients  ├───────┤ clients  ├───────┤ clients  │  any shard answers
-           │ requests │◀─────▶│ requests │◀─────▶│ requests │  bounded queues
-           │ logs     │       │ logs     │       │ logs     │  each partition has one owner
-           │ caches   │       │ caches   │       │ caches   │
-           └────┬─────┘       └────┬─────┘       └────┬─────┘
-              7401               7402               7403       a port of its own
-```
+![A node with three shards, each with its own connections, partitions and caches. A client asks for the partition orders-3 on the port that all shards share and lands on shard 0, which passes the request on once to shard 2, the owner. From then on the client uses the port of shard 2.](@/diagrams/runtime-shards.svg)
 
 ## How many shards
 

@@ -6,12 +6,7 @@ weight = 11
 
 A consumer group works through a stream in order, with as many processes as you like. The node gives each partition to one member, moves partitions when members come and go, and keeps how far the group got on each. `deras consume STREAM --group NAME` is a member, and so is every consumer that a program builds with [`group`](@/docs/guides/rust-sdk.md#share-a-stream-between-processes).
 
-```text
-orders, 6 partitions          group "billing"
-
-  0  1  2  3  4  5            member a  ▶  0 1 2
-                              member b  ▶  3 4 5
-```
+![A stream with six partitions. Member a has 0, 1 and 2, member b has 3, 4 and 5. When member c joins, only partitions 2 and 5 move to it, and the others are read without a pause.](@/diagrams/groups-join.svg)
 
 The group is created when its first member joins. It then starts with the next message, unless the member says otherwise. From there it is a [subscription](@/docs/how-it-works/subscriptions.md) like any other: a stream can have several, each group gets every message, and the stream keeps what a group has not read.
 
@@ -42,7 +37,11 @@ An **instance ID** is a name that a member keeps through every restart, such as 
 
 A member can believe that it still has a partition while the node has given it to somebody else, for example after its machine was frozen for a minute. So every time a partition is given out, it gets a new number, its **epoch**, which only goes up.
 
-The partition itself notes the epoch of the member that reads it, on disk. It refuses to send anything to a member with a lower one, and it refuses its commits, with `member_fenced`. The member then stops its work on the partition, and its `on_revoke` hook hears that the partition was lost. A record that was being handled at that moment can be handled twice, and nothing can go back or be skipped.
+The partition itself notes the epoch of the member that reads it, on disk. It refuses to send anything to a member with a lower one, and it refuses its commits, with `member_fenced`.
+
+![Member a reads partition 3 with epoch 4 and is then frozen for a minute. The partition goes to member b with epoch 5, which reads on from offset 90. When member a wakes up and commits with epoch 4, the partition refuses it with member_fenced. The commit of member b counts.](@/diagrams/groups-fence.svg)
+
+The member then stops its work on the partition, and its `on_revoke` hook hears that the partition was lost. A record that was being handled at that moment can be handled twice, and nothing can go back or be skipped.
 
 ## Committed offsets
 

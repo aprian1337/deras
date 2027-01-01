@@ -6,6 +6,8 @@ weight = 4
 
 A queue gives up on a message when a consumer rejects it, or when it was delivered `max_deliveries` times without an ack. It then copies the message, with the reason, to a stream named after the queue's stream: `<stream>.dlq`. The copy is on disk before the queue drops the message, so nothing disappears.
 
+![The way of a dead letter. The queue invoices hands a message to a consumer. Rejected or out of tries, it goes to the stream invoices.dlq with the reason. You look at it there, repair the program, and redrive it to the queue, where it has all of its tries again.](@/diagrams/dead-letters.svg)
+
 This guide uses a queue with one bad message in it:
 
 ```sh
