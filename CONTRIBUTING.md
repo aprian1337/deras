@@ -72,7 +72,7 @@ A workflow finding that zizmor is not confident about moves down one level. Benc
 
 ### Slow checks
 
-A pull request runs the build, lints, tests on Linux, docs, and dependency checks. It does not wait for mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, CodeQL, and the other systems' tests; the verdict lists them. Run the ones your change can break on your own machine before you merge, for the crates it touches. They run on `main`: most after each merge, and the ones that compare with a base (mutation testing, instruction counts, fuzzing) once a day over everything that merged since the day before. Whoever merged the change fixes what they find.
+A pull request runs the build, lints, docs, dependency checks, and the tests: all of them on Linux, and on macOS those that reach the system there, without the simulator and the models. It does not wait for mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, CodeQL, the tests on Arm, and the rest of the tests on macOS; the verdict lists them. Run the ones your change can break on your own machine before you merge, for the crates it touches. They run on `main`: most after each merge, and the ones that compare with a base (mutation testing, instruction counts, fuzzing) once a day over everything that merged since the day before. Whoever merged the change fixes what they find.
 
 To have pull requests wait for all of them, set `SLOW_CHECKS_ON_PULL_REQUESTS` to `"true"` at the top of `.github/workflows/ci.yml`. To run everything on `main` over the changes since some commit:
 

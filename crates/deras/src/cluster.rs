@@ -39,6 +39,11 @@ const RETRY_DIRECT_AFTER: Duration = Duration::from_mins(1);
 /// The system picks the shard at random, and nobody starts again for a search
 /// that comes back empty: with 32, that is less than one in 10^13.
 const HUNTS_PER_SHARD: usize = 32;
+/// Connections in a row to one other shard after which the shared port is
+/// taken to lead nowhere else. Some systems, macOS among them, give every
+/// connection to one shard, and a search there would only use up the ports
+/// that the system has for connections.
+const ALL_TO_ONE: usize = 32;
 
 /// One partition of a stream and where it is served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,7 +480,8 @@ impl Cluster {
 
     /// Dials a node's shared port until the system hands the connection to
     /// the shard wanted. Connections to other shards that have none are
-    /// kept for them.
+    /// kept for them. A search that fails leaves only the shard's own port,
+    /// so that is tried again next, however lately it failed.
     async fn hunt(&self, key: (NodeId, ShardId)) -> Result<Arc<Conn>, Error> {
         let (any, _) = self.addresses(key)?;
         let shards = lock(&self.state)
@@ -483,7 +489,7 @@ impl Cluster {
             .get(&key.0)
             .map_or(1, |node| node.shard_ports.len().max(1));
         let deadline = Instant::now() + self.settings.connect_timeout;
-        let mut last = None;
+        let (mut last, mut in_a_row) = (None, 0);
         for _ in 0..shards.saturating_mul(HUNTS_PER_SHARD) {
             let conn = match timeout_at(deadline, Conn::open(&any, &self.settings)).await {
                 Ok(conn) => conn?,
@@ -494,14 +500,19 @@ impl Cluster {
             if at_shard(&conn, key) {
                 return Ok(conn);
             }
-            let greeting = conn.greeting();
-            last = Some((greeting.node, greeting.shard));
-            let other = self.slot((greeting.node, greeting.shard));
+            let at = (conn.greeting().node, conn.greeting().shard);
+            in_a_row = if last == Some(at) { in_a_row + 1 } else { 1 };
+            last = Some(at);
+            let other = self.slot(at);
             let mut conns = lock(&other.conns);
             if !conns.iter().any(|conn| conn.is_open()) {
                 conns.push(conn);
             }
+            if in_a_row == ALL_TO_ONE {
+                break;
+            }
         }
+        lock(&self.state).indirect.remove(&key.0);
         Err(Error::Protocol {
             address: any.to_string(),
             message: match last {
@@ -770,8 +781,9 @@ pub(crate) fn read_metadata(meta: &[u8]) -> Result<Result<Metadata, Refusal>, St
 
 #[cfg(test)]
 mod tests {
-    use deras_embedded::Broker;
+    use std::sync::atomic::AtomicUsize;
 
+    use deras_embedded::Broker;
     use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
@@ -1071,6 +1083,40 @@ mod tests {
         client.close().await.unwrap();
     }
 
+    /// Stands for the shared port of a node, and leads where a test says.
+    struct SharedPort {
+        url: String,
+        /// The ports that the next connections are led to. The last one
+        /// stays.
+        leads: Arc<Mutex<Vec<u16>>>,
+        taken: Arc<AtomicUsize>,
+    }
+
+    impl SharedPort {
+        async fn before(broker: &Broker) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("deras://{}", listener.local_addr().unwrap());
+            let leads = Arc::new(Mutex::new(vec![broker.address().port()]));
+            let taken = Arc::new(AtomicUsize::new(0));
+            let (led, count) = (Arc::clone(&leads), Arc::clone(&taken));
+            tokio::spawn(async move {
+                while let Ok((mut client, _)) = listener.accept().await {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let port = {
+                        let mut ports = lock(&led);
+                        let last = ports.len() == 1;
+                        if last { ports[0] } else { ports.remove(0) }
+                    };
+                    let mut node = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                    tokio::spawn(async move {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut node).await;
+                    });
+                }
+            });
+            Self { url, leads, taken }
+        }
+    }
+
     /// However often the shared port leads to the other shard, the search
     /// goes on.
     #[tokio::test]
@@ -1081,25 +1127,8 @@ mod tests {
             .start()
             .await
             .unwrap();
-        // Stands for the shared port, and leads to the second shard late.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("deras://{}", listener.local_addr().unwrap());
-        let ports = Arc::new(Mutex::new(vec![broker.address().port()]));
-        let led = Arc::clone(&ports);
-        tokio::spawn(async move {
-            while let Ok((mut client, _)) = listener.accept().await {
-                let port = {
-                    let mut ports = lock(&led);
-                    let last = ports.len() == 1;
-                    if last { ports[0] } else { ports.remove(0) }
-                };
-                let mut node = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-                tokio::spawn(async move {
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut node).await;
-                });
-            }
-        });
-        let client = Client::builder(&url)
+        let shared = SharedPort::before(&broker).await;
+        let client = Client::builder(&shared.url)
             .environment(false)
             .connect()
             .await
@@ -1113,13 +1142,53 @@ mod tests {
         let own = lock(&cluster.state).nodes[&wanted.leader]
             .shard_ports
             .clone();
-        *lock(&ports) = [vec![own[0]; 40], vec![own[1]]].concat();
+        *lock(&shared.leads) = [vec![own[0]; ALL_TO_ONE - 1], vec![own[1]]].concat();
         lock(&cluster.state)
             .indirect
             .insert(wanted.leader, Instant::now() + RETRY_DIRECT_AFTER);
         lock(&cluster.state).slots.clear();
         let conn = cluster.to_shard_of(wanted).await.unwrap();
         assert!(at_shard(&conn, (wanted.leader, wanted.shard)));
+        client.close().await.unwrap();
+    }
+
+    /// Where every connection to the shared port reaches one shard, as on
+    /// macOS, a search ends soon, and the shard's own port is tried again
+    /// although it failed a moment ago.
+    #[tokio::test]
+    async fn a_shared_port_that_leads_to_one_shard_is_not_searched_for_long() {
+        let broker = Broker::builder()
+            .temp_dir()
+            .shards(4)
+            .start()
+            .await
+            .unwrap();
+        let shared = SharedPort::before(&broker).await;
+        let client = Client::builder(&shared.url)
+            .environment(false)
+            .connect()
+            .await
+            .unwrap();
+        let create = client.admin().create_stream("orders").partitions(8);
+        create.create().await.unwrap();
+        let cluster = client.cluster();
+        let route = cluster.stream("orders").await.unwrap();
+        let wanted = route.partitions.iter().find(|p| p.shard == ShardId::new(1));
+        let wanted = wanted.unwrap();
+        let own = lock(&cluster.state).nodes[&wanted.leader]
+            .shard_ports
+            .clone();
+        *lock(&shared.leads) = vec![own[0]];
+        lock(&cluster.state)
+            .indirect
+            .insert(wanted.leader, Instant::now() + RETRY_DIRECT_AFTER);
+        lock(&cluster.state).slots.clear();
+        let before = shared.taken.load(Ordering::Relaxed);
+        cluster.to_shard_of(wanted).await.unwrap_err();
+        let searched = shared.taken.load(Ordering::Relaxed) - before;
+        assert_eq!(searched, ALL_TO_ONE);
+        let conn = cluster.to_shard_of(wanted).await.unwrap();
+        assert_eq!(conn.dialed.port, own[1]);
         client.close().await.unwrap();
     }
 

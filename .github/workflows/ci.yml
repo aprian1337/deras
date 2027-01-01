@@ -69,7 +69,7 @@ jobs:
           test_os='["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]'
           if [ "${EVENT}" = pull_request ] && [ "${SLOW_CHECKS_ON_PULL_REQUESTS}" != true ]; then
             full=false
-            test_os='["ubuntu-latest"]'
+            test_os='["ubuntu-latest", "macos-latest"]'
             echo "::notice::The slow checks run on main, not on this pull request."
           fi
           base="${PR_BASE:-${INPUT_BASE}}"
@@ -153,6 +153,9 @@ jobs:
         os: ${{ fromJSON(needs.mode.outputs.test_os) }}
     env:
       CHECK: Test (${{ matrix.os }})
+      # On a pull request, macOS runs what can differ there: sockets, signals, files, and the
+      # polling driver. What only computes runs on Linux, and on macOS after the merge.
+      PART: ${{ matrix.os == 'macos-latest' && needs.mode.outputs.full != 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,13 +182,15 @@ jobs:
           # The compio driver tests run on io_uring and polling; on Linux a missing
           # io_uring fails the run instead of being skipped.
           DERAS_REQUIRE_IO_URING: ${{ runner.os == 'Linux' && '1' || '0' }}
+          LEFT_OUT: ${{ env.PART == 'true' && '--exclude deras-core --exclude deras-models --exclude deras-sim' || '' }}
+        # LEFT_OUT stays unquoted, for the shell to split.
         run: >-
           python3 .github/scripts/collect.py --check "${CHECK}" --parser junit --parser cargo --level critical
           --input target/nextest/ci/junit.xml --changed "${RUNNER_TEMP}/changed.txt" --
-          cargo nextest run --workspace --all-features --locked --no-tests=warn --profile ci
+          cargo nextest run --workspace ${LEFT_OUT} --all-features --locked --no-tests=warn --profile ci
           --cargo-message-format=json-diagnostic-rendered-ansi
       - name: Doc tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.PART != 'true' }}
         run: python3 .github/scripts/collect.py --check "${CHECK}" --parser doctest --level critical -- cargo test --workspace --doc --locked
       - name: Report findings
         if: ${{ !cancelled() }}
