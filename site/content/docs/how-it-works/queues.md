@@ -84,6 +84,7 @@ Your program sees a handler that takes a message. Behind it, the SDK does what t
 
 - It attaches to every partition, and shares its room among them: `concurrency` handlers run at once, and as many messages again wait for one of them, so that no handler waits for the network. Where more messages wait than it has room for, a few partitions take turns with the room, so that messages come many at a time.
 - A consumer that gets 1,000 messages a second or more looks after a few of the partitions, and leaves the rest to the others, about 8 consumers to a partition. They settle that without talking to each other: each draws a number, and the server tells it how many of the others have a smaller one. If messages wait for a second elsewhere, whoever has little to do helps. Below that rate, every consumer takes messages from everywhere.
+- It can gather messages for a handler that [takes many at once](@/docs/guides/batches.md), and finds the one that made such a handler fail.
 - It renews the lock of every message it holds, those that wait included, until the message is settled or `auto_touch_max_ms` has passed.
 - It sends acks together, and does not hold them back until the node has answered for those before. If an answer is lost, it sends them again, and the node recognizes one it already has.
 - When a connection breaks, handlers go on. The consumer attaches again, and settles what they finished.

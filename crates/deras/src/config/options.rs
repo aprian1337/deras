@@ -232,10 +232,21 @@ options! {
         concurrency: u32 = Some(8);
         /// Messages the consumer holds at once: those being handled and those
         /// that wait for a free handler, so that it never waits for the
-        /// network. Twice `queue.concurrency` if not set.
+        /// network. Twice `queue.concurrency` if not set, times
+        /// `queue.batch_messages` if that is.
         max_in_flight: u32 = None;
         /// The same limit in bytes. The message that passes it still comes.
         max_in_flight_bytes: u64 = Some(16 * 1024 * 1024);
+        /// Messages that a handler of batches gets at most. `consume_batch`
+        /// needs it, and nothing else uses it but `queue.max_in_flight`.
+        batch_messages: u32 = None;
+        /// The same limit in bytes. A larger message comes by itself.
+        batch_bytes: u64 = Some(4 * 1024 * 1024);
+        /// How long messages wait for more to go with them while one handler
+        /// of batches is at work and another one is free, in milliseconds.
+        /// They go at once if there are enough for a batch, or if no handler
+        /// is at work.
+        batch_wait_ms: u64 = Some(10);
         /// How long a message stays locked for the consumer, in milliseconds.
         /// The subscription's `lock_min_ms` and `lock_max_ms` bound it.
         lock_ms: u64 = Some(30_000);
