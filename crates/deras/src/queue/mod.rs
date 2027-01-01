@@ -8,6 +8,7 @@ mod consumer;
 mod dead;
 mod desk;
 mod fates;
+mod focus;
 mod message;
 mod run;
 mod shelf;

@@ -42,6 +42,7 @@ mod config;
 mod group;
 pub mod journal;
 mod lanes;
+mod pace;
 pub mod record;
 #[cfg(test)]
 mod tests;

@@ -62,23 +62,23 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
     assert!(total.rests >= 5, "too few rests at the end: {total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ShareTally {
-        messages: 31620,
-        handed: 68744,
-        again: 22444,
-        settled: 57501,
-        refused: 6356,
-        acked: 34637,
-        dropped: 4478,
-        letters: 2632,
-        left: 444,
-        cuts: 1571,
-        crashes: 247,
-        halts: 69,
-        squeezes: 114,
-        no_room: 202,
+        messages: 31707,
+        handed: 69352,
+        again: 22824,
+        settled: 59208,
+        refused: 6738,
+        acked: 34472,
+        dropped: 4542,
+        letters: 2642,
+        left: 450,
+        cuts: 1603,
+        crashes: 273,
+        halts: 68,
+        squeezes: 108,
+        no_room: 208,
         rests: 12,
     }
-    digest d705f5ebdd2ff7bc
+    digest 61bc050f6323c674
     ");
 }
 

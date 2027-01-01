@@ -59,6 +59,7 @@ impl Session {
                 records: request.capacity.records,
                 bytes: request.capacity.bytes,
                 lock: Duration::from_millis(request.lock_ms.into()),
+                number: request.member,
             })),
         });
     }
@@ -90,13 +91,14 @@ impl Session {
 
     pub(super) fn handed(&mut self, index: usize, handed: HandedDone, out: &mut Vec<u8>) {
         let header = self.calls.get(index).header;
-        let push = ConsumePush::new(
+        let mut push = ConsumePush::new(
             handed.partition,
             handed.batch_count,
             handed.lock_ms,
             handed.ready,
             List::new(&handed.deliveries),
         );
+        push.place = handed.place;
         let len = handed.data.len();
         if frame::encode(out, header.request_id, Flags::EMPTY, 0, &push, len).is_ok() {
             out.extend_from_slice(&handed.data);

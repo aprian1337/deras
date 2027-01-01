@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use deras_proto::api::{
-    self, ConsumePush, ConsumeRequest, ConsumeResponse, ConsumerCapacity, Credits, Delivery, List,
-    SettleRequest, SettleResponse, Settlement,
+    self, ConsumePush, ConsumeRequest, ConsumeResponse, ConsumerCapacity, ConsumerPlace, Credits,
+    Delivery, List, SettleRequest, SettleResponse, Settlement,
 };
 use deras_proto::batch::{self, Decoded, Limits, MIN_BATCH_LEN};
 use deras_proto::error::{ErrorClass, ErrorCode};
@@ -27,6 +27,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use super::balance::{self, Part};
 use super::desk::{Arrival, Desk, Fate, Lanes, Line, Receipt, Verdict, What};
 use super::fates::Fates;
+use super::focus::{Focus, Homes};
 use super::message::{QueueMessage, Ticket};
 use crate::cluster::Cluster;
 use crate::config::QueueSettings;
@@ -41,6 +42,11 @@ use crate::{Error, Record, lock};
 /// that messages wait where it has room and none come.
 const TURN: Duration = Duration::from_millis(TURN_MS);
 const TURN_MS: u64 = 100;
+
+/// How long messages wait for room before consumers that look after other
+/// partitions help with them, and how long these do so after the last of them.
+/// Those that look after the partition are through with a burst by then.
+const LONG: Duration = Duration::from_secs(1);
 
 /// The room of a partition that is enough for the messages of a while.
 const PATIENT: u32 = 8;
@@ -130,8 +136,10 @@ pub(crate) struct Shared {
     pub(super) lanes: Lanes,
     pub(super) share: Share,
     pub(super) metrics: Metrics,
+    /// What the servers order the consumers of each partition by.
+    number: u64,
     /// How much each partition may hold.
-    rooms: Mutex<Vec<Room>>,
+    rooms: Mutex<Rooms>,
     /// When room was last moved to where messages wait, in milliseconds
     /// since the start, or 0 once it is spread again.
     moved_at: AtomicU64,
@@ -177,6 +185,14 @@ impl Metrics {
 }
 
 #[derive(Debug)]
+struct Rooms {
+    each: Vec<Room>,
+    focus: Focus,
+    /// The partitions it looked after when room was last divided.
+    homes: Option<Homes>,
+}
+
+#[derive(Debug)]
 struct Room {
     station: Arc<Station>,
     part: Part,
@@ -184,6 +200,54 @@ struct Room {
     doubted: Option<Instant>,
     /// Since when messages wait for room.
     short_since: Option<Instant>,
+    /// Until when a consumer that looks after others helps here.
+    helps_until: Option<Instant>,
+}
+
+/// What to do about the room.
+enum Changes {
+    /// Nothing for now.
+    None,
+    /// Nothing any more: it is where it belongs.
+    Over,
+    /// It moves to where messages wait.
+    Begin(Vec<(usize, u32)>),
+    /// It goes back to where it belongs.
+    GoOn(Vec<(usize, u32)>),
+}
+
+impl Room {
+    /// Notes what the partition holds, how many messages wait there if the
+    /// server said so, and the room it believes in if it is another now.
+    fn note(&mut self, held: usize, waiting: Option<u32>, confirmed: Option<u32>, now: Instant) {
+        self.part.held = u32::try_from(held).unwrap_or(u32::MAX);
+        match waiting {
+            // More come at any moment where many came.
+            Some(0) if self.part.waiting > 0 => _ = self.doubted.get_or_insert(now),
+            Some(waiting) => {
+                self.part.waiting = waiting;
+                self.doubted = None;
+            }
+            None => {}
+        }
+        match self.part.waiting {
+            0 => self.short_since = None,
+            _ => _ = self.short_since.get_or_insert(now),
+        }
+        if let Some(confirmed) = confirmed {
+            // Only now is what it had before free for others.
+            self.part.room = confirmed;
+            if self.part.held < confirmed {
+                // The server fills it, unless others took what waited there.
+                self.doubted.get_or_insert(now);
+            }
+        }
+    }
+
+    /// Whether messages have waited for room for this long.
+    fn is_short_for(&self, time: Duration, now: Instant) -> bool {
+        self.short_since.is_some_and(|since| since + time <= now)
+    }
 }
 
 /// One partition as its tasks and its messages see it.
@@ -267,7 +331,12 @@ impl Shared {
             lanes,
             share,
             metrics: Metrics::default(),
-            rooms: Mutex::default(),
+            number: fastrand::u64(..),
+            rooms: Mutex::new(Rooms {
+                each: Vec::new(),
+                focus: Focus::new(Instant::now()),
+                homes: None,
+            }),
             moved_at: AtomicU64::new(0),
             since: Instant::now(),
             first: fastrand::usize(..1 << 16),
@@ -288,7 +357,7 @@ impl Shared {
         &self,
         partitions: impl IntoIterator<Item = (u32, PartitionUid)>,
     ) -> Vec<Arc<Station>> {
-        let mut rooms = lock(&self.rooms);
+        let rooms = &mut lock(&self.rooms).each;
         let added: Vec<_> = partitions
             .into_iter()
             .map(|(index, uid)| {
@@ -311,6 +380,7 @@ impl Shared {
             part: Part::default(),
             doubted: None,
             short_since: None,
+            helps_until: None,
         }));
         // One that is added later has nothing, and asks for room when the
         // server says that messages wait.
@@ -328,50 +398,68 @@ impl Shared {
     /// Notes what a partition holds, and how many messages wait there if the
     /// server said so, and moves room to where messages wait.
     fn note(&self, station: &Station, held: usize, waiting: Option<u32>, confirmed: Option<u32>) {
-        let mut rooms = lock(&self.rooms);
-        let Some(room) = room_of(&mut rooms, station) else {
+        let mut guard = lock(&self.rooms);
+        let Rooms { each, focus, homes } = &mut *guard;
+        let Some(room) = room_of(each, station) else {
             return;
         };
-        room.part.held = u32::try_from(held).unwrap_or(u32::MAX);
-        match waiting {
-            // More come at any moment where many came.
-            Some(0) if room.part.waiting > 0 => {
-                room.doubted.get_or_insert_with(Instant::now);
-            }
-            Some(waiting) => {
-                room.part.waiting = waiting;
-                room.doubted = None;
-            }
-            None => {}
-        }
-        match room.part.waiting {
-            0 => room.short_since = None,
-            _ => _ = room.short_since.get_or_insert_with(Instant::now),
-        }
-        if let Some(confirmed) = confirmed {
-            // Only now is what it had before free for others.
-            room.part.room = confirmed;
-            if room.part.held < confirmed {
-                // The server fills it, unless others took what waited there.
-                room.doubted.get_or_insert_with(Instant::now);
-            }
-        }
+        let now = Instant::now();
+        room.note(held, waiting, confirmed, now);
         if self.stopping().is_some() {
             return;
         }
         let moved_at = self.moved_at.load(Ordering::Relaxed);
+        let before = core::mem::replace(homes, focus.homes(each.len(), now));
         // Mostly nothing waits for room, and all of it stays where it is.
-        if moved_at == 0 && rooms.iter().all(|room| room.part.waiting == 0) {
+        if moved_at == 0 && *homes == before && each.iter().all(|room| room.part.waiting == 0) {
             return;
         }
-        let now = Instant::now();
-        for room in rooms.iter_mut() {
+        for room in each.iter_mut() {
             if room.doubted.is_some_and(|since| since + ARRIVES < now) {
                 // The server says so if more waits without room.
                 room.part.waiting = 0;
                 (room.doubted, room.short_since) = (None, None);
             }
         }
+        let since = now.saturating_duration_since(self.since).as_millis();
+        let since = u64::try_from(since).unwrap_or(u64::MAX).max(1);
+        let changes = match *homes {
+            Some(homes) => self.at_home(each, homes, now),
+            None => self.everywhere(each, (moved_at, since), before.is_some(), now),
+        };
+        match changes {
+            Changes::None => return,
+            Changes::Over => return self.moved_at.store(0, Ordering::Relaxed),
+            Changes::Begin(_) => self.moved_at.store(since, Ordering::Relaxed),
+            // From when on it is over does not change.
+            Changes::GoOn(_) => {
+                _ = self
+                    .moved_at
+                    .compare_exchange(0, since, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        }
+        let (Changes::Begin(changes) | Changes::GoOn(changes)) = changes else {
+            return;
+        };
+        for (at, share) in changes {
+            let room = &mut each[at];
+            // The server may believe more from the moment it is told.
+            room.part.room = room.part.room.max(share);
+            if room.station.room.swap(share, Ordering::Relaxed) != share {
+                room.station.changed.notify_one();
+            }
+        }
+    }
+
+    /// The room to change for a consumer that takes messages from everywhere.
+    /// Room moved at the first of two times, and the second is now.
+    fn everywhere(
+        &self,
+        rooms: &[Room],
+        (moved_at, since): (u64, u64),
+        comes_from_home: bool,
+        now: Instant,
+    ) -> Changes {
         // A burst is over before room that moves would help, and what moved is
         // missing where it was.
         let patience = if self.is_patient(rooms.len()) {
@@ -380,9 +468,10 @@ impl Shared {
             Duration::ZERO
         };
         let part = |room: &Room| Part {
-            waiting: match room.short_since {
-                Some(since) if since + patience <= now => room.part.waiting,
-                _ => 0,
+            waiting: if room.is_short_for(patience, now) {
+                room.part.waiting
+            } else {
+                0
             },
             ..room.part
         };
@@ -393,35 +482,45 @@ impl Shared {
                 part.waiting = 0;
             }
         }
-        let since = now.saturating_duration_since(self.since).as_millis();
-        let since = u64::try_from(since).unwrap_or(u64::MAX).max(1);
-        let turn = since / TURN_MS;
-        let first = self.first;
-        let changes = if parts.iter().any(|part| part.waiting > 0) {
-            self.moved_at.store(since, Ordering::Relaxed);
-            let turn = usize::try_from(turn).unwrap_or(0) + first;
-            balance::plan(total, &parts, turn)
-        } else if moved_at == 0 || since < moved_at + TURN_MS {
-            return;
-        } else if let Some(changes) = balance::spread(total, &parts, first) {
-            changes
+        if parts.iter().any(|part| part.waiting > 0) {
+            let turn = usize::try_from(since / TURN_MS).unwrap_or(0) + self.first;
+            Changes::Begin(balance::plan(total, &parts, turn))
+        } else if !comes_from_home && (moved_at == 0 || since < moved_at + TURN_MS) {
+            Changes::None
         } else {
-            self.moved_at.store(0, Ordering::Relaxed);
-            return;
-        };
-        for (at, share) in changes {
-            let room = &mut rooms[at];
-            // The server may believe more from the moment it is told.
-            room.part.room = room.part.room.max(share);
-            if room.station.room.swap(share, Ordering::Relaxed) != share {
-                room.station.changed.notify_one();
+            balance::spread(total, &parts, self.first).map_or(Changes::Over, Changes::GoOn)
+        }
+    }
+
+    /// The room to change for a consumer that looks after some partitions. It
+    /// helps with others where messages wait for long while it has little to
+    /// do.
+    fn at_home(&self, rooms: &mut [Room], homes: Homes, now: Instant) -> Changes {
+        let total = self.settings.max_in_flight;
+        let held: u32 = rooms.iter().map(|room| room.part.held).sum();
+        let own_waits = |(at, room): (usize, &Room)| homes.has(at) && room.part.waiting > 0;
+        let has_time = held < total / 2 && !rooms.iter().enumerate().any(own_waits);
+        let mut need = Vec::new();
+        for (at, room) in rooms.iter_mut().enumerate() {
+            let helps = room.helps_until.is_some_and(|until| now < until);
+            if has_time && (helps || room.is_short_for(LONG, now)) && room.part.waiting > 0 {
+                room.helps_until = Some(now + LONG);
             }
+            if !homes.has(at) && room.helps_until.is_some_and(|until| now < until) {
+                need.push(at);
+            }
+        }
+        let parts: Vec<_> = rooms.iter().map(|room| room.part).collect();
+        match balance::go_home(total, &parts, homes, &need) {
+            Some(changes) => Changes::GoOn(changes),
+            None if need.is_empty() => Changes::Over,
+            None => Changes::None,
         }
     }
 
     /// Notes that none of those that were said to wait came.
     fn none_waits(&self, station: &Station) {
-        if let Some(room) = room_of(&mut lock(&self.rooms), station) {
+        if let Some(room) = room_of(&mut lock(&self.rooms).each, station) {
             room.part.waiting = 0;
             (room.doubted, room.short_since) = (None, None);
         }
@@ -439,8 +538,9 @@ impl Shared {
     /// move, unless they have already.
     fn patience_ends(&self, station: &Station, now: Instant) -> Option<Instant> {
         let mut rooms = lock(&self.rooms);
-        let since = room_of(&mut rooms, station)?.short_since?;
-        Some(since + TURN).filter(|&at| at > now)
+        let patience = if rooms.homes.is_some() { LONG } else { TURN };
+        let since = room_of(&mut rooms.each, station)?.short_since?;
+        Some(since + patience).filter(|&at| at > now)
     }
 
     /// Whether messages are said to wait where there is room for them. The
@@ -450,13 +550,13 @@ impl Shared {
         let waits = |room: &mut Room| {
             room.part.waiting > 0 && held < usize::try_from(room.part.room).unwrap_or(usize::MAX)
         };
-        room_of(&mut lock(&self.rooms), station).is_some_and(waits)
+        room_of(&mut lock(&self.rooms).each, station).is_some_and(waits)
     }
 
     /// Notes that the server believes in no more room than `room`, if that
     /// is news.
     fn confirm(&self, station: &Station, room: u32) {
-        let known = room_of(&mut lock(&self.rooms), station).map(|room| room.part.room);
+        let known = room_of(&mut lock(&self.rooms).each, station).map(|room| room.part.room);
         if known.is_some_and(|known| known != room) {
             let held = station.desk().len();
             self.note(station, held, None, Some(room));
@@ -478,7 +578,7 @@ impl Shared {
             first
         });
         if news {
-            for room in lock(&self.rooms).iter() {
+            for room in &lock(&self.rooms).each {
                 room.station.room.store(0, Ordering::Relaxed);
                 room.station.changed.notify_one();
             }
@@ -509,6 +609,7 @@ impl Shared {
     /// Messages held on all partitions.
     pub(super) fn held(&self) -> usize {
         lock(&self.rooms)
+            .each
             .iter()
             .map(|room| room.station.desk().len())
             .sum()
@@ -722,7 +823,8 @@ impl Attendant {
             self.station.capacity(shared, desk.strangers())
         };
         let lock_ms = u32::try_from(shared.settings.lock.as_millis()).unwrap_or(u32::MAX);
-        let request = ConsumeRequest::new(self.station.uid, shared.uid, capacity, lock_ms);
+        let mut request = ConsumeRequest::new(self.station.uid, shared.uid, capacity, lock_ms);
+        request.member = Some(shared.number);
         let limit = shared.cluster.settings.request_timeout;
         let mut open = conn.subscribe(&request).await?;
         let first = timeout(limit, open.events.recv())
@@ -794,7 +896,13 @@ impl Attendant {
         }
         let push = wire::push::<ConsumePush<'_>>(&frame.meta).map_err(broken)?;
         let messages = unpack(&push, &frame.data, self.station.index).map_err(broken)?;
-        let lock = Duration::from_millis(push.lock_ms.into());
+        if let Some(ConsumerPlace {
+            consumers, place, ..
+        }) = push.place
+        {
+            lock(&self.shared.rooms).focus.stands(place, consumers);
+        }
+        let lock_for = Duration::from_millis(push.lock_ms.into());
         let now = Instant::now();
         let origin = Arc::new(Origin {
             station: Arc::clone(&self.station),
@@ -807,7 +915,7 @@ impl Attendant {
         for (place, (record, delivery)) in messages.into_iter().enumerate() {
             let key = record.key().map(|key| HashVersion::CURRENT.hash(key));
             let id = (record.offset().get(), delivery.attempt);
-            let arrival = desk.arrive(id, key, lock, now, &mut told);
+            let arrival = desk.arrive(id, key, lock_for, now, &mut told);
             let Arrival::New(receipt) = arrival else {
                 continue;
             };
@@ -828,6 +936,9 @@ impl Attendant {
         }
         let held = desk.len();
         drop(desk);
+        if let Ok(partition) = usize::try_from(self.station.index) {
+            lock(&self.shared.rooms).focus.arrived(partition, count);
+        }
         if !arrived.is_empty() {
             // `run` stops this task when the consumer is gone.
             let _ = self.events.send(Event::Messages(arrived));
@@ -1275,6 +1386,9 @@ mod tests {
     use crate::Client;
     use crate::config::Layers;
 
+    /// Messages that keep a consumer busy for a tenth of a second.
+    const BUSY_SPELL: u64 = 1000;
+
     #[test]
     fn a_part_of_the_room_comes_with_its_part_of_the_bytes() {
         assert_eq!(credits(25, 100, 1000), Credits::new(25, 250));
@@ -1296,9 +1410,16 @@ mod tests {
         assert!(matches!(fate(1).await, Err(Error::Closed)));
     }
 
-    /// Others take messages that this consumer was told of, and nobody says so.
     /// A consumer that may hold `max_in_flight` messages of two partitions.
     async fn two_partitions(broker: &Broker, max_in_flight: u32) -> (Shared, Vec<Arc<Station>>) {
+        partitions(broker, max_in_flight, 2).await
+    }
+
+    async fn partitions(
+        broker: &Broker,
+        max_in_flight: u32,
+        partitions: u8,
+    ) -> (Shared, Vec<Arc<Station>>) {
         let client = Client::builder(&broker.url()).environment(false);
         let client = client.connect().await.unwrap();
         let settings = QueueSettings {
@@ -1313,7 +1434,7 @@ mod tests {
             Lanes::None,
             Share::new(client.budget(), max_in_flight, 400),
         );
-        let uids = [3, 4].map(|n| PartitionUid::from_le_bytes([n; 16]));
+        let uids = (0..partitions).map(|n| PartitionUid::from_le_bytes([n + 3; 16]));
         let stations = shared.add((0..).zip(uids));
         (shared, stations)
     }
@@ -1343,6 +1464,75 @@ mod tests {
         assert_eq!(rooms().collect::<Vec<_>>(), [8, 8]);
         shared.note(one, 8, Some(16 * 8), None);
         assert_eq!(rooms().collect::<Vec<_>>(), [8, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_busy_consumer_looks_after_some_partitions_and_helps_with_others() {
+        let broker = Broker::start().await.unwrap();
+        let (shared, stations) = partitions(&broker, 16, 16).await;
+        let rooms = || stations.iter().map(|s| s.room()).collect::<Vec<_>>();
+        let with = |homes: u32, other: u32| {
+            let room = |at| match at {
+                0 => other,
+                4..8 => homes,
+                _ => 0,
+            };
+            (0..16).map(room).collect::<Vec<_>>()
+        };
+        // The server hears of less room before others get it.
+        let confirm = || {
+            for _ in 0..2 {
+                for station in &stations {
+                    shared.confirm(station, station.room());
+                }
+            }
+        };
+        let busy = async || {
+            lock(&shared.rooms).focus.arrived(5, BUSY_SPELL);
+            tokio::time::sleep(Duration::from_millis(101)).await;
+            shared.note(&stations[5], 0, None, None);
+        };
+        busy().await;
+        assert_eq!(rooms(), [1; 16], "it knows of no others");
+        // Four of sixteen are its own, from the fifth on.
+        lock(&shared.rooms).focus.stands(1, 40);
+        busy().await;
+        confirm();
+        assert_eq!(rooms(), with(4, 0));
+
+        // The others look after what waits elsewhere, unless it takes long.
+        let began = Instant::now();
+        shared.note(&stations[0], 0, Some(9), None);
+        let ends = shared.patience_ends(&stations[0], began).unwrap();
+        assert!(ends > began + TURN && ends <= Instant::now() + LONG);
+        while began.elapsed() + Duration::from_millis(150) < LONG {
+            busy().await;
+            assert_eq!(rooms(), with(4, 0));
+        }
+        // It has no time as long as there is enough to do at home.
+        shared.note(&stations[4], 8, None, None);
+        tokio::time::sleep_until(began + LONG + Duration::from_millis(1)).await;
+        busy().await;
+        assert_eq!(rooms(), with(4, 0), "it holds half of what it may");
+        shared.note(&stations[4], 0, Some(1), None);
+        assert_eq!(rooms(), with(4, 0), "messages wait at home");
+        lock(&shared.rooms).each[4].part.waiting = 0;
+        shared.note(&stations[4], 0, None, None);
+        confirm();
+        assert_eq!(rooms(), with(2, 8));
+        // It goes on for a while after the last message.
+        shared.none_waits(&stations[0]);
+        assert_eq!(rooms(), with(2, 8));
+        lock(&shared.rooms).each[0].helps_until = Some(Instant::now());
+        shared.note(&stations[0], 0, None, None);
+        confirm();
+        assert_eq!(rooms(), with(4, 0));
+
+        // Who has less to do takes messages from everywhere again.
+        tokio::time::sleep(LONG + Duration::from_millis(1)).await;
+        shared.note(&stations[5], 0, None, None);
+        confirm();
+        assert_eq!(rooms(), [1; 16]);
     }
 
     #[tokio::test]
@@ -1390,7 +1580,8 @@ mod tests {
         }
         assert!(!shared.doubts(one));
         shared.note(one, 4, None, Some(4));
-        let waiting = |station| room_of(&mut lock(&shared.rooms), station).map(|r| r.part.waiting);
+        let waiting =
+            |station| room_of(&mut lock(&shared.rooms).each, station).map(|r| r.part.waiting);
         assert_eq!((waiting(one), waiting(two)), (Some(50), Some(0)));
 
         // Both get as much again once nothing waits, and it is time to move

@@ -40,7 +40,7 @@ They agree on two things: work gathers behind work that is under way and not beh
 - **A linger by default for every batch.** It takes the same work off the clients and costs every message that comes alone its whole length. The producer keeps `linger_ms` for whoever wants that.
 - **Only one batch under way for each partition.** It gathers more the slower the disk is, without a clock. A batch that just missed the one before it then waits a whole round trip, which over a long distance is far more than a millisecond.
 - **Whole batches to one consumer.** It takes the least work. With handlers that take long, the batch decides who waits, and the number of messages a producer had at hand is no measure of that.
-- **Each consumer on some of the partitions only.** This takes most off a group with many more consumers than partitions, whose 64 consumers now attach to 16 partitions each. It needs an assignment and moves it when consumers come and go. It stays possible on top of this decision, for the server knows every attachment. The rate at which latency still rises, about 200,000 messages a second on this machine, is where it would help.
+- **Each consumer on some of the partitions only.** This takes most off a group with many more consumers than partitions, whose 64 consumers now attach to 16 partitions each. It needs an assignment and moves it when consumers come and go. It stays possible on top of this decision, for the server knows every attachment. The rate at which latency still rises, about 200,000 messages a second on this machine, is where it would help. [ADR 0023](0023-quick-consumers-on-fewer-partitions.md) does this, without an assignment.
 
 ## Consequences
 
