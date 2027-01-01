@@ -24,7 +24,7 @@ deras-compare-share = { path = "share" }
 fastrand = "2"
 futures-util = "0.3.34"
 hdrhistogram = "7"
-jiff = "0.2"
+jiff = "1.1"
 lapin = { version = "4.13.1", default-features = false, features = ["tokio"] }
 pulsar = { version = "6.9.1", default-features = false, features = ["tokio-rustls-runtime"] }
 rabbitmq-stream-client = "0.11.0"
