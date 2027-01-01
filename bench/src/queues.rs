@@ -60,28 +60,6 @@ struct Row {
     cpus: Option<Spread>,
     memory: Option<Spread>,
     limited: bool,
-    again: bool,
-}
-
-impl Row {
-    fn name(&self) -> String {
-        let again = if self.again { " ‡" } else { "" };
-        format!("{}{again}", self.id.name())
-    }
-}
-
-/// Which rows were measured later than the others.
-fn again(results: &Results) -> Option<String> {
-    let again = results.again.as_ref()?;
-    let systems: Vec<_> = again.systems.iter().map(|id| id.name()).collect();
-    Some(format!(
-        "\n‡ {} were measured again later on {}, by turns on the same machine and by the same rules, after \
-         queues in Deras got faster: this is Deras at commit `{}`. {}\n",
-        list(&systems),
-        again.day,
-        again.commit,
-        again.before,
-    ))
 }
 
 fn rows(results: &Results, mode: Mode) -> Vec<Row> {
@@ -111,7 +89,6 @@ fn rows(results: &Results, mode: Mode) -> Vec<Row> {
             read_p99: Spread::of(timed, |run| run.end_to_end.p99),
             cpus: Spread::of(&paced, |run| run.server_cpus),
             memory: Spread::of(&free, |run| run.memory_mib as f64),
-            again: (results.again.as_ref()).is_some_and(|again| again.systems.contains(&setup.id)),
             limited: busy.is_some_and(|busy| busy.middle > cpus(&results.load_cpus) * BUSY),
         });
     }
@@ -132,16 +109,16 @@ fn ms(number: f64) -> String {
     }
 }
 
-fn table(out: &mut String, rows: &[Row]) {
+fn table(out: &mut String, results: &Results, rows: &[Row]) {
     out.push_str(
-        "| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory |\n\
-         | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory | Measured |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for row in rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} | {} MiB |",
-            row.name(),
+            "| {} | {} | {} | {} | {} | {} | {} | {} MiB | {} |",
+            row.id.name(),
             shown(row.speed, "thousand/s") + mark(row.limited),
             middle(row.ack_p50, ms),
             middle(row.ack_p99, ms),
@@ -149,6 +126,7 @@ fn table(out: &mut String, rows: &[Row]) {
             middle(row.read_p99, ms),
             middle(row.cpus, |cpus| format!("{cpus:.2}")),
             middle(row.memory, |mib| format!("{mib:.0}")),
+            results.measured(row.id),
         );
     }
     out.push_str(&notes(rows));
@@ -254,16 +232,12 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          weight = 15\n\
          +++\n\n\
          <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->\n\n\
-         {WORKERS} workers take messages of 1 KiB from one queue and acknowledge each by itself. The same load on the same machine, one system at a time, measured on {} with Deras at commit `{}`.",
-        about.day, about.commit,
+         {WORKERS} workers take messages of 1 KiB from one queue and acknowledge each by itself. The same load on the same machine, one system at a time, measured on {}.{}",
+        about.day,
+        results.said_later(),
     );
     if let Some(note) = &results.note {
         let _ = write!(out, " {note}");
-    }
-    if results.again.is_some() {
-        out.push_str(
-            " Rows marked ‡ are from later runs; the ones with rising rates, a backlog and a killed server are not.",
-        );
     }
     let _ = write!(
         out,
@@ -287,8 +261,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         &mut out,
         speeds(scene, "Messages the workers finish in a second"),
     );
-    table(&mut out, &synced);
-    out.extend(again(results));
+    table(&mut out, results, &synced);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "5,000");
     trials(&mut out, scene);
@@ -305,8 +278,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         &mut out,
         speeds(scene, "Messages the workers finish in a second"),
     );
-    table(&mut out, &relaxed);
-    out.extend(again(results));
+    table(&mut out, results, &relaxed);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "5,000");
     trials(&mut out, scene);
@@ -462,28 +434,29 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
     let _ = write!(
         out,
         "As a work queue, with {WORKERS} workers that acknowledge each message by itself:\n\n{pictures}\n\
-         | System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |\n\
-         |---|---|---|---|\n",
+         | System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s | Measured |\n\
+         |---|---|---|---|---|\n",
     );
     let rows = rows(results, Mode::Synced);
     for row in &rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} |",
-            row.name(),
+            "| {} | {} | {} | {} | {} |",
+            row.id.name(),
             middle(row.speed, |speed| format!("{speed:.1} thousand/s")) + mark(row.limited),
             middle(row.read_p50, ms),
             middle(row.read_p99, ms),
+            results.measured(row.id),
         );
     }
     out.push_str(&notes(&rows));
-    out.extend(again(results));
     let _ = write!(
         out,
-        "\nMeasured on {} on the same machine, every message on the disk before it is acknowledged. \
+        "\nMeasured on {} on the same machine, every message on the disk before it is acknowledged.{} \
          [Work queues compared]({LINK}) has the settings, the results without that sync, and what did better \
          than Deras.\n\n{END}{after}",
-        results.about.day
+        results.about.day,
+        results.said_later(),
     );
     Ok(out)
 }
@@ -491,7 +464,7 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::results::{Again, Percentiles, Which};
+    use crate::results::{Later, Percentiles, Which};
     use crate::series::{Second, csv};
 
     fn run(system: Id, workload: &str, rate: f64) -> Run {
@@ -593,27 +566,21 @@ mod tests {
     }
 
     #[test]
-    fn what_was_measured_again_is_marked() {
+    fn a_later_deras_is_told_apart() {
         let mut results = results();
-        assert_eq!(again(&results), None);
-        results.again = Some(Again {
+        assert_eq!(results.said_later(), "");
+        results.later = Some(Later {
             day: "2027-01-02".to_owned(),
             commit: "abc1234".to_owned(),
-            systems: vec![Id::Deras, Id::Kafka],
-            before: "Before, it was less.".to_owned(),
         });
         let readme = readme(&format!("{BEGIN}{END}"), &results, "").unwrap();
-        for shown in ["| Apache Kafka ‡ |", "| Deras ‡ |", "| NATS JetStream |"] {
-            assert!(readme.contains(shown), "{shown}: {readme}");
-        }
         assert!(
-            readme.contains("measured again later on 2027-01-02"),
+            readme.contains("by itself on 2027-01-02 at commit `abc1234`"),
             "{readme}"
         );
-        assert!(
-            readme.contains("`abc1234`. Before, it was less."),
-            "{readme}"
-        );
+        assert!(readme.contains("| `abc1234`, 1970-01-01 |"), "{readme}");
+        let others = results.measured(Id::Kafka);
+        assert!(readme.contains(&format!("| {others} |")), "{readme}");
     }
 
     #[test]

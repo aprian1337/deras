@@ -31,7 +31,7 @@ The targets follow from the design:
 - **The disk does not stop a core.** While one partition is being written and synced, its core works on the others. What arrives for that partition meanwhile shares its next sync, so a slower disk makes for larger writes, not for more of them.
 - **Write once.** A partition's log is also its replication log, so data is not copied into a second log for consensus.
 - **No allocation on the hot path.** Buffers are sized when a shard starts, and nothing is allocated per message.
-- **Fixed memory.** Caches, requests under way and answers not sent yet each have a limit per core. A slow consumer or a slow disk makes the node take in less, not grow.
+- **Bounded memory.** Caches, requests under way and answers not sent yet each have a limit per core. The node holds what consumers have yet to read, so it grows while they are behind, up to that limit and no further.
 
 ## What small commits cost
 

@@ -213,25 +213,26 @@ pub fn middle(spread: Option<Spread>, number: impl Fn(f64) -> String) -> String 
 const SINGLE: &str = "Every system ran as a single node without replicas. Most of them are made to run as a \
     cluster that keeps three copies, and these numbers do not show how they do there.";
 
-/// Goes, and the memory in the tables with it, once a newer build is measured.
-pub const DERAS_MEMORY: &str = "**Deras** writes past the page cache and keeps the newest messages itself. The \
-    builds measured here fill the room for them, 1.5 GiB of the 8 GiB a server gets, and then keep it. So their \
-    memory climbs until it is full, however close the consumers are. Newer builds [keep what consumers have yet to \
-    read](@/docs/how-it-works/storage.md): with 100,000 messages a second they stayed below 230 MiB for two \
-    minutes, where the builds before took 1.6 GiB.";
+pub const DERAS_MEMORY: &str = "**Deras** writes past the page cache and holds the newest messages itself: what its \
+    consumers [have yet to read](@/docs/how-it-works/storage.md), and 64 MiB for each shard in any case. So its memory \
+    climbs while consumers fall behind, as they do when producers send all they can, and is flat while they keep up. \
+    It is at most a quarter of what the server gets (`storage.cache_bytes`).";
 
 const LIMITED: &str =
     "† The producers and consumers used all of their CPUs, so the server can do more than this.";
 
-fn table(out: &mut String, rows: &[Row]) {
-    out.push_str("| System | 1 KiB messages | 100 byte messages |\n| --- | --- | --- |\n");
+fn table(out: &mut String, results: &Results, rows: &[Row]) {
+    out.push_str(
+        "| System | 1 KiB messages | 100 byte messages | Measured |\n| --- | --- | --- | --- |\n",
+    );
     for row in rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} |",
+            "| {} | {} | {} | {} |",
             row.id.name(),
             shown(row.large, "MB/s") + mark(row.limited[0]),
             rate(row.small) + mark(row.limited[1]),
+            results.measured(row.id),
         );
     }
     if rows.iter().any(|row| row.limited.contains(&true)) {
@@ -317,8 +318,9 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          weight = 14\n\
          +++\n\n\
          <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->\n\n\
-         The same load on the same machine, one system at a time, measured on {} with Deras at commit `{}`.",
-        about.day, about.commit,
+         The same load on the same machine, one system at a time, measured on {}.{}",
+        about.day,
+        results.said_later(),
     );
     if let Some(note) = &results.note {
         let _ = write!(out, " {note}");
@@ -343,7 +345,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         mode: Mode::Synced,
     };
     show(&mut out, speeds(scene, "Throughput with 1 KiB messages"));
-    table(&mut out, &synced);
+    table(&mut out, results, &synced);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "10,000");
     cost(&mut out, &synced);
@@ -360,7 +362,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         ..scene
     };
     show(&mut out, speeds(scene, "Throughput with 1 KiB messages"));
-    table(&mut out, &relaxed);
+    table(&mut out, results, &relaxed);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "10,000");
     cost(&mut out, &relaxed);
@@ -784,19 +786,20 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
     );
     out.push_str(pictures);
     out.push_str(
-        "\n| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |\n\
-         |---|---|---|---|---|\n",
+        "\n| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s | Measured |\n\
+         |---|---|---|---|---|---|\n",
     );
     let rows = rows(results, Mode::Synced);
     for row in &rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} |",
             row.id.name(),
             middle(row.large, |mb| format!("{} MB/s", short(mb))) + mark(row.limited[0]),
             middle(row.small, |rate| format!("{}/s", thousands(rate))) + mark(row.limited[1]),
             middle(row.ack_p50, |ms| format!("{} ms", short(ms))),
             middle(row.ack_p99, |ms| format!("{} ms", short(ms))),
+            results.measured(row.id),
         );
     }
     let limited = rows.iter().any(|row| row.limited.contains(&true));
@@ -823,10 +826,11 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
     };
     let _ = write!(
         out,
-        "\n{note}{faster}{SINGLE} Measured on {} on a small virtual machine. [Compared with other brokers]({LINK}) has the \
+        "\n{note}{faster}{SINGLE} Measured on {} on a small virtual machine.{} [Compared with other brokers]({LINK}) has the \
          versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and \
          what did better than Deras.\n\n{END}{after}",
-        results.about.day
+        results.about.day,
+        results.said_later(),
     );
     Ok(out)
 }
