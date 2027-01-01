@@ -36,7 +36,9 @@ producer ──▶ check the batch ──▶ add it to the group ──▶ write
 
 A sync to the disk takes from tens of microseconds to milliseconds, and it costs the same for one message as for a thousand. So whatever arrives while one is running goes out together in the next. Nothing waits for a timer: a lone message is written at once, and under load the groups grow by themselves.
 
-The active segment is written with direct I/O, past the operating system's page cache. The node keeps its own cache of the newest messages, with a fixed size, so readers that keep up are served from memory and the memory a node takes does not depend on how much it stores. Readers that are further behind read from the files, beside the writes and never in front of them.
+The active segment is written with direct I/O, past the operating system's page cache. The node keeps its own cache of the newest messages, so readers that keep up are served from memory. Readers that are further behind read from the files, beside the writes and never in front of them.
+
+The cache takes a quarter of the memory the process may use, unless [`storage.cache_bytes`](@/docs/reference/configuration.md) says otherwise. Its size decides how far behind a reader may be before the disk has to help: with 4 GiB and 500 MB of messages a second, about six seconds. The memory a node takes does not depend on how much it stores.
 
 When a batch counts as written is a setting of the stream:
 

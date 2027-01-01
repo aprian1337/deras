@@ -507,15 +507,18 @@ fn panic_writes_a_crash_record_that_the_next_start_reports() {
 /// number is also in the documentation of the node runtime.
 #[test]
 fn the_log_says_how_much_memory_caches_and_buffers_take() {
-    let (server, dir) = Server::start("memory-line", 2, &[]);
+    let env = [("DERAS_STORAGE_CACHE_BYTES", "268435456")];
+    let (server, dir) = Server::start("memory-line", 2, &env);
     assert!(
         server
             .log
             .iter()
-            .any(|l| l == "[main] caches and buffers take up to 606 MiB, 303 MiB on each shard"),
+            .any(|l| l == "[main] caches and buffers take up to 600 MiB, 300 MiB on each shard"),
         "{:#?}",
         server.log
     );
+    let holds = "[main] caches hold up to 256 MiB of messages";
+    assert!(server.log.iter().any(|l| l == holds), "{:#?}", server.log);
     drop(server);
     std::fs::remove_dir_all(dir).unwrap();
 }

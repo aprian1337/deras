@@ -39,6 +39,7 @@ pub mod fuzzing;
 pub mod io_profile;
 mod listen;
 mod log;
+mod memory;
 mod notify;
 #[cfg(target_os = "linux")]
 mod open_files;
@@ -160,6 +161,7 @@ fn with_config(
         env: &env,
         flags: &args.flags,
         cores,
+        memory: memory::available(),
     };
     match config::load(&inputs) {
         Ok(loaded) => {
@@ -253,7 +255,15 @@ fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
-    let each = engine::DataConfig::DEFAULT.memory_bytes() >> 20;
+    let each = node.data().memory_bytes() >> 20;
+    let caches = match loaded.config.cache.value {
+        config::CacheSize::Auto => format!(" ({})", config::cache_reason(node)),
+        config::CacheSize::Bytes(_) => String::new(),
+    };
+    log::line(&format!(
+        "caches hold up to {} MiB of messages{caches}",
+        node.cache_bytes >> 20
+    ));
     log::line(&format!(
         "caches and buffers take up to {} MiB, {each} MiB on each shard",
         each * node.shards

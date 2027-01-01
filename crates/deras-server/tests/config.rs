@@ -216,7 +216,10 @@ fn show_effective_names_every_source() {
             "--drain-timeout",
             "250",
         ],
-        &[("DERAS_RUNTIME_DRIVER", "polling")],
+        &[
+            ("DERAS_RUNTIME_DRIVER", "polling"),
+            ("DERAS_STORAGE_CACHE_BYTES", "268435456"),
+        ],
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     insta::assert_snapshot!(text(&out.stdout), @r#"
@@ -236,6 +239,7 @@ fn show_effective_names_every_source() {
     [storage]
     disk_reserve_percent = 5  # default
     disk_check_interval_ms = 1000  # default
+    cache_bytes = 268435456  # environment variable DERAS_STORAGE_CACHE_BYTES
     scrub_bytes_per_sec = 8388608  # default
     "#);
 
@@ -498,7 +502,7 @@ fn show_prints_json_on_request() {
     assert_eq!(doc["effective"], true);
     assert_eq!(doc["file"], serde_json::Value::Null);
     let options = doc["options"].as_array().unwrap();
-    assert_eq!(options.len(), 9);
+    assert_eq!(options.len(), 10);
     let shards = &options[2];
     assert_eq!(shards["key"], "runtime.shards");
     assert!(shards["value"].is_u64(), "{shards}");

@@ -58,6 +58,7 @@ drain_timeout_ms = 5000
 [storage]
 disk_reserve_percent = 5
 disk_check_interval_ms = 1000
+cache_bytes = "auto"
 scrub_bytes_per_sec = 8388608
 ```
 
@@ -155,6 +156,18 @@ Longest time between two readings of the data disk's free space. Each shard also
 | Default | `1000` |
 | Accepts | a whole number of milliseconds from 1 to 3600000 |
 | Environment | `DERAS_STORAGE_DISK_CHECK_INTERVAL_MS` |
+| Flag | none |
+
+## `storage.cache_bytes`
+
+Memory that holds messages for consumers, for all shards together. Three quarters of it hold the newest messages, so consumers that are close to the end of a stream read nothing from the disk, and a quarter holds what was read of older ones. `"auto"` takes a quarter of the memory the process may use, which respects cgroup limits, or 128 MiB for each shard where the system does not say how much that is. Give a machine that runs nothing else more, such as half of its memory. It fills as messages arrive and is then kept. The node writes and reads past the page cache of the system, so this is all the memory its messages take once they are on the disk.
+
+| | |
+|---|---|
+| Type | integer or "auto" |
+| Default | `"auto"` |
+| Accepts | "auto" or a whole number of bytes, at least 16 MiB for each shard |
+| Environment | `DERAS_STORAGE_CACHE_BYTES` |
 | Flag | none |
 
 ## `storage.scrub_bytes_per_sec`
