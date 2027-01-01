@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE.parent))
 
 import nightly as N
 
-RUN = "https://github.com/aprian1337/deras/actions/runs/{}"
+RUN = "https://github.com/deras-io/deras/actions/runs/{}"
 
 
 def quiet(function, *args, **kwargs):
@@ -379,7 +379,7 @@ class Report(unittest.TestCase):
         self.assertEqual(issue["title"], "Nightly simulation: seeds break an invariant")
         self.assertIn("cargo xtask sim --seed 7", issue["body"])
         self.assertEqual(issue["labels"], ["bug", "area/simulation"])
-        self.assertIn("https://github.com/aprian1337/deras/blob/main/CONTRIBUTING.md#nightly-runs", issue["body"])
+        self.assertIn("https://github.com/deras-io/deras/blob/main/CONTRIBUTING.md#nightly-runs", issue["body"])
 
         # The same seed fails again (replayed) and a new one turns up: same issue, updated.
         night(gh, plan(date="2026-12-17"), [sim_result(1, [7, 107]), sim_result(2), fuzz_result()], run=2)

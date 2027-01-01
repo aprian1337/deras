@@ -295,7 +295,7 @@ jobs:
             tar -xf "release/deras-cli-$arch-unknown-linux-gnu.tar.xz" -C "$RUNNER_TEMP/$arch" --strip-components 1
           done
           if [ -n "$TAG" ]; then
-            image=ghcr.io/aprian1337/deras
+            image=ghcr.io/deras-io/deras
             tags=(--tag "$image:${TAG#v}" --tag "$image:latest")
             docker login ghcr.io --username "$ACTOR" --password-stdin <<< "$GH_TOKEN"
             cosign login ghcr.io --username "$ACTOR" --password-stdin <<< "$GH_TOKEN"

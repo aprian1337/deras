@@ -10,7 +10,7 @@ This is the design that Deras is built towards:
 
 ![The architecture of Deras. Clients connect over the Deras protocol, the Kafka protocol, MQTT, HTTP or the console to a cluster of nodes that all run the same binary. In a node, a control plane stands beside a data plane with one thread for each core, and each core has its own connections, partitions, cache and part of the log. Each partition has a leader on one node and followers on the others, kept equal by Raft, and older segments move to object storage. Below, one log is read as a stream by consumer groups and as a queue by workers.](@/diagrams/architecture.svg)
 
-> One node of this works today, with the log, streams, partitions, subjects, live tail, queues and consumer groups, from the command line and the Rust SDK. The [roadmap](https://github.com/aprian1337/deras/blob/main/PLAN.md#11-roadmap) says when the rest arrives.
+> One node of this works today, with the log, streams, partitions, subjects, live tail, queues and consumer groups, from the command line and the Rust SDK. The [roadmap](https://github.com/deras-io/deras/blob/main/PLAN.md#11-roadmap) says when the rest arrives.
 
 ## The Deras Log
 

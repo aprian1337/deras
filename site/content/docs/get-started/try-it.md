@@ -14,7 +14,7 @@ Build Deras yourself to run its simulator and its tests, or to try what has not 
 ## Clone and build
 
 ```sh
-git clone https://github.com/aprian1337/deras.git
+git clone https://github.com/deras-io/deras.git
 cd deras
 cargo build
 ```
@@ -72,8 +72,8 @@ This runs formatting, clippy, the tests, and the doc tests. When it passes local
 
 ## Make a first change
 
-1. Pick an issue labeled [good first issue](https://github.com/aprian1337/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start.
+1. Pick an issue labeled [good first issue](https://github.com/deras-io/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start.
 2. Comment on the issue so nobody else picks it up.
-3. Follow [CONTRIBUTING.md](https://github.com/aprian1337/deras/blob/main/CONTRIBUTING.md) for commits and pull requests.
+3. Follow [CONTRIBUTING.md](https://github.com/deras-io/deras/blob/main/CONTRIBUTING.md) for commits and pull requests.
 
 Questions are welcome on the issue itself, or in a new issue if none fits.

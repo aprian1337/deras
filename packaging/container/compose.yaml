@@ -12,7 +12,7 @@ name: deras
 
 services:
   deras:
-    image: ${DERAS_IMAGE:-ghcr.io/aprian1337/deras:latest}
+    image: ${DERAS_IMAGE:-ghcr.io/deras-io/deras:latest}
     restart: unless-stopped
     # There is no authentication yet: only programs on this machine reach the
     # node. Services in this file reach it as deras://deras:7400.

@@ -64,7 +64,7 @@ Where a skill's general advice conflicts with this file or `PLAN.md`, this file 
 
 ### Issue tracker
 
-GitHub Issues on `aprian1337/deras`, grouped by milestones that match `PLAN.md` section 11. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `deras-io/deras`, grouped by milestones that match `PLAN.md` section 11. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

@@ -10,7 +10,7 @@ use testcontainers::core::{ContainerPort, ImageSelection, WaitFor};
 use testcontainers::{ContainerAsync, Image};
 
 /// The image, without its tag.
-pub const NAME: &str = "ghcr.io/aprian1337/deras";
+pub const NAME: &str = "ghcr.io/deras-io/deras";
 /// The port clients connect to, inside the container. It is a random one on
 /// the host; [`url`] looks it up.
 pub const PORT: ContainerPort = ContainerPort::Tcp(7400);

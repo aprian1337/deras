@@ -2386,7 +2386,7 @@ Beyond that:
 - **Nothing about hours of load.** The runs are short and end before the disk gets slower. Over hours, every system that writes more than the disk can keep up with comes down to what it can.
 - **The disk is unusually quick to sync.** On one that takes milliseconds, the first table would look different, most of all for systems that sync more often.
 - **Clients differ.** Each has its own way to batch, and the one for RocketMQ was written for this. Another client can give another result.
-- **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system is set up worse than it could be, [say so](https://github.com/aprian1337/deras/issues).
+- **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).
 
 ## Run it yourself
 
