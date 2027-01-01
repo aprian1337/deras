@@ -3,8 +3,8 @@
   <text class="b" x="97" y="20.2" text-anchor="middle">Deras SDK</text>
   <text class="s" x="97" y="37.7" text-anchor="middle">TCP, QUIC</text>
   <rect class="box" x="206" y="0" width="194" height="48" rx="8"/>
-  <text class="b" x="303" y="20.2" text-anchor="middle">Kafka clients</text>
-  <text class="s" x="303" y="37.7" text-anchor="middle">Kafka protocol</text>
+  <text class="b" x="303" y="20.2" text-anchor="middle">Kafka, RabbitMQ</text>
+  <text class="s" x="303" y="37.7" text-anchor="middle">their own protocols</text>
   <rect class="box" x="0" y="56" width="194" height="48" rx="8"/>
   <text class="b" x="97" y="76.2" text-anchor="middle">Devices</text>
   <text class="s" x="97" y="93.7" text-anchor="middle">MQTT</text>

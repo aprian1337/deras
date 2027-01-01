@@ -5,8 +5,8 @@
   <path class="flow" d="M62.4 57L62.4 73"/>
   <path class="tip" d="M62.4 80L58.4 73L66.4 73ZM62.4 50L66.4 57L58.4 57Z"/>
   <rect class="box" x="136.8" y="0" width="124.8" height="48" rx="8"/>
-  <text class="b" x="199.2" y="20.2" text-anchor="middle">Kafka clients</text>
-  <text class="s" x="199.2" y="37.7" text-anchor="middle">Kafka protocol</text>
+  <text class="b" x="199.2" y="20.2" text-anchor="middle">Kafka, RabbitMQ</text>
+  <text class="s" x="199.2" y="37.7" text-anchor="middle">their own protocols</text>
   <path class="flow" d="M199.2 57L199.2 73"/>
   <path class="tip" d="M199.2 80L195.2 73L203.2 73ZM199.2 50L203.2 57L195.2 57Z"/>
   <rect class="box" x="273.6" y="0" width="124.8" height="48" rx="8"/>
