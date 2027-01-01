@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 352">
+  <rect class="box" x="104" y="0" width="132" height="44" rx="8"/>
+  <text class="b" x="170" y="26.8" text-anchor="middle">Ready</text>
+  <rect class="mark" x="104" y="136" width="132" height="56" rx="8"/>
+  <text class="b on" x="170" y="160.2" text-anchor="middle">Locked</text>
+  <text class="s on" x="170" y="177.7" text-anchor="middle">for one consumer</text>
+  <rect class="done" x="104" y="296" width="132" height="44" rx="8"/>
+  <text class="b" x="170" y="322.8" text-anchor="middle">Done</text>
+  <rect class="box" x="278" y="136" width="122" height="56" rx="8"/>
+  <text class="b" x="339" y="160.2" text-anchor="middle">Waiting</text>
+  <text class="s" x="339" y="177.7" text-anchor="middle">1 s, 2 s, 4 s …</text>
+  <rect class="night" x="268" y="296" width="132" height="56" rx="8"/>
+  <text class="b inv" x="334" y="320.2" text-anchor="middle">Dead letters</text>
+  <text class="s inv" x="334" y="337.7" text-anchor="middle">kept, with a reason</text>
+  <path class="flow" d="M170 44L170 127"/>
+  <path class="tip" d="M170 134L166 127L174 127Z"/>
+  <text class="s" x="178" y="82">handed out,</text>
+  <text class="s" x="178" y="98">one try used</text>
+  <path class="flow" d="M170 192L170 287"/>
+  <path class="tip" d="M170 294L166 287L174 287Z"/>
+  <text class="m" x="162" y="250" text-anchor="end">ack</text>
+  <path class="flow" d="M236 164L269 164"/>
+  <path class="tip" d="M276 164L269 168L269 160Z"/>
+  <text class="m" x="256" y="156" text-anchor="middle">nack</text>
+  <path class="flow" d="M339 136L339 30Q339 22 331 22L245 22"/>
+  <path class="tip" d="M238 22L245 18L245 26Z"/>
+  <text class="s" x="331" y="82" text-anchor="end">after</text>
+  <text class="s" x="331" y="98" text-anchor="end">the wait</text>
+  <path class="flow" d="M214 192L214 218Q214 226 222 226L326 226Q334 226 334 234L334 287"/>
+  <path class="tip" d="M334 294L330 287L338 287Z"/>
+  <text class="s" x="222" y="246">rejected, or</text>
+  <text class="s" x="222" y="262">out of tries</text>
+  <path class="flow" d="M104 164L64 164Q56 164 56 156L56 30Q56 22 64 22L95 22"/>
+  <path class="tip" d="M102 22L95 26L95 18Z"/>
+  <text class="s" x="48" y="82" text-anchor="end">lock</text>
+  <text class="s" x="48" y="98" text-anchor="end">runs out</text>
+</svg>

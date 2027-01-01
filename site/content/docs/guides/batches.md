@@ -59,7 +59,9 @@ The consumer holds enough messages for two full batches for each handler. If man
 
 ## When one message is bad
 
-A handler that returns an error does not say which message caused it. The consumer finds out: it gives the handler one of them by itself and then the others in halves, at once, until one fails by itself. Only that message counts as failed. It comes again after the queue's [wait](@/docs/guides/retries.md#choose-the-waits), and goes to the [dead letters](@/docs/guides/dead-letters.md) after `max_deliveries` tries. The others are done. For one bad message among 500 that takes at most 20 calls.
+A handler that returns an error does not say which message caused it. The consumer finds out: it gives the handler one of them by itself and then the others in halves, at once, until one fails by itself. Only that message counts as failed. It comes again after the queue's [wait](@/docs/guides/retries.md#choose-the-waits), and goes to the [dead letters](@/docs/guides/dead-letters.md) after `max_deliveries` tries. The others are done. For one bad message among 500 that takes at most 20 calls. Here it is the seventh of nine:
+
+![A handler fails on a batch of nine messages. The first message by itself goes well. Of the others in halves, 2 to 5 go well and 6 to 9 fail. Of those, 6 and 7 fail and 8 and 9 go well. By themselves, 6 goes well and 7 fails, so only 7 is to blame.](@/diagrams/batches-search.svg)
 
 If two messages in a row fail by themselves before any goes well, the cause is most likely not a message. The search ends, and all of them wait for their next try.
 

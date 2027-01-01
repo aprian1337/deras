@@ -10,11 +10,7 @@ Messages in one partition are read in the order they were written, by every read
 
 A stream is split into partitions so that more than one core, and later more than one node, can work on it. Each partition is a log of its own, served by exactly one shard of the node, with no lock and nothing to agree on with the others. That is what makes order within a partition cheap, and order across partitions impossible to promise.
 
-```text
-                    partition 0   0  1  2  3  ▶ new messages
-key "ana"  ─hash─▶  partition 1   0  1  2  ▶
-key "bo"   ─hash─▶  partition 2   0  1  2  3  4  ▶
-```
+![The keys ana and bo are hashed. The hash sends the message with the key ana to the end of partition 1 and the one with the key bo to the end of partition 2. Each partition numbers its own messages from 0.](@/diagrams/partitions.svg)
 
 The number of a message within its partition is its **offset**. Offsets start at 0, go up by one, and never change or repeat. A partition and an offset name one message for as long as it is kept.
 

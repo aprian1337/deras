@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 262">
+  <text class="mb" x="0" y="14">orders</text>
+  <text class="s" x="400" y="14" text-anchor="end">one log, kept once</text>
+  <rect class="box" x="0" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="15.8" y="42.1" text-anchor="middle">0</text>
+  <rect class="box" x="33.5" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="49.2" y="42.1" text-anchor="middle">1</text>
+  <rect class="box" x="67" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="82.8" y="42.1" text-anchor="middle">2</text>
+  <rect class="box" x="100.5" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="116.2" y="42.1" text-anchor="middle">3</text>
+  <rect class="box" x="134" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="149.8" y="42.1" text-anchor="middle">4</text>
+  <rect class="box" x="167.5" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="183.2" y="42.1" text-anchor="middle">5</text>
+  <rect class="box" x="201" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="216.8" y="42.1" text-anchor="middle">6</text>
+  <rect class="box" x="234.5" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="250.2" y="42.1" text-anchor="middle">7</text>
+  <rect class="box" x="268" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="283.8" y="42.1" text-anchor="middle">8</text>
+  <rect class="box" x="301.5" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="317.2" y="42.1" text-anchor="middle">9</text>
+  <rect class="box" x="335" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="350.8" y="42.1" text-anchor="middle">10</text>
+  <rect class="box" x="368.5" y="24" width="31.5" height="28" rx="3"/>
+  <text class="n" x="384.2" y="42.1" text-anchor="middle">11</text>
+  <text class="m" x="0" y="86">billing</text>
+  <text class="s" x="400" y="86" text-anchor="end">2 consumers</text>
+  <rect class="done" x="0" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="33.5" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="67" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="100.5" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="134" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="167.5" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="201" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="234.5" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="268" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="301.5" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="335" y="95" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="368.5" y="95" width="31.5" height="16" rx="3"/>
+  <text class="m" x="0" y="138">shipping</text>
+  <text class="s" x="400" y="138" text-anchor="end">8 consumers</text>
+  <rect class="done" x="0" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="33.5" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="67" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="100.5" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="134" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="167.5" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="201" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="234.5" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="268" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="301.5" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="335" y="147" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="368.5" y="147" width="31.5" height="16" rx="3"/>
+  <text class="m" x="0" y="190">mail-eu</text>
+  <text class="s" x="400" y="190" text-anchor="end">1 consumer, only orders.eu.&gt;</text>
+  <rect class="done" x="0" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="33.5" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="67" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="100.5" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="134" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="167.5" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="201" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="234.5" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="mark" x="268" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="301.5" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="gone" x="335" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="box" x="368.5" y="199" width="31.5" height="16" rx="3"/>
+  <rect class="done" x="0" y="239" width="12" height="12" rx="2"/>
+  <text class="s" x="18" y="249">done</text>
+  <rect class="mark" x="64" y="239" width="12" height="12" rx="2"/>
+  <text class="s" x="82" y="249">with a consumer</text>
+  <rect class="box" x="186" y="239" width="12" height="12" rx="2"/>
+  <text class="s" x="204" y="249">still to come</text>
+  <rect class="gone" x="292" y="239" width="12" height="12" rx="2"/>
+  <text class="s" x="310" y="249">passed over</text>
+</svg>
