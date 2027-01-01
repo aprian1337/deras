@@ -22,6 +22,7 @@
 pub mod admin;
 mod budget;
 mod cold;
+mod commits;
 mod data;
 mod error;
 mod health;

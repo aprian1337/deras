@@ -369,7 +369,7 @@ The header carries everything recovery needs to check a batch before trusting it
 
 1. Batches arrive at the partition leader shard, already compressed by the producer.
 2. The leader assigns offsets and appends to the active segment through an aligned, pre-registered buffer. Writes use `O_DIRECT`, aligned to the alignment `statx` reports; the last partial block is kept in memory and rewritten with its acknowledged bytes unchanged, so a torn write cannot damage them. Segment files grow in preallocated 32 MiB chunks so appends rarely change file metadata. Deras manages its own cache and does not depend on the kernel page cache.
-3. **Group commit**: one `fsync` (or `IORING_OP_FSYNC` with `DATASYNC`) covers every batch that arrived during the previous flush. Policies: `per-batch` (default), `interval:<ms>`, `none` (benchmarks and caches only).
+3. **Group commit**: one `fsync` (or `IORING_OP_FSYNC` with `DATASYNC`) covers every batch that arrived during the previous flush. Each partition commits by itself while its shard goes on with the others (ADR 0027). Policies: `per-batch` (default), `interval:<ms>`, `none` (benchmarks and caches only).
 4. Raft replicates the batch; the reply goes out when the commit index covers it (for `acks=quorum`).
 5. Sparse index entries are added every `index_interval_bytes` (default 4 KiB).
 6. Segments roll at `segment_bytes` (default 1 GiB, at most 4 GiB) or `segment_ms`.

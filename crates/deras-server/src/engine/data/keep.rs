@@ -606,7 +606,7 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
     }
 }
 
-impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
+impl<S: Fs + Clone + 'static, R: Clone + 'static> Partitions<S, R> {
     pub(super) async fn erase(&mut self, op: EraseOp, reply: R) {
         let partition = op.partition;
         let erased = if let Some(served) = self.served.get_mut(&partition) {
@@ -628,6 +628,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// written.
     pub(super) async fn keep(&mut self, now: Instant, wall_ms: i64) {
         for (&uid, served) in &mut self.served {
+            if served.wants_commit(now) {
+                // It has its turn once it is written.
+                continue;
+            }
             if served.keeper.is_none() || served.failed.is_some() {
                 continue;
             }

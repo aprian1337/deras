@@ -283,6 +283,7 @@ struct Faults {
     halt_after: Option<u64>,
     /// Whether direct reads wait, and those that do.
     hold_direct_reads: bool,
+    slow_syncs: u32,
     held: Vec<Waker>,
 }
 
@@ -663,6 +664,12 @@ impl FsFaults {
                 waker.wake();
             }
         }
+    }
+
+    /// Has each sync of a file be waited for `polls` times before it is made,
+    /// as on a disk that takes a while. 0, the default, makes it at once.
+    pub fn slow_syncs(&self, polls: u32) {
+        self.inner.borrow_mut().faults.slow_syncs = polls;
     }
 
     /// Limits the next write to at most `max` bytes.
@@ -1077,6 +1084,16 @@ impl File for MemFile {
     }
 
     async fn sync_data(&self) -> io::Result<()> {
+        let mut polls = self.with(|_, faults, _| Ok(faults.slow_syncs))?;
+        poll_fn(|cx| {
+            if polls == 0 {
+                return Poll::Ready(());
+            }
+            polls -= 1;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await;
         self.with(|contents, faults, stats| {
             faults.change()?;
             if let Some(kind) = faults.fail_next_sync.take() {
@@ -1252,6 +1269,23 @@ mod tests {
             }
             let stats = fs.stats();
             assert_eq!((stats.writes, stats.direct_writes), (3, 2));
+        });
+    }
+
+    #[test]
+    fn a_slow_sync_is_waited_for_before_it_is_made() {
+        let fs = MemFs::new();
+        block_on(async {
+            let file = fs.open(Path::new("f"), OpenMode::CreateNew).await.unwrap();
+            fs.faults().slow_syncs(2);
+            let mut sync = core::pin::pin!(file.sync_data());
+            for _ in 0..2 {
+                let is_pending = poll_fn(|cx| Poll::Ready(sync.as_mut().poll(cx).is_pending()));
+                assert!(is_pending.await);
+                assert_eq!(fs.stats().syncs, 0);
+            }
+            sync.await.unwrap();
+            assert_eq!(fs.stats().syncs, 1);
         });
     }
 

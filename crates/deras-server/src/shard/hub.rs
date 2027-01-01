@@ -813,7 +813,7 @@ impl Hub {
 
 /// Runs this shard's partitions: the work its sessions and the other
 /// shards send, and the changes the metadata task asks for.
-pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S, Reply>) {
+pub(crate) async fn storage<S: Fs + Clone + 'static>(hub: Rc<Hub>, mut data: Partitions<S, Reply>) {
     loop {
         loop {
             let next = hub.storage.controls.borrow_mut().pop_front();
@@ -847,7 +847,7 @@ pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S,
             }
         }
         if data.has_work(now) {
-            data.step(now, wall_ms).await;
+            data.turn(now, wall_ms).await;
         }
         answer_all(&hub, &mut data);
         hub.ahead.follow(hub.index, by);
@@ -890,7 +890,7 @@ fn shutting_down() -> Failure {
 
 /// Logs what was found on the disk: a warning where data is or may be lost,
 /// and a plain line where a crash was cleaned up after.
-pub(super) fn log_notices<S: Fs + Clone>(data: &mut Partitions<S, Reply>) {
+pub(super) fn log_notices<S: Fs + Clone + 'static>(data: &mut Partitions<S, Reply>) {
     for notice in data.take_notices() {
         if notice.is_warning() {
             log::warn(&notice.to_string());
@@ -900,7 +900,7 @@ pub(super) fn log_notices<S: Fs + Clone>(data: &mut Partitions<S, Reply>) {
     }
 }
 
-fn answer_all<S: Fs + Clone>(hub: &Hub, data: &mut Partitions<S, Reply>) {
+fn answer_all<S: Fs + Clone + 'static>(hub: &Hub, data: &mut Partitions<S, Reply>) {
     for (reply, done) in data.take_done() {
         hub.answer(reply, Completion::Data(done));
     }
@@ -934,7 +934,7 @@ fn space_line(event: &deras_storage::SpaceEvent) -> String {
     }
 }
 
-async fn apply<S: Fs + Clone>(
+async fn apply<S: Fs + Clone + 'static>(
     hub: &Hub,
     data: &mut Partitions<S, Reply>,
     control: Control,
@@ -968,6 +968,7 @@ async fn apply<S: Fs + Clone>(
             failure
         }
         Control::Publish(view) => {
+            data.gather(now).await;
             data.update_streams(|uid| view.route(uid).map(|route| &route.stream), now);
             hub.publish(view);
             None
@@ -976,7 +977,7 @@ async fn apply<S: Fs + Clone>(
 }
 
 /// Opens the partitions shard `hub` serves at startup.
-pub(crate) async fn open_partitions<S: Fs + Clone>(
+pub(crate) async fn open_partitions<S: Fs + Clone + 'static>(
     hub: &Hub,
     data: &mut Partitions<S, Reply>,
     partitions: Vec<OpenPartition>,
