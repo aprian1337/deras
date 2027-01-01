@@ -136,6 +136,17 @@ async fn counts(queue: &Queue) -> (u64, u64, u64) {
     (now.ready(), now.in_flight(), now.waiting())
 }
 
+/// Waits until the node has looked at the messages and the counts are right.
+async fn until(queue: &Queue, expected: (u64, u64, u64)) {
+    for _ in 0..200 {
+        if counts(queue).await == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(counts(queue).await, expected);
+}
+
 /// That nothing comes to `consumer` now.
 async fn nothing(consumer: &mut QueueConsumer) {
     let wait = tokio::time::timeout(Duration::from_millis(50), consumer.recv());
@@ -154,8 +165,9 @@ async fn a_test_moves_the_time_of_a_queue() {
     ] {
         jobs.publish(message).await.unwrap();
     }
-    assert_eq!(counts(&jobs).await, (3, 0, 0));
+    until(&jobs, (2, 0, 1)).await;
     broker.advance(HOUR).await;
+    until(&jobs, (1, 0, 1)).await; // Nobody had to ask for the stale one.
     let mut consumer = jobs.consumer().build().await.unwrap();
     let first = consumer.recv().await.unwrap();
     assert_eq!((first.value(), first.deliveries()), (&b"now"[..], 1));

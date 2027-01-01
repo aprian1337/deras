@@ -137,6 +137,19 @@ impl World {
         handed
     }
 
+    /// Reads the log as far as the group looks ahead with nobody there.
+    fn look_ahead(&mut self) {
+        let wall = self.wall();
+        while self.group.watches() > 0 {
+            let offset = self.group.end();
+            let Some(meta) = self.log.get(usize::try_from(offset).unwrap()) else {
+                break;
+            };
+            self.group.load(offset, meta.as_ref(), self.now, wall);
+        }
+        self.group.check();
+    }
+
     fn give(&mut self, offset: u64, run: &Handed) {
         let meta = self.log[usize::try_from(offset).unwrap()].unwrap();
         assert!(!self.acked.contains(&offset), "{offset} came after its ack");
@@ -210,7 +223,7 @@ impl World {
 
     fn pass(&mut self, time: Duration) {
         self.now = self.now.saturating_add(time);
-        self.group.tick(self.now);
+        self.group.tick(self.now, self.wall());
         self.group.check();
     }
 
@@ -240,7 +253,7 @@ impl World {
             self.wall(),
         );
         self.copying.clear();
-        self.group.tick(self.now);
+        self.group.tick(self.now, self.wall());
         self.group.check();
         let mut value = Vec::new();
         let mut writer = Writer::new(&mut value);
@@ -301,7 +314,7 @@ fn a_nack_waits_for_its_backoff_and_lets_others_by() {
     assert_eq!(world.group.oldest(), 0, "it is kept");
     assert_eq!(world.group.stats().waiting, 1);
     world.settle(1, 1, 1, How::Ack);
-    let due = world.group.next_deadline().unwrap();
+    let due = world.group.next_deadline(world.now, world.wall()).unwrap();
     assert!(due <= Instant::ZERO.saturating_add(SECOND), "{due:?}");
     world.pass(SECOND);
     assert_eq!(runs(&world.fill()), [(1, 0, 0, 2)], "the older one first");
@@ -317,7 +330,10 @@ fn a_nack_can_choose_its_wait() {
     world.settle(0, 0, 2, How::Nack(Some(Duration::MAX)));
     world.pass(30 * SECOND);
     let latest = Instant::ZERO.saturating_add(MAX_DELAY);
-    assert_eq!(world.group.next_deadline(), Some(latest));
+    assert_eq!(
+        world.group.next_deadline(world.now, world.wall()),
+        Some(latest)
+    );
 }
 
 #[test]
@@ -501,6 +517,135 @@ fn delayed_and_expired_messages_do_not_hold_back_others() {
 }
 
 #[test]
+fn a_time_to_live_ends_without_a_consumer() {
+    let until = |expires_at_ms| {
+        Some(Meta {
+            expires_at_ms,
+            ..Meta::default()
+        })
+    };
+    let log = vec![until(WALL + 3000), until(0), until(WALL + 1000)];
+    let mut config = GroupConfig::DEFAULT;
+    config.dead_letter_expired = true;
+    let mut world = World::new(config, log);
+    assert_eq!(world.group.wants(), None, "nobody takes any");
+    world.look_ahead();
+    let now = world.now;
+    let first = world.group.next_deadline(now, world.wall());
+    assert_eq!(first, Some(now.saturating_add(SECOND)));
+    world.pass(SECOND);
+    assert_eq!(world.group.stats().dying, 1, "the last one");
+    world.pass(2 * SECOND);
+    world.commit();
+    world.bury();
+    assert_eq!(
+        world.dead,
+        [(0, Reason::Expired), (2, Reason::Expired)].into()
+    );
+    world.buried();
+    assert_eq!(world.group.oldest(), 1);
+    assert_eq!(world.group.next_deadline(world.now, world.wall()), None);
+}
+
+#[test]
+fn what_is_only_dropped_does_not_wait_for_the_dead_letters() {
+    let short = Meta {
+        expires_at_ms: WALL + 1000,
+        ..Meta::default()
+    };
+    let mut log = vec![Some(Meta::default()); 1000];
+    log.push(Some(short));
+    let mut world = World::new(GroupConfig::DEFAULT, log);
+    world.attach(1, 1000);
+    world.fill();
+    world.settle(0, 999, 1, How::Reject(None));
+    assert_eq!(world.group.stats().dying, 1000);
+    world.look_ahead();
+    world.pass(SECOND);
+    assert_eq!(world.group.stats().available, 0);
+}
+
+#[test]
+fn a_group_looks_ahead_as_far_as_it_has_room() {
+    let mut config = GroupConfig::DEFAULT;
+    (config.max_in_flight, config.max_strays) = (5, 3);
+    let mut world = World::new(config, vec![Some(Meta::default()); 40]);
+    assert_eq!(world.group.watches(), 12);
+    world.look_ahead();
+    assert_eq!((world.group.end(), world.group.watches()), (12, 0));
+    // What is out makes way for others, up to the limit on strays.
+    world.attach(1, 5);
+    world.fill();
+    assert_eq!(world.group.watches(), 5);
+    world.look_ahead();
+    assert_eq!((world.group.end(), world.group.strays()), (15, 3));
+    assert_eq!(world.group.watches(), 0);
+    // One that waits is known like one that is ready.
+    world.settle(0, 0, 1, How::Nack(Some(60 * SECOND)));
+    world.settle(1, 4, 1, How::Ack);
+    let stats = world.group.stats();
+    assert_eq!((stats.available, stats.waiting), (10, 1));
+    assert_eq!(world.group.watches(), 1);
+}
+
+#[test]
+fn a_group_says_how_much_ahead_is_settled() {
+    let short = Meta {
+        expires_at_ms: WALL + 1000,
+        ..Meta::default()
+    };
+    let stays = Meta::default();
+    let log = [stays, short, short, short, stays, short, stays];
+    let mut world = World::new(GroupConfig::DEFAULT, log.map(Some).to_vec());
+    world.look_ahead();
+    world.pass(SECOND);
+    world.commit();
+    assert_eq!(world.group.settled_ahead(), 0, "it knows them itself");
+    world.restart();
+    assert_eq!((world.group.end(), world.group.settled_ahead()), (0, 4));
+}
+
+#[test]
+fn what_is_out_with_a_consumer_does_not_expire_before_it_comes_back() {
+    let short = Meta {
+        expires_at_ms: WALL + 1000,
+        ..Meta::default()
+    };
+    let mut world = World::new(GroupConfig::DEFAULT, vec![Some(short); 2]);
+    world.attach(1, 2);
+    assert_eq!(runs(&world.fill()), [(1, 0, 1, 1)]);
+    world.pass(2 * SECOND);
+    assert_eq!(world.settle(0, 0, 1, How::Ack), []);
+    // One that waits ends at once, not when its wait is over.
+    world.settle(1, 1, 1, How::Nack(Some(60 * SECOND)));
+    assert_eq!(world.group.stats().waiting, 1);
+    world.pass(Duration::ZERO);
+    assert_eq!(world.group.stats(), GroupStats::default());
+    assert_eq!(world.group.counts().dropped[Reason::Expired as usize], 1);
+}
+
+#[test]
+fn a_step_ends_a_bounded_number_of_times_to_live() {
+    let short = Meta {
+        expires_at_ms: WALL + 1000,
+        ..Meta::default()
+    };
+    for (kept, left) in [(false, 500), (true, 1500)] {
+        let mut config = GroupConfig::DEFAULT;
+        config.dead_letter_expired = kept;
+        let mut world = World::new(config, vec![Some(short); 2500]);
+        world.look_ahead();
+        world.pass(SECOND);
+        assert_eq!(world.group.stats().available, 1500);
+        world.pass(Duration::ZERO);
+        // Those that are kept have to be copied before there are more.
+        assert_eq!(world.group.stats().available, left);
+        let next = world.group.next_deadline(world.now, world.wall());
+        assert_eq!(next, (!kept).then_some(world.now));
+    }
+}
+
+#[test]
 fn one_long_message_does_not_stop_a_full_window() {
     let mut config = GroupConfig::DEFAULT;
     config.max_in_flight = 2;
@@ -655,7 +800,7 @@ fn a_group_rests_when_too_many_deliveries_fail() {
 
     // Locks that run out are failures too.
     world.pass(60 * SECOND);
-    world.group.tick(world.now);
+    world.group.tick(world.now, world.wall());
     assert!(world.group.is_paused());
     world.config.pause_at_failures = 0;
     world.group.set_config(world.config.clone());
@@ -848,6 +993,7 @@ enum Step {
     Attach(u64, u32),
     Detach(u64, bool),
     Fill,
+    LookAhead,
     /// Settles one of the attempts given so far.
     Settle(usize, How),
     Pass(u32),
@@ -893,6 +1039,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (0..4u64, 0..6u32).prop_map(|(id, records)| Step::Attach(id, records)),
         1 => (0..4u64, any::<bool>()).prop_map(|(id, releases)| Step::Detach(id, releases)),
         6 => Just(Step::Fill),
+        2 => Just(Step::LookAhead),
         8 => (any::<usize>(), how()).prop_map(|(at, how)| Step::Settle(at, how)),
         2 => (0..40_000u32).prop_map(Step::Pass),
         1 => Just(Step::Bury),
@@ -930,6 +1077,7 @@ impl World {
             Step::Fill => {
                 self.fill();
             }
+            Step::LookAhead => self.look_ahead(),
             Step::Settle(at, how) => {
                 let given: Vec<(u64, u32)> = self
                     .given

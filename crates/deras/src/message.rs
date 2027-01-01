@@ -123,7 +123,8 @@ impl Message {
         self
     }
 
-    /// Has queues hold the message back for this long from now on.
+    /// Has queues hold the message back for this long from now on. A consumer
+    /// of the stream itself sees it at once.
     #[must_use]
     pub fn delay(self, delay: Duration) -> Self {
         let now = SystemTime::now();

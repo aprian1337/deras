@@ -200,7 +200,7 @@ The `retry` waits apply when a consumer gives a message back with a nack and nam
 | Header | What it does |
 |---|---|
 | `__deras.deliver_at` | Holds the message back until this time, up to 90 days ahead. |
-| `__deras.expires_at` | Drops the message at this time if nobody has handled it by then. |
+| `__deras.expires_at` | Drops the message at this time if nobody has handled it by then, [with or without a consumer](@/docs/how-it-works/queues.md#a-time-to-live). |
 
 Both are times in milliseconds since the Unix epoch, as 8 bytes, big-endian. They act on subscriptions only: a reader of the stream sees every message at once.
 

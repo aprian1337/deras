@@ -90,7 +90,9 @@ mod varint;
 mod view;
 
 pub use builder::{BatchBuilder, NewRecord, Seal};
-pub use encode::{BatchEncoder, set_log_append_time, set_position, set_synced_before};
+pub use encode::{
+    BatchEncoder, has_queue_fields, set_log_append_time, set_position, set_synced_before,
+};
 pub use producer::{ProducerBatch, producer_of, set_producer};
 pub use record::{Header, Headers, Layout, RawRecord, RawRecords, Record, RecordView, Records};
 pub use view::{

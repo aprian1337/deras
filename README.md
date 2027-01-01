@@ -146,10 +146,10 @@ What is planned:
 
 | Milestone | What it brings |
 |---|---|
-| M3 | Admin API, HTTP gateway with server-sent events and WebSocket, web console with sign-in, metrics and traces, `deras top` and `deras doctor`, diagnosis that names the cause of a problem and an MCP server for AI assistants, priority lanes, ordered message groups, deduplication window, message deferral, routing rules, signed webhooks, OpenAPI and AsyncAPI documents |
+| M3 | Admin API, HTTP gateway with server-sent events and WebSocket, web console with sign-in, metrics and traces, `deras top` and `deras doctor`, diagnosis that names the cause of a problem and an MCP server for AI assistants, priority lanes, ordered message groups, deduplication window, message deferral, routing rules, scheduled publish to streams, signed webhooks, OpenAPI and AsyncAPI documents |
 | M4 | Replication and clustering, a balancer, partition splits, compaction by key, a key-value store, Helm chart |
 | M5 | TLS, authentication, role-based access control, namespaces and quotas, single sign-on, QUIC, end-to-end payload encryption |
-| M6 | Kafka protocol |
+| M6 | Kafka and RabbitMQ clients |
 | M7 | Transactions, encryption at rest, audit stream, rolling upgrades with a preflight check |
 | M8 | Tiered storage and diskless streams on object storage, MQTT |
 | M9 | WebAssembly transforms, schema registry, Kubernetes operator |

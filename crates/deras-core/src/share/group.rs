@@ -21,6 +21,10 @@ use super::record::{Outcome, Record, Settle, State};
 /// which the hash of a key never has.
 const OWN_LANE: u64 = 1 << 63;
 
+/// How many messages one [`tick`](Group::tick) ends because their time to
+/// live is over, and how many of them may wait for the dead-letter stream.
+const EXPIRE_AT_ONCE: usize = 1000;
+
 /// What the group has to know of a message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
@@ -226,6 +230,12 @@ pub struct Group {
     /// Offsets past the start that the journal had settled or made strays.
     known: VecDeque<Range>,
     due: BTreeSet<(Instant, u64)>,
+    /// When the time to live of each message that is available or waits
+    /// ends, in Unix milliseconds. Those without one are not here.
+    lives: BTreeSet<(i64, u64)>,
+    /// Whether any message had one. Most groups see none, and then nothing
+    /// has to look for it.
+    timed: bool,
     /// Dying messages whose copy nobody took on.
     unburied: BTreeSet<u64>,
     dying: usize,
@@ -268,6 +278,8 @@ impl Group {
             strays: BTreeMap::new(),
             known: VecDeque::new(),
             due: BTreeSet::new(),
+            lives: BTreeSet::new(),
+            timed: false,
             unburied: BTreeSet::new(),
             dying: 0,
             hint: start,
@@ -325,6 +337,7 @@ impl Group {
         wall_ms: i64,
         behind: &mut BTreeSet<u64>,
     ) {
+        self.timed |= entry.expires_ms != 0;
         let mut slot = Slot {
             record: entry.record,
             key: self.lane_of(entry.key, offset),
@@ -375,6 +388,7 @@ impl Group {
         }
         if state == State::Waiting {
             self.due.insert((due, offset));
+            self.note_life(offset);
             self.relist(key);
         } else {
             self.make_available(offset, key);
@@ -688,6 +702,26 @@ impl Group {
         (idle && useful).then(|| self.end())
     }
 
+    /// How many more messages the group has room to know though nobody takes
+    /// them, for a log that may have some whose time to live ends: it has to
+    /// know them to end them in time. Behind a window full of messages that
+    /// stay, one goes when its turn comes.
+    #[must_use]
+    pub fn watches(&self) -> usize {
+        let most = self.config.max_window();
+        if self.window.len() >= most && self.strays.len() >= self.config.max_strays as usize {
+            return 0;
+        }
+        most.saturating_sub(self.available + self.due.len())
+    }
+
+    /// How many offsets past the end the journal had settled already.
+    #[must_use]
+    pub fn settled_ahead(&self) -> u64 {
+        let count = |range: &Range| range.last - range.base + 1;
+        self.known.iter().map(count).sum()
+    }
+
     /// How many messages the group should know that are ready to go out: as
     /// many as its consumers have room for, and some more, so that the log
     /// is not read again for each.
@@ -741,6 +775,7 @@ impl Group {
             return;
         };
         let key = self.lane_of(meta.key.unwrap_or(0), offset);
+        self.timed |= meta.expires_at_ms != 0;
         self.window.push_back(Slot {
             record: Record::NEW,
             size: meta.size,
@@ -1181,8 +1216,10 @@ impl Group {
 
     // ---- time ----
 
-    /// Ends the locks and the waits that are over.
-    pub fn tick(&mut self, now: Instant) {
+    /// Ends the locks, the waits and the times to live that are over, of which
+    /// the last are bounded: with many at once,
+    /// [`next_deadline`](Self::next_deadline) is now.
+    pub fn tick(&mut self, now: Instant, wall_ms: i64) {
         self.brake.tick(now);
         self.review(now);
         while let Some(&Reverse(lock)) = self.locks.peek()
@@ -1205,14 +1242,31 @@ impl Group {
                 self.make_available(offset, key);
             }
         }
+        for _ in 0..EXPIRE_AT_ONCE {
+            let Some(offset) = self.next_expiry().filter(|&(ends, _)| ends <= wall_ms) else {
+                break;
+            };
+            self.expire(offset.1);
+        }
+    }
+
+    /// The message whose time to live ends next, and when it does, unless so
+    /// many wait for the dead-letter stream that this has to wait for them.
+    fn next_expiry(&self) -> Option<(i64, u64)> {
+        let keeps = self.config.dead_letter && self.config.dead_letter_expired;
+        let next = self.lives.first().copied()?;
+        (!keeps || self.dying < EXPIRE_AT_ONCE).then_some(next)
     }
 
     /// When [`tick`](Self::tick) has something to do next.
     #[must_use]
-    pub fn next_deadline(&self) -> Option<Instant> {
+    pub fn next_deadline(&self, now: Instant, wall_ms: i64) -> Option<Instant> {
         let lock = self.locks.peek().map(|&Reverse(lock)| lock.until);
         let due = self.due.first().map(|&(due, _)| due);
-        [lock, due, self.rests_until(), self.review]
+        let ends = self
+            .next_expiry()
+            .map(|(ends_ms, _)| now.saturating_add(until(ends_ms, wall_ms)));
+        [lock, due, ends, self.rests_until(), self.review]
             .into_iter()
             .flatten()
             .min()
@@ -1458,6 +1512,7 @@ impl Group {
     /// The message can go out, from where it is.
     fn make_available(&mut self, offset: u64, key: u64) {
         self.available += 1;
+        self.note_life(offset);
         if self.config.mode.is_ordered() {
             self.relist(key);
         } else if self.window_slot(offset).is_some() {
@@ -1471,6 +1526,37 @@ impl Group {
     fn leave_available(&mut self, offset: u64) {
         self.available -= 1;
         self.ready.remove(&offset);
+        self.forget_life(offset);
+    }
+
+    /// Has [`tick`](Self::tick) end the message's time to live, if it has
+    /// one. Nothing ends while it is out with a consumer.
+    #[inline]
+    fn note_life(&mut self, offset: u64) {
+        if self.timed {
+            self.keep_life(offset, true);
+        }
+    }
+
+    #[inline]
+    fn forget_life(&mut self, offset: u64) {
+        if self.timed {
+            self.keep_life(offset, false);
+        }
+    }
+
+    /// Out of line, since every message passes the two above.
+    #[inline(never)]
+    fn keep_life(&mut self, offset: u64, keep: bool) {
+        let Some(slot) = self.slot(offset).filter(|slot| slot.expires_ms != 0) else {
+            return;
+        };
+        let life = (slot.expires_ms, offset);
+        if keep {
+            self.lives.insert(life);
+        } else {
+            self.lives.remove(&life);
+        }
     }
 
     /// Lists again what a lane gives next.
@@ -1520,6 +1606,7 @@ impl Group {
                 .is_some_and(|slot| slot.record.take_back());
             if was_out {
                 self.available += 1;
+                self.note_life(offset);
             }
             if back {
                 self.note_put_back(offset, was_out, 0);
@@ -1558,6 +1645,7 @@ impl Group {
             stray.due = due;
             stray.due_ms = due_ms;
             self.due.insert((due, offset));
+            self.note_life(offset);
         }
         self.slide();
     }
@@ -1644,10 +1732,21 @@ impl Group {
         });
     }
 
-    /// An available message whose time to live ended.
+    /// The time to live of a message ended that is available or waits.
     fn expire(&mut self, offset: u64) {
-        self.leave_available(offset);
+        match self.slot(offset).map(|slot| slot.record.state) {
+            Some(State::Waiting) => self.stop_waiting(offset),
+            _ => self.leave_available(offset),
+        }
         self.bury(offset, Reason::Expired, None);
+    }
+
+    /// The message is about to stop waiting before it is due.
+    fn stop_waiting(&mut self, offset: u64) {
+        if let Some(due) = self.strays.get(&offset).map(|stray| stray.due) {
+            self.due.remove(&(due, offset));
+        }
+        self.forget_life(offset);
     }
 
     /// Drops a message in whatever state it is.
@@ -1659,11 +1758,7 @@ impl Group {
         match slot.record.state {
             State::Acquired => self.give_back(offset),
             State::Available { .. } => self.leave_available(offset),
-            State::Waiting => {
-                if let Some(due) = self.strays.get(&offset).map(|stray| stray.due) {
-                    self.due.remove(&(due, offset));
-                }
-            }
+            State::Waiting => self.stop_waiting(offset),
             State::Dying => {
                 self.dying -= 1;
                 self.unburied.remove(&offset);
@@ -1738,6 +1833,13 @@ impl Group {
             count(|slot| slot.record.state == State::Waiting)
         );
         assert_eq!(self.dying, count(|slot| slot.record.state == State::Dying));
+        let lives: BTreeSet<_> = slots
+            .iter()
+            .filter(|(_, slot)| slot.is_available() || slot.record.state == State::Waiting)
+            .filter(|(_, slot)| slot.expires_ms != 0)
+            .map(|(&offset, slot)| (slot.expires_ms, offset))
+            .collect();
+        assert_eq!(self.lives, lives, "times to live");
         for (at, seat) in self.seats.iter().enumerate() {
             let mine: Vec<_> = slots
                 .values()

@@ -59,9 +59,9 @@ use super::error::{partition_failure, storage_failure};
 use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
 use super::share::{
-    Assignment, Burial, CommitOp, ConsumeOp, Expired, HandedDone, HeartbeatOp, Home, JoinOp,
-    KEPT_BYTES, PurgeOp, Reads, SeekOp, SettleDone, SettleOp, Shard, Shares, Sought, Starting,
-    Stretches,
+    Assignment, Burial, CommitOp, ConsumeOp, Expired, Fielded, HandedDone, HeartbeatOp, Home,
+    JoinOp, KEPT_BYTES, PurgeOp, Reads, SeekOp, SettleDone, SettleOp, Shard, Shares, Sought,
+    Starting, Stretches,
 };
 use super::view::{Offsets, Standing, StreamView};
 
@@ -810,6 +810,8 @@ struct Served<S: Fs + Clone, R> {
     parked: Vec<Parked<R>>,
     /// Appended to since the last commit.
     dirty: bool,
+    /// Where it has batches with queue fields.
+    fielded: Fielded,
     /// A subscription may have batches to push.
     push: bool,
     /// A subscription waits until what was pushed to it is sent.
@@ -1356,6 +1358,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             &mut self.segments,
         )
         .await?;
+        let fielded = Fielded::new(partition.log().next_offset().get());
         let mut served = Served {
             partition,
             stream: open.stream,
@@ -1366,6 +1369,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             subscriptions: Vec::new(),
             parked: Vec::new(),
             dirty: false,
+            fielded,
             push: false,
             held_back: false,
             shares: None,
@@ -2495,6 +2499,9 @@ async fn append_batches<S: Fs + Clone, R>(
         {
             Ok(Produced::Appended(appended)) => {
                 served.dirty = true;
+                if batch::has_queue_fields(batch) {
+                    served.fielded.note(appended.last_offset.get());
+                }
                 if let Some(keeper) = &mut served.keeper {
                     let uid = served.partition.log().partition();
                     keeper.note(batch, uid, &appended, scratch);

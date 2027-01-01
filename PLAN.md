@@ -113,7 +113,7 @@ A **Queue** is a convenience: creating queue `jobs` creates stream `jobs` plus a
 | `headers` | list<(string, bytes)> | User metadata, trace context (W3C `traceparent`) |
 | `deliver_at` | i64? | Delayed delivery for share groups |
 | `expires_at` | i64? | TTL; expired messages are skipped and optionally dead-lettered |
-| `priority` | u8? | 0 to 9, used by share groups with priority lanes |
+| `priority` | u8? | 0 to 31 (0 to 9 before M3), used by share groups with priority lanes |
 | `group_id` | string? | FIFO message group: strict order within the group, parallel across groups |
 | `dedup_id` | string? | Content-based deduplication within the stream's dedup window |
 
@@ -154,6 +154,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | Per-subject limits (max messages, bytes, age per subject) | M2 |
 | Conditional publish (expected last offset per stream or per subject) for optimistic concurrency and event sourcing | M2 |
 | Routing rules: copy, move, and remap by subject or header; alternate stream for unroutable messages | M3 |
+| Scheduled publish: a record enters the stream when it is due, for every reader, without a worker in between | M3 |
 | Seek and replay by offset or timestamp; subscription snapshots to roll back a bad deploy | M3 |
 | Built-in KV store on compacted streams: get, put, compare-and-set, delete, watch, history | M4 |
 | Mirrors and sources: one stream fed from others, inside or across clusters | M7 |
@@ -169,7 +170,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | Retry with exponential backoff and jitter, configurable per share group | M2 |
 | **Delayed and scheduled delivery** (seconds to 90 days) | M2 |
 | **Message TTL** | M2 |
-| **Priority lanes** (up to 10 levels) with starvation protection | M3 |
+| **Priority lanes** (up to 32 levels) with starvation protection, which a queue can turn off for strict order | M3 |
 | **FIFO message groups**: one in-flight message per `group_id`, unlimited groups in parallel | M3 |
 | **Deduplication window** by `dedup_id` (default 5 minutes, max 24 hours) | M3 |
 | DLQ inspection, edit-and-redrive, bulk redrive with rate limit | M3 |
@@ -195,7 +196,8 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | **HTTP/JSON** + Server-Sent Events + WebSocket | Any language, browsers, serverless | M3 |
 | **Kafka wire protocol** | Existing Kafka clients, Kafka Connect, tooling | M6 |
 | **MQTT 5** | IoT and device fleets | M8 |
-| **AMQP 1.0** | Enterprise migration from RabbitMQ/Service Bus/ActiveMQ | after the stability track, evaluated |
+| **AMQP 0-9-1** with RabbitMQ's extensions | Existing RabbitMQ applications connect by changing the address: exchanges, bindings, confirms, prefetch, dead-letter exchanges, time to live. What differs or is refused is documented, and never silent | M6, after the Kafka gateway |
+| **AMQP 1.0** | Migration from Service Bus and ActiveMQ | after the stability track, evaluated |
 
 ### 4.4 Storage
 
@@ -270,6 +272,7 @@ Visual design is not specified here. It lives in [DESIGN.md](DESIGN.md), shared 
 | Any language through the HTTP API and clients generated from its OpenAPI document | M3 |
 | Any Kafka client through the Kafka gateway | M6 |
 | Protocol specification and `deras-conformance` suite | M5 |
+| `deras migrate rabbitmq`: checks an exported definitions file and says what works, differs, or is refused, then writes the topology for `deras apply` | M6 |
 | SDKs for other languages in the `deras-sdk` repository | after the stability track |
 
 ---
@@ -404,6 +407,8 @@ strays ── records before SPSO that are not done: one that waits, or that tak
 - **Nack** schedules redelivery after backoff; **reject** or exceeding `max_deliveries` writes the record to the dead-letter stream (with `x-deras-origin-stream`, `-partition`, `-offset`, `-reason`, `-deliveries` headers), then archives it.
 - **State durability**: state changes are written as compact deltas to a journal beside the partition's log (`share/`), before a message goes out and before an ack is confirmed, and periodically snapshotted. A restart restores every message's state exactly; what was in flight is redelivered. With replication (M4) the journal is replicated by the partition's Raft group.
 - **Delayed messages**: a message that waits is remembered by its offset with the time it is due, and read from the log again then. Nothing is copied, nothing scans the log, and delays go up to 90 days. The segment stays until the message is done.
+- **Expiry needs no consumer**: a message whose time to live ends is dropped or dead-lettered when it is due, whether or not anybody reads the queue ([ADR 0026](docs/adr/0026-messages-end-without-a-consumer.md)).
+- **Scheduled publish** (M3) is for streams, and leaves the delay of queues as it is. A delay holds a message back for subscriptions only, since it is in the log already; readers of the stream and consumer groups see it at once. A scheduled record waits in a log of its own beside the partition it was published to, and is appended when it is due, so readers keep one order and nothing waits behind it. The publisher gets an id, with which the record can be cancelled until then, and no offset, since there is none yet. Each appended record says which scheduled one it was, so a restart can tell what was appended. With replication (M4) both logs belong to the partition's Raft group, so a new leader goes on where the old one stopped. The ADR settles the rest before the code is written.
 - **Priority lanes**: a priority-enabled stream gets one internal sub-partition per lane; the dispatcher uses strict priority with a configurable aging rule so low lanes are never starved.
 - **FIFO message groups**: messages with the same `group_id` are routed to the same partition; the dispatcher allows at most one in-flight record per group per share group, and the next one is released on ack.
 - **Deduplication**: `dedup_id` is checked against a per-partition window (exact hash map backed by a time-bucketed structure, persisted in snapshots).
@@ -437,7 +442,8 @@ Both use the pure-Rust [`object_store`](https://crates.io/crates/object_store) c
 
 - **Native protocol**: length-prefixed frames, multiplexed request streams per connection, per-API versioning with negotiation at handshake, zero-copy batch payloads. Consumption uses **credit-based flow control**: the server pushes up to the credits a consumer grants, which gives push latency with pull backpressure. [ADR 0007](docs/adr/0007-native-protocol-v0.md) fixes v0: a 24-byte frame header, a message section and a raw-batch section per frame, credits in records and bytes, and stable error codes.
 - **QUIC transport** (via `compio-quic`/`quinn-proto`) for clients on lossy or mobile networks and for 0-RTT reconnects.
-- **Gateways** (Kafka, MQTT, HTTP) are protocol adapters that translate into the same core requests. They run on the data-plane shards (Kafka, MQTT) or the control plane (HTTP) and share auth, quotas, and metrics.
+- **Gateways** (Kafka, AMQP 0-9-1, MQTT, HTTP) are protocol adapters that translate into the same core requests. They run on the data-plane shards (Kafka, AMQP, MQTT) or the control plane (HTTP) and share auth, quotas, and metrics. Clients that cannot follow a redirect to the leader (AMQP, MQTT, HTTP) are served by the node they reach, which forwards to the leader (M4).
+- **AMQP 0-9-1**: a queue is a Deras queue with one partition, so every other client sees it too. Exchanges and bindings are metadata, compiled into a router on each shard; a message is written to each queue it is routed to. Exclusive and non-durable queues live in memory. Transactions, AMQP streams, and plugin exchange types are refused with an error that names them.
 
 ### 5.10 Security
 
@@ -1055,6 +1061,7 @@ Exact versions are pinned in `bench/src/` per run and always use the latest stab
 | W11 | Restart recovery with 1 TiB per node | Time to serve |
 | W12 | Kafka compatibility: Kafka Java client against Deras vs Kafka | Gateway overhead |
 | W13 | Cost: throughput per dollar on the cloud setup, including tiered and diskless modes | Total cost of ownership |
+| W14 | RabbitMQ compatibility: work queue, fan-out to 10 queues, and request/reply over AMQP 0-9-1, against RabbitMQ quorum queues and the native protocol | Gateway overhead |
 
 ### 9.4 Metrics reported
 
@@ -1094,12 +1101,12 @@ Throughput (MB/s and msg/s), latency p50/p90/p99/p99.9/p99.99/max for publish-to
 | Deterministic simulation | `deras-sim` | Whole clusters of real state machines under injected faults, thousands of seeds per CI run, millions nightly |
 | Concurrency | `loom` | Cross-shard rings, buffer pools, any shared-memory primitive |
 | Undefined behavior | Miri | All `unsafe` code paths |
-| Fuzzing | `cargo-fuzz` | Native protocol, Kafka requests, MQTT packets, record batches, config parsing; continuous on OSS-Fuzz once public |
+| Fuzzing | `cargo-fuzz` | Native protocol, Kafka requests, AMQP frames, MQTT packets, record batches, config parsing; continuous on OSS-Fuzz once public |
 | Crash consistency | Real processes, `SIGKILL` at random points, LazyFS for power loss, fault-injecting block device | No acknowledged data lost, no corruption |
 | Storage faults | Simulator disk faults: bit flips, torn, misdirected, and lost writes, fsync failure, full disk | Protocol-aware recovery repairs from peers; nothing committed is truncated or deleted |
 | Security | Authorization matrix test, unauthenticated-endpoint inventory, OWASP ZAP scan of the console, SSRF egress tests | Every endpoint enforces RBAC; console passes the scan |
 | Linearizability | Jepsen-style suite (Rust test driver + `porcupine`-style checker in Rust) | Produce/consume, share-group acks, transactions, under partitions and clock skew |
-| Compatibility | Kafka client test matrix (Java, librdkafka, franz-go, kafka-python), MQTT conformance suite | Gateways |
+| Compatibility | Kafka client test matrix (Java, librdkafka, franz-go, kafka-python), AMQP 0-9-1 client suites and frameworks (Spring AMQP, Celery, MassTransit, NServiceBus, Symfony), random programs compared with RabbitMQ, MQTT conformance suite | Gateways |
 | Upgrade | Rolling upgrade from N-1 under load; mixed-version clusters in `deras-sim`; downgrade before feature finalization (16.5) | Every release |
 | Mutation | `cargo-mutants` | Changed code in `deras-storage`, `deras-raft`, `deras-core`, `deras-proto` on every PR; full run weekly. A surviving mutant is a missing test |
 | API compatibility | `cargo-semver-checks`, generated OpenAPI diff, protocol spec diff | Published crates, HTTP API, native protocol |
@@ -1131,10 +1138,10 @@ Releases follow milestones. M0 builds tooling only and is not released. M1 and M
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
 | **M1 Single node** | `0.0.2`, with M2 | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, `.deb` and `.rpm` packages, hardened systemd unit, `deras tune`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
 | **M2 Queues and groups** | `0.0.2` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
-| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, diagnosis engine and MCP server (5.12), priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped; the diagnosis names every planted fault, and no destructive operation runs on a locked node without a person's approval (5.12) |
-| **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group with runtime membership changes, two-level placement and placement rules, balancer across nodes and cores, partition moves, partition split and merge, node decommission and replace, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
+| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, diagnosis engine and MCP server (5.12), priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, scheduled publish to streams, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped; the diagnosis names every planted fault, and no destructive operation runs on a locked node without a person's approval (5.12) |
+| **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group with runtime membership changes, two-level placement and placement rules, balancer across nodes and cores, partition moves, forwarding for clients that cannot follow a redirect, partition split and merge, node decommission and replace, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
 | **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, console single sign-on (OpenID Connect, Google Workspace and Microsoft Entra ID presets), namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
-| **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
+| **M6 Compatibility** | two `0.0.x` releases | First: Kafka gateway (produce, fetch, groups, admin, share groups). Second: AMQP 0-9-1 gateway for RabbitMQ clients (exchanges, bindings, confirms, prefetch, dead-letter exchanges, time to live, reply-to), `deras migrate rabbitmq` | Kafka client matrix passes; W12 recorded. RabbitMQ client suites and framework applications pass with every exception listed; no undocumented difference from RabbitMQ in random comparison; no confirmed message lost while moving; W14 recorded |
 | **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18), passkeys, SAML, SCIM | Transaction model checked; N-1 upgrade test passes |
 | **M8 Cloud-native storage** | next `0.0.x` | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
 | **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator | Operator manages create/scale/upgrade in CI on kind |
@@ -1151,7 +1158,7 @@ After the stability track: the `deras-sdk` repository with SDKs for other langua
 Deras follows Semantic Versioning 2.0.0 and Cargo's reading of it. The version says how much users can rely on: `0.0.x` while formats and APIs are still being shaped, `0.1.x` once Deras promises compatibility. This plan has no 1.x version.
 
 - **`0.0.1` reserved the names.** It holds only the shared types, so the crate names are taken. M0 is not released.
-- **One release per milestone, after M1.** Each finished milestone ships as the next `0.0.x`: M2 as `0.0.2`, with M1 in it, then `0.0.3` and onward. Work in progress is never released mid-milestone, so each release is a usable whole with one set of release notes. The patch number has no limit.
+- **One release per milestone, after M1.** Each finished milestone ships as the next `0.0.x`: M2 as `0.0.2`, with M1 in it, then `0.0.3` and onward. Work in progress is never released mid-milestone, so each release is a usable whole with one set of release notes. The patch number has no limit. M6 is the one exception: its two gateways each ship as a release of their own when they are finished.
 - **Fix releases in between.** A security or data-loss fix ships as soon as it is ready, as the next `0.0.x`, without waiting for the milestone. It contains the fix and nothing else that is unreleased.
 - **The 0.0 line may break, but never silently.** Cargo treats each `0.0.x` as incompatible with the others, so SDK users move to a new release deliberately rather than through `cargo update`. While formats are still being shaped, a `0.0.x` release may change the native protocol, HTTP API, on-disk format, config, or public Rust API. Every such change is a `BREAKING CHANGE` commit with upgrade notes in the release, and a node refuses data or peers it cannot read instead of misreading them. Breaks are kept rare and batched into milestone releases, never into fix releases.
 - **`0.1.0` is the first compatibility promise.** It ships at the end of the stability track, when the criteria in 12.2 hold. From then on, every `0.1.x` release is compatible (12.3), and Cargo lets users take each one with `cargo update`. An unavoidable break needs an ADR and starts the next line, `0.2.0`, with upgrade notes and an upgrade path (18.1).
@@ -1219,6 +1226,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 | Scope is large | Slow progress, half-finished features | Milestones with hard exit criteria; features outside the current milestone are not started |
 | Benchmark credibility | Reputation | Fairness rules in 9.2, published configs, vendor review, OMB as neutral harness |
 | Kafka protocol surface is huge | Compatibility gaps | Prioritize by client matrix; document supported APIs and versions explicitly |
+| People expect the AMQP gateway to be RabbitMQ in every detail | Lost trust after a surprise in production | A published list of what differs, errors that name what is refused, `deras migrate rabbitmq check` before anything moves, nightly comparison with RabbitMQ |
 | The balancer moves data too eagerly or in circles | Latency spikes and wasted network during rebalances | Hot only after a sustained window, a tolerance band, leadership moves before data moves, per-node move limits, automatic pause on latency or disk pressure, and plans shown before they run (5.20) |
 | Pure-Rust compression and crypto maturity | Performance or security gaps | LZ4 default; aws-lc-rs default for TLS with pure-Rust feature; revisit per release |
 
@@ -1227,7 +1235,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 ## 15. Non-goals
 
 - A stream processing engine (joins, windows, SQL) inside the broker. WASM transforms cover per-record logic; heavier processing belongs in external engines.
-- Complex AMQP 0-9-1 routing semantics (exchanges, bindings with routing keys) within the plan.
+- Being RabbitMQ beyond its clients. The AMQP 0-9-1 gateway covers what applications and frameworks use. AMQP transactions, RabbitMQ's stream protocol, its plugins, and its management console and CLI are out.
 - Running without durability as a default.
 - Supporting kernels older than 5.15 for production.
 - A hosted service run by the project. The project ships software that people run themselves; nothing in Deras needs a service the project operates.
@@ -1603,6 +1611,9 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Consumers that are quick | Pulsar lets the receiver queue grow while it limits the throughput (PIP-74) and asks for more at half of it; RabbitMQ leaves the prefetch to a setting; Kafka assigns partitions to share consumers (KIP-932) | The server sizes pieces by how soon acks come; busy consumers pick a few partitions by their place among the others (ADR 0023) | [PIP-74](https://apache.googlesource.com/pulsar/+/HEAD/pip/pip-74.md), [Prefetch](https://cloudamqp.com/blog/how-to-optimize-the-rabbitmq-prefetch-count.html), [KIP-932](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/255070434/KIP-932+Queues+for+Kafka) |
 | Handlers of batches | Limits by count, bytes and time everywhere; partial failures by name (Lambda, Spring, Broadway); Lambda can halve a failed batch of a stream | Batches grow with the load and never wait on an idle queue; a failure without a name is searched for in halves (ADR 0024) | [Lambda](https://docs.aws.amazon.com/lambda/latest/dg/kafka-retry-configurations.html), [Pulsar](https://pulsar.apache.org/api/client/3.0.x/org/apache/pulsar/client/api/BatchReceivePolicy.html), [Spring](https://docs.spring.io/spring-kafka/reference/kafka/annotation-error-handling.html) |
 | Cache sizes | Kafka leaves it to the page cache and advises 30 seconds of writes; Redpanda takes all memory but a reserve; Pulsar gives its caches a third and two quarters of the direct memory | A quarter of what the process may use, and a setting (ADR 0025) | [Kafka](https://docs.confluent.io/platform/current/kafka/deployment.md), [Redpanda](https://redpanda.com/blog/solve-out-of-memory-killer-events), [PIP-24](https://github.com/apache/pulsar/wiki/PIP-24:-Simplify-memory-settings) |
+| Times to live | RabbitMQ acts at the head of the queue, Artemis looks through all queues every 30 seconds, Pulsar moves cursors every 5 minutes, Service Bus does not enforce them while nobody listens | A timer for the messages at the front (ADR 0026) | [RabbitMQ](https://www.rabbitmq.com/docs/ttl), [Artemis](https://artemis.apache.org/components/artemis/documentation/latest/message-expiry.html), [Service Bus](https://learn.microsoft.com/azure/service-bus-messaging/message-expiration) |
+| Scheduled publish to a log | RocketMQ writes the message to a system topic, keeps an index by time in a wheel and a log, and writes it to its topic when it is due; a cancel is a message with the key of the first. NATS keeps schedules as messages on a subject of their own and publishes to a target subject when they are due. KIP-1277 (under discussion) sorts a topic by time when it is read, for up to 15 minutes, without transactions. Pulsar delays only for shared subscriptions | Append when it is due, from a log beside the partition | [RIP-43](https://juejin.cn/post/7265183486418927674), [NATS](https://synadia.com/blog/delayed-message-scheduling-nats-jetstream), [KIP-1277](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1277:+Support+Delayed+Message+in+Kafka), [PIP-26](https://github.com/apache/pulsar/wiki/PIP-26%3A-Delayed-Message-Delivery) |
+| RabbitMQ clients on another broker | LavinMQ writes a message to each queue; Starlight for RabbitMQ makes each binding a subscription, and unbinding needs a cleaner; AMQP on Pulsar answers transactions without doing them | A stream for each queue, a router of its own, and a refusal for what is not supported | [LavinMQ](https://github.com/cloudamqp/lavinmq), [Starlight](https://github.com/datastax/starlight-for-rabbitmq), [AoP](https://github.com/streamnative/aop) |
 | Diskless streaming | KIP-1150 (Diskless Topics) accepted in March 2026; implementation KIPs still in discussion | Diskless streams remain in M8 | [Aiven](https://aiven.io/blog/kip-1150-accepted-and-the-road-ahead), [KIP-1150](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1150:+Diskless+Topics) |
 | Raft library | openraft 0.10 is still alpha with an unstable API | Own sans-I/O Multi-Raft | [openraft](https://docs.rs/crate/openraft/0.10.0-alpha.32) |
 | Deterministic simulation | turmoil (now with simulated fs and io_uring) and madsim both target tokio | Own simulator for the compio data plane; turmoil for control plane | [S2 on DST](https://s2.dev/blog/dst), [turmoil](https://docs.rs/crate/turmoil/0.7.2/source/README.md), [FOSDEM 2026](https://fosdem.org/2026/schedule/event/rust-deterministic-simulation-testing) |

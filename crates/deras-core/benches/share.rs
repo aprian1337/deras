@@ -35,7 +35,7 @@ struct Run {
 impl Run {
     fn cycle(&mut self) {
         self.now = self.now.saturating_add(Duration::from_millis(1));
-        self.group.tick(self.now);
+        self.group.tick(self.now, 0);
         for offset in self.next..self.next + MESSAGES {
             let meta = Meta {
                 size: 100,
