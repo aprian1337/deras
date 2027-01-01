@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use deras::{Client, Compression, Delivery, Message, Preset, Producer};
+use deras::{Client, Compression, Delivery, Message, Preset, Producer, Start};
 use futures_util::FutureExt as _;
 
 use super::{InOrder, PREFETCH, Safety, Use, patiently};
@@ -88,6 +88,7 @@ impl System for Deras {
     ) -> Result<impl Future<Output = Result<(), String>> + Send + 'static, String> {
         let client = client().await?;
         let consumer = client.stream(STREAM).consumer().partitions(partitions);
+        let consumer = consumer.start(Start::Earliest);
         let mut consumer = consumer.build().await.map_err(|e| e.to_string())?;
         Ok(async move {
             let _client = client;

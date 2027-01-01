@@ -241,7 +241,7 @@ starlight-toc a[aria-current='true'] { color: var(--docs-link); }
 .bench-figure figcaption { font-size: 0.875rem; line-height: 1.4; color: var(--sl-color-gray-3); }
 .bench-figure > div { overflow-x: auto; margin-top: 12px; border-radius: var(--r-card); }
 .bench-figure > div:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 4px; }
-.bench-figure svg { display: block; width: 100%; min-width: 640px; height: auto; font-family: var(--font-text); }
+.bench-figure svg { display: block; width: 100%; min-width: 600px; height: auto; font-family: var(--font-text); }
 .bench-grid { stroke: var(--sl-color-hairline-light); stroke-width: 1; }
 .bench-axis { font-size: 13px; fill: var(--sl-color-gray-3); font-variant-numeric: tabular-nums; }
 .bench-series text { font-size: 14px; fill: var(--sl-color-white); font-variant-numeric: tabular-nums; }
@@ -256,10 +256,8 @@ starlight-toc a[aria-current='true'] { color: var(--docs-link); }
 :root[data-theme='dark'] .bench-w3 { --series: #1fa58f; }
 .bench-rate-2 polyline { stroke-dasharray: 8 5; }
 .bench-rate-3 polyline { stroke-dasharray: 1 5; }
-/* The throughput figure on the comparison page, written by `cargo xtask compare publish`: a bar
-   for each system, named beside it, and only Deras in colour. */
-.bench-bar path { fill: var(--bar); }
-.bench-bar text { font-size: 14px; fill: var(--sl-color-white); font-variant-numeric: tabular-nums; }
-.bench-bar { --bar: var(--sl-color-gray-4); }
-.bench-bar.bench-own { --bar: #1f5fa8; }
-:root[data-theme='dark'] .bench-bar.bench-own { --bar: #4a86d8; }
+
+/* The colours of the charts on the comparison pages: Deras in blue, the one beside it in orange, and
+   the others quiet. */
+.chart { --c-own: #1f5fa8; --c-other: #7c8fa1; --c-rival: #d9560f; --c-ink: var(--sl-color-white); --c-soft: var(--sl-color-gray-3); --c-line: var(--sl-color-hairline-light); --c-window: #eaf4fa; }
+:root[data-theme='dark'] .chart { --c-own: #4a86d8; --c-other: #7f93a8; --c-rival: #e0692c; --c-window: #14273a; }

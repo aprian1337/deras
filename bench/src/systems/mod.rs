@@ -5,6 +5,7 @@
 //! reads.
 
 pub mod deras;
+pub mod iggy;
 pub mod kafka;
 pub mod nats;
 pub mod pulsar;
@@ -46,7 +47,14 @@ pub struct Use {
     pub low_latency: bool,
     /// Whether it is a queue, whose messages go to whichever worker is free.
     pub queue: bool,
+    /// Messages that will wait, for a system that has to be told how many to
+    /// keep.
+    pub backlog: u64,
 }
+
+/// How long to wait before trying again. It is short, because how soon a
+/// server is back is measured with it.
+pub const AGAIN: Duration = Duration::from_millis(25);
 
 /// Tries `connect` until it works, because a server opens its port before
 /// it is ready.
@@ -64,7 +72,7 @@ pub async fn patiently<T, E: Display, F: Future<Output = Result<T, E>>>(
         if started.elapsed() > Duration::from_secs(90) {
             return Err(error);
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(AGAIN).await;
     }
 }
 

@@ -1,0 +1,3 @@
+#deras-compare; latencies in nanoseconds, from when a record was due
+Tag=ack-window,0.000,8.000,24276631551.000,HISTFAAAARB4nC1QsUoDQRS8mfgBgq0fIIeFCNb+gsURxMIPsLK2OOQMIjGIIIiFhYgsRziCHGJlIcFCQYIsR5CQQiwkpBBRixBSZHYvO+x7bx9vZni7WDtbCAKsBeWpzNJA4Th/2Q3Wf8rO3wHnQ53VcCWKqpvbCeI4PsU54mukQht9FLDooIchxzysjDkS7vngJhtIcOSKnb0rGM/IhJryMy7ZouEv3/jBAbuCUf3NQsh5o9c+/3GhaL1DC3aGPt7l15NCKqcn3VevlbGpTsa2dOp0nFxuqWIiFYcTJlJONWvEaGo2ZYeWnxzy0XONukbVnSYnqIszwZf8LLp+08JvcetjiQa2qlEUbbhfCpfC5bkp7Wxz1Q==
+Tag=read-window,0.000,8.000,0.000,HISTFAAAACF4nJNpmSzMwMDAyAABzFDqBZDo3nSygMH+A1QGAGwMBds=

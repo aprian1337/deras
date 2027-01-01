@@ -1,0 +1,27 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The charts of the comparison pages, which `cargo xtask compare publish` writes. The files for the README
+   carry these rules along, so they name no colour of the site: docs.css gives the variables. */
+.chart text { font-size: 13px; fill: var(--c-ink); font-variant-numeric: tabular-nums; }
+.chart .title { font-size: 15px; font-weight: 600; }
+.chart .measure, .chart .strip { font-weight: 600; }
+.chart .name { text-anchor: end; }
+.chart .name.own { font-weight: 600; }
+.chart .unit, .chart .tick, .chart .none { font-size: 12px; fill: var(--c-soft); }
+.chart .end { text-anchor: end; }
+.chart .center { text-anchor: middle; }
+.chart .axis { stroke: var(--c-soft); stroke-width: 1; }
+.chart .grid { stroke: var(--c-line); stroke-width: 1; }
+.chart .window { fill: var(--c-window); }
+.chart .bar { fill: var(--c-other); }
+.chart .bar.own { fill: var(--c-own); }
+.chart .range { stroke: var(--c-ink); stroke-width: 1.5; }
+.chart .limit { stroke: var(--c-soft); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart .line { fill: none; stroke: var(--c-other); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .line.own { stroke: var(--c-own); }
+.chart .line.rival { stroke: var(--c-rival); }
+.chart .line.more { stroke-width: 1; opacity: 0.55; }
+.chart circle.line { fill: var(--c-other); stroke: none; }
+.chart circle.line.own { fill: var(--c-own); }
+.chart circle.line.rival { fill: var(--c-rival); }

@@ -16,7 +16,7 @@
 
 ---
 
-Deras is a message broker built from the ground up in Rust. Every message lands in one durable, partitioned log. On top of that log, the same data can be read as an ordered event stream, consumed as a work queue with per-message acknowledgements, or fanned out to live subscribers.
+Deras is a message broker built from the ground up in Rust. Every message lands in the Deras Log, one durable, partitioned log. On top of it, the same data can be read as an ordered event stream, consumed as a work queue with per-message acknowledgements, or fanned out to live subscribers.
 
 **Where it stands:** Deras runs as a single node today. It has no authentication and no encryption yet, so only let trusted networks reach its port. Replication, the web console, metrics and access control are planned; this page says which milestone brings each.
 
@@ -109,7 +109,7 @@ The design that Deras is built towards:
 One node of it runs today, and the [roadmap](#status) says when the rest arrives. What is inside that node:
 
 - **Shards.** Each CPU core runs its own event loop on completion-based I/O (`io_uring` on Linux). A shard owns a set of partitions end to end: sockets, disk, and memory.
-- **Storage engine.** Append-only segments with sparse offset and time indexes, caches that Deras manages, group commit for fsync, and recovery that only validates the tail.
+- **The Deras Log.** The storage engine: append-only segments with sparse offset and time indexes, caches that Deras manages, group commit for fsync, and recovery that only validates the tail.
 - **Queue engine.** Share groups track in-flight messages in a bounded window per partition: acquisition locks, delivery counts, backoff and delayed delivery, all persisted.
 - **Sans-I/O core.** Storage and queue logic never touch the clock, the network, or the disk directly. The same code runs in production and in the deterministic simulator.
 
@@ -184,19 +184,30 @@ M3 brings metrics, traces and logs over OTLP, a metrics scrape endpoint, trace c
 
 The same load on the same machine with 2 CPUs for the server, every message on the disk before it is acknowledged:
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/benchmarks/comparison/throughput-dark.svg">
+  <img src="site/public/benchmarks/comparison/throughput-light.svg" alt="Bars: throughput of each system with 1 KiB messages. The table below has the numbers." width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/benchmarks/comparison/seconds-dark.svg">
+  <img src="site/public/benchmarks/comparison/seconds-light.svg" alt="Lines: messages read, CPU, memory and disk writes of Deras and Kafka in each second of every round." width="820">
+</picture>
+
 | System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |
 |---|---|---|---|---|
-| Deras | 578 MB/s | 2.04 million/s † | 0.4 ms | 1.6 ms |
-| Apache Kafka | 561 MB/s † | 1.50 million/s † | 4.5 ms | 17 ms |
-| Redpanda | 518 MB/s † | 1.44 million/s † | 0.7 ms | 4.9 ms |
-| Apache Pulsar | 151 MB/s † | 181 thousand/s † | 13 ms | 38 ms |
-| Apache RocketMQ | 130 MB/s | 310 thousand/s | 1.1 ms | 7.3 ms |
-| Redis Streams | 103 MB/s | 321 thousand/s | 0.7 ms | 19 ms |
-| NATS JetStream | 17 MB/s | 21 thousand/s | 0.4 ms | 14 ms |
+| Deras | 851 MB/s | 2.12 million/s † | 0.3 ms | 1.4 ms |
+| Apache Iggy | 715 MB/s | 1.86 million/s † | 4.0 ms | 11 ms |
+| Apache Kafka | 675 MB/s † | 1.40 million/s † | 4.6 ms | 9.7 ms |
+| Redpanda | 653 MB/s † | 1.44 million/s † | 1.0 ms | 5.7 ms |
+| Apache Pulsar | 140 MB/s † | 172 thousand/s † | 14 ms | 45 ms |
+| Apache RocketMQ | 112 MB/s | 326 thousand/s | 1.7 ms | 11 ms |
+| Redis Streams | 100 MB/s | 301 thousand/s | 0.7 ms | 5.4 ms |
+| NATS JetStream | 17 MB/s | 21 thousand/s | 0.6 ms | 20 ms |
 
 † The producers and consumers used all of their CPUs, so the server can do more than this.
 
-Where a message may be acknowledged before it is on the disk, Apache Kafka and Redpanda did more than Deras with 1 KiB messages. Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. Measured on 2026-12-25 on a small virtual machine. [Compared with other brokers](https://deras.aprian1337.dev/docs/how-it-works/comparison/) has the versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and what did better than Deras.
+Where a message may be acknowledged before it is on the disk, Apache Iggy did more than Deras with 1 KiB messages. Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. Measured on 2027-01-01 on a small virtual machine. [Compared with other brokers](https://deras.aprian1337.dev/docs/how-it-works/comparison/) has the versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and what did better than Deras.
 
 <!-- comparison end -->
 
@@ -204,21 +215,31 @@ Where a message may be acknowledged before it is on the disk, Apache Kafka and R
 
 As a work queue, with 64 workers that acknowledge each message by itself:
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/benchmarks/queues/throughput-dark.svg">
+  <img src="site/public/benchmarks/queues/throughput-light.svg" alt="Bars: messages finished by the workers of each system. The table below has the numbers." width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/benchmarks/queues/seconds-dark.svg">
+  <img src="site/public/benchmarks/queues/seconds-light.svg" alt="Lines: messages finished, CPU, memory and disk writes of Deras and Kafka in each second of every round." width="820">
+</picture>
+
 | System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |
 |---|---|---|---|
-| Apache Kafka | 416.7 thousand/s † | 6.8 ms | 15 ms |
-| Deras | 275.5 thousand/s | 1.1 ms | 4.9 ms |
-| Apache Pulsar | 116.1 thousand/s | 13 ms | 37 ms |
-| Redis Streams | 45.3 thousand/s | 1.5 ms | 8.4 ms |
-| RabbitMQ | 20.1 thousand/s | 1.9 ms | 21 ms |
-| Apache RocketMQ | 10.3 thousand/s | 22 ms | 84 ms |
-| NATS JetStream | 3.7 thousand/s | fell behind | fell behind |
+| Apache Kafka | 485.3 thousand/s † | 8.4 ms | 61 ms |
+| Deras | 477.6 thousand/s | 0.68 ms | 3.4 ms |
+| Apache Pulsar | 119.5 thousand/s | 13 ms | 23 ms |
+| Redis Streams | 52.1 thousand/s | 1.0 ms | 6.3 ms |
+| RabbitMQ | 23.4 thousand/s | 1.5 ms | 5.4 ms |
+| Apache RocketMQ | 11.5 thousand/s | 25 ms | 107 ms |
+| NATS JetStream | 2.9 thousand/s | fell behind | fell behind |
 
 † The producers and workers used all of their CPUs, so the server can do more than this.
 
 NATS JetStream did not keep up with 5,000 messages a second, and has no latency to speak of.
 
-Measured on 2026-12-31 on the same machine, every message on the disk before it is acknowledged. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
+Measured on 2027-01-01 on the same machine, every message on the disk before it is acknowledged. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
 
 <!-- queues end -->
 

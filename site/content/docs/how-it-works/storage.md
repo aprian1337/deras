@@ -4,7 +4,7 @@ description = "How a partition is laid out on disk, when a write counts as writt
 weight = 4
 +++
 
-An acknowledged message is on disk. The node writes it, asks the disk to make it permanent, and only then answers the producer. After a power cut the message is still there, and anything the disk damaged since is found by its checksum and reported, never handed out as if it were right.
+The **Deras Log** is the part of a node that keeps messages: a log for each partition, in files of its own. An acknowledged message is on disk. The node writes it, asks the disk to make it permanent, and only then answers the producer. After a power cut the message is still there, and anything the disk damaged since is found by its checksum and reported, never handed out as if it were right.
 
 ## A partition on disk
 
