@@ -9,16 +9,16 @@
       "sourceType": "github"
     },
     "build-ui": {
-      "commit": "9a26fd853b0a5fa50127c759c849e6382bbb23da",
-      "computedHash": "ca75d4202949ab96deb94d254e21334369c0a610c0efb79a13d3e183ea70dd3f",
+      "commit": "daf27c868ba5e09a7d485ed3c152fbc1e84a474c",
+      "computedHash": "a637259e8e8e25193b8f570491bd21974fbb0d7b000a1ed3e5ff971780174e97",
       "installMode": "copy",
       "skillPath": "skills/build-ui/SKILL.md",
       "source": "aprian1337/antimainstream-ui-skills",
       "sourceType": "github"
     },
     "check-ui": {
-      "commit": "9a26fd853b0a5fa50127c759c849e6382bbb23da",
-      "computedHash": "a173b17b5afb3863e759c7ae69cd0895b43925bae9582e3ece5548223097bda7",
+      "commit": "daf27c868ba5e09a7d485ed3c152fbc1e84a474c",
+      "computedHash": "9424bba71c3fb12c41345e31fe40109a19d0ad133f2318d3e91e286e09551998",
       "installMode": "copy",
       "skillPath": "skills/check-ui/SKILL.md",
       "source": "aprian1337/antimainstream-ui-skills",
@@ -41,8 +41,8 @@
       "sourceType": "github"
     },
     "domain-modeling": {
-      "commit": "1f8d61cb8488f474a657391d7d7bdb78a36642d7",
-      "computedHash": "ac7f5e4da794edf7939deeef09bce56c3e5d24de32d63c04eea2b8adb8b05880",
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "computedHash": "e528181cc3ef908ba6267c47ec9877d4ac904fa5e74e7fdd106d4b067a687116",
       "installMode": "copy",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
       "source": "mattpocock/skills",
@@ -65,8 +65,8 @@
       "sourceType": "github"
     },
     "no-slop": {
-      "commit": "9a26fd853b0a5fa50127c759c849e6382bbb23da",
-      "computedHash": "b74cf47b42aa49506cee7e94dab75ce6e490072a6279ac91688669d4113e4c27",
+      "commit": "daf27c868ba5e09a7d485ed3c152fbc1e84a474c",
+      "computedHash": "877ba4437e96f8144abe4219bfdb4d16fbc4920107b947d4111d908f5e690b9e",
       "installMode": "copy",
       "skillPath": "skills/no-slop/SKILL.md",
       "source": "aprian1337/antimainstream-ui-skills",
@@ -89,8 +89,8 @@
       "sourceType": "github"
     },
     "tdd": {
-      "commit": "1f8d61cb8488f474a657391d7d7bdb78a36642d7",
-      "computedHash": "e3e0f78ff1c2d52ffefa0378baa1e80e129d359288cf9a56f4e59afcd2aac86c",
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "computedHash": "bffd3030bb0bf970d839dbff3e643492a45932d2a33e61edc8f193f4f69159a1",
       "installMode": "copy",
       "skillPath": "skills/engineering/tdd/SKILL.md",
       "source": "mattpocock/skills",

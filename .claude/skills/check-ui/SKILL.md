@@ -63,7 +63,7 @@ Answer in writing, with what you see and not what you intended:
 0. What are the three cheapest-looking things on the first screen? Fix them before the rest ("Finish" in `../build-ui/references/craft.md`).
 1. Could someone finish the main task here in a few taps, without instructions and without the special interaction? Count them on the phone (`../build-ui/references/ux.md`).
 2. What do I notice first? Is it what the visitor came for, and is the main action visible without scrolling at 1440 x 900 and on a phone?
-3. Cover the logo. What does this product do, and for whom?
+3. Cover the logo. What does this product do, and for whom? Then look at the logo and the tab icon alone: is there an idea behind them, or was a shape from the page reused (`../make-brand/SKILL.md`)?
 4. Where does the reference look more confident, in a way that would suit this product too? Compare size of type, area of images, empty space and number of things on screen.
 5. Which section would nobody miss?
 6. On the phone, is this a design or a stack of leftovers?

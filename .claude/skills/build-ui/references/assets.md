@@ -19,6 +19,7 @@ The best picture is the product's own output. Use the sources below for what the
 - Choose for one shared look: same light, distance and color temperature. Five good photos from five worlds look like stock.
 - Crop hard, toward the detail that carries the point.
 - People should look like the product's real audience and be doing the thing.
+- Logos, favicons, app icons and icon sets have their own skill: `make-brand`.
 - One icon set, one weight, sized to the text beside it. If a word is clearer, use the word.
 - Draw simple figures and diagrams as SVG when they explain something. Do not fill gaps with blobs, orbs or abstract 3D.
 - Save photos as AVIF or WebP at the size shown (twice that for sharp screens), with width and height set, and load the ones below the fold lazily.

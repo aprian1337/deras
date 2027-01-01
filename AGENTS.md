@@ -42,7 +42,7 @@ These come from `PLAN.md` sections 5.10 and 5.18. Breaking one is a bug, even if
 
 ## Agent skills
 
-Project skills live in `.claude/skills/` and are pinned in `skills-lock.json` (restore with `npx skills install`). Read the skill before the work it is for begins. "Required" means that the work is not done without it.
+Project skills live in `.claude/skills/` and are pinned in `skills-lock.json` (restore with `npx skills install`, update with `cargo xtask skills update`, which commits nothing: read what changed before you do). Read the skill before the work it is for begins. "Required" means that the work is not done without it.
 
 | Skill | Use it for |
 |---|---|
