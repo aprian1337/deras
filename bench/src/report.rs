@@ -8,7 +8,13 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::plan::{CONSUMERS, Id, Mode, PARTITIONS, PRODUCERS, SETTLE, SETUPS, Setup};
+use crate::chart::{self, Chart};
+use crate::figures::{Scene, per_cpu, picture, show};
+use crate::load::GENTLE_BYTES;
+use crate::plan::{
+    CONSUMERS, GENTLY, Id, Mode, PARTITIONS, PRODUCERS, SETTLE, SETUPS, SPRINT, Setup,
+};
+use crate::rest;
 use crate::results::{Results, Run};
 
 /// The page, and what the site serves beside it.
@@ -30,10 +36,12 @@ pub fn publish(from: &Path, root: &Path) -> Result<(), String> {
     let failed = |path: &Path, e: std::io::Error| format!("cannot use {}: {e}", path.display());
     serve(&results, from, &root.join("site/public").join(PUBLISHED))?;
     let path = root.join(PAGE);
-    fs::write(&path, page(&results)).map_err(|e| failed(&path, e))?;
+    let files = root.join("site/public").join(PUBLISHED);
+    fs::write(&path, page(&results, &files)?).map_err(|e| failed(&path, e))?;
+    let pictures = pictures(&results, &files)?;
     let path = root.join("README.md");
     let text = fs::read_to_string(&path).map_err(|e| failed(&path, e))?;
-    fs::write(&path, readme(&text, &results)?).map_err(|e| failed(&path, e))
+    fs::write(&path, readme(&text, &results, &pictures)?).map_err(|e| failed(&path, e))
 }
 
 /// Puts `results`, which are in `from`, and their histograms into `files`,
@@ -46,6 +54,11 @@ pub fn serve(results: &Results, from: &Path, files: &Path) -> Result<(), String>
     for run in &results.runs {
         let path = from.join(run.log());
         logs.push((run.log(), fs::read(&path).map_err(|e| failed(&path, e))?));
+    }
+    for which in results.all() {
+        let path = from.join(which.seconds());
+        let seconds = fs::read(&path).map_err(|e| failed(&path, e))?;
+        logs.push((which.seconds(), seconds));
     }
     fs::remove_dir_all(files)
         .and_then(|()| fs::create_dir_all(files))
@@ -67,7 +80,10 @@ pub struct Spread {
 
 impl Spread {
     pub fn of(runs: &[&Run], number: impl Fn(&Run) -> f64) -> Option<Self> {
-        let mut numbers: Vec<_> = runs.iter().map(|run| number(run)).collect();
+        Self::of_numbers(runs.iter().map(|run| number(run)).collect())
+    }
+
+    pub fn of_numbers(mut numbers: Vec<f64>) -> Option<Self> {
         numbers.sort_by(f64::total_cmp);
         Some(Self {
             low: *numbers.first()?,
@@ -107,14 +123,14 @@ struct Row {
 fn row(results: &Results, setup: &Setup) -> Row {
     let of = |workload: &str| -> Vec<&Run> {
         let same = |run: &&Run| {
-            (run.system, run.mode) == (setup.id, setup.mode) && run.workload == workload
+            (run.which.system, run.which.mode) == (setup.id, setup.mode)
+                && run.which.workload == workload
         };
         results.runs.iter().filter(same).collect()
     };
     let (large, small, paced) = (of("throughput-1k"), of("throughput-100b"), of("latency-1k"));
     // A run that fell behind has no latency to speak of.
-    let kept_up =
-        |run: &&&Run| run.acked as f64 >= 0.99 * run.due as f64 && run.end_to_end.p50 < 1000.0;
+    let kept_up = |run: &&&Run| run.kept_up();
     let timed: Vec<&Run> = paced.iter().filter(kept_up).copied().collect();
     let timed = if timed.len() == paced.len() {
         timed
@@ -283,14 +299,14 @@ pub fn list(names: &[&str]) -> String {
     }
 }
 
-fn page(results: &Results) -> String {
+fn page(results: &Results, files: &Path) -> Result<String, String> {
     let about = &results.about;
     let mut out = String::new();
     let _ = write!(
         out,
         "+++\n\
          title = \"Compared with other brokers\"\n\
-         description = \"Deras, Kafka, Redpanda, NATS, Pulsar, RabbitMQ, RocketMQ and Redis under the same load on one machine, with every setting.\"\n\
+         description = \"Deras, Kafka, Redpanda, Iggy, NATS, Pulsar, RabbitMQ, RocketMQ and Redis under the same load on one machine, with every setting.\"\n\
          weight = 14\n\
          +++\n\n\
          <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->\n\n\
@@ -305,22 +321,26 @@ fn page(results: &Results) -> String {
         "\n\n**One node each.** {SINGLE}\n\n\
          Throughput is what consumers read while producers send all they can and wait whenever consumers \
          fall behind. Latency, CPU use and memory answer other questions: the first two are at 10,000 \
-         messages of 1 KiB a second, and memory is what the server holds after the throughput run, without \
-         what the system can drop. An ack is the answer to the producer, and a read is a message in the \
+         messages of 1 KiB a second, and memory is what the programs of the server hold after the throughput \
+         run. The page cache, which the system drops when it needs the room, is apart. An ack is the answer to the producer, and a read is a message in the \
          hands of a consumer, both counted from when the message was due to be sent.\n\n\
          ## On the disk before the ack\n\n\
          A message that was acknowledged survives a power cut. This is what Deras does unless it is told \
          otherwise.\n",
     );
     let synced = rows(results, Mode::Synced);
-    let bars: Vec<_> = synced
-        .iter()
-        .map(|row| (row.id, row.large.map_or(0.0, |large| large.middle)))
-        .collect();
-    let caption = "Throughput with 1 KiB messages, each on the disk before it is acknowledged";
-    figure(&mut out, caption, &bars, "MB/s");
+    let scene = Scene {
+        results,
+        from: files,
+        queue: false,
+        mode: Mode::Synced,
+    };
+    show(&mut out, speeds(scene, "Throughput with 1 KiB messages"));
     table(&mut out, &synced);
+    second_by_second(&mut out, scene)?;
+    costs(&mut out, scene, "10,000");
     cost(&mut out, &synced);
+    trials(&mut out, scene);
     let relaxed = rows(results, Mode::Relaxed);
     out.push_str(
         "\nRabbitMQ Streams is not in these tables, because it cannot sync before it acknowledges.\n\n\
@@ -328,8 +348,16 @@ fn page(results: &Results) -> String {
          The server has the message, and a power cut loses the last ones. In a cluster the other copies make \
          up for that, which is why it is the default of several of these.\n\n",
     );
+    let scene = Scene {
+        mode: Mode::Relaxed,
+        ..scene
+    };
+    show(&mut out, speeds(scene, "Throughput with 1 KiB messages"));
     table(&mut out, &relaxed);
+    second_by_second(&mut out, scene)?;
+    costs(&mut out, scene, "10,000");
     cost(&mut out, &relaxed);
+    trials(&mut out, scene);
     unkept(&mut out, results);
     for (rows, title) in [
         (&synced, "On the disk before the ack"),
@@ -346,7 +374,166 @@ fn page(results: &Results) -> String {
     failures(&mut out, results);
     setups(&mut out);
     fairness(&mut out, results);
-    out
+    Ok(out)
+}
+
+/// Throughput of 1 KiB messages as bars.
+fn speeds(scene: Scene<'_>, title: &str) -> Option<Chart> {
+    let limit = cpus(&scene.results.load_cpus) * BUSY;
+    let busy = move |runs: &[&Run]| {
+        let busy = Spread::of(runs, |run| run.load_cpus);
+        mark(busy.is_some_and(|busy| busy.middle > limit))
+    };
+    let number = |mb: f64| format!("{} MB/s", short(mb));
+    scene.at_full_speed(title, false, Run::megabytes, number, busy)
+}
+
+/// Every second of every run, and what it says.
+pub fn second_by_second(out: &mut String, scene: Scene<'_>) -> Result<(), String> {
+    let title = "Every second of every round, one system to a row";
+    if let Some(chart) = scene.seconds(title, None, 5, 44.0)? {
+        show(out, Some(chart));
+        out.push_str(
+            "Each line is a round, the middle one drawn strongly, and below each name is when its rounds began (UTC). \
+             The shaded part is what the tables measure; before it are the last 4 seconds of the warm-up.\n",
+        );
+    }
+    Ok(())
+}
+
+/// What the systems need, as bars.
+pub fn costs(out: &mut String, scene: Scene<'_>, rate: &str) {
+    let ms = chart::ms;
+    let of_two = |cpus: f64| format!("{cpus:.2}");
+    let mib = |mib: f64| format!("{} MiB", chart::tick(mib));
+    let title = format!("Ack p99 at {rate} messages a second");
+    show(out, scene.at_the_rate(&title, |run| run.ack.p99, ms));
+    let title = format!("CPUs the server uses at {rate} messages a second");
+    show(
+        out,
+        scene.at_the_rate(&title, |run| run.server_cpus, of_two),
+    );
+    let title = "Messages a second for each CPU the server used, at full speed";
+    let thousands = |rate: f64| format!("{} thousand", short(rate));
+    show(
+        out,
+        scene.at_full_speed(title, false, per_cpu, thousands, |_| ""),
+    );
+    let title = "Memory of the server at the end of a run at full speed";
+    let memory = |run: &Run| run.memory_mib as f64;
+    show(out, scene.at_full_speed(title, true, memory, mib, |_| ""));
+}
+
+/// Rising rates, a backlog, and a server that is killed.
+pub fn trials(out: &mut String, scene: Scene<'_>) {
+    let (title, latency): (_, fn(&Run) -> f64) = if scene.queue {
+        let title = "At a worker p99 as the rate rises, each system beside Deras";
+        (title, |run| run.end_to_end.p99)
+    } else {
+        let title = "Ack p99 as the rate rises, each system beside Deras";
+        (title, |run| run.ack.p99)
+    };
+    let unit = "Milliseconds over messages of 1 KiB a second. Deras is blue and the other orange, whose first rate that was too much is dotted";
+    if let Some(chart) = scene.rising(title, unit, latency) {
+        out.push_str(
+            "\n### When more and more comes in\n\n\
+             One server after the other gets 10,000 messages a second, then more every 10 seconds, whether it keeps up \
+             or not. Latency counts from when a message was due, so a server that stalls cannot hide it. A line ends \
+             before the first rate that was too much: less than 99% acknowledged, or consumers more than a second \
+             behind.\n",
+        );
+        show(out, Some(chart));
+    }
+    let results = scene.results;
+    if let Some(chart) = scene.backlogs("Messages of a backlog read in a second") {
+        out.push_str(
+            "\n### Catching up with a backlog\n\n\
+             Producers send up to 2 million messages of 1 KiB, or as many as they can in a minute, before the first consumer \
+             connects. Then the consumers come, while producers go on at a steady pace. All of it fits into memory, so \
+             this is not about reading from the disk.\n",
+        );
+        show(out, Some(chart));
+        out.push_str(
+            "| System | Waiting | Caught up after | Ack p99 before | Ack p99 meanwhile |\n| --- | --- | --- | --- | --- |\n",
+        );
+        for id in scene.systems() {
+            if let Some(backlog) = scene.first(&results.backlogs, |b| &b.which, id, "backlog-1k") {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} |",
+                    id.name(),
+                    thousands(backlog.waiting as f64),
+                    seconds(backlog.caught_up_s),
+                    chart::ms(backlog.ack_before.p99),
+                    chart::ms(backlog.ack_during.p99),
+                );
+            }
+        }
+    }
+    if let Some(chart) =
+        scene.restarts("Seconds from the kill until a message is acknowledged again")
+    {
+        out.push_str(
+            "\n### Killed and started again\n\n\
+             The server is killed with `kill -9` under load and started again at once, on the data it left. The clock runs until \
+             a new producer has a message acknowledged, so the start of the container and of its runtime counts. Then \
+             every message that was acknowledged is looked for. The system keeps what a program wrote before it was \
+             killed, so this says nothing about a power cut.\n\n\
+             Most of the time of Kafka is a lease. After a kill, its controller takes the broker back once the session of \
+             the killed one runs out, after 9 seconds by default (`broker.session.timeout.ms`). In a cluster, other brokers \
+             can serve the partitions in that time.\n",
+        );
+        show(out, Some(chart));
+        out.push_str(
+            "| System | Acknowledges again after | Consumers read again after | Acknowledged | Lost | Came twice |\n\
+             | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for id in scene.systems() {
+            if let Some(restart) = scene.first(&results.restarts, |r| &r.which, id, "restart-1k") {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} | {} |",
+                    id.name(),
+                    seconds(restart.to_ack_s),
+                    seconds(restart.to_read_s),
+                    restart.acked,
+                    restart.lost,
+                    restart.again,
+                );
+            }
+        }
+    }
+}
+
+fn seconds(seconds: Option<f64>) -> String {
+    seconds.map_or_else(|| "never".to_owned(), |s| format!("{s:.1} s"))
+}
+
+/// The pictures of the README.
+fn pictures(results: &Results, files: &Path) -> Result<String, String> {
+    let scene = Scene {
+        results,
+        from: files,
+        queue: false,
+        mode: Mode::Synced,
+    };
+    let mut out = String::new();
+    if let Some(chart) = speeds(
+        scene,
+        "Throughput with 1 KiB messages, on the disk before the ack",
+    ) {
+        let alt =
+            "Bars: throughput of each system with 1 KiB messages. The table below has the numbers.";
+        out += &picture(files, "throughput", &chart, alt)?;
+        out.push('\n');
+    }
+    let title = "The same runs second by second, Deras and Kafka";
+    let only = [Id::Deras, Id::Kafka];
+    if let Some(chart) = scene.seconds(title, Some(&only), 4, 92.0)? {
+        let alt = "Lines: messages read, CPU, memory and disk writes of Deras and Kafka in each second of every round.";
+        out += &picture(files, "seconds", &chart, alt)?;
+    }
+    Ok(out)
 }
 
 /// The publishes a server refused or did not answer, which are in no other
@@ -360,7 +547,8 @@ fn failures(out: &mut String, results: &Results) {
             ("latency-1k", "10,000 messages a second"),
         ] {
             let same = |run: &&Run| {
-                (run.system, run.mode) == (setup.id, setup.mode) && run.workload == workload
+                (run.which.system, run.which.mode) == (setup.id, setup.mode)
+                    && run.which.workload == workload
             };
             let mut failed: Vec<_> = results
                 .runs
@@ -470,6 +658,8 @@ fn setups(out: &mut String) {
         "\nBeyond that:\n\n\
          - **Redpanda** gets 4 GiB of memory, takes all of it when it starts, and shares it out by itself. So \
          its memory in the tables is what it was given, not what it needed.\n\
+         - **Iggy** starts a thread for each CPU it finds and would not go by the CPUs it was given, so it is told \
+         to start two (`IGGY_SHARDING_CPU_ALLOCATION=2`).\n\
          - **NATS** has streams and no partitions, so each partition is a stream. Its server takes at most 10,000 \
          messages that wait for a stream, so its producers have 5,000 under way, the limit of its client.\n\
          - **Redis** keeps its streams in memory, so each is cut to about 32 MiB with `MAXLEN ~`.\n\
@@ -480,7 +670,7 @@ fn setups(out: &mut String) {
 }
 
 fn fairness(out: &mut String, results: &Results) {
-    let runs = results.runs.iter().map(|run| run.number).max();
+    let runs = results.runs.iter().map(|run| run.which.number).max();
     let _ = write!(
         out,
         "\n## What was the same for all\n\n\
@@ -489,14 +679,27 @@ fn fairness(out: &mut String, results: &Results) {
          - **Limits:** a producer has at most 8 MiB or 32,768 messages under way, and waits while consumers are \
          more than 128 MiB behind.\n\
          - **Server:** CPUs {} and {} of memory, page cache included, in a container on the network of the host.\n\
-         - **Runs:** {} of each, a full round of all systems before the next, each on an empty server with {} s \
-         of load, or {} s at the fixed rate, before {} s are measured. Tables show the middle run, and the lowest and highest in brackets.\n",
+         - **What it uses:** read once a second from the control group of the container, the same for all, so every \
+         process of a system counts and nothing else does. Memory is what those processes hold, and the page cache is \
+         a column of its own. Disk writes are what reached the disk.\n\
+         - **Runs:** {} of each, a full round of all systems before the next, each on an empty server. \
+         Tables show the middle run, and the lowest and highest in brackets.\n\
+         - **Warm-up:** at full speed, producers first send {} MB a second for {} s, which warms up servers that compile \
+         their code as they run. Then they let go, and {} s are measured, {} s for 1 KiB messages. The fixed rate runs for {} s before {} s \
+         are measured.\n\
+         - **Rest:** another system goes first in each round, and before every run the disk has up to {} s to put away \
+         what the run before wrote. The disk here, like many, takes some gigabytes at 1.4 GB a second and then no more than 445 MB a second. \
+         Without a rest a system pays for the one before it, and in a longer run the fastest system would meet that limit first.\n",
         results.server_cpus,
         memory(&results.memory),
         runs.unwrap_or_default(),
-        results.warm_up_s,
+        GENTLE_BYTES / 1_000_000,
+        results.warm_up_s * u64::from(GENTLY),
+        results.window_s,
+        results.window_s.min(SPRINT.as_secs()),
         results.warm_up_s * u64::from(SETTLE),
         results.window_s,
+        rest::MOST.as_secs(),
     );
     machine(out, results);
     let _ = write!(
@@ -505,6 +708,8 @@ fn fairness(out: &mut String, results: &Results) {
          - **Nothing about clusters.** {SINGLE} That comparison comes with replication, in M4.\n\
          - **Nothing about other machines.** Two CPUs are few. A system that uses many threads or a large heap \
          may gain more from a larger machine than another.\n\
+         - **Nothing about hours of load.** The runs are short and end before the disk gets slower. Over hours, every \
+         system that writes more than the disk can keep up with comes down to what it can.\n\
          - **The disk is unusually quick to sync.** On one that takes milliseconds, the first table would look \
          different, most of all for systems that sync more often.\n"
     );
@@ -518,10 +723,13 @@ fn fairness(out: &mut String, results: &Results) {
          ```sh\n\
          cargo xtask compare run --data-root /path/on/the/disk/to/measure\n\
          ```\n\n\
-         It needs Linux with four CPUs, Docker, 40 GB of disk, CMake and `protoc` to build the clients, and two \
-         to three hours. If it stops, the same command goes on where it was. \
-         [results.json](/{PUBLISHED}/results.json) has the numbers of every run, and beside it is the latency \
-         histogram of each, such as [deras-synced-latency-1k-1.hlog](/{PUBLISHED}/deras-synced-latency-1k-1.hlog).\n"
+         It needs Linux with four CPUs, Docker, 40 GB of disk, CMake and `protoc` to build the clients, and three \
+         hours. If it stops, the same command goes on where it was. With `--trials` it raises the rate, lets consumers \
+         catch up and kills the servers, in another two hours.\n\n\
+         [results.json](/{PUBLISHED}/results.json) has the numbers of every run. Beside it are the latency \
+         histogram of each, such as [deras-synced-latency-1k-1.hlog](/{PUBLISHED}/deras-synced-latency-1k-1.hlog), \
+         and what happened in each second, with its time, such as \
+         [deras-synced-throughput-1k-1.csv](/{PUBLISHED}/deras-synced-throughput-1k-1.csv).\n"
     );
 }
 
@@ -556,15 +764,18 @@ pub fn memory(size: &str) -> String {
 }
 
 /// `readme` with its part on the comparison written anew.
-fn readme(readme: &str, results: &Results) -> Result<String, String> {
+fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, String> {
     let parts = readme.split_once(BEGIN);
     let parts = parts.and_then(|(before, rest)| Some((before, rest.split_once(END)?.1)));
     let (before, after) = parts.ok_or("the README has no part for the comparison")?;
     let mut out = format!("{before}{BEGIN}\n\n");
     out.push_str(
         "The same load on the same machine with 2 CPUs for the server, every message on the disk before it is \
-         acknowledged:\n\n\
-         | System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |\n\
+         acknowledged:\n\n",
+    );
+    out.push_str(pictures);
+    out.push_str(
+        "\n| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |\n\
          |---|---|---|---|---|\n",
     );
     let rows = rows(results, Mode::Synced);
@@ -611,61 +822,18 @@ fn readme(readme: &str, results: &Results) -> Result<String, String> {
     Ok(out)
 }
 
-/// The size of the figure: room for names, for bars, and for each row.
-const NAMES: f64 = 150.0;
-const BARS: f64 = 480.0;
-const ROW: f64 = 34.0;
-const WIDTH: f64 = 760.0;
-
-/// Draws throughput as bars, with Deras in the color of the site.
-pub fn figure(out: &mut String, caption: &str, bars: &[(Id, f64)], unit: &str) {
-    let most = bars.iter().map(|(_, number)| *number).fold(0.0, f64::max);
-    if most <= 0.0 {
-        return;
-    }
-    let height = ROW * bars.len() as f64 + 8.0;
-    let _ = write!(
-        out,
-        "\n<figure class=\"bench-figure\">\n\
-         <figcaption>{caption}</figcaption>\n\
-         <div tabindex=\"0\" role=\"region\" aria-label=\"Chart of throughput\">\n\
-         <svg viewBox=\"0 0 {WIDTH} {height}\" role=\"img\" aria-label=\"Throughput of each system; the table below has the numbers\">\n",
-    );
-    for ((id, speed), number) in bars.iter().zip(0_u32..) {
-        let (top, length) = (f64::from(number) * ROW + 7.0, speed / most * BARS);
-        let own = if *id == Id::Deras { " bench-own" } else { "" };
-        // Square where a bar starts, round where it ends.
-        let round = length.min(4.0);
-        let _ = writeln!(
-            out,
-            "<g class=\"bench-bar{own}\"><text x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\
-             <path d=\"M{NAMES} {top}h{:.1}a{round:.1} {round:.1} 0 0 1 {round:.1} {round:.1}v{:.1}a{round:.1} {round:.1} 0 0 1 -{round:.1} {round:.1}h-{:.1}z\"/>\
-             <text x=\"{:.1}\" y=\"{:.1}\">{} {unit}</text></g>",
-            NAMES - 12.0,
-            top + 14.5,
-            id.name(),
-            length - round,
-            20.0 - 2.0 * round,
-            length - round,
-            NAMES + length + 10.0,
-            top + 14.5,
-            short(*speed),
-        );
-    }
-    out.push_str("</svg>\n</div>\n</figure>\n\n");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::results::Percentiles;
+    use crate::results::{Percentiles, Which};
 
     fn run(system: Id, workload: &str, number: usize, rate: f64) -> Run {
         Run {
-            system,
-            mode: Mode::Synced,
-            workload: workload.to_owned(),
-            number,
+            which: Which::of(system, Mode::Synced, workload, number),
+            began: jiff::Timestamp::UNIX_EPOCH,
+            from_s: 10.0,
+            to_s: 25.0,
+            cache_mib: 0,
             value_bytes: 1024,
             rate: None,
             due: 100,
@@ -744,10 +912,10 @@ mod tests {
     fn only_its_part_of_the_readme_changes() {
         let results = results(vec![run(Id::Deras, "throughput-1k", 1, 1e5)]);
         let before = format!("a\n{BEGIN}old{END}\nb");
-        let after = readme(&before, &results).unwrap();
+        let after = readme(&before, &results, "").unwrap();
         assert!(after.starts_with("a\n<!--") && after.ends_with("-->\nb"));
         assert!(after.contains("| Deras | 102 MB/s |") && !after.contains("old"));
-        assert_eq!(readme(&after, &results).unwrap(), after);
-        assert!(readme("nothing", &results).is_err());
+        assert_eq!(readme(&after, &results, "").unwrap(), after);
+        assert!(readme("nothing", &results, "").is_err());
     }
 }

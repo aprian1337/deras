@@ -78,7 +78,9 @@ pub async fn connect_streams(how: Use) -> Result<Streams, String> {
         done.await.map_err(|e| e.to_string())?;
     }
     Ok(Streams {
-        keep: KEEP_BYTES / how.value_bytes / how.partitions as usize,
+        // Twice a backlog, because it is not cut at exactly this.
+        keep: (KEEP_BYTES / how.value_bytes).max(2 * how.backlog as usize)
+            / how.partitions as usize,
     })
 }
 
@@ -141,13 +143,16 @@ impl System for Streams {
         let keys: Vec<_> = partitions.into_iter().map(key).collect();
         Ok(async move {
             let (failed, mut failure) = tokio::sync::mpsc::channel(1);
+            // What it had when its server or it was gone comes first. Its
+            // name is how the server knows.
+            let mut last = "0".to_owned().into_bytes();
             loop {
                 let mut read = redis::cmd("XREADGROUP");
                 read.arg("GROUP").arg(WORKERS).arg(index);
                 read.arg("COUNT").arg(PREFETCH).arg("BLOCK").arg(1000);
                 read.arg("STREAMS").arg(&keys);
                 for _ in &keys {
-                    read.arg(">");
+                    read.arg(&last);
                 }
                 let answer: Value = read
                     .query_async(&mut connection)
@@ -157,6 +162,11 @@ impl System for Streams {
                 entries(answer, |stream, id, value| {
                     messages.push((stream.to_vec(), id, value));
                 });
+                // A queue is one stream here.
+                if last != b">" {
+                    let more = messages.last().map(|(_, id, _)| id.clone());
+                    last = more.unwrap_or_else(|| b">".to_vec());
+                }
                 for (stream, id, value) in messages {
                     reads.work_on(&value).await;
                     let (mut connection, failed) = (connection.clone(), failed.clone());

@@ -66,7 +66,7 @@ pub fn spec(safety: Safety) -> Spec {
         entrypoint: Some("sh"),
         args: vec![
             "-c".to_owned(),
-            "sh mqnamesrv & sleep 5; exec sh mqbroker -c /broker.conf".to_owned(),
+            "sh mqnamesrv & exec sh mqbroker -c /broker.conf".to_owned(),
         ],
         port: 10911,
     }

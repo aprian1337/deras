@@ -7,9 +7,11 @@
 
 #![forbid(unsafe_code)]
 
+mod chart;
 #[path = "../../crates/deras-bench/src/cpus.rs"]
 #[allow(dead_code, reason = "`deras-bench` also splits them")]
 mod cpus;
+mod figures;
 mod load;
 mod plan;
 mod queues;
@@ -17,9 +19,12 @@ mod queues;
 #[allow(dead_code, reason = "`deras-bench` also looks at each second")]
 mod record;
 mod report;
+mod rest;
 mod results;
+mod series;
 mod server;
 mod systems;
+mod trials;
 #[path = "../../crates/deras-bench/src/work.rs"]
 mod work;
 
@@ -30,8 +35,9 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 
 use cpus::Cpus;
-use plan::{Id, Shape, WORKLOADS};
-use results::{Results, Run, write_histograms};
+use plan::{Done, Id, Shape, WORKLOADS};
+use rest::Disk;
+use results::{Results, Which};
 use server::Place;
 
 #[derive(Debug, Parser)]
@@ -82,6 +88,10 @@ struct RunArgs {
     /// Compare them as work queues, not as streams
     #[arg(long)]
     queues: bool,
+    /// Only what takes more than a steady load: rising rates, a backlog, and
+    /// a server that is killed. Without it, only the others
+    #[arg(long)]
+    trials: bool,
     /// Only this workload
     #[arg(long, value_name = "NAME")]
     workload: Option<String>,
@@ -152,6 +162,7 @@ fn run(args: RunArgs) -> Result<(), String> {
         .and_then(|()| std::fs::create_dir_all(&args.data_root))
         .map_err(|e| format!("cannot use {}: {e}", out.display()))?;
     let data_root = args.data_root.canonicalize().map_err(|e| e.to_string())?;
+    let mut disk = Disk::under(&data_root);
     let mut results = Results::open(&out, &args.deras, &data_root)?;
     results.server_cpus.clone_from(&args.server_cpus);
     results.load_cpus.clone_from(&args.load_cpus);
@@ -176,24 +187,34 @@ fn run(args: RunArgs) -> Result<(), String> {
     // all of them alike.
     for number in 1..=args.runs {
         for workload in WORKLOADS {
-            if workload.queue != args.queues {
+            if workload.queue != args.queues || workload.is_trial() != args.trials {
                 continue;
             }
             if args.workload.as_ref().is_some_and(|id| id != workload.id) {
                 continue;
             }
-            for setup in workload.setups() {
+            // Another one goes first in each round.
+            let mut setups: Vec<_> = workload.setups().iter().collect();
+            let first = (number - 1) % setups.len();
+            setups.rotate_left(first);
+            for setup in setups {
                 let wanted = args.systems.is_empty() || args.systems.contains(&setup.id);
-                if !wanted || results.has(setup.id, setup.mode, workload.id, number) {
+                if !wanted
+                    || !workload.suits(setup.mode)
+                    || results.has(setup.id, setup.mode, workload.id, number)
+                {
                     continue;
                 }
+                disk.rest()?;
                 let done = runtime.block_on(plan::once(setup.id, setup.mode, workload, &shape));
                 match done {
-                    Ok(outcome) => {
-                        let run = Run::new(setup, workload, number, shape.window, &outcome);
-                        eprintln!("{run}");
-                        write_histograms(&out, &run, &outcome)?;
-                        results.runs.push(run);
+                    Ok(done) => {
+                        let which = Which::new(setup, workload, number);
+                        match done {
+                            Done::Steady(outcome) => results.add_steady(&out, &which, &outcome)?,
+                            Done::CaughtUp(done) => results.add_caught_up(&out, which, &done)?,
+                            Done::Restarted(done) => results.add_restarted(&out, which, &done)?,
+                        }
                         results.write(&out)?;
                     }
                     Err(problem) => {

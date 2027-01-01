@@ -121,9 +121,63 @@ impl Server {
         )
     }
 
-    pub fn usage(&self) -> Usage {
-        Usage::of_processes(&processes(&self.id))
+    pub fn container(&self) -> Container {
+        Container(self.id.clone())
     }
+}
+
+/// The container of a server, for whoever only watches or restarts it.
+#[derive(Clone, Debug)]
+pub struct Container(String);
+
+impl Container {
+    pub fn usage(&self) -> Usage {
+        let processes = processes(&self.0);
+        let mut usage = Usage::of_processes(&processes);
+        usage.cache_kib = processes.first().map_or(0, |pid| page_cache_kib(pid));
+        usage
+    }
+
+    /// Ends every process of it at once, as `kill -9` does, and starts it
+    /// again on the data it left. Returns when it was started, not when it
+    /// is ready.
+    pub fn kill_and_start(&self) -> Result<(), String> {
+        output(Command::new("docker").args(["kill", "--signal", "KILL", &self.0]))?;
+        output(Command::new("docker").args(["start", &self.0]))?;
+        Ok(())
+    }
+}
+
+/// The page cache that the container of a process is charged for.
+fn page_cache_kib(pid: &str) -> u64 {
+    let groups = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    let read = |path: String| fs::read_to_string(path).unwrap_or_default();
+    // Version 1 has a line for the memory, and version 2 one for everything.
+    let bytes = groups.lines().find_map(|line| {
+        let (kinds, path) = line.split_once(':')?.1.split_once(':')?;
+        match kinds {
+            "memory" => {
+                let text = read(format!("/sys/fs/cgroup/memory{path}/memory.stat"));
+                Some(word(&text, "total_cache"))
+            }
+            "" => Some(word(
+                &read(format!("/sys/fs/cgroup{path}/memory.stat")),
+                "file",
+            )),
+            _ => None,
+        }
+    });
+    bytes.unwrap_or_default() / 1024
+}
+
+/// The number after `name` and a space in a file with a field on each line.
+fn word(text: &str, name: &str) -> u64 {
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '));
+    value
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or_default()
 }
 
 impl Drop for Server {
@@ -184,6 +238,8 @@ pub struct Usage {
     pub written_bytes: u64,
     /// Memory of their own in KiB, without what the system can drop.
     pub memory_kib: u64,
+    /// Page cache in KiB, which the system can drop, if somebody asked.
+    pub cache_kib: u64,
 }
 
 impl Usage {
@@ -228,6 +284,7 @@ mod tests {
     fn usage_is_read_as_linux_writes_it() {
         let stat = "42 (a (b) c) S 1 42 42 0 -1 4194304 99 0 0 0 250 50 0 0 20 0 9 0 1 2 3";
         assert_eq!(cpu_ms(stat, 100), 3000);
+        assert_eq!(word("cache 1\ntotal_cache 8192\n", "total_cache"), 8192);
         assert_eq!(field("RssAnon:\t  3404 kB\n", "RssAnon"), 3404);
         assert!(Usage::of_processes(&["self".to_owned()]).memory_kib > 0);
     }

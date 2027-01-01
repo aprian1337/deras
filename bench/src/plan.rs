@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::load::{self, Load, Outcome};
-use crate::server::{Place, Server, Spec};
+use crate::load::{self, Load, Outcome, Pace, System};
+use crate::server::{Container, Place, Server, Spec};
 use crate::systems::{self, Safety, Use};
+use crate::trials::{self, CaughtUp, Restarted};
 
 /// Partitions of every run, and who writes and reads them.
 pub const PARTITIONS: u32 = 16;
@@ -24,6 +25,8 @@ pub const WORK: Duration = Duration::from_millis(1);
 /// the JVM are slow until their code is compiled, which takes longer when
 /// little goes through.
 pub const SETTLE: u32 = 4;
+/// The same for a load without a rate, which begins gently.
+pub const GENTLY: u32 = 3;
 
 /// A system that is measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -32,6 +35,7 @@ pub enum Id {
     Deras,
     Kafka,
     Redpanda,
+    Iggy,
     Nats,
     Pulsar,
     Rabbitmq,
@@ -65,7 +69,7 @@ const fn setup(id: Id, mode: Mode, setting: &'static str) -> Setup {
     Setup { id, mode, setting }
 }
 
-pub const SETUPS: [Setup; 16] = [
+pub const SETUPS: [Setup; 18] = [
     setup(Id::Deras, Mode::Synced, "`fsync=per-batch`, its default"),
     setup(Id::Kafka, Mode::Synced, "`log.flush.interval.messages=1`"),
     setup(
@@ -73,6 +77,7 @@ pub const SETUPS: [Setup; 16] = [
         Mode::Synced,
         "`acks=all` with `write.caching=false`, its default",
     ),
+    setup(Id::Iggy, Mode::Synced, "`durability=persisted`"),
     setup(Id::Nats, Mode::Synced, "`sync_interval: always`"),
     setup(
         Id::Pulsar,
@@ -92,6 +97,11 @@ pub const SETUPS: [Setup; 16] = [
         "its default, which leaves syncing to the system",
     ),
     setup(Id::Redpanda, Mode::Relaxed, "`write.caching=true`"),
+    setup(
+        Id::Iggy,
+        Mode::Relaxed,
+        "`durability=replicated`, its default, which writes 1,024 messages or 1 MiB at a time",
+    ),
     setup(Id::Nats, Mode::Relaxed, "`sync_interval: 2m`, its default"),
     setup(
         Id::Pulsar,
@@ -168,6 +178,7 @@ impl Id {
             Self::Deras => "Deras",
             Self::Kafka => "Apache Kafka",
             Self::Redpanda => "Redpanda",
+            Self::Iggy => "Apache Iggy",
             Self::Nats => "NATS JetStream",
             Self::Pulsar => "Apache Pulsar",
             Self::Rabbitmq => "RabbitMQ Streams",
@@ -187,6 +198,9 @@ impl Id {
             }
             Self::Redpanda => {
                 "librdkafka 2.16, `acks=all`, idempotent, batches of up to 1 MB, `linger.ms` 10 for throughput and 0 for latency"
+            }
+            Self::Iggy => {
+                "its Rust SDK 0.12, direct producers with batches of up to 1,000 messages, consumers that wait for up to 1,000"
             }
             Self::Nats => {
                 "async-nats 0.53, asynchronous publishing with 5,000 under way, consumers without acks"
@@ -210,6 +224,7 @@ impl Id {
             Self::Deras => systems::deras::spec(deras),
             Self::Kafka => systems::kafka::kafka(safety),
             Self::Redpanda => systems::kafka::redpanda(),
+            Self::Iggy => systems::iggy::spec(),
             Self::Nats => systems::nats::spec(safety),
             Self::Pulsar => systems::pulsar::spec(safety),
             Self::Rabbitmq => systems::rabbitmq::spec(),
@@ -236,7 +251,7 @@ impl Id {
             }
             Self::Rocketmq => "pop consumption, 32 messages a pop",
             Self::RedisStreams => "a consumer group, `XREADGROUP` of up to 256, an `XACK` for each",
-            Self::Redpanda | Self::Rabbitmq | Self::RedisPubSub => "it has no queues",
+            Self::Redpanda | Self::Iggy | Self::Rabbitmq | Self::RedisPubSub => "it has no queues",
         }
     }
 
@@ -269,57 +284,114 @@ impl Mode {
 pub struct Workload {
     pub id: &'static str,
     pub value_bytes: usize,
-    /// Records per second, or as many as go through.
-    pub rate: Option<u64>,
+    pub pace: Pace,
     /// How many times as long as others it warms up.
     pub settle: u32,
     /// Whether its consumers are the workers of a queue.
     pub queue: bool,
+    /// Whether the server is killed.
+    pub killed: bool,
 }
 
 impl Workload {
+    /// Whether it runs on a system in this mode. What keeps nothing has no
+    /// backlog, and nothing to lose.
+    pub fn suits(self, mode: Mode) -> bool {
+        let keeps = self.killed || matches!(self.pace, Pace::Backlog { .. } | Pace::Steps(_));
+        !keeps || mode != Mode::Unkept
+    }
+
     /// The systems it runs on.
     pub fn setups(self) -> &'static [Setup] {
         if self.queue { &QUEUES } else { &SETUPS }
     }
+
+    /// How long it is measured where others are for `usual`.
+    fn window(self, usual: Duration) -> Duration {
+        match self.pace {
+            Pace::Steps(_) => STEP,
+            Pace::Free if !self.queue && self.value_bytes >= LARGE => usual.min(SPRINT),
+            _ => usual,
+        }
+    }
+
+    /// Whether it is one of those that take more than a steady load.
+    pub fn is_trial(self) -> bool {
+        self.killed || matches!(self.pace, Pace::Backlog { .. } | Pace::Steps(_))
+    }
 }
 
-pub const WORKLOADS: [Workload; 5] = [
+const fn stream(id: &'static str, value_bytes: usize, pace: Pace, settle: u32) -> Workload {
     Workload {
-        id: "throughput-1k",
-        value_bytes: 1024,
-        rate: None,
-        settle: 1,
+        id,
+        value_bytes,
+        pace,
+        settle,
         queue: false,
-    },
+        killed: false,
+    }
+}
+
+const fn queue(id: &'static str, pace: Pace, settle: u32) -> Workload {
     Workload {
-        id: "throughput-100b",
-        value_bytes: 100,
-        rate: None,
-        settle: 1,
-        queue: false,
-    },
-    Workload {
-        id: "latency-1k",
-        value_bytes: 1024,
-        rate: Some(10_000),
-        settle: SETTLE,
-        queue: false,
-    },
-    Workload {
-        id: "queue-1k",
-        value_bytes: 1024,
-        rate: None,
-        settle: 1,
         queue: true,
-    },
+        ..stream(id, 1024, pace, settle)
+    }
+}
+
+const fn killed(workload: Workload) -> Workload {
     Workload {
-        id: "queue-latency-1k",
-        value_bytes: 1024,
-        rate: Some(5_000),
-        settle: SETTLE,
-        queue: true,
-    },
+        killed: true,
+        ..workload
+    }
+}
+
+/// How much waits for consumers that come late: 2 GB.
+pub const BACKLOG: u64 = 2_000_000;
+/// Messages a second at the fixed rate, of streams and of queues.
+pub const RATE: u64 = 10_000;
+pub const QUEUE_RATE: u64 = 5_000;
+/// The rates that latency is measured at, one after the other.
+pub const STEPS: [u64; 8] = [
+    10_000, 25_000, 50_000, 100_000, 150_000, 200_000, 300_000, 400_000,
+];
+/// How long each of them is.
+pub const STEP: Duration = Duration::from_secs(10);
+/// How long a stream is measured at most that takes all it can of large
+/// messages. Many disks take several gigabytes much faster than they can go
+/// on. A longer run would show the disk, and the fastest system would meet
+/// its limit first.
+pub const SPRINT: Duration = Duration::from_secs(8);
+/// Messages are large from this many bytes on.
+const LARGE: usize = 1024;
+
+pub const WORKLOADS: [Workload; 11] = [
+    stream("throughput-1k", 1024, Pace::Free, GENTLY),
+    stream("throughput-100b", 100, Pace::Free, GENTLY),
+    stream("latency-1k", 1024, Pace::Fixed(RATE), SETTLE),
+    queue("queue-1k", Pace::Free, GENTLY),
+    queue("queue-latency-1k", Pace::Fixed(QUEUE_RATE), SETTLE),
+    stream("curve-1k", 1024, Pace::Steps(&STEPS), SETTLE),
+    queue("queue-curve-1k", Pace::Steps(&STEPS), SETTLE),
+    stream(
+        "backlog-1k",
+        1024,
+        Pace::Backlog {
+            messages: BACKLOG,
+            rate: RATE,
+        },
+        1,
+    ),
+    queue(
+        "queue-backlog-1k",
+        Pace::Backlog {
+            messages: BACKLOG,
+            rate: QUEUE_RATE,
+        },
+        1,
+    ),
+    killed(stream("restart-1k", 1024, Pace::Fixed(RATE), 2)),
+    killed(queue("queue-restart-1k", Pace::Fixed(QUEUE_RATE), 2)),
 ];
 
 /// How and where to run.
@@ -331,13 +403,15 @@ pub struct Shape {
     pub window: Duration,
 }
 
+/// What a run came to.
+pub enum Done {
+    Steady(Outcome),
+    CaughtUp(CaughtUp),
+    Restarted(Restarted),
+}
+
 /// One run on a server of its own.
-pub async fn once(
-    id: Id,
-    mode: Mode,
-    workload: Workload,
-    shape: &Shape,
-) -> Result<Outcome, String> {
+pub async fn once(id: Id, mode: Mode, workload: Workload, shape: &Shape) -> Result<Done, String> {
     let server = Server::start("server", &id.spec(mode, &shape.deras), &shape.place)?;
     let partitions = if workload.queue {
         id.queue_partitions()
@@ -348,8 +422,12 @@ pub async fn once(
         safety: mode.safety(),
         partitions,
         value_bytes: workload.value_bytes,
-        low_latency: workload.rate.is_some(),
+        low_latency: matches!(workload.pace, Pace::Fixed(_) | Pace::Steps(_)),
         queue: workload.queue,
+        backlog: match workload.pace {
+            Pace::Backlog { messages, .. } => messages,
+            _ => 0,
+        },
     };
     let load = Load {
         value_bytes: workload.value_bytes,
@@ -358,36 +436,62 @@ pub async fn once(
         consumers: if workload.queue { WORKERS } else { CONSUMERS },
         // How many messages a system can move shows only where the workers do
         // not wait themselves.
-        work: workload
-            .queue
-            .then(|| workload.rate.map_or(Duration::ZERO, |_| WORK)),
-        rate: workload.rate,
+        work: workload.queue.then_some(match workload.pace {
+            Pace::Fixed(_) => WORK,
+            _ => Duration::ZERO,
+        }),
+        pace: workload.pace,
         warm_up: shape.warm_up * workload.settle,
-        window: shape.window,
+        window: workload.window(shape.window),
     };
-    let usage = || server.usage();
+    let run = Trial {
+        load,
+        killed: workload.killed,
+        container: server.container(),
+    };
     let done = async {
         match id {
-            Id::Deras => load::run(&systems::deras::connect(how).await?, &load, usage).await,
-            Id::Kafka | Id::Redpanda => {
-                let system = systems::kafka::connect(how, id == Id::Redpanda).await?;
-                load::run(&system, &load, usage).await
-            }
-            Id::Nats => load::run(&systems::nats::connect(how).await?, &load, usage).await,
-            Id::Pulsar => load::run(&systems::pulsar::connect(how).await?, &load, usage).await,
-            Id::Rabbitmq => load::run(&systems::rabbitmq::connect(how).await?, &load, usage).await,
-            Id::RabbitmqQuorum => load::run(&systems::quorum::connect().await?, &load, usage).await,
-            Id::Rocketmq => load::run(&systems::rocketmq::connect(how).await?, &load, usage).await,
-            Id::RedisStreams => {
-                load::run(&systems::redis::connect_streams(how).await?, &load, usage).await
-            }
-            Id::RedisPubSub => {
-                load::run(&systems::redis::connect_pub_sub().await?, &load, usage).await
-            }
+            Id::Deras => run.on(&systems::deras::connect(how).await?).await,
+            Id::Kafka => run.on(&systems::kafka::connect(how, false).await?).await,
+            Id::Redpanda => run.on(&systems::kafka::connect(how, true).await?).await,
+            Id::Iggy => run.on(&systems::iggy::connect(how).await?).await,
+            Id::Nats => run.on(&systems::nats::connect(how).await?).await,
+            Id::Pulsar => run.on(&systems::pulsar::connect(how).await?).await,
+            Id::Rabbitmq => run.on(&systems::rabbitmq::connect(how).await?).await,
+            Id::RabbitmqQuorum => run.on(&systems::quorum::connect().await?).await,
+            Id::Rocketmq => run.on(&systems::rocketmq::connect(how).await?).await,
+            Id::RedisStreams => run.on(&systems::redis::connect_streams(how).await?).await,
+            Id::RedisPubSub => run.on(&systems::redis::connect_pub_sub().await?).await,
         }
     };
     done.await
         .map_err(|e| format!("{e}\nthe end of its log:\n{}", server.log()))
+}
+
+/// What to do with a system once it is connected.
+struct Trial {
+    load: Load,
+    killed: bool,
+    container: Container,
+}
+
+impl Trial {
+    async fn on<S: System>(self, system: &S) -> Result<Done, String> {
+        let Self {
+            load,
+            killed,
+            container,
+        } = self;
+        if killed {
+            let done = trials::restart(system, &load, container).await;
+            return done.map(Done::Restarted);
+        }
+        if matches!(load.pace, Pace::Backlog { .. }) {
+            let done = trials::catch_up(system, &load, container).await;
+            return done.map(Done::CaughtUp);
+        }
+        load::run(system, &load, container).await.map(Done::Steady)
+    }
 }
 
 #[cfg(test)]

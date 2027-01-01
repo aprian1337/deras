@@ -45,7 +45,7 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             latencies: latencies(),
             records: 0,
@@ -56,26 +56,32 @@ impl Tally {
 /// One producer's or consumer's measurements.
 #[derive(Debug)]
 pub(crate) struct Recorder {
-    window: Window,
+    windows: Vec<Window>,
     inner: Mutex<Inner>,
 }
 
 #[derive(Debug)]
 struct Inner {
-    /// Records due in the window, whenever they arrived.
-    window: Tally,
+    /// Records due in each window, whenever they arrived.
+    windows: Vec<Tally>,
     /// Records that arrived since the last look, whenever they were due.
     recent: Tally,
 }
 
 impl Recorder {
     pub(crate) fn new(window: Window) -> Self {
+        Self::over(vec![window])
+    }
+
+    /// Measures several windows apart from each other.
+    pub(crate) fn over(windows: Vec<Window>) -> Self {
+        let inner = Inner {
+            windows: windows.iter().map(|_| Tally::new()).collect(),
+            recent: Tally::new(),
+        };
         Self {
-            window,
-            inner: Mutex::new(Inner {
-                window: Tally::new(),
-                recent: Tally::new(),
-            }),
+            windows,
+            inner: Mutex::new(inner),
         }
     }
 
@@ -95,9 +101,10 @@ impl Recorder {
             let took = now.saturating_sub(due).max(SMALLEST);
             inner.recent.latencies.saturating_record(took);
             inner.recent.records += 1;
-            if self.window.holds(due) {
-                inner.window.latencies.saturating_record(took);
-                inner.window.records += 1;
+            let holds = self.windows.iter().position(|window| window.holds(due));
+            if let Some(window) = holds.and_then(|at| inner.windows.get_mut(at)) {
+                window.latencies.saturating_record(took);
+                window.records += 1;
             }
         }
     }
@@ -110,12 +117,14 @@ impl Recorder {
         inner.recent.records = 0;
     }
 
-    fn add_window(&self, sum: &mut Tally) {
-        merge(sum, &self.lock().window);
+    fn add_window(&self, at: usize, sum: &mut Tally) {
+        if let Some(window) = self.lock().windows.get(at) {
+            merge(sum, window);
+        }
     }
 }
 
-fn merge(sum: &mut Tally, more: &Tally) {
+pub(crate) fn merge(sum: &mut Tally, more: &Tally) {
     sum.latencies
         .add(&more.latencies)
         .unwrap_or_else(|_| unreachable!("every histogram has the same bounds"));
@@ -131,11 +140,16 @@ pub(crate) fn recent<'a>(recorders: impl IntoIterator<Item = &'a Recorder>) -> T
     sum
 }
 
-/// The windows of `recorders` together.
+/// The windows of `recorders` together, if each has one.
 pub(crate) fn window<'a>(recorders: impl IntoIterator<Item = &'a Recorder>) -> Tally {
+    window_at(recorders, 0)
+}
+
+/// Window number `at` of `recorders` together.
+pub(crate) fn window_at<'a>(recorders: impl IntoIterator<Item = &'a Recorder>, at: usize) -> Tally {
     let mut sum = Tally::new();
     for recorder in recorders {
-        recorder.add_window(&mut sum);
+        recorder.add_window(at, &mut sum);
     }
     sum
 }
@@ -168,6 +182,19 @@ mod tests {
         assert_eq!(recent(&recorders).records, 4);
         assert_eq!(recent(&recorders).records, 0, "each look starts anew");
         assert_eq!(window(&recorders).records, 2, "the window stays");
+    }
+
+    #[test]
+    fn windows_are_apart_from_each_other() {
+        let to = |from: u64| Window {
+            from: from * MS,
+            to: (from + 10) * MS,
+        };
+        let recorder = Recorder::over(vec![to(0), to(20)]);
+        recorder.record_all(&[5 * MS, 15 * MS, 25 * MS, 26 * MS], 30 * MS);
+        assert_eq!(window([&recorder]).records, 1);
+        assert_eq!(window_at([&recorder], 1).records, 2, "15 ms is in neither");
+        assert_eq!(window_at([&recorder], 2).records, 0);
     }
 
     #[test]

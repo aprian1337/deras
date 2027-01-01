@@ -13,10 +13,12 @@ use hdrhistogram::serialization::V2DeflateSerializer;
 use hdrhistogram::serialization::interval_log::{IntervalLogWriterBuilder, Tag};
 use serde::{Deserialize, Serialize};
 
-use crate::load::Outcome;
+use crate::load::{Outcome, Pace, Stretch};
 use crate::plan::{Id, Mode, Setup, Workload};
 use crate::record::{Latencies, Tally};
+use crate::series::{self, Second, Series};
 use crate::server::output;
+use crate::trials::{CaughtUp, Restarted};
 
 /// Everything that was measured.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -30,6 +32,124 @@ pub struct Results {
     pub warm_up_s: u64,
     pub window_s: u64,
     pub runs: Vec<Run>,
+    /// Consumers that came to a backlog.
+    #[serde(default)]
+    pub backlogs: Vec<Backlog>,
+    /// Servers that were killed.
+    #[serde(default)]
+    pub restarts: Vec<Restart>,
+}
+
+/// Which run something is from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Which {
+    pub system: Id,
+    pub mode: Mode,
+    pub workload: String,
+    pub number: usize,
+    #[serde(skip)]
+    value_bytes: usize,
+    /// Whether it is one of several rates of a run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stepped: bool,
+}
+
+impl Which {
+    pub fn new(setup: &Setup, workload: Workload, number: usize) -> Self {
+        Self {
+            system: setup.id,
+            mode: setup.mode,
+            workload: workload.id.to_owned(),
+            number,
+            value_bytes: workload.value_bytes,
+            stepped: matches!(workload.pace, Pace::Steps(_)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn of(system: Id, mode: Mode, workload: &str, number: usize) -> Self {
+        Self {
+            system,
+            mode,
+            workload: workload.to_owned(),
+            number,
+            value_bytes: 1024,
+            stepped: false,
+        }
+    }
+
+    /// What its files are called, without what kind they are.
+    pub fn file(&self) -> String {
+        let word = |value: serde_json::Result<serde_json::Value>| {
+            let value = value.ok();
+            let word = value.as_ref().and_then(serde_json::Value::as_str);
+            word.unwrap_or_default().to_owned()
+        };
+        let (system, mode) = (
+            word(serde_json::to_value(self.system)),
+            word(serde_json::to_value(self.mode)),
+        );
+        format!("{system}-{mode}-{}-{}", self.workload, self.number)
+    }
+
+    /// The file with what happened in each second.
+    pub fn seconds(&self) -> String {
+        format!("{}.csv", self.file())
+    }
+
+    fn write_seconds(&self, directory: &Path, series: &Series) -> Result<(), String> {
+        let path = directory.join(self.seconds());
+        let text = series::csv(series.began, &series.seconds());
+        fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    pub fn read_seconds(&self, directory: &Path) -> Result<Vec<Second>, String> {
+        let path = directory.join(self.seconds());
+        let text = fs::read_to_string(&path);
+        let text = text.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        series::read_csv(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// Consumers that came to a backlog.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Backlog {
+    #[serde(flatten)]
+    pub which: Which,
+    /// When its load started.
+    pub began: jiff::Timestamp,
+    /// Messages that waited, and when the consumers came to them, in seconds
+    /// since the load started.
+    pub waiting: u64,
+    pub came_s: f64,
+    /// How long they took to be with the producers. None if they never were.
+    pub caught_up_s: Option<f64>,
+    /// Messages a second they read until then.
+    pub read_rate: f64,
+    /// Acks before they came, and while they caught up.
+    pub ack_before: Percentiles,
+    pub ack_during: Percentiles,
+    pub failed: u64,
+    pub first_failure: Option<String>,
+}
+
+/// A server that was killed, and started again at once.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Restart {
+    #[serde(flatten)]
+    pub which: Which,
+    pub began: jiff::Timestamp,
+    /// When it was killed, in seconds since the load started.
+    pub killed_s: f64,
+    /// Seconds from then until it acknowledged a message, and until
+    /// consumers read again.
+    pub to_ack_s: Option<f64>,
+    pub to_read_s: Option<f64>,
+    pub acked: u64,
+    /// Acknowledged messages that no consumer got, and messages that came
+    /// more than once.
+    pub lost: u64,
+    pub again: u64,
 }
 
 /// The machine, and which Deras it was.
@@ -99,13 +219,15 @@ impl About {
     }
 }
 
-/// One run.
+/// One run, or one step of a run with rising rates.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
-    pub system: Id,
-    pub mode: Mode,
-    pub workload: String,
-    pub number: usize,
+    #[serde(flatten)]
+    pub which: Which,
+    /// When its load started. What is measured began later.
+    pub began: jiff::Timestamp,
+    pub from_s: f64,
+    pub to_s: f64,
     pub value_bytes: usize,
     /// Records per second it was to take. None if it was as many as go
     /// through, where latencies say nothing.
@@ -124,6 +246,8 @@ pub struct Run {
     pub server_cpus: f64,
     pub load_cpus: f64,
     pub memory_mib: u64,
+    /// Page cache it was charged for, which the system can drop.
+    pub cache_mib: u64,
     /// Bytes written to disk for each byte of values.
     pub written: f64,
 }
@@ -138,7 +262,7 @@ pub struct Percentiles {
 }
 
 impl Percentiles {
-    fn of(latencies: &Latencies) -> Self {
+    pub fn of(latencies: &Latencies) -> Self {
         let ms = |nanos: u64| nanos as f64 / 1e6;
         Self {
             p50: ms(latencies.value_at_quantile(0.5)),
@@ -150,39 +274,42 @@ impl Percentiles {
 }
 
 impl Run {
-    pub fn new(
-        setup: &Setup,
-        workload: Workload,
-        number: usize,
-        window: Duration,
-        outcome: &Outcome,
-    ) -> Self {
-        let window = window.as_secs_f64();
+    fn new(which: &Which, outcome: &Outcome, stretch: &Stretch) -> Self {
+        let second = |nanos: u64| nanos as f64 / 1e9;
+        let window = second(stretch.window.to - stretch.window.from);
         let rate = |tally: &Tally| tally.records as f64 / window;
-        let (began, ended) = outcome.usage;
-        let values = outcome.acked.records as f64 * workload.value_bytes as f64;
+        let cost = outcome.series.cost(stretch.window);
+        let values = stretch.acked.records as f64 * which.value_bytes as f64;
         Self {
-            system: setup.id,
-            mode: setup.mode,
-            workload: workload.id.to_owned(),
-            number,
-            value_bytes: workload.value_bytes,
-            rate: workload.rate,
-            due: outcome.due,
-            acked: outcome.acked.records,
-            consumed: outcome.consumed.records,
+            which: which.clone(),
+            began: outcome.series.began,
+            from_s: second(stretch.window.from),
+            to_s: second(stretch.window.to),
+            value_bytes: which.value_bytes,
+            rate: stretch.rate,
+            due: stretch.due,
+            acked: stretch.acked.records,
+            consumed: stretch.consumed.records,
             failed: outcome.failed,
             first_failure: outcome.first_failure.clone(),
-            acked_rate: rate(&outcome.acked),
-            consumed_rate: rate(&outcome.consumed),
-            ack: Percentiles::of(&outcome.acked.latencies),
-            end_to_end: Percentiles::of(&outcome.consumed.latencies),
-            server_cpus: ended.cpu_ms.saturating_sub(began.cpu_ms) as f64 / 1000.0 / window,
-            load_cpus: outcome.load_cpu_ms as f64 / 1000.0 / window,
-            memory_mib: ended.memory_kib / 1024,
-            written: ended.written_bytes.saturating_sub(began.written_bytes) as f64
-                / values.max(1.0),
+            acked_rate: rate(&stretch.acked),
+            consumed_rate: rate(&stretch.consumed),
+            ack: Percentiles::of(&stretch.acked.latencies),
+            end_to_end: Percentiles::of(&stretch.consumed.latencies),
+            server_cpus: cost.server_cpus,
+            load_cpus: cost.load_cpus,
+            memory_mib: cost.memory_mib,
+            cache_mib: cost.cache_mib,
+            written: cost.written_bytes as f64 / values.max(1.0),
         }
+    }
+
+    /// Whether the system took what it was to take, and its consumers were
+    /// not further behind than a second. If not, it has no latency to speak
+    /// of.
+    pub fn kept_up(&self) -> bool {
+        let done = self.acked.min(self.consumed) as f64;
+        done >= 0.99 * self.due as f64 && self.end_to_end.p50 < 1000.0
     }
 
     /// The share of what was acknowledged that no consumer got.
@@ -192,16 +319,10 @@ impl Run {
 
     /// The file with its histograms.
     pub fn log(&self) -> String {
-        let word = |value: serde_json::Result<serde_json::Value>| {
-            let value = value.ok();
-            let word = value.as_ref().and_then(serde_json::Value::as_str);
-            word.unwrap_or_default().to_owned()
-        };
-        let (system, mode) = (
-            word(serde_json::to_value(self.system)),
-            word(serde_json::to_value(self.mode)),
-        );
-        format!("{system}-{mode}-{}-{}.hlog", self.workload, self.number)
+        match self.rate {
+            Some(rate) if self.which.stepped => format!("{}-{rate}.hlog", self.which.file()),
+            _ => format!("{}.hlog", self.which.file()),
+        }
     }
 
     pub fn megabytes(&self) -> f64 {
@@ -211,7 +332,7 @@ impl Run {
 
 /// Writes the histograms of a run, `ack-window` and `read-window`, in the log
 /// format that every `HdrHistogram` tool reads.
-pub fn write_histograms(directory: &Path, run: &Run, outcome: &Outcome) -> Result<(), String> {
+fn write_histograms(directory: &Path, run: &Run, stretch: &Stretch) -> Result<(), String> {
     let path = directory.join(run.log());
     let failed = |e: &dyn fmt::Debug| format!("cannot write {}: {e:?}", path.display());
     let (mut text, mut serializer) = (Vec::new(), V2DeflateSerializer::new());
@@ -220,12 +341,11 @@ pub fn write_histograms(directory: &Path, run: &Run, outcome: &Outcome) -> Resul
         .begin_log_with(&mut text, &mut serializer)
         .map_err(|e| failed(&e))?;
     let histograms = [
-        ("ack-window", &outcome.acked.latencies),
-        ("read-window", &outcome.consumed.latencies),
+        ("ack-window", &stretch.acked.latencies),
+        ("read-window", &stretch.consumed.latencies),
     ];
     for (name, latencies) in histograms {
-        let window =
-            Duration::from_secs_f64(outcome.acked.records as f64 / run.acked_rate.max(1.0));
+        let window = Duration::from_secs_f64(run.to_s - run.from_s);
         log.write_histogram(latencies, Duration::ZERO, window, Tag::new(name))
             .map_err(|e| failed(&e))?;
     }
@@ -238,10 +358,10 @@ impl Display for Run {
             f,
             "{:16} {:8} {:16} {}: {:7.1} MB/s, {:9.0}/s; ack p50 {:.2} p99 {:.2} ms, read p50 {:.2} p99 {:.2} ms; \
              server {:.2} CPUs {} MiB, {:.2} written; load {:.2} CPUs; lost {:.2}%",
-            self.system.name(),
-            format!("{:?}", self.mode),
-            self.workload,
-            self.number,
+            self.which.system.name(),
+            format!("{:?}", self.which.mode),
+            self.which.workload,
+            self.which.number,
             self.megabytes(),
             self.consumed_rate,
             self.ack.p50,
@@ -258,6 +378,54 @@ impl Display for Run {
             write!(f, "; {} failed, first: {first}", self.failed)?;
         }
         Ok(())
+    }
+}
+
+impl Display for Which {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mode = format!("{:?}", self.mode);
+        let (system, workload) = (self.system.name(), &self.workload);
+        write!(f, "{system:16} {mode:8} {workload:16} {}", self.number)
+    }
+}
+
+/// Seconds, or that it took too long.
+fn seconds(seconds: Option<f64>) -> String {
+    seconds.map_or_else(|| "never".to_owned(), |s| format!("{s:.2} s"))
+}
+
+impl Display for Backlog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {} waited, read in {} at {:.0}/s; ack p99 {:.2} ms before, {:.2} ms during",
+            self.which,
+            self.waiting,
+            seconds(self.caught_up_s),
+            self.read_rate,
+            self.ack_before.p99,
+            self.ack_during.p99,
+        )?;
+        if let Some(first) = &self.first_failure {
+            write!(f, "; {} failed, first: {first}", self.failed)?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for Restart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: killed after {:.1} s, first ack after {}, first read after {}; of {} acked, {} lost, {} came again",
+            self.which,
+            self.killed_s,
+            seconds(self.to_ack_s),
+            seconds(self.to_read_s),
+            self.acked,
+            self.lost,
+            self.again,
+        )
     }
 }
 
@@ -287,11 +455,85 @@ impl Results {
         }
     }
 
+    /// Every run there is.
+    pub fn all(&self) -> Vec<&Which> {
+        let runs = self.runs.iter().map(|run| &run.which);
+        let mut all: Vec<_> = runs
+            .chain(self.backlogs.iter().map(|backlog| &backlog.which))
+            .chain(self.restarts.iter().map(|restart| &restart.which))
+            .collect();
+        // Each step of a run with rising rates is there by itself.
+        all.dedup();
+        all
+    }
+
     pub fn has(&self, id: Id, mode: Mode, workload: &str, number: usize) -> bool {
-        let same = |run: &Run| (run.system, run.mode, run.number) == (id, mode, number);
-        self.runs
-            .iter()
-            .any(|run| same(run) && run.workload == workload)
+        self.all().into_iter().any(|which| {
+            (which.system, which.mode, which.number) == (id, mode, number)
+                && which.workload == workload
+        })
+    }
+
+    pub fn add_steady(
+        &mut self,
+        directory: &Path,
+        which: &Which,
+        outcome: &Outcome,
+    ) -> Result<(), String> {
+        which.write_seconds(directory, &outcome.series)?;
+        for stretch in &outcome.stretches {
+            let run = Run::new(which, outcome, stretch);
+            eprintln!("{run}");
+            write_histograms(directory, &run, stretch)?;
+            self.runs.push(run);
+        }
+        Ok(())
+    }
+
+    pub fn add_caught_up(
+        &mut self,
+        directory: &Path,
+        which: Which,
+        done: &CaughtUp,
+    ) -> Result<(), String> {
+        which.write_seconds(directory, &done.series)?;
+        let backlog = Backlog {
+            which,
+            began: done.series.began,
+            waiting: done.waiting,
+            came_s: done.came,
+            caught_up_s: done.seconds,
+            read_rate: done.rate,
+            ack_before: done.before,
+            ack_during: done.during,
+            failed: done.failed,
+            first_failure: done.first_failure.clone(),
+        };
+        eprintln!("{backlog}");
+        self.backlogs.push(backlog);
+        Ok(())
+    }
+
+    pub fn add_restarted(
+        &mut self,
+        directory: &Path,
+        which: Which,
+        done: &Restarted,
+    ) -> Result<(), String> {
+        which.write_seconds(directory, &done.series)?;
+        let restart = Restart {
+            which,
+            began: done.series.began,
+            killed_s: done.killed,
+            to_ack_s: done.to_ack,
+            to_read_s: done.to_read,
+            acked: done.acked,
+            lost: done.lost,
+            again: done.again,
+        };
+        eprintln!("{restart}");
+        self.restarts.push(restart);
+        Ok(())
     }
 
     pub fn write(&self, directory: &Path) -> Result<(), String> {
