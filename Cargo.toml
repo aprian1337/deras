@@ -55,7 +55,7 @@ insta = { version = "1.49.0", default-features = false }
 # Times on the command line. Without a time zone database: the CLI reads and
 # writes UTC.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
-lz4_flex = "0.14.2"
+lz4_flex = "1.0.1"
 # The API only: the SDK reads the current span to send its trace context.
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
