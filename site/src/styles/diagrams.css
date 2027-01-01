@@ -35,7 +35,7 @@
 }
 
 .diagram { margin: 24px 0 32px; padding: 24px 16px; border-radius: var(--r-panel); background: var(--dg-panel); }
-.diagram .dg { display: block; width: 100%; max-width: 480px; height: auto; margin-inline: auto; }
+.diagram .dg { display: block; overflow: visible; width: 100%; max-width: 480px; height: auto; margin-inline: auto; }
 .diagram .dg.wide { max-width: 720px; }
 .diagram .dg.on-narrow { display: none; }
 
