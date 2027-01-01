@@ -186,6 +186,15 @@ impl DataConfig {
             + KEPT_BYTES
     }
 
+    /// The same with caches of `bytes` in all. Most of it holds the newest
+    /// batches, which every consumer that keeps up reads.
+    #[must_use]
+    pub const fn with_cache(mut self, bytes: usize) -> Self {
+        self.segment_cache.capacity_bytes = bytes / 4;
+        self.tail_cache_bytes = bytes - bytes / 4;
+        self
+    }
+
     /// Small caches, for tests and the simulator, where a node lives for
     /// a moment and many run at once.
     #[must_use]

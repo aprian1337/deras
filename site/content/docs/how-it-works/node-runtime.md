@@ -29,7 +29,7 @@ Every shard listens on the node's port, so a client may land on one that does no
 
 ## Memory has a ceiling
 
-Everything a shard keeps has a fixed size: the caches of new and old messages, what queues read last, the buffers for requests under way, the room for messages not written yet and for answers not sent yet. Together that is 303 MiB per shard when all of it is full, and the node logs the total at start. On top come about 4 KiB per partition and a few dozen per connection.
+Everything a shard keeps has a fixed size: the caches of new and old messages, what queues read last, the buffers for requests under way, the room for messages not written yet and for answers not sent yet. The caches take a quarter of the memory the process may use, [unless you set another size](@/docs/reference/configuration.md), and the shards divide it. The rest comes to about 170 MiB per shard when all of it is full. The node logs the total at start. On top come about 4 KiB per partition and a few dozen per connection.
 
 What happens at a limit is always the same: the node takes in less. A producer that sends faster than the disk writes finds its connection read more slowly. A reader that does not keep up is sent less. Neither grows the node's memory, and neither is disconnected for it.
 

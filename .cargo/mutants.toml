@@ -182,6 +182,8 @@ exclude_re = [
   'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',
   # The stub for systems without CPU sets, which CI does not test; the real one has a test.
   'deras-server/src/cpus\.rs:3\d:\d+: replace allowed -> Vec<usize> with vec!\[[01]?\]',
+  # The stub for systems that do not say how much memory there is; the one for Linux has a test.
+  'deras-server/src/memory\.rs:2\d:\d+: replace available -> Option<u64> with Some\([01]\)',
   # A file system that opens a file for direct I/O and then says it has none takes a device with
   # blocks over 4 KiB. `alignment_fits`, which reads the answer, has a test.
   'replace match guard linux::takes_direct_io\(&file\) with true in <impl Fs for CompioFs>::open_direct',
