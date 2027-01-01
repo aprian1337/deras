@@ -1,7 +1,7 @@
 +++
 title = "Handle dead letters"
 description = "See which messages a queue gave up on and why, repair the cause, and publish them again or drop them."
-weight = 3
+weight = 4
 +++
 
 A queue gives up on a message when a consumer rejects it, or when it was delivered `max_deliveries` times without an ack. It then copies the message, with the reason, to a stream named after the queue's stream: `<stream>.dlq`. The copy is on disk before the queue drops the message, so nothing disappears.

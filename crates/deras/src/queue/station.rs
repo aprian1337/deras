@@ -175,6 +175,8 @@ pub(super) struct Metrics {
     pub(super) undecodable: AtomicU64,
     pub(super) lost: AtomicU64,
     pub(super) reattached: AtomicU64,
+    pub(super) batches: AtomicU64,
+    pub(super) searched: AtomicU64,
     pub(super) running: AtomicUsize,
 }
 

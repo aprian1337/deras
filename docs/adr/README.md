@@ -35,3 +35,4 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0021](0021-messages-travel-together.md) | Messages travel together once they come at a rate | Accepted |
 | [0022](0022-dead-letters-that-are-refused.md) | A dead letter that is refused holds back no other | Accepted |
 | [0023](0023-quick-consumers-on-fewer-partitions.md) | Consumers that are quick get larger pieces from fewer partitions | Accepted |
+| [0024](0024-handlers-of-many-messages.md) | A handler can take many messages at a time | Accepted |

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::task::{Id, JoinError, JoinSet};
-use tokio::time::sleep_until;
+use tokio::time::{Instant, sleep_until};
 use tracing::Instrument;
 
 use super::consumer::QueueConsumer;
@@ -21,7 +21,75 @@ use crate::{Error, trace};
 
 /// Messages that are handled one after the other: those of a key, or of a
 /// partition.
-type Lane = (u32, u64);
+pub(super) type Lane = (u32, u64);
+
+/// Handlers that run, each in a task of its own.
+pub(super) trait Handlers {
+    /// What one says when it is done.
+    type Word: 'static;
+
+    fn running(&mut self) -> &mut JoinSet<Self::Word>;
+
+    /// Notes how one ended. None is left to be started if it was `cut` short.
+    fn ended(&mut self, ended: Result<(Id, Self::Word), JoinError>, cut: bool);
+
+    /// Waits until they are done, and ends those that still run at
+    /// `deadline`.
+    async fn finish(&mut self, deadline: Instant) {
+        loop {
+            tokio::select! {
+                ended = self.running().join_next_with_id() => match ended {
+                    Some(ended) => self.ended(ended, false),
+                    None => return,
+                },
+                () = sleep_until(deadline) => break,
+            }
+        }
+        tracing::warn!(
+            handlers = self.running().len(),
+            "handlers were still running when the grace period ended"
+        );
+        self.running().abort_all();
+        while let Some(ended) = self.running().join_next_with_id().await {
+            self.ended(ended, true);
+        }
+    }
+}
+
+/// Goes on after a partition failed, unless it was the last one: then the
+/// consumer stops.
+pub(super) fn note_failure(shared: &Shared, error: Error, result: &mut Result<(), Error>) {
+    if shared.is_live() {
+        // The other partitions go on.
+        tracing::warn!(%error, "a partition of a queue is not served any more");
+    } else {
+        *result = Err(error);
+        shared.stop();
+    }
+}
+
+/// What becomes of a message that is not what the handler takes.
+pub(super) fn undecodable(shared: &Shared, error: &Error) -> Verdict {
+    Metrics::count(&shared.metrics.undecodable);
+    tracing::warn!(%error, "a message is not what the handler takes");
+    match shared.settings.on_decode_error {
+        OnDecodeError::Reject => Verdict::Reject(Some(error.to_string().into())),
+        OnDecodeError::Retry => Verdict::Nack(None),
+    }
+}
+
+/// Checks that a handler of `T` can settle messages if it has to.
+pub(super) fn check<T: FromMessage>(shared: &Shared) -> Result<(), Error> {
+    if shared.settings.ack == AckMode::Manual && !T::can_settle() {
+        return Err(ConfigError::one(
+            "queue.ack",
+            "is `manual`, and the handler takes a value it cannot settle: have it take a \
+             `QueueMessage`, or set `queue.ack` to `auto`",
+        )
+        .into());
+    }
+    Ok(())
+}
 
 /// A handler that runs, by its task.
 struct Job {
@@ -104,14 +172,7 @@ impl<F> Runner<F> {
         let work = async move {
             let input = match T::from_message(message) {
                 Ok(input) => input,
-                Err(error) => {
-                    Metrics::count(&shared.metrics.undecodable);
-                    tracing::warn!(%error, "a message is not what the handler takes");
-                    return Some(match shared.settings.on_decode_error {
-                        OnDecodeError::Reject => Verdict::Reject(Some(error.to_string().into())),
-                        OnDecodeError::Retry => Verdict::Nack(None),
-                    });
-                }
+                Err(error) => return Some(undecodable(&shared, &error)),
             };
             let outcome = handler(input).await.into_outcome();
             if let Err(error) = &outcome {
@@ -167,6 +228,19 @@ impl<F> Runner<F> {
     }
 }
 
+impl<F> Handlers for Runner<F> {
+    type Word = Option<Verdict>;
+
+    fn running(&mut self) -> &mut JoinSet<Option<Verdict>> {
+        &mut self.running
+    }
+
+    fn ended(&mut self, ended: Result<(Id, Option<Verdict>), JoinError>, cut: bool) {
+        // It was begun, so this delivery counts.
+        self.end(ended, Verdict::Nack(cut.then_some(Duration::ZERO)));
+    }
+}
+
 impl QueueConsumer {
     /// Runs `handler` on every message, up to `queue.concurrency` at the
     /// same time, and settles each by what the handler returns.
@@ -200,14 +274,7 @@ impl QueueConsumer {
         Fut: Future<Output: IntoOutcome> + Send + 'static,
     {
         let shared = Arc::clone(self.shared());
-        if shared.settings.ack == AckMode::Manual && !T::can_settle() {
-            return Err(ConfigError::one(
-                "queue.ack",
-                "is `manual`, and the handler takes a value it cannot settle: have it take a \
-                 `QueueMessage`, or set `queue.ack` to `auto`",
-            )
-            .into());
-        }
+        check::<T>(&shared)?;
         let handling = shared.handle();
         let mut runner = Runner::new(&shared, handler);
         let mut result = Ok(());
@@ -220,41 +287,13 @@ impl QueueConsumer {
                 deadline = shared.stopped() => break deadline,
                 next = self.next(), if !runner.is_full() => match next {
                     Ok(message) => runner.begin(message),
-                    // The other partitions go on.
-                    Err(error) if shared.is_live() => {
-                        tracing::warn!(%error, "a partition of a queue is not served any more");
-                    }
-                    Err(error) => {
-                        result = Err(error);
-                        shared.stop();
-                    }
+                    Err(error) => note_failure(&shared, error, &mut result),
                 },
             }
         };
         // What waits in a lane was not begun, and goes back by itself.
         runner.lanes.clear();
-        loop {
-            tokio::select! {
-                ended = runner.running.join_next_with_id() => match ended {
-                    Some(ended) => {
-                        runner.end(ended, Verdict::Nack(None));
-                    }
-                    None => break,
-                },
-                () = sleep_until(deadline) => {
-                    tracing::warn!(
-                        handlers = runner.running.len(),
-                        "handlers were still running when the grace period ended"
-                    );
-                    runner.running.abort_all();
-                    while let Some(ended) = runner.running.join_next_with_id().await {
-                        // It was begun, so this delivery counts.
-                        runner.end(ended, Verdict::Nack(Some(Duration::ZERO)));
-                    }
-                    break;
-                }
-            }
-        }
+        runner.finish(deadline).await;
         drop(handling);
         shared.ended().await;
         result
