@@ -364,8 +364,7 @@ impl<F> Handlers for Runner<F> {
                 batch.search.known();
             }
             Word::Nothing => batch.search.skip(),
-            // It was begun, so this delivery counts.
-            Word::Failed if cut => batch.settle_all(&Verdict::Nack(Some(Duration::ZERO))),
+            Word::Failed if cut => {}
             // It dropped what it had.
             Word::Failed if self.shared.settings.ack == AckMode::Manual => {
                 batch.settle_all(&Verdict::Nack(None));
@@ -373,6 +372,7 @@ impl<F> Handlers for Runner<F> {
             Word::Failed => self.failed(&mut batch),
         }
         if cut {
+            // It was begun, so this delivery counts.
             batch.settle_all(&Verdict::Nack(Some(Duration::ZERO)));
             return;
         }

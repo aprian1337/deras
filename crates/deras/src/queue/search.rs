@@ -192,11 +192,11 @@ impl<L: Copy + Eq + Hash> Search<L> {
 /// Divides several groups of `all` messages in two parts of about the same
 /// size, and neither of them empty.
 fn halves(groups: Vec<Places>, all: usize) -> [Part; 2] {
-    let last = groups.len() - 1;
     let mut parts = [Part::default(), Part::default()];
     for (at, group) in groups.into_iter().enumerate() {
-        // It goes where it leaves the two closer to each other.
-        let first = at == 0 || at < last && 2 * parts[0].places.len() + group.len() <= all;
+        // It goes where it leaves the two closer to each other, which for the
+        // last one is never the first part.
+        let first = at == 0 || 2 * parts[0].places.len() + group.len() <= all;
         let to = usize::from(!first || !parts[1].places.is_empty());
         parts[to].places.extend(group);
     }

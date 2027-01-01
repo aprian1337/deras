@@ -247,6 +247,11 @@ exclude_re = [
   # come, and how the kernel hands over what is done: matters of speed.
   "queue/station\\.rs:\\d+:\\d+: replace (< with ==|\\+ with -) in Reporter<'_>::next",
   'replace > with == in take_input',
+  # Which trace the span of a single message belongs to, and a line in the log.
+  'queue/batch\.rs:\d+:\d+: delete match arm \[\(_, one\)\]',
+  'queue/batch\.rs:\d+:\d+: replace == with != in QueueConsumer::consume_batch',
+  # That is what it does.
+  'replace <impl IntoOutcomes for \(\)>::into_outcomes -> .* with Ok\(Default::default\(\)\)',
   # A look too many for somebody who waits.
   'replace && with \|\| in Fates::note',
   'compio\.rs:\d+:\d+: replace (== with !=|!= with ==) in tuned',

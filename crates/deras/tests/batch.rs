@@ -203,6 +203,23 @@ async fn a_handler_says_what_became_of_each() {
     assert!(dead.iter().all(|record| record.value().ends_with(b"3")));
 }
 
+#[tokio::test]
+async fn one_word_can_be_for_all_of_them() {
+    let (_broker, _client, queue) = jobs(1, SubscriptionMode::Shared).await;
+    numbers(&queue, 0..30, 1).await;
+    let handler = |batch: Vec<QueueMessage>| async move {
+        // It knows that no message did it.
+        match batch[0].attempt() {
+            1 => Outcome::Nack,
+            _ => Outcome::Ack,
+        }
+    };
+    let worker = Worker::start(queue.consumer().batch(30), handler).await;
+    eventually("all are acked", || worker.metrics().acked == 30).await;
+    let metrics = worker.stop().await;
+    assert_eq!((metrics.nacked, metrics.searched), (30, 0), "{metrics:?}");
+}
+
 /// A table whose insert is done or not, and refuses some numbers.
 #[derive(Clone, Default)]
 struct Table {
@@ -276,6 +293,7 @@ async fn while_nothing_works_there_are_few_tries() {
     let worker = Worker::start(builder, handler).await;
     numbers(&slow, 0..1, 1).await;
     eventually("it is tried", || worker.metrics().nacked == 1).await;
+    assert_eq!(worker.metrics().searched, 0, "it can only be that one");
     numbers(&slow, 1..201, 1).await;
     eventually("all failed", || worker.metrics().nacked >= 201).await;
     let calls: Vec<_> = table.calls.lock().unwrap().iter().map(Vec::len).collect();
@@ -420,29 +438,41 @@ async fn a_word_on_a_message_it_did_not_have_counts_for_none() {
     eventually("both are acked", || worker.metrics().acked == 2).await;
     let metrics = worker.stop().await;
     assert_eq!((metrics.nacked, metrics.released), (2, 0), "{metrics:?}");
+    assert!(metrics.searched <= 1, "once for a batch: {metrics:?}");
 }
 
 #[tokio::test]
 async fn a_handler_can_settle_messages_by_itself() {
     let (_broker, _client, queue) = jobs(1, SubscriptionMode::Shared).await;
     numbers(&queue, 0..10, 1).await;
-    // What it settled before it failed stays that way.
-    let handler = |batch: Vec<QueueMessage>| async move {
-        let (again, count) = (batch[0].attempt() > 1, batch.len());
-        for message in batch {
-            if again || text(&message).is_multiple_of(2) {
-                message.ack().await.unwrap();
+    // What it settled before it failed stays that way, and it does not get
+    // that again.
+    let seen = Log::default();
+    let handler = {
+        let seen = Arc::clone(&seen);
+        move |batch: Vec<QueueMessage>| {
+            seen.lock().unwrap().push(batch.iter().map(text).collect());
+            async move {
+                let again = batch[0].attempt() > 1;
+                for message in batch {
+                    if again || text(&message).is_multiple_of(2) {
+                        message.ack().await.unwrap();
+                    }
+                }
+                if again {
+                    Ok(())
+                } else {
+                    Err("the odd ones are left")
+                }
             }
-        }
-        if again || count == 0 {
-            Ok(())
-        } else {
-            Err("the odd ones are left")
         }
     };
     let worker = Worker::start(queue.consumer().batch(10), handler).await;
     eventually("all are acked", || worker.metrics().acked == 10).await;
     assert_eq!(worker.stop().await.nacked, 5);
+    let seen = seen.lock().unwrap().concat();
+    let even = seen.iter().filter(|n| n.is_multiple_of(2));
+    assert_eq!(even.count(), 5, "{seen:?}");
 
     // Nothing is settled for it if it asks for that.
     numbers(&queue, 0..10, 1).await;
@@ -459,6 +489,28 @@ async fn a_handler_can_settle_messages_by_itself() {
     eventually("all are acked", || worker.metrics().acked == 10).await;
     let metrics = worker.stop().await;
     assert_eq!((metrics.nacked, metrics.searched), (1, 0), "{metrics:?}");
+
+    // That holds for messages that others settle later, unless it panics.
+    numbers(&queue, 0..10, 1).await;
+    let handler = |batch: Vec<QueueMessage>| {
+        let first = batch[0].attempt() == 1;
+        tokio::spawn(async move {
+            sleep(50 * MS).await;
+            for message in batch {
+                let _ = message.ack().await;
+            }
+        });
+        async move {
+            assert!(!first, "a crash");
+            Err::<(), _>("that says nothing")
+        }
+    };
+    let builder = queue.consumer().batch(10).ack(AckMode::Manual);
+    let worker = Worker::start(builder, handler).await;
+    eventually("all are acked", || worker.metrics().acked == 10).await;
+    let metrics = worker.stop().await;
+    assert_eq!((metrics.nacked, metrics.searched), (10, 0), "{metrics:?}");
+
     let consumer = queue.consumer().batch(10).ack(AckMode::Manual);
     let refused = consumer.consume_batch(|_: Vec<u32>| async {}).await;
     assert!(refused.unwrap_err().to_string().contains("queue.ack"));
@@ -513,6 +565,23 @@ async fn a_consumer_that_stops_finishes_its_batches_and_gives_back_the_rest() {
     assert_eq!((metrics.acked, metrics.running), (0, 0), "{metrics:?}");
     assert!(metrics.nacked > 0, "{metrics:?}");
     assert_eq!(backlog(&queue).await, 21);
+}
+
+#[tokio::test]
+async fn what_a_handler_had_no_time_for_comes_again_at_once() {
+    let (_broker, _client, queue) = jobs(1, SubscriptionMode::Shared).await;
+    let slow = queue.subscription("slow");
+    let builder = || {
+        let builder = slow.consumer().batch(10).shutdown_grace(MS);
+        builder.retry(&Retry::schedule([Duration::from_mins(60)]))
+    };
+    let worker = Worker::start(builder(), |_: Vec<u32>| std::future::pending::<()>()).await;
+    numbers(&slow, 0..1, 1).await;
+    eventually("it is at work", || worker.metrics().running == 1).await;
+    assert_eq!(worker.stop().await.nacked, 1);
+    let worker = Worker::start(builder(), |_: Vec<u32>| async {}).await;
+    eventually("another one has it", || worker.metrics().acked == 1).await;
+    worker.stop().await;
 }
 
 #[tokio::test]
