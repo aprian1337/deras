@@ -5,27 +5,31 @@
 // records to the log; three subscriptions read the same records:
 //
 // - a stream reader that replays in order from an offset and keeps its own position,
-// - a share group whose workers each take one record, acknowledge it or fail, with a lease
-//   that hands a crashed worker's record to another and a delivery limit that moves a record
-//   that keeps failing to the dead letters, with the reason,
+// - a share group whose workers each take one record and acknowledge it or fail. A record that
+//   failed waits, twice as long each time, while the ones behind it go on. The lock on a crashed
+//   worker's record runs out and hands it to another at once. A record that was delivered as
+//   often as the limit allows moves to the dead letters, with the reason,
 // - a live tail that follows the head.
 //
 // Like the project's own simulator, every random choice comes from one seeded generator and
 // time only moves in fixed steps, so a seed always plays the same way. Nothing here reads a
 // clock: the page calls `step()` from its animation loop.
 //
-// The model shows the design. Streams ship in 0.0.2; share groups arrive in milestone M2.
+// The model follows the engine in crates/deras-core/src/share, with shorter times and a lower
+// limit so that a visitor sees them happen.
 
 /** Milliseconds of simulated time per step. */
 export const STEP_MS = 50;
-/** How long a worker holds a record before the group hands it to someone else. */
-export const LEASE_MS = 1600;
+/** How long a record is locked for its worker before the group hands it to someone else. */
+export const LOCK_MS = 1600;
+/** How long a record waits after its first failure; twice as long after each further one. */
+export const RETRY_MS = 1000;
 /** Deliveries before a record moves to the dead letters. */
 export const DELIVERY_LIMIT = 4;
 /** Records the model keeps; older ones that are settled are dropped from memory. */
 export const WINDOW = 96;
 
-export type RecordState = 'ready' | 'inflight' | 'acked' | 'dead';
+export type RecordState = 'ready' | 'inflight' | 'waiting' | 'acked' | 'dead';
 
 export interface LogRecord {
   readonly offset: number;
@@ -37,8 +41,10 @@ export interface LogRecord {
   deliveries: number;
   /** The worker holding it, while in flight. */
   worker: number | null;
-  /** When the current lease runs out, while in flight. */
-  leaseUntil: number;
+  /** When the lock runs out, while in flight. */
+  lockedUntil: number;
+  /** When it can go out again, while waiting. */
+  readyAt: number;
 }
 
 export interface Drop {
@@ -63,7 +69,7 @@ export type SimEvent =
   | { kind: 'land'; at: number; offset: number; lane: number }
   | { kind: 'deliver'; at: number; offset: number; worker: number; delivery: number }
   | { kind: 'ack'; at: number; offset: number; worker: number }
-  | { kind: 'fail'; at: number; offset: number; worker: number }
+  | { kind: 'fail'; at: number; offset: number; worker: number; wait: number | null }
   | { kind: 'crash'; at: number; worker: number }
   | { kind: 'recover'; at: number; worker: number }
   | { kind: 'expire'; at: number; offset: number; worker: number }
@@ -147,7 +153,7 @@ export class LogSim {
     return this.records[offset - first.offset];
   }
 
-  /** Stops a worker for a few seconds. Its record stays leased until the lease runs out. */
+  /** Stops a worker for a few seconds. Its record stays locked until the lock runs out. */
   crash(worker: number): SimEvent[] {
     const target = this.workers[worker];
     if (!target || target.state === 'down') return [];
@@ -175,7 +181,8 @@ export class LogSim {
       state: 'ready',
       deliveries: 0,
       worker: null,
-      leaseUntil: 0,
+      lockedUntil: 0,
+      readyAt: 0,
     };
     this.head += 1;
     this.records.push(record);
@@ -245,8 +252,14 @@ export class LogSim {
         if (record && record.state === 'inflight' && record.worker === worker.id) {
           record.worker = null;
           if (record.poison || this.random() < 0.06) {
-            events.push({ kind: 'fail', at: this.now, offset: record.offset, worker: worker.id });
-            this.release(record, 'failed', events);
+            const wait = record.deliveries < DELIVERY_LIMIT ? RETRY_MS * 2 ** (record.deliveries - 1) : null;
+            events.push({ kind: 'fail', at: this.now, offset: record.offset, worker: worker.id, wait });
+            if (wait === null) {
+              this.bury(record, 'failed', events);
+            } else {
+              record.state = 'waiting';
+              record.readyAt = this.now + wait;
+            }
           } else {
             record.state = 'acked';
             this.totals.acked += 1;
@@ -256,13 +269,16 @@ export class LogSim {
       }
     }
 
-    // A lease runs out when its worker stopped before acknowledging: the record goes back.
     for (const record of this.records) {
-      if (record.state === 'inflight' && this.now >= record.leaseUntil) {
+      if (record.state === 'waiting' && this.now >= record.readyAt) record.state = 'ready';
+      // A lock runs out when its worker stopped before acknowledging. The group does not know
+      // what went wrong, so the record goes to someone else without a wait.
+      if (record.state === 'inflight' && this.now >= record.lockedUntil) {
         const worker = record.worker ?? -1;
         record.worker = null;
         events.push({ kind: 'expire', at: this.now, offset: record.offset, worker });
-        this.release(record, 'lease ran out', events);
+        if (record.deliveries < DELIVERY_LIMIT) record.state = 'ready';
+        else this.bury(record, 'lock ran out', events);
       }
     }
 
@@ -273,7 +289,7 @@ export class LogSim {
       record.state = 'inflight';
       record.worker = worker.id;
       record.deliveries += 1;
-      record.leaseUntil = this.now + LEASE_MS;
+      record.lockedUntil = this.now + LOCK_MS;
       if (record.deliveries > 1) this.totals.redelivered += 1;
       worker.state = 'busy';
       worker.offset = record.offset;
@@ -282,23 +298,19 @@ export class LogSim {
     }
   }
 
-  private release(record: LogRecord, why: string, events: SimEvent[]): void {
-    if (record.deliveries >= DELIVERY_LIMIT) {
-      record.state = 'dead';
-      this.totals.dead += 1;
-      const reason = `delivered ${record.deliveries} times, last ${why}`;
-      this.deadLetters.unshift({ offset: record.offset, reason });
-      this.deadLetters.length = Math.min(this.deadLetters.length, 3);
-      events.push({ kind: 'dead', at: this.now, offset: record.offset, reason });
-    } else {
-      record.state = 'ready';
-    }
+  private bury(record: LogRecord, why: string, events: SimEvent[]): void {
+    record.state = 'dead';
+    this.totals.dead += 1;
+    const reason = `delivered ${record.deliveries} times, last ${why}`;
+    this.deadLetters.unshift({ offset: record.offset, reason });
+    this.deadLetters.length = Math.min(this.deadLetters.length, 3);
+    events.push({ kind: 'dead', at: this.now, offset: record.offset, reason });
   }
 
   private trim(): void {
     while (this.records.length > WINDOW) {
       const oldest = this.records[0];
-      if (oldest.state === 'ready' || oldest.state === 'inflight') break;
+      if (oldest.state !== 'acked' && oldest.state !== 'dead') break;
       this.records.shift();
     }
     const first = this.records[0]?.offset ?? this.head;

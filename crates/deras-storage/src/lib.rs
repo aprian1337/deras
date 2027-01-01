@@ -96,6 +96,7 @@
 mod cache;
 mod commit;
 mod config;
+mod cut_file;
 mod error;
 mod header;
 mod index;
@@ -115,10 +116,12 @@ mod shutdown;
 mod space;
 mod stage;
 mod state;
+mod write_buffers;
 
 pub use cache::{CacheSlot, CacheStats, TailCache};
 pub use commit::PendingAppends;
 pub use config::{ConfigError, MAX_SEGMENT_END, SegmentConfig};
+pub use cut_file::{CUT_FILE, CutFileError, read_cut, write_cut};
 pub use error::{AppendError, Corruption, Damage, Position, StorageError};
 pub use header::{
     FORMAT_VERSION, FileKind, HeaderError, SEGMENT_HEADER_LEN, SEGMENT_MAGIC, SegmentHeader,
@@ -148,12 +151,14 @@ pub use raft_state::{
     STATE_VERSION, StateError, StateLoad, StateRecord,
 };
 pub use retention::{
-    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, SEGMENT_DELETE_OPS,
+    IoBudget, RemovedSegment, Retained, Retention, RetentionReason, Roll, SEGMENT_DELETE_OPS,
 };
 pub use scan::ReadBatches;
 pub use seal::{SEAL_LEN, SEAL_MAGIC, SealError, SealTrailer};
-pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment};
-pub use segment_cache::{SegmentCache, SegmentCacheConfig, SegmentCacheStats};
+pub use segment::{ActiveSegment, BatchLocation, Recovered, SealedSegment, Synced};
+pub use segment_cache::{
+    ColdBlocks, ColdRead, Landed, SegmentCache, SegmentCacheConfig, SegmentCacheStats,
+};
 pub use shutdown::{CLEAN_SHUTDOWN_FILE, mark_clean_shutdown, take_clean_shutdown};
 pub use space::{
     DiskFull, FullCause, MAX_RESERVE_PERCENT, SpaceConfig, SpaceEvent, SpaceGauges, SpaceGuard,

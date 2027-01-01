@@ -104,8 +104,9 @@ pub struct FaultTally {
     pub kept: u64,
     /// Acknowledged batches reported as damaged: refused, never served.
     pub damaged: u64,
-    /// Acknowledged batches past the last recovery point that the restart
-    /// cut, as it cuts a torn tail (ADR 0010).
+    /// Acknowledged batches that the restart cut as it cuts a torn tail: the
+    /// last one synced before the crash, which no later write speaks for
+    /// (ADR 0017).
     pub cut: u64,
     /// Damaged ranges reported, by reads and the scrubber together.
     pub damages: u64,
@@ -143,9 +144,10 @@ pub fn storage_faults(seed: u64) -> FaultOutcome {
 /// appended. The machine crashes, keeping some unsynced blocks for a torn
 /// write, and the log opens again.
 ///
-/// - The log opens, and keeps at least every acknowledged batch before the
-///   last recovery point; what it cuts are whole batches past that point,
-///   so the offsets it keeps are a prefix of those appended.
+/// - The log opens, and holds every acknowledged batch, whole or reported as
+///   damaged, except that it may cut the one synced last before the crash:
+///   nothing written later says that it was there. If that one was written
+///   over others past the last recovery point, those may go with it.
 /// - Reading the whole log back returns every batch byte for byte as it
 ///   was appended, or refuses a range with [`StorageError::Damaged`]: no
 ///   damaged batch is ever served, and nothing outside the model appears.
@@ -415,7 +417,8 @@ impl State {
         }
         self.steps += 1;
         let mut log = self.open().await?;
-        self.check(&mut log, fault, protected, flip.as_ref())
+        let last_misplaced = fault == DiskFault::MisdirectedWrite && after == 1;
+        self.check(&mut log, fault, protected, last_misplaced, flip.as_ref())
             .await?;
         // The log takes appends after the fault, and keeps them over a
         // clean close.
@@ -554,6 +557,7 @@ impl State {
         log: &mut PartitionLog<MemFs>,
         fault: DiskFault,
         protected: u64,
+        last_misplaced: bool,
         flip: Option<&Flip>,
     ) -> Result<(), Violation> {
         let next = log.next_offset().get();
@@ -567,10 +571,12 @@ impl State {
         for &i in &acked {
             let h = &self.held[i];
             if h.last >= next {
-                if h.base < protected {
+                // The last flush, written over the ones before it, takes
+                // them along, and nothing written later tells of them.
+                let untold = Some(&i) == acked.last() || last_misplaced;
+                if h.base < protected || !untold {
                     return Err(self.violation(format!(
-                        "{fault}: acknowledged offsets {}..={} before the recovery point at \
-                         {protected} were cut",
+                        "{fault}: acknowledged offsets {}..={} were cut and not reported",
                         h.base, h.last
                     )));
                 }

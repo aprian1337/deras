@@ -1,0 +1,21 @@
+---
+source: crates/deras-cli/src/tune/mod.rs
+expression: "text(&found(), Painter::PLAIN)"
+---
+ok       kernel          Linux 6.12.3
+ok       io uring        on
+improve  filesystem      btrfs, which nodes are not tested on
+unknown  disk scheduler  the data directory is on no disk this machine can see
+ok       cpu governor    the frequency is not set from here
+unknown  huge pages      the machine does not say how it uses them
+improve  swappiness      60, so memory the node uses can be swapped out
+unknown  open files      the machine does not say
+ok       locked memory   this kernel does not count io_uring
+unknown  numa            the machine does not say
+unknown  clock           the machine does not say whether it is synchronized
+
+To improve:
+  filesystem  put the data directory on XFS, or on ext4
+  swappiness  set the sysctl vm.swappiness to 1
+
+sudo deras tune --apply writes these to files that survive a restart: swappiness

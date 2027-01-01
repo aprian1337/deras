@@ -216,7 +216,10 @@ fn show_effective_names_every_source() {
             "--drain-timeout",
             "250",
         ],
-        &[("DERAS_RUNTIME_DRIVER", "polling")],
+        &[
+            ("DERAS_RUNTIME_DRIVER", "polling"),
+            ("DERAS_STORAGE_CACHE_BYTES", "268435456"),
+        ],
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     insta::assert_snapshot!(text(&out.stdout), @r#"
@@ -236,6 +239,8 @@ fn show_effective_names_every_source() {
     [storage]
     disk_reserve_percent = 5  # default
     disk_check_interval_ms = 1000  # default
+    cache_bytes = 268435456  # environment variable DERAS_STORAGE_CACHE_BYTES
+    scrub_bytes_per_sec = 8388608  # default
     "#);
 
     let out = dir.run(&["config", "show", "--config", "deras.toml"], &[]);
@@ -277,7 +282,7 @@ fn help_version_and_reference_need_no_configuration() {
     assert!(out.status.success());
     assert_eq!(
         text(&out.stdout),
-        format!("deras-server {}\n", env!("CARGO_PKG_VERSION"))
+        format!("deras {}\n", env!("CARGO_PKG_VERSION"))
     );
     let out = dir.run(&["config", "reference"], &env);
     assert!(out.status.success());
@@ -391,7 +396,7 @@ fn color_follows_the_flag_then_the_environment() {
     assert_eq!(out.status.code(), Some(2));
     insta::assert_snapshot!(visible(&out.stderr), @r"
     \e[1;31merror\e[0m: unknown option `--bogus`
-      \e[1;36mfix\e[0m: run `deras-server --help` to see every command and option
+      \e[1;36mfix\e[0m: run `deras start --help` to see every command and option
     ");
 }
 
@@ -497,7 +502,7 @@ fn show_prints_json_on_request() {
     assert_eq!(doc["effective"], true);
     assert_eq!(doc["file"], serde_json::Value::Null);
     let options = doc["options"].as_array().unwrap();
-    assert_eq!(options.len(), 8);
+    assert_eq!(options.len(), 10);
     let shards = &options[2];
     assert_eq!(shards["key"], "runtime.shards");
     assert!(shards["value"].is_u64(), "{shards}");

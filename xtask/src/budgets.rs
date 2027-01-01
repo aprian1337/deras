@@ -7,7 +7,8 @@
 //! The node starts with default settings on an empty data directory, once per I/O driver
 //! and several times each. Time to ready runs from exec to the node's `READY=1` on the
 //! service manager socket, which this task provides; idle memory is read from
-//! `/proc/<pid>/status` after a settle time. With `--baseline`, a second binary (CI passes
+//! `/proc/<pid>/status` after a settle time. Once per driver, thousands of empty partitions
+//! are created on it to see what each costs. With `--baseline`, a second binary (CI passes
 //! the base branch's) runs interleaved with the first on the same machine, so both see the
 //! same noise. Medians are held against the budgets here; how a difference from the
 //! baseline is graded is decided by `.github/scripts/collect.py`, from the JSON report.
@@ -45,6 +46,10 @@ struct Budget {
 struct Budgets {
     /// Resident memory in KiB.
     idle_memory: Budget,
+    /// Resident memory in bytes that each empty partition adds.
+    partition_memory: Budget,
+    /// How many of them to create.
+    partitions: u64,
     /// Microseconds from exec to ready.
     time_to_ready: Budget,
     runs: usize,
@@ -57,6 +62,7 @@ impl Budgets {
         let root = &DeValue::Table(root.into_inner());
         let method = section(root, "method")?;
         let memory = section(root, "idle_memory")?;
+        let partition = section(root, "partition_memory")?;
         let ready = section(root, "time_to_ready")?;
         let runs = positive(method, "method", "runs")?;
         Ok(Self {
@@ -66,6 +72,13 @@ impl Budgets {
                 notable_percent: positive(memory, "idle_memory", "notable_percent")?,
                 notable_min: positive(memory, "idle_memory", "notable_min_kib")?,
             },
+            partition_memory: Budget {
+                limit: positive(partition, "partition_memory", "limit_bytes")?,
+                reason: reason(partition, "partition_memory")?,
+                notable_percent: positive(partition, "partition_memory", "notable_percent")?,
+                notable_min: positive(partition, "partition_memory", "notable_min_bytes")?,
+            },
+            partitions: positive(partition, "partition_memory", "partitions")?,
             time_to_ready: Budget {
                 limit: mul(positive(ready, "time_to_ready", "limit_ms")?, 1000)?,
                 reason: reason(ready, "time_to_ready")?,
@@ -89,6 +102,7 @@ impl Budgets {
         };
         json!({
             "idle_memory": budget(&self.idle_memory, "KiB"),
+            "partition_memory": budget(&self.partition_memory, "bytes"),
             "time_to_ready": budget(&self.time_to_ready, "us"),
         })
     }
@@ -105,7 +119,7 @@ fn positive(table: &DeValue<'_>, section: &str, key: &str) -> Result<u64, String
     table
         .get(key)
         .and_then(|value| value.get_ref().as_integer())
-        .and_then(|n| u64::from_str_radix(n.as_str(), n.radix()).ok())
+        .and_then(|n| u64::from_str_radix(&n.as_str().replace('_', ""), n.radix()).ok())
         .filter(|n| *n > 0)
         .ok_or_else(|| format!("`{section}.{key}` must be a whole number above 0"))
 }
@@ -134,6 +148,22 @@ struct Sample {
     hwm_kib: u64,
 }
 
+/// What empty partitions cost one node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Partitions {
+    count: u64,
+    /// Resident memory without them, and with them.
+    before_kib: u64,
+    after_kib: u64,
+}
+
+impl Partitions {
+    /// Bytes that each of them takes.
+    fn each(self) -> u64 {
+        self.after_kib.saturating_sub(self.before_kib) * 1024 / self.count.max(1)
+    }
+}
+
 /// Why a series stopped: what went wrong and the end of the node's log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Failure {
@@ -147,6 +177,7 @@ struct Series {
     role: Role,
     driver: String,
     samples: Vec<Sample>,
+    partitions: Option<Partitions>,
     status: Option<String>,
     failure: Option<Failure>,
 }
@@ -198,6 +229,11 @@ impl Series {
         Spread::of(self.samples.iter().map(metric))
     }
 
+    /// What each empty partition takes, measured once.
+    fn each(&self) -> Option<Spread> {
+        Spread::of(self.partitions.map(Partitions::each))
+    }
+
     fn to_json(&self) -> Value {
         let spread = |metric| self.spread(metric).map(Spread::to_json);
         json!({
@@ -213,6 +249,12 @@ impl Series {
                 "rss_kib": s.rss_kib,
                 "hwm_kib": s.hwm_kib,
             })).collect::<Vec<_>>(),
+            "partitions": self.partitions.map(|p| json!({
+                "count": p.count,
+                "before_kib": p.before_kib,
+                "after_kib": p.after_kib,
+            })),
+            "partition_memory_bytes": self.each().map(Spread::to_json),
             "time_to_ready_us": spread(|s| s.ready_us),
             "idle_rss_kib": spread(|s| s.rss_kib),
             "peak_rss_kib": spread(|s| s.hwm_kib),
@@ -227,6 +269,7 @@ struct Options {
     baseline: Option<PathBuf>,
     drivers: Vec<String>,
     runs: Option<usize>,
+    partitions: Option<u64>,
     settle_ms: Option<u64>,
     report: Option<PathBuf>,
     summary: Option<PathBuf>,
@@ -234,15 +277,16 @@ struct Options {
 
 const USAGE: &str =
     "usage: cargo xtask budgets [--server PATH] [--baseline PATH] [--driver io_uring|polling]... \
-[--runs N] [--settle-ms MS] [--report PATH] [--summary PATH]
+[--runs N] [--partitions N] [--settle-ms MS] [--report PATH] [--summary PATH]
 
-Starts deras-server with default settings on an empty data directory and holds its time to
-ready and idle memory against docs/quality/budgets.toml. Linux only (reads /proc).
+Starts `deras start` with default settings on an empty data directory and holds its time to
+ready and its memory, idle and with empty partitions, against docs/quality/budgets.toml. Linux only (reads /proc).
 
-  --server PATH    the binary to measure (default: build the release deras-server)
+  --server PATH    the binary to measure (default: build the release deras)
   --baseline PATH  another binary to compare with, run interleaved on this machine
   --driver NAME    an I/O driver to run, repeatable (default: io_uring and polling)
   --runs N         starts per binary and driver (default: method.runs in the budgets)
+  --partitions N   empty partitions to create (default: partition_memory.partitions)
   --settle-ms MS   wait after ready before reading memory (default: method.settle_ms)
   --report PATH    write the measurements as JSON, for CI
   --summary PATH   append a Markdown table, such as $GITHUB_STEP_SUMMARY
@@ -275,6 +319,7 @@ impl Options {
                     }
                 }
                 "--runs" => options.runs = Some(whole(flag, value()?)?),
+                "--partitions" => options.partitions = Some(whole(flag, value()?)?),
                 "--settle-ms" => options.settle_ms = Some(whole(flag, value()?)?),
                 "--report" => options.report = Some(value()?.into()),
                 "--summary" => options.summary = Some(value()?.into()),
@@ -321,6 +366,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     };
     budgets.runs = options.runs.unwrap_or(budgets.runs);
+    budgets.partitions = options.partitions.unwrap_or(budgets.partitions);
     budgets.settle_ms = options.settle_ms.unwrap_or(budgets.settle_ms);
     if let Some(report) = &options.report {
         // A report left from an earlier run must not pass for this one.
@@ -386,21 +432,21 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
         .write_all(text.as_bytes())
 }
 
-/// Builds the release server and returns its path.
+/// Builds the release binary and returns its path.
 fn build_server(root: &Path) -> Result<PathBuf, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
-    eprintln!("==> cargo build --release --locked -p deras-server");
+    eprintln!("==> cargo build --release --locked -p deras-cli");
     let status = std::process::Command::new(cargo)
-        .args(["build", "--release", "--locked", "-p", "deras-server"])
+        .args(["build", "--release", "--locked", "-p", "deras-cli"])
         .current_dir(root)
         .status()
         .map_err(|e| format!("could not run cargo: {e}"))?;
     if !status.success() {
-        return Err(format!("building deras-server failed ({status})"));
+        return Err(format!("building deras failed ({status})"));
     }
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    Ok(target.join("release").join("deras-server"))
+    Ok(target.join("release").join("deras"))
 }
 
 /// What makes the measured binary fail the check: it did not start, or a median is over its budget.
@@ -431,6 +477,16 @@ fn problems(series: &[Series], budgets: &Budgets) -> Vec<String> {
                 mebibytes(budgets.idle_memory.limit)
             ));
         }
+        if let Some(each) = s.each()
+            && each.median > budgets.partition_memory.limit
+        {
+            found.push(format!(
+                "{} driver: memory per empty partition {} is over the budget of {}",
+                s.driver,
+                kibibytes(each.median),
+                kibibytes(budgets.partition_memory.limit)
+            ));
+        }
     }
     found
 }
@@ -456,6 +512,11 @@ fn mebibytes(kib: u64) -> String {
     tenths(kib.saturating_mul(10).saturating_add(512) / 1024, "MiB")
 }
 
+/// Bytes as KiB with one decimal, rounded to the nearest.
+fn kibibytes(bytes: u64) -> String {
+    tenths(bytes.saturating_mul(10).saturating_add(512) / 1024, "KiB")
+}
+
 /// A budget: as written in the budgets file when it is whole, such as `200 ms`.
 fn limit(value: u64, show: fn(u64) -> String) -> String {
     let shown = show(value);
@@ -470,24 +531,30 @@ fn tenths(tenths: u64, unit: &str) -> String {
 fn rows(series: &[Series], budgets: &Budgets) -> Vec<[String; 5]> {
     type Metric = (
         &'static str,
-        fn(&Sample) -> u64,
+        fn(&Series) -> Option<Spread>,
         fn(u64) -> String,
         Option<u64>,
     );
-    let metrics: [Metric; 3] = [
+    let metrics: [Metric; 4] = [
         (
             "time to ready",
-            |s| s.ready_us,
+            |s| s.spread(|s| s.ready_us),
             millis,
             Some(budgets.time_to_ready.limit),
         ),
         (
             "idle memory",
-            |s| s.rss_kib,
+            |s| s.spread(|s| s.rss_kib),
             mebibytes,
             Some(budgets.idle_memory.limit),
         ),
-        ("peak memory", |s| s.hwm_kib, mebibytes, None),
+        ("peak memory", |s| s.spread(|s| s.hwm_kib), mebibytes, None),
+        (
+            "each empty partition",
+            Series::each,
+            kibibytes,
+            Some(budgets.partition_memory.limit),
+        ),
     ];
     let mut drivers: Vec<&str> = Vec::new();
     for s in series {
@@ -495,10 +562,12 @@ fn rows(series: &[Series], budgets: &Budgets) -> Vec<[String; 5]> {
             drivers.push(&s.driver);
         }
     }
-    let cell = |s: Option<&Series>, metric: fn(&Sample) -> u64, show: fn(u64) -> String| match s {
+    let cell = |s: Option<&Series>,
+                metric: fn(&Series) -> Option<Spread>,
+                show: fn(u64) -> String| match s {
         None => String::new(),
         Some(s) if s.failure.is_some() => "did not start".to_owned(),
-        Some(s) => s.spread(metric).map_or_else(String::new, |spread| {
+        Some(s) => metric(s).map_or_else(String::new, |spread| {
             let (median, min, max) = (show(spread.median), show(spread.min), show(spread.max));
             if min == max {
                 median
@@ -565,6 +634,13 @@ fn heading(series: &[Series], budgets: &Budgets) -> String {
     if let Some(status) = shards(series) {
         let _ = write!(text, "; the node reported \"{status}\"");
     }
+    if let Some(partitions) = series.iter().find_map(|s| s.partitions) {
+        let _ = write!(
+            text,
+            "; empty partitions measured once, with {} of them",
+            partitions.count
+        );
+    }
     text.push('.');
     text
 }
@@ -610,6 +686,21 @@ fn status_kib(status: &str, key: &str) -> Option<u64> {
     })
 }
 
+/// The address in a log line that says where a shard listens.
+fn address(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once("listening on ")?;
+    rest.split([' ', ',']).next()
+}
+
+/// How many files a process may open, from `/proc/<pid>/limits`: a node raises the soft
+/// limit to the hard one. `None` when there is no limit.
+fn open_files(limits: &str) -> Option<u64> {
+    let line = limits
+        .lines()
+        .find(|line| line.starts_with("Max open files"))?;
+    line.split_whitespace().nth(4)?.parse().ok()
+}
+
 /// The service manager messages in one datagram: whether it says ready, and its status text.
 fn notification(datagram: &str) -> (bool, Option<String>) {
     let mut ready = false;
@@ -641,10 +732,14 @@ mod measure {
     use std::os::unix::net::UnixDatagram;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{self, Receiver};
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use super::{Budgets, Failure, Role, Sample, Series, notification, order, status_kib};
+    use super::{
+        Budgets, Failure, Partitions, Role, Sample, Series, address, notification, open_files,
+        order, status_kib,
+    };
 
     /// How long a node may take to report ready before it counts as not starting.
     const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -723,7 +818,109 @@ mod measure {
                 }
             }
         }
+        for entry in series.iter_mut().filter(|s| s.failure.is_none()) {
+            let binary = match entry.role {
+                Role::Candidate => server,
+                Role::Baseline => baseline.unwrap_or(server),
+            };
+            let dir = scratch.run_dir(budgets.runs, &entry.driver, entry.role)?;
+            match with_partitions(binary, &entry.driver, &dir, budgets) {
+                Ok(partitions) => {
+                    eprintln!(
+                        "{} with {} empty partitions, {}: {} each",
+                        entry.driver,
+                        partitions.count,
+                        entry.role.as_str(),
+                        super::kibibytes(partitions.each()),
+                    );
+                    entry.partitions = Some(partitions);
+                }
+                Err(failure) => {
+                    eprintln!(
+                        "{}, {}: {}",
+                        entry.driver,
+                        entry.role.as_str(),
+                        failure.message
+                    );
+                    entry.failure = Some(failure);
+                }
+            }
+        }
         Ok(series)
+    }
+
+    /// Files a node keeps open for each partition, with room to spare.
+    const FILES_EACH: u64 = 6;
+
+    /// Partitions created at a time: few enough that a slow disk answers in time.
+    const STREAM_PARTITIONS: u64 = 1000;
+
+    /// Starts `binary`, creates empty partitions on it, and returns what they took.
+    fn with_partitions(
+        binary: &Path,
+        driver: &str,
+        dir: &Path,
+        budgets: &Budgets,
+    ) -> Result<Partitions, Failure> {
+        let limits = std::fs::read_to_string("/proc/self/limits").unwrap_or_default();
+        let files = open_files(&limits).unwrap_or(u64::MAX);
+        let count = budgets
+            .partitions
+            .min(files.saturating_sub(1000) / FILES_EACH);
+        let socket_path = dir.join("notify.sock");
+        let socket = listen(&socket_path)?;
+        let settle = Duration::from_millis(budgets.settle_ms);
+        let mut node = start_node(binary, driver, dir, &socket_path)?;
+        let measured = wait_ready(&mut node, &socket, Instant::now())
+            .and_then(|_| node.address())
+            .and_then(|address| {
+                thread::sleep(settle);
+                let (before_kib, _) = memory(node.child.id())?;
+                let mut left = count;
+                while left > 0 {
+                    let partitions = left.min(STREAM_PARTITIONS);
+                    create(binary, &address, left, partitions)?;
+                    left -= partitions;
+                }
+                thread::sleep(settle);
+                let (after_kib, _) = memory(node.child.id())?;
+                Ok(Partitions {
+                    count,
+                    before_kib,
+                    after_kib,
+                })
+            });
+        measured.map_err(|message| failure(node, message))
+    }
+
+    /// Creates a stream with `partitions`, named after `number`.
+    fn create(binary: &Path, address: &str, number: u64, partitions: u64) -> Result<(), String> {
+        let created = Command::new(binary)
+            .env_clear()
+            .args(["stream", "create", &format!("empty-{number}")])
+            .args(["--partitions", &partitions.to_string()])
+            .args(["--server", address])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", binary.display()))?;
+        if created.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&created.stderr);
+        Err(format!(
+            "cannot create {partitions} partitions: {}",
+            said.trim()
+        ))
+    }
+
+    /// The socket at `path` that a node tells when it is ready.
+    fn listen(path: &Path) -> Result<UnixDatagram, Failure> {
+        UnixDatagram::bind(path)
+            .and_then(|socket| socket.set_read_timeout(Some(POLL)).map(|()| socket))
+            .map_err(|e| Failure {
+                message: format!("cannot listen on {}: {e}", path.display()),
+                log: Vec::new(),
+            })
     }
 
     impl Series {
@@ -732,6 +929,7 @@ mod measure {
                 role,
                 driver: driver.to_owned(),
                 samples: Vec::new(),
+                partitions: None,
                 status: None,
                 failure: None,
             }
@@ -769,9 +967,18 @@ mod measure {
     struct Node {
         child: Child,
         log: Option<JoinHandle<Vec<String>>>,
+        /// Gets the addresses the node says it listens on.
+        addresses: Receiver<String>,
     }
 
     impl Node {
+        /// Where the node listens, which it logs before it is ready.
+        fn address(&self) -> Result<String, String> {
+            self.addresses
+                .recv_timeout(READY_TIMEOUT)
+                .map_err(|_| "the node did not log where it listens".to_owned())
+        }
+
         /// Stops the node and returns the end of its log.
         fn stop(mut self) -> Vec<String> {
             let _ = self.child.kill();
@@ -806,12 +1013,7 @@ mod measure {
         settle: Duration,
     ) -> Result<(Sample, Option<String>), Failure> {
         let socket_path = dir.join("notify.sock");
-        let socket = UnixDatagram::bind(&socket_path)
-            .and_then(|socket| socket.set_read_timeout(Some(POLL)).map(|()| socket))
-            .map_err(|e| Failure {
-                message: format!("cannot listen on {}: {e}", socket_path.display()),
-                log: Vec::new(),
-            })?;
+        let socket = listen(&socket_path)?;
         let start = Instant::now();
         let mut node = start_node(binary, driver, dir, &socket_path)?;
         let (ready_us, status) = match wait_ready(&mut node, &socket, start) {
@@ -848,7 +1050,7 @@ mod measure {
         let mut child = Command::new(binary)
             .env_clear()
             .env("NOTIFY_SOCKET", socket)
-            .arg("--data-dir")
+            .args(["start", "--data-dir"])
             .arg(dir.join("data"))
             .args(["--listen", "127.0.0.1:0", "--driver", driver])
             .stdin(Stdio::null())
@@ -860,10 +1062,14 @@ mod measure {
                 log: Vec::new(),
             })?;
         // Read the log as it comes, so a full pipe never stalls the node, keeping its end.
+        let (found, addresses) = mpsc::channel();
         let log = child.stderr.take().map(|stderr| {
             thread::spawn(move || {
                 let mut tail = VecDeque::with_capacity(LOG_LINES);
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if let Some(address) = address(&line) {
+                        let _ = found.send(address.to_owned());
+                    }
                     if tail.len() == LOG_LINES {
                         tail.pop_front();
                     }
@@ -872,7 +1078,11 @@ mod measure {
                 Vec::from(tail)
             })
         });
-        Ok(Node { child, log })
+        Ok(Node {
+            child,
+            log,
+            addresses,
+        })
     }
 
     /// Waits for `READY=1` and returns the microseconds since `start` and the last status text.

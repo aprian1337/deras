@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 232">
+  <text class="s" x="0" y="14">Published to</text>
+  <text class="s" x="150" y="14">Kept in</text>
+  <text class="s" x="282" y="14">Read as</text>
+  <rect class="water" x="150" y="28" width="96" height="140" rx="8"/>
+  <text class="mb" x="198" y="50" text-anchor="middle">orders</text>
+  <text class="n" x="0" y="82">orders.eu.created</text>
+  <path class="flow" d="M126 78L161 78"/>
+  <path class="tip" d="M168 78L161 82L161 74Z"/>
+  <rect class="box" x="170" y="66" width="56" height="24" rx="3"/>
+  <text class="n" x="198" y="82.1" text-anchor="middle">0</text>
+  <text class="n" x="0" y="116">orders.eu.paid</text>
+  <path class="flow" d="M126 112L161 112"/>
+  <path class="tip" d="M168 112L161 116L161 108Z"/>
+  <rect class="box" x="170" y="100" width="56" height="24" rx="3"/>
+  <text class="n" x="198" y="116.1" text-anchor="middle">1</text>
+  <text class="n" x="0" y="150">orders.us.created</text>
+  <path class="flow" d="M126 146L161 146"/>
+  <path class="tip" d="M168 146L161 150L161 142Z"/>
+  <rect class="box" x="170" y="134" width="56" height="24" rx="3"/>
+  <text class="n" x="198" y="150.1" text-anchor="middle">2</text>
+  <path class="flow" d="M246 50L269 50"/>
+  <path class="tip" d="M276 50L269 54L269 46Z"/>
+  <text class="n" x="282" y="54">orders</text>
+  <text class="n off" x="282" y="71">0 1 2</text>
+  <path class="flow" d="M246 94L269 94"/>
+  <path class="tip" d="M276 94L269 98L269 90Z"/>
+  <text class="n" x="282" y="98">orders.eu.&gt;</text>
+  <text class="n off" x="282" y="115">0 1</text>
+  <path class="flow" d="M246 138L269 138"/>
+  <path class="tip" d="M276 138L269 142L269 134Z"/>
+  <text class="n" x="282" y="142">orders.*.created</text>
+  <text class="n off" x="282" y="159">0 2</text>
+  <text class="s" x="0" y="202">A subject is a name on a message. The stream is one log,</text>
+  <text class="s" x="0" y="220">and a reader takes all of it or the subjects it asks for.</text>
+</svg>

@@ -32,8 +32,8 @@ use deras_proto::{RequestToken, StreamUid};
 use deras_storage::{LogConfig, MetaError, MetaLog, PartitionLog, StorageError, TailCache};
 
 use crate::catalog::{
-    AlterStream, ApplyError, Catalog, CatalogError, Change, CreateStream, Limits, PartitionMeta,
-    Pending, Plan, StreamMeta,
+    AlterStream, AlterSubscription, ApplyError, Catalog, CatalogError, Change, CreateStream,
+    Limits, PartitionMeta, Pending, Plan, StreamMeta, Subscribe,
 };
 use crate::codec::{self, DecodeError, Record};
 use crate::partition_meta::{PartitionFile, PartitionFileError};
@@ -224,6 +224,16 @@ impl Outcome {
     }
 }
 
+/// What a request about a subscription came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Subscribed {
+    /// Whether the subscription changed.
+    pub outcome: Outcome,
+    /// The dead-letter stream created for it, if there was none.
+    pub dead_letter: Option<StreamUid>,
+}
+
 /// The node's streams, kept in its metadata log and its partition
 /// directories.
 pub struct NodeStore<S: Fs> {
@@ -388,13 +398,20 @@ impl<S: Fs + Clone> NodeStore<S> {
         wall_ms: i64,
     ) -> Result<Outcome, StoreError> {
         self.check()?;
-        let change = match self.catalog.plan_create(request, rng)? {
-            Plan::Unchanged(uid) => return Ok(Outcome::Unchanged(uid)),
-            Plan::Write(change) => change,
-        };
+        match self.catalog.plan_create(request, rng)? {
+            Plan::Unchanged(uid) => Ok(Outcome::Unchanged(uid)),
+            Plan::Write(change) => self.create_planned(&change, wall_ms).await,
+        }
+    }
+
+    async fn create_planned(
+        &mut self,
+        change: &Change,
+        wall_ms: i64,
+    ) -> Result<Outcome, StoreError> {
         let uid = change.stream();
         let result = async {
-            self.write(&change).await?;
+            self.write(change).await?;
             let stream = self.stream_or_poison(uid)?.clone();
             self.make_dir(&self.root.join(STREAMS), &self.stream_dir(uid))
                 .await?;
@@ -481,6 +498,99 @@ impl<S: Fs + Clone> NodeStore<S> {
         .await;
         self.poison_on(result)?;
         Ok(Outcome::Changed(uid))
+    }
+
+    /// Creates a subscription, after its stream's dead-letter stream if the
+    /// subscription uses one and there is none. The partitions' journals
+    /// learn of it from the catalog.
+    ///
+    /// # Errors
+    ///
+    /// As for [`create`](Self::create).
+    pub async fn subscribe(
+        &mut self,
+        request: &Subscribe<'_>,
+        rng: &mut impl Rng,
+        wall_ms: i64,
+    ) -> Result<Subscribed, StoreError> {
+        self.check()?;
+        let plan = self.catalog.plan_subscribe(request, rng)?;
+        self.write_subscription(plan, rng, wall_ms).await
+    }
+
+    /// Changes a subscription's filter or settings. A dead-letter stream it
+    /// uses from here on is created if there is none.
+    ///
+    /// # Errors
+    ///
+    /// As for [`create`](Self::create).
+    pub async fn alter_subscription(
+        &mut self,
+        request: &AlterSubscription<'_>,
+        rng: &mut impl Rng,
+        wall_ms: i64,
+    ) -> Result<Subscribed, StoreError> {
+        self.check()?;
+        let plan = self.catalog.plan_alter_subscription(request)?;
+        self.write_subscription(plan, rng, wall_ms).await
+    }
+
+    /// Deletes a subscription. What the partitions' journals hold of it goes
+    /// when they next look at the catalog.
+    ///
+    /// # Errors
+    ///
+    /// As for [`create`](Self::create).
+    pub async fn unsubscribe(
+        &mut self,
+        stream: StreamUid,
+        name: &str,
+        token: RequestToken,
+    ) -> Result<Outcome, StoreError> {
+        self.check()?;
+        let change = match self.catalog.plan_unsubscribe(stream, name, token)? {
+            Plan::Unchanged(uid) => return Ok(Outcome::Unchanged(uid)),
+            Plan::Write(change) => change,
+        };
+        let result = self.write(&change).await;
+        self.poison_on(result)?;
+        Ok(Outcome::Changed(stream))
+    }
+
+    async fn write_subscription(
+        &mut self,
+        plan: Plan,
+        rng: &mut impl Rng,
+        wall_ms: i64,
+    ) -> Result<Subscribed, StoreError> {
+        let change = match plan {
+            Plan::Unchanged(stream) => {
+                return Ok(Subscribed {
+                    outcome: Outcome::Unchanged(stream),
+                    dead_letter: None,
+                });
+            }
+            Plan::Write(change) => change,
+        };
+        let stream = change.stream();
+        let mut dead_letter = None;
+        if let Change::Subscribe { subscription, .. }
+        | Change::AlterSubscription { subscription, .. } = &change
+        {
+            let config = subscription.config();
+            if config.dead_letter
+                && let Some(create) = self.catalog.plan_dead_letter(stream, rng)?
+            {
+                self.create_planned(&create, wall_ms).await?;
+                dead_letter = Some(create.stream());
+            }
+        }
+        let result = self.write(&change).await;
+        self.poison_on(result)?;
+        Ok(Subscribed {
+            outcome: Outcome::Changed(stream),
+            dead_letter,
+        })
     }
 
     /// Answers an `InitProducerId`: a fresh producer ID for an unnamed

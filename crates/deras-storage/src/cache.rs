@@ -6,7 +6,9 @@
 //!
 //! One ring buffer holds the batches of all partitions of a shard, in the
 //! order they were appended, and is allocated once. A new batch evicts the
-//! oldest ones, of whatever partition, until it fits. Each partition keeps a
+//! oldest ones, of whatever partition, until it fits. The number of
+//! batches is bounded too, so what is noted about each stays small beside
+//! the ring. Each partition keeps a
 //! queue of where its batches lie in the ring; its batches always cover one
 //! unbroken run of offsets, so a read either finds its offset in the run or
 //! goes to the log.
@@ -15,6 +17,8 @@ use std::collections::VecDeque;
 
 use deras_proto::Offset;
 
+use crate::write_buffers::WriteBuffers;
+
 /// One partition's place in a [`TailCache`], returned by
 /// [`TailCache::register`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +26,13 @@ pub struct CacheSlot {
     index: u32,
     generation: u32,
 }
+
+/// The ring has room for the notes on one batch in this many bytes. An
+/// [`Entry`] and a [`Placed`] take 56, so notes stay small beside the
+/// batches, however small those are.
+const BYTES_A_BATCH: usize = 512;
+/// A ring has room for the notes on this many in any case.
+const LEAST_BATCHES: usize = 1024;
 
 /// Where one cached batch lies in the ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +103,9 @@ pub struct TailCache {
     order: VecDeque<Placed>,
     partitions: Vec<Partition>,
     free: Vec<u32>,
+    /// What the partitions write from. They are here because every partition
+    /// of the shard is opened with this cache.
+    write_buffers: WriteBuffers,
     stats: CacheStats,
 }
 
@@ -107,8 +121,14 @@ impl TailCache {
             order: VecDeque::new(),
             partitions: Vec::new(),
             free: Vec::new(),
+            write_buffers: WriteBuffers::default(),
             stats: CacheStats::default(),
         }
+    }
+
+    /// The buffers the shard's partitions write from.
+    pub(crate) const fn write_buffers(&self) -> &WriteBuffers {
+        &self.write_buffers
     }
 
     /// The size of the ring in bytes.
@@ -215,7 +235,7 @@ impl TailCache {
         }
         // Each step evicts one batch, and the ring holds at most one batch per byte.
         for _ in 0..=self.order.len() {
-            if self.tail + len - self.head <= capacity {
+            if self.fits(len) {
                 break;
             }
             self.evict_oldest();
@@ -243,6 +263,12 @@ impl TailCache {
             });
         }
         self.stats.inserted += 1;
+    }
+
+    /// Whether a batch of `len` bytes has room, for itself and its notes.
+    fn fits(&self, len: u64) -> bool {
+        let most = (self.ring.len() / BYTES_A_BATCH).max(LEAST_BATCHES);
+        self.used() + len <= self.ring.len() as u64 && self.order.len() < most
     }
 
     /// Drops the oldest batch in the ring, unless its partition dropped it
@@ -398,6 +424,32 @@ mod tests {
     }
 
     #[test]
+    fn small_batches_take_no_more_notes_than_there_is_room_for() {
+        let held = |capacity| {
+            let mut cache = TailCache::new(capacity);
+            let slot = cache.register();
+            for at in 0..5000 {
+                cache.insert(slot, o(at), o(at), &bytes(1, 10));
+            }
+            let mut out = Vec::new();
+            let held = cache.order.len();
+            let oldest = 5000 - held as u64;
+            assert_eq!(cache.used(), held as u64 * 10);
+            assert!(cache.read(slot, o(oldest), o(5000), 10, &mut out).is_some());
+            assert!(
+                cache
+                    .read(slot, o(oldest - 1), o(5000), 10, &mut out)
+                    .is_none()
+            );
+            held
+        };
+        assert_eq!(held(1 << 20), 2048);
+        assert_eq!(held(100_000), LEAST_BATCHES);
+        assert_eq!(held(5000), 500);
+        assert!(size_of::<Entry>() + size_of::<Placed>() <= 56);
+    }
+
+    #[test]
     fn evicts_the_oldest_batches_of_any_partition() {
         let mut cache = TailCache::new(50);
         let a = cache.register();
@@ -473,6 +525,7 @@ mod tests {
         let old = cache.register();
         cache.insert(old, o(0), o(0), &bytes(1, 10));
         cache.release(old);
+        assert_eq!(cache.read(old, o(0), o(1), 100, &mut Vec::new()), None);
         cache.release(old);
         let new = cache.register();
         assert_ne!(old, new);

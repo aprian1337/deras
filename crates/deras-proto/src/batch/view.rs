@@ -4,9 +4,9 @@
 //! Reading batches in place.
 
 use super::{
-    Attributes, BODY_FIXED_LEN, BatchError, Compression, FLAG_QUEUE_FIELDS, HEADER_LEN,
-    HEADER_VERSION, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at, compression, field,
-    header_crc, reserved::Reserved,
+    Attributes, BODY_FIXED_LEN, BatchError, Compression, FLAG_QUEUE_FIELDS, FLAG_SYNCED_BEFORE,
+    HEADER_LEN, HEADER_VERSION, KNOWN_FLAGS, Limits, Link, MAGIC, MIN_BATCH_LEN, Records, at,
+    compression, field, header_crc, reserved::Reserved,
 };
 use crate::{Offset, PartitionUid, Term};
 
@@ -46,19 +46,11 @@ pub fn decode<'a>(
     let Some(batch) = buf.get(..batch_len) else {
         return Ok(Decoded::Incomplete { needed: batch_len });
     };
-    let Some((fixed, records)) = batch
-        .get(HEADER_LEN..)
-        .and_then(<[u8]>::split_first_chunk::<BODY_FIXED_LEN>)
-    else {
+    let Some(view) = view_again(batch) else {
         // check_header made sure batch_len covers the fixed fields.
         return Err(BatchError::TooShort {
             length: u32::try_from(batch_len).unwrap_or(u32::MAX),
         });
-    };
-    let view = BatchView {
-        header,
-        fixed,
-        records,
     };
     let stored = view.body_crc();
     let computed = crc32c::crc32c(&batch[HEADER_LEN..]);
@@ -71,6 +63,67 @@ pub fn decode<'a>(
     }
     view.attributes().compression()?;
     Ok(Decoded::Batch(view, batch_len))
+}
+
+/// A view of `batch`, which [`decode`] returned a view of before, and which
+/// nobody changed since: nothing is checked again. `None` if it is too short
+/// to be one.
+#[must_use]
+pub fn view_again(batch: &[u8]) -> Option<BatchView<'_>> {
+    let (header, body) = batch.split_first_chunk::<HEADER_LEN>()?;
+    let (fixed, records) = body.split_first_chunk::<BODY_FIXED_LEN>()?;
+    Some(BatchView {
+        header,
+        fixed,
+        records,
+    })
+}
+
+/// A view of the first of the batches in `buf`, and its length. All of them
+/// were [`decode`]d before and nobody changed them since: nothing is checked
+/// again. `None` once there is none.
+#[must_use]
+pub fn next_again(buf: &[u8]) -> Option<(BatchView<'_>, usize)> {
+    let header = buf.first_chunk::<HEADER_LEN>()?;
+    let length = u32::from_le_bytes(field(header, at::BATCH_LEN));
+    let length = usize::try_from(length).ok()?;
+    let view = view_again(buf.get(..length)?)?;
+    Some((view, length))
+}
+
+/// What a batch's header says of its place in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeaderInfo {
+    /// Offset of the batch's first record.
+    pub base_offset: Offset,
+    /// Raft term the batch was written in.
+    pub term: Term,
+    /// Link of the previous batch in the partition.
+    pub prev_link: Link,
+    /// Whether every batch before this one was durable when it was written
+    /// (ADR 0017).
+    pub synced_before: bool,
+}
+
+/// Decodes the header of a batch of `partition` alone. The body may be
+/// damaged, or not there: a header that passes its checks was written whole.
+///
+/// # Errors
+///
+/// As for [`decode`], for the checks that need no body.
+pub fn decode_header(
+    header: &[u8; HEADER_LEN],
+    partition: PartitionUid,
+    limits: &Limits,
+) -> Result<HeaderInfo, BatchError> {
+    check_header(header, partition, limits)?;
+    Ok(HeaderInfo {
+        base_offset: Offset::new(u64::from_le_bytes(field(header, at::BASE_OFFSET))),
+        term: Term::new(u64::from_le_bytes(field(header, at::TERM))),
+        prev_link: Link::new(u64::from_le_bytes(field(header, at::PREV_LINK))),
+        synced_before: header[at::FLAGS] & FLAG_SYNCED_BEFORE != 0,
+    })
 }
 
 /// Checks the header alone and returns `batch_len`.
@@ -99,7 +152,7 @@ fn check_header(
         return Err(BatchError::HeaderLen { found: header_len });
     }
     let flags = header[at::FLAGS];
-    if flags & !FLAG_QUEUE_FIELDS != 0 {
+    if flags & !KNOWN_FLAGS != 0 {
         return Err(BatchError::UnknownFlags { flags });
     }
     if field::<4, HEADER_LEN>(header, at::RESERVED) != [0; 4] {
@@ -185,6 +238,13 @@ impl<'a> BatchView<'a> {
         Term::new(u64::from_le_bytes(field(self.header, at::TERM)))
     }
 
+    /// Whether every batch of the partition before this one was durable when
+    /// this one was written, as its log said (ADR 0017).
+    #[must_use]
+    pub const fn synced_before(&self) -> bool {
+        self.header[at::FLAGS] & FLAG_SYNCED_BEFORE != 0
+    }
+
     /// Link of the previous batch in the partition.
     #[must_use]
     pub fn prev_link(&self) -> Link {
@@ -260,19 +320,22 @@ impl<'a> BatchView<'a> {
     where
         'a: 's,
     {
-        let count =
-            u32::try_from(self.record_count()).map_err(|_| BatchError::NegativeRecordCount {
-                count: self.record_count(),
-            })?;
-        let records: &'s [u8] = match self.attributes().compression()? {
-            Compression::None => self.records,
-            codec @ (Compression::Lz4 | Compression::Zstd) => {
-                let max = limits.inflated_limit(self.records.len());
-                compression::decompress(codec, self.records, scratch, max)?;
-                scratch
-            }
-        };
-        Ok(Records::new(records, count))
+        let packed = self.packed();
+        if !packed.is_compressed() {
+            return packed.records(self.records);
+        }
+        packed.decompress(self.records, scratch, limits)?;
+        packed.records(scratch)
+    }
+
+    /// How the bytes of [`raw_records`](Self::raw_records) are to be read,
+    /// for a reader that keeps them and reads the records later.
+    #[must_use]
+    pub fn packed(&self) -> PackedRecords {
+        PackedRecords {
+            attributes: self.attributes(),
+            count: self.record_count(),
+        }
     }
 
     /// Reads every record and its reserved headers, and checks flag bit 0
@@ -292,5 +355,60 @@ impl<'a> BatchView<'a> {
             return Err(BatchError::QueueFlag { flag, present });
         }
         Ok(())
+    }
+}
+
+/// How the records of a checked batch are packed, apart from their bytes.
+///
+/// A reader that queues batches keeps this beside the bytes, so it checks
+/// each batch once and still decompresses it only when its turn comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedRecords {
+    attributes: Attributes,
+    count: i32,
+}
+
+impl PackedRecords {
+    /// Whether the records must be decompressed before they are read.
+    #[must_use]
+    pub fn is_compressed(&self) -> bool {
+        !matches!(self.attributes.compression(), Ok(Compression::None))
+    }
+
+    /// Decompresses `raw`, the batch's
+    /// [`raw_records`](BatchView::raw_records), into `out`, replacing what it
+    /// held.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if `raw` cannot be decompressed within `limits`.
+    pub fn decompress(
+        &self,
+        raw: &[u8],
+        out: &mut Vec<u8>,
+        limits: &Limits,
+    ) -> Result<(), BatchError> {
+        match self.attributes.compression()? {
+            Compression::None => {
+                out.clear();
+                out.extend_from_slice(raw);
+                Ok(())
+            }
+            codec @ (Compression::Lz4 | Compression::Zstd) => {
+                compression::decompress(codec, raw, out, limits.inflated_limit(raw.len()))
+            }
+        }
+    }
+
+    /// The records in `plain`, the batch's records once decompressed.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchError`] if the batch counts fewer than no records. Errors in a
+    /// record come from the iterator.
+    pub fn records<'a>(&self, plain: &'a [u8]) -> Result<Records<'a>, BatchError> {
+        let count = u32::try_from(self.count)
+            .map_err(|_| BatchError::NegativeRecordCount { count: self.count })?;
+        Ok(Records::new(plain, count))
     }
 }

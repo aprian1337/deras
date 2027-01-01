@@ -69,10 +69,10 @@ fn fixed_seeds_hold_every_invariant_and_cover_retention() {
         reads_below_start: 3795,
         crashes: 194,
         segment_hits: 10120,
-        segment_misses: 20504,
+        segment_misses: 20506,
         segment_evictions: 19078,
     }
-    digest 3b0536f2c6febd35
+    digest ba30ca6ddc3245bc
     ");
 }
 
@@ -125,6 +125,14 @@ fn planted_bugs_are_caught() {
     ");
 }
 
+/// The file system halts with the last change retention makes, which itself
+/// succeeds (#204).
+#[test]
+fn a_crash_right_after_the_last_change_is_recovered_from() {
+    let run = scenario::retention(24_974_400_284);
+    assert!(run.outcome.result.is_ok(), "{:?}", run.outcome.result);
+}
+
 #[test]
 fn a_seed_replays_identically() {
     for seed in [0, 1, 42, u64::MAX] {
@@ -147,9 +155,19 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace 59ab819b6f521752, 1029 steps, Ok(())
-    seed 1: trace 11c98467fd6361d7, 451 steps, Ok(())
-    seed 2: trace 9e585aebca6f8fa5, 806 steps, Ok(())
-    seed 3: trace d4e25d3eba0762c5, 728 steps, Ok(())
+    seed 0: trace 7b5b25f78d038cb7, 1029 steps, Ok(())
+    seed 1: trace 2f28dd2e9ad5625c, 451 steps, Ok(())
+    seed 2: trace 0f42fbe4a1a4e0d5, 806 steps, Ok(())
+    seed 3: trace 3904a780467bcf5a, 728 steps, Ok(())
     ");
+}
+
+/// Seeds a nightly run found: a crash keeps a new segment but none of its
+/// batches, and retention then deletes every segment before it.
+#[test]
+fn an_empty_active_segment_outlives_all_others() {
+    for seed in [24_974_492_512, 24_975_166_059, 24_974_945_443] {
+        let run = scenario::retention(seed);
+        assert!(run.outcome.result.is_ok(), "{:?}", run.outcome.result);
+    }
 }

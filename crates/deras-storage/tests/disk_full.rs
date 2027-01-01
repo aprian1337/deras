@@ -507,6 +507,52 @@ fn a_segment_that_cannot_be_created_waits_for_the_next_append() {
     });
 }
 
+/// A log that is opened again after the disk had no room for its next
+/// segment goes on in the one before. The file that was not made must not be
+/// there after a crash: it would be taken for the newest segment.
+#[test]
+fn a_segment_that_found_no_room_does_not_come_back() {
+    let config = small(FsyncPolicy::PerBatch);
+    let later = i64::try_from(config.segment_ms).unwrap();
+    for survive in 0..12 {
+        let fs = partition_fs();
+        let mut cache = TailCache::new(1 << 16);
+        block_on(async {
+            let mut log = PartitionLog::create(fs.clone(), DIR, PARTITION, config, 0, &mut cache)
+                .await
+                .unwrap();
+            let mut batch = batch_for(0);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            log.commit(Instant::ZERO).await.unwrap();
+            // Old enough to roll; the seal fits, the next segment does not.
+            fs.set_capacity(Some(fs.used_bytes()));
+            let refused = log.append(&mut batch, T1, later, &mut cache).await;
+            disk_full(refused.unwrap_err());
+            drop(log);
+
+            fs.set_capacity(None);
+            let opened =
+                PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache).await;
+            let (mut log, _) = opened.unwrap();
+            let mut batch = batch_for(1);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            let next = log.commit(Instant::ZERO).await.unwrap();
+            drop(log);
+
+            // Some of what was not synced is there, the oldest first.
+            let mut asked = 0;
+            fs.crash_with(512, || {
+                asked += 1;
+                asked <= survive
+            });
+            let opened =
+                PartitionLog::open(fs.clone(), DIR, PARTITION, config, 0, &mut cache).await;
+            let (log, _) = opened.unwrap_or_else(|e| panic!("{survive} changes survive: {e}"));
+            assert_eq!(log.next_offset(), next, "{survive} changes survive");
+        });
+    }
+}
+
 #[test]
 fn a_full_disk_skips_a_recovery_point_and_keeps_the_last_one() {
     let fs = partition_fs();

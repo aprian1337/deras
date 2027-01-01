@@ -53,6 +53,7 @@ use deras_proto::{NodeId, Offset, PartitionUid, Term};
 use crate::error::{Position, StorageError};
 use crate::header::{field, put};
 use crate::io::{read_exact_at, write_all_at};
+use crate::write_buffers::WriteBuffers;
 
 /// The magic a Raft state record starts with.
 pub const STATE_MAGIC: [u8; 4] = *b"DRRS";
@@ -379,9 +380,6 @@ pub(crate) struct StateFiles<F> {
     /// Whether the files' directory is known to be synced since they were
     /// created.
     linked: bool,
-    /// The block each write is built in, kept between writes: a recovery
-    /// point is taken on the append path (architecture rule 4).
-    scratch: Vec<u8>,
 }
 
 impl<F: File> StateFiles<F> {
@@ -443,7 +441,6 @@ impl<F: File> StateFiles<F> {
                 sequence,
                 next,
                 linked,
-                scratch: Vec::new(),
             },
             load,
         ))
@@ -457,6 +454,7 @@ impl<F: File> StateFiles<F> {
         dir: &Path,
         state: RaftState,
         point: Option<RecoveryPoint>,
+        buffers: &WriteBuffers,
     ) -> Result<StateRecord, StorageError>
     where
         S: Fs<File = F>,
@@ -467,13 +465,14 @@ impl<F: File> StateFiles<F> {
             state,
             point,
         };
-        let mut block = core::mem::take(&mut self.scratch);
-        block.clear();
+        // A recovery point is taken on the append path, so its block is one
+        // the shard's partitions share (architecture rule 4).
+        let mut block = buffers.take_page();
         block.resize(STATE_FILE_LEN, 0);
         block[..STATE_RECORD_LEN].copy_from_slice(&record.encode());
         let file = &self.files[self.next];
         let (result, block) = write_all_at(file, block, 0, self.block).await;
-        self.scratch = block;
+        buffers.give_page(block);
         result.map_err(StorageError::io(WRITE_OP))?;
         file.sync_data()
             .await
@@ -794,7 +793,10 @@ mod tests {
                 [Some(StateError::Short { len: 0 }), Some(_)]
             ));
             for commit in 1..=3 {
-                files.write(&fs, dir, state(commit), None).await.unwrap();
+                files
+                    .write(&fs, dir, state(commit), None, &WriteBuffers::default())
+                    .await
+                    .unwrap();
             }
             // 1 and 3 went to copy 0, 2 to copy 1.
             let (_, load) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
@@ -806,7 +808,10 @@ mod tests {
 
             // A torn write of copy 1 leaves copy 0's state.
             let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
-            files.write(&fs, dir, state(4), None).await.unwrap();
+            files
+                .write(&fs, dir, state(4), None, &WriteBuffers::default())
+                .await
+                .unwrap();
             assert!(fs.faults().flip_bit(&dir.join("raft.state.1"), 20, 0));
             let (mut files, load) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
             assert_eq!(load.record.map(|r| r.state), Some(state(3)));
@@ -815,7 +820,10 @@ mod tests {
                 [None, Some(StateError::Checksum { .. })]
             ));
             // The next write replaces the damaged copy, not the good one.
-            files.write(&fs, dir, state(5), None).await.unwrap();
+            files
+                .write(&fs, dir, state(5), None, &WriteBuffers::default())
+                .await
+                .unwrap();
             fs.crash();
             let (_, load) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
             assert_eq!(
@@ -853,8 +861,14 @@ mod tests {
         block_on(async {
             make_dir(&fs, dir).await;
             let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
-            files.write(&fs, dir, state(1), None).await.unwrap();
-            files.write(&fs, dir, state(2), None).await.unwrap();
+            files
+                .write(&fs, dir, state(1), None, &WriteBuffers::default())
+                .await
+                .unwrap();
+            files
+                .write(&fs, dir, state(2), None, &WriteBuffers::default())
+                .await
+                .unwrap();
             assert!(fs.faults().flip_bit(&dir.join("raft.state.0"), 20, 0));
             assert!(fs.faults().flip_bit(&dir.join("raft.state.1"), 30, 1));
             let e = refused(StateFiles::open(&fs, dir, PARTITION, 512).await);
@@ -906,8 +920,14 @@ mod tests {
             block_on(async {
                 make_dir(&fs, dir).await;
                 let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
-                files.write(&fs, dir, state(1), None).await.unwrap();
-                files.write(&fs, dir, state(2), None).await.unwrap();
+                files
+                    .write(&fs, dir, state(1), None, &WriteBuffers::default())
+                    .await
+                    .unwrap();
+                files
+                    .write(&fs, dir, state(2), None, &WriteBuffers::default())
+                    .await
+                    .unwrap();
                 // Copy 0 holds a valid state, so the refusal is not for
                 // want of one.
                 put_copy(&fs, dir, 1, &bytes).await;
@@ -926,9 +946,15 @@ mod tests {
         block_on(async {
             make_dir(&fs, dir).await;
             let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
-            files.write(&fs, dir, state(1), None).await.unwrap();
+            files
+                .write(&fs, dir, state(1), None, &WriteBuffers::default())
+                .await
+                .unwrap();
             assert_eq!(fs.stats().dir_syncs, 2, "the directory and its files");
-            files.write(&fs, dir, state(2), None).await.unwrap();
+            files
+                .write(&fs, dir, state(2), None, &WriteBuffers::default())
+                .await
+                .unwrap();
             assert_eq!(fs.stats().dir_syncs, 2, "only the first write syncs it");
             fs.crash();
             let (_, load) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
@@ -943,9 +969,17 @@ mod tests {
         block_on(async {
             make_dir(&fs, dir).await;
             let (mut files, _) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
-            files.write(&fs, dir, state(1), None).await.unwrap();
+            files
+                .write(&fs, dir, state(1), None, &WriteBuffers::default())
+                .await
+                .unwrap();
             fs.faults().fail_next_sync(std::io::ErrorKind::Other);
-            assert!(files.write(&fs, dir, state(2), None).await.is_err());
+            assert!(
+                files
+                    .write(&fs, dir, state(2), None, &WriteBuffers::default())
+                    .await
+                    .is_err()
+            );
             fs.crash();
             let (_, load) = StateFiles::open(&fs, dir, PARTITION, 512).await.unwrap();
             assert_eq!(load.record.map(|r| r.state), Some(state(1)));

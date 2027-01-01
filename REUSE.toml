@@ -7,10 +7,12 @@ version = 1
 [[annotations]]
 path = [
   "Cargo.lock",
+  "bench/Cargo.lock",
   "fuzz/Cargo.lock",
   "LICENSE",
   "PLAN.md",
   "README.md",
+  "AGENTS.md",
   "CLAUDE.md",
   "DESIGN.md",
   "CHANGELOG.md",
@@ -19,14 +21,18 @@ path = [
   "assets/**",
   "site/content/**",
   "site/src/assets/**",
+  "site/src/diagrams/**",
   "site/public/favicon.svg",
   "site/public/img/**",
+  "site/public/benchmarks/**",
   "ui-check.json",
   "site/package.json",
   "site/package-lock.json",
   "site/.node-version",
   "fuzz/corpus/**",
   "crates/*/proptest-regressions/**",
+  "crates/deras-cli/tests/data/**",
+  "crates/**/snapshots/**",
   "docs/**",
   ".github/**",
 ]
@@ -34,25 +40,15 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 The Deras Authors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Third-party agent skills, copied unchanged from their upstream repositories.
+# Agent skills, copied unchanged from their own repositories.
 [[annotations]]
 path = [
   ".claude/skills/codebase-design/**",
   ".claude/skills/diagnosing-bugs/**",
   ".claude/skills/domain-modeling/**",
-  ".claude/skills/grill-with-docs/**",
-  ".claude/skills/implement/**",
-  ".claude/skills/implement-spec/**",
-  ".claude/skills/improve-codebase-architecture/**",
   ".claude/skills/perfect-docs/**",
-  ".claude/skills/prototype/**",
   ".claude/skills/research/**",
-  ".claude/skills/setup-matt-pocock-skills/**",
   ".claude/skills/tdd/**",
-  ".claude/skills/to-spec/**",
-  ".claude/skills/to-tickets/**",
-  ".claude/skills/triage/**",
-  ".claude/skills/wayfinder/**",
   ".claude/skills/writing-for-agents/**",
 ]
 precedence = "override"
@@ -60,10 +56,17 @@ SPDX-FileCopyrightText = "2026 Matt Pocock"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = ".claude/skills/ui-taste/**"
+path = [
+  ".claude/skills/add-ui-motion/**",
+  ".claude/skills/build-ui/**",
+  ".claude/skills/check-ui/**",
+  ".claude/skills/find-ui-references/**",
+  ".claude/skills/make-ui-images/**",
+  ".claude/skills/no-slop/**",
+]
 precedence = "override"
-SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 UIZZE"]
-SPDX-License-Identifier = "Apache-2.0"
+SPDX-FileCopyrightText = "2026 Dwiky (aprian1337)"
+SPDX-License-Identifier = "MIT"
 
 # The Contributor Covenant, adapted with this project's reporting channel.
 [[annotations]]
@@ -71,3 +74,11 @@ path = "CODE_OF_CONDUCT.md"
 precedence = "override"
 SPDX-FileCopyrightText = "2014-2025 Organization for Ethical Source and contributors; 2026 The Deras Authors"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
+
+# Docker's default seccomp profile, from github.com/moby/profiles (seccomp/v0.3.0), with the
+# io_uring system calls allowed.
+[[annotations]]
+path = "packaging/container/seccomp.json"
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["2014 The Moby Authors", "2026 The Deras Authors"]
+SPDX-License-Identifier = "Apache-2.0"

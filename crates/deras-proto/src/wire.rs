@@ -165,6 +165,8 @@ pub struct Shape {
     pub name: &'static str,
     pub doc: &'static str,
     pub fields: &'static [FieldShape],
+    /// Fields that a message has only if they matter, each with its tag.
+    pub tagged: &'static [(u64, FieldShape)],
 }
 
 /// One field of a structure.
@@ -230,6 +232,26 @@ fixed! {
     u32;
     u64;
     i64;
+}
+
+/// One byte, 0 or 1.
+impl Field<'_> for bool {
+    const WIRE: Wire = Wire::Fixed("bool");
+
+    fn read(r: &mut Reader<'_>, field: &'static str) -> Result<Self, MessageError> {
+        match r.u8(field)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            value => Err(MessageError::OutOfRange {
+                field,
+                value: u64::from(value),
+            }),
+        }
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
 }
 
 impl<'a> Field<'a> for &'a [u8] {
@@ -329,6 +351,8 @@ uid_field! {
     crate::StreamUid;
     crate::ClusterId;
     crate::RequestToken;
+    crate::SubscriptionUid;
+    crate::MemberId;
 }
 
 /// A list of fields: a varint count, then each element.
@@ -578,6 +602,7 @@ macro_rules! wire_struct {
                         wire: <$ty as $crate::wire::Field<$lt>>::WIRE,
                     },
                 )*],
+                tagged: &[],
             });
 
             fn read(

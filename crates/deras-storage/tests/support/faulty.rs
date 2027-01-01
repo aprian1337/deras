@@ -10,7 +10,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
@@ -28,6 +28,12 @@ pub(crate) enum Op {
     SyncDir,
     /// Opening a file, whatever the mode.
     Open,
+    /// Removing a file.
+    Remove,
+    /// Listing a directory, given by its name and no extension.
+    List,
+    /// Creating a directory, given by its name and no extension.
+    CreateDir,
 }
 
 /// What goes wrong next.
@@ -35,6 +41,11 @@ pub(crate) enum Op {
 pub(crate) struct Plan {
     /// Fail the next such operation on a file with this extension.
     pub(crate) fail: Option<(Op, &'static str)>,
+    /// How many such opens go well first; other operations fail at once.
+    pub(crate) after: usize,
+    /// How it fails, unless with an error of kind `Other`, or
+    /// `PermissionDenied` for an open.
+    pub(crate) kind: Option<io::ErrorKind>,
     /// Make every write wait for one more poll before it runs.
     pub(crate) stall_writes: bool,
     /// Reads by extension: calls, and bytes returned.
@@ -70,7 +81,34 @@ impl Default for Faulty {
 
 impl Faulty {
     pub(crate) fn fail(&self, op: Op, extension: &'static str) {
-        self.plan.borrow_mut().fail = Some((op, extension));
+        self.fail_as(op, extension, None);
+    }
+
+    /// The same, with an error of `kind`.
+    pub(crate) fn fail_as(
+        &self,
+        op: Op,
+        extension: &'static str,
+        kind: impl Into<Option<io::ErrorKind>>,
+    ) {
+        let mut plan = self.plan.borrow_mut();
+        plan.fail = Some((op, extension));
+        plan.after = 0;
+        plan.kind = kind.into();
+    }
+
+    /// Fails `op` on the file or directory `what` names if that is planned.
+    fn trip(&self, op: Op, what: Option<&OsStr>) -> io::Result<()> {
+        let what = what.unwrap_or_default();
+        let mut plan = self.plan.borrow_mut();
+        if plan
+            .fail
+            .is_some_and(|(planned, ext)| planned == op && *ext == *what)
+        {
+            plan.fail = None;
+            return Err(plan.kind.map_or_else(failure, io::Error::from));
+        }
+        Ok(())
     }
 
     /// Reads of files with `extension` since the counts were last reset.
@@ -163,6 +201,10 @@ impl Fs for Faulty {
             if plan
                 .fail
                 .is_some_and(|(op, ext)| op == Op::Open && ext == extension)
+                && {
+                    plan.after = plan.after.wrapping_sub(1);
+                    plan.after == usize::MAX
+                }
             {
                 plan.fail = None;
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied));
@@ -177,10 +219,12 @@ impl Fs for Faulty {
     }
 
     async fn remove(&self, path: &Path) -> io::Result<()> {
+        self.trip(Op::Remove, path.extension())?;
         self.mem.remove(path).await
     }
 
     async fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        self.trip(Op::List, dir.file_name())?;
         self.mem.list(dir).await
     }
 
@@ -189,6 +233,7 @@ impl Fs for Faulty {
     }
 
     async fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.trip(Op::CreateDir, path.file_name())?;
         self.mem.create_dir(path).await
     }
 
@@ -265,7 +310,8 @@ impl File for FaultyFile {
 
     async fn set_len(&self, len: u64) -> io::Result<()> {
         if self.fails(Op::SetLen) {
-            return Err(failure());
+            let kind = self.plan.borrow().kind;
+            return Err(kind.map_or_else(failure, io::Error::from));
         }
         *self
             .plan

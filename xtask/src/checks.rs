@@ -23,10 +23,20 @@ const NATIVE_BUILD_TOOLS: &[&str] = &[
 /// The approved exception (ADR 0004): the TLS crypto provider and everything under it.
 const NATIVE_ALLOWED: &[&str] = &["aws-lc-rs", "aws-lc-sys", "aws-lc-fips-sys"];
 
+/// The platforms binaries are built for (PLAN 6.2). What a dependency needs
+/// elsewhere, such as in a browser, is part of none of them.
+const PLATFORMS: &[&str] = &[
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+];
+
 fn metadata() -> Result<Value, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
     let output = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--locked"])
+        .args(PLATFORMS.iter().flat_map(|p| ["--filter-platform", p]))
         .output()
         .map_err(|e| format!("could not run cargo metadata: {e}"))?;
     if !output.status.success() {
@@ -85,8 +95,28 @@ fn inherits_lints(manifest: &str) -> bool {
     false
 }
 
+/// Every package that building the workspace compiles for one of
+/// [`PLATFORMS`], as `name vVERSION`. The graph of `cargo metadata` alone
+/// would also hold what only a feature that tests turn on brings in.
+fn shipped() -> Result<BTreeSet<String>, String> {
+    let output = Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--workspace", "-e", "normal,build"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .args(PLATFORMS.iter().flat_map(|p| ["--target", p]))
+        .output()
+        .map_err(|e| format!("could not run cargo tree: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect())
+}
+
 /// No C or C++ in the default build except the crypto provider (ADR 0004).
 pub(crate) fn pure_rust() -> Result<(), String> {
+    let shipped = shipped()?;
     let meta = metadata()?;
     let packages: HashMap<&str, &Value> = array(&meta, "packages")
         .iter()
@@ -117,6 +147,9 @@ pub(crate) fn pure_rust() -> Result<(), String> {
             continue;
         };
         let name = str_field(package, "name");
+        if !shipped.contains(&format!("{name} v{}", str_field(package, "version"))) {
+            continue;
+        }
         let mut path = path;
         path.push(name.to_owned());
         if NATIVE_ALLOWED.contains(&name) {
@@ -129,11 +162,11 @@ pub(crate) fn pure_rust() -> Result<(), String> {
         }
         let Some(node) = nodes.get(id) else { continue };
         for dep in array(node, "deps") {
-            let shipped = array(dep, "dep_kinds").iter().any(|k| {
+            let built = array(dep, "dep_kinds").iter().any(|k| {
                 k.get("kind")
                     .is_none_or(|kind| kind.is_null() || kind == "build")
             });
-            if shipped {
+            if built {
                 stack.push((str_field(dep, "pkg"), path.clone()));
             }
         }

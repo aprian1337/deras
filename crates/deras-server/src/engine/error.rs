@@ -11,7 +11,7 @@ use deras_storage::{AppendError, PartitionError, StorageError};
 use super::data::Failure;
 
 /// How long a producer waits before it retries on a full disk.
-const DISK_FULL_RETRY_MS: u32 = 1000;
+pub(super) const DISK_FULL_RETRY_MS: u32 = 1000;
 
 /// The answer to a storage error.
 #[must_use]
@@ -27,6 +27,10 @@ pub fn storage_failure(error: &StorageError) -> Failure {
         StorageError::OffsetOutOfRange { .. } => {
             Failure::new(ErrorCode::OFFSET_OUT_OF_RANGE, error.to_string())
         }
+        StorageError::Damaged(damage) => Failure::new(
+            ErrorCode::DATA_DAMAGED,
+            format!("{damage}; read on from offset {}", damage.resume),
+        ),
         StorageError::DiskFull { .. } => Failure::new(
             ErrorCode::STORAGE_FULL,
             format!("{error}; retry once retention frees space"),

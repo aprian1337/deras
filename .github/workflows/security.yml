@@ -23,9 +23,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Slower than every other check, so a pull request does not wait for it: it runs after the merge.
   codeql:
     name: CodeQL (${{ matrix.language }})
-    if: ${{ !github.event.repository.private }}
+    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -71,8 +72,15 @@ jobs:
           # them is shipped, so their licenses do not bind the project. rust-cache
           # (LGPL-3.0) is used by ci.yml. sharp and its libvips builds (LGPL-3.0) are
           # an optional dependency of Astro for image processing; the site serves its
-          # one picture as a file and never runs them.
+          # one picture as a file and never runs them. webpki-root-certs (Mozilla's
+          # root certificates, a data license) is in deny.toml's exceptions,
+          # webpki-roots has the same certificates and is only in bench/, and
+          # winx (Apache-2.0 with the LLVM exception, which this action cannot
+          # list) is only for Windows.
           allow-dependencies-licenses: >-
+            pkg:cargo/webpki-root-certs,
+            pkg:cargo/webpki-roots,
+            pkg:cargo/winx,
             pkg:githubactions/Swatinem/rust-cache,
             pkg:npm/%40img/sharp-libvips-darwin-arm64,
             pkg:npm/%40img/sharp-libvips-darwin-x64,

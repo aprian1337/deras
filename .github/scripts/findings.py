@@ -40,7 +40,6 @@ MAX_FINDINGS = 500
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_./@+-]*$")
 SAFE_RULE = re.compile(r"^[A-Za-z0-9_.:/@+-]{1,100}$")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-UTC_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 

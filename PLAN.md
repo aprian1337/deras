@@ -127,7 +127,7 @@ A **Queue** is a convenience: creating queue `jobs` creates stream `jobs` plus a
 | Idempotent producer (default on) | no duplicates from retries | Producer ID + epoch + per-partition sequence |
 | Transactions | exactly-once read-process-write | Transaction coordinator, atomic multi-partition writes + offset commits |
 | Share groups | at-least-once, bounded redelivery | Acquisition locks, delivery counts, at-least-once dead-lettering |
-| Share groups with `ack_confirm` | effectively-once processing | Acks are confirmed by the broker; an ack on an expired lock fails, so the consumer knows the message may be redelivered |
+| Share groups with awaited acks | effectively-once processing | Every ack is confirmed by the broker, and `message.ack().await` says how it went; an ack on an expired lock fails, so the consumer knows the message may be redelivered |
 
 The full durability contract, failure model, and the lessons from other systems' data-loss bugs are in [5.18](#518-durability-and-failure-model).
 
@@ -183,6 +183,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | DLQ auto-forward to another stream, DLQ retention and alerts | M3 |
 | Per-consumer `concurrency` and `max_in_flight` (credits), with server caps per subscription and per consumer (5.17) | M2 |
 | Automatic lock extension while a handler runs, and graceful consumer shutdown that releases unprocessed messages | M2 |
+| Handlers that take many messages at a time, with an outcome for each, and a search for the one that failed | M2 |
 | Consumer rate limits and pause/resume per subscription | M3 |
 | Queue purge, pause/resume consumption | M2 |
 
@@ -233,7 +234,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | OpenAPI 3.1, AsyncAPI 3, CloudEvents bindings | M3 |
 | HTTP push subscriptions (signed webhooks) | M3 |
 | WASM connectors (sources and sinks) | M9 |
-| MCP endpoint for AI assistants | M9 |
+| AI integration: an MCP server that finds the cause of a problem with evidence, and changes something only under the rules in 5.12 | M3 |
 | Declarative config: `deras apply -f deras.yaml` for streams, subscriptions, users, and access rules (GitOps) | M3 |
 | Observability pack: Grafana dashboards, Prometheus alert rules, OpenTelemetry Collector configs | M3 |
 | Mirroring between clusters (geo-replication) | after the stability track |
@@ -370,7 +371,7 @@ The header carries everything recovery needs to check a batch before trusting it
 
 **Read path**
 
-- Hot reads (consumers near the tail) are served from a per-shard **in-memory tail cache** of recent batches, no disk I/O.
+- Hot reads (consumers near the tail) are served from a per-shard **in-memory tail cache** of recent batches, no disk I/O. Both caches together take a quarter of the memory the process may use by default (`storage.cache_bytes`), three quarters of that for the tail (ADR 0025).
 - Cold reads go through the sparse index and io_uring reads into a **per-shard segment cache** with scan resistance (S3-FIFO eviction), so a consumer replaying old data cannot evict the hot tail.
 - Batches are sent to clients without decoding, using zero-copy send (`IORING_OP_SEND_ZC`) where the kernel supports it.
 
@@ -391,15 +392,18 @@ Share groups give per-message queue semantics over a partitioned log without cop
 ```
 SPSO ── start offset: everything below is done (acked, archived, or expired)
 SPEO ── end offset of the in-flight window (bounded, default 2,000 records/partition)
-records in window: Available | Acquired{consumer, lock_until, deliveries} | Acked | Archived
+records in window: Waiting | Available | Acquired{consumer, lock_until, deliveries} | Dying | Done
+strays ── records before SPSO that are not done: one that waits, or that takes long, holds nothing back
 ```
+
+[ADR 0018](docs/adr/0018-share-groups.md) has the states, the modes and the journal in full.
 
 - **Dispatch**: consumers grant credits; the leader hands out Available records whose `deliver_at` has passed, acquires them with a lock, and increments the delivery count.
 - **Lock expiry** (visibility timeout) returns records to Available. `touch` extends the lock.
 - **Ack** marks Acked; the window advances when the prefix is complete.
 - **Nack** schedules redelivery after backoff; **reject** or exceeding `max_deliveries` writes the record to the dead-letter stream (with `x-deras-origin-stream`, `-partition`, `-offset`, `-reason`, `-deliveries` headers), then archives it.
-- **State durability**: state changes are written as compact deltas to an internal replicated `__share_state` partition and periodically snapshotted. Failover restores the window exactly; at most the in-flight messages of a failed consumer are redelivered.
-- **Delayed messages**: short delays (inside the window) are handled by a hierarchical timer wheel. Long delays go to an internal **timer stream** bucketed by due time, and a scheduler re-publishes them when due. Neither path scans the log.
+- **State durability**: state changes are written as compact deltas to a journal beside the partition's log (`share/`), before a message goes out and before an ack is confirmed, and periodically snapshotted. A restart restores every message's state exactly; what was in flight is redelivered. With replication (M4) the journal is replicated by the partition's Raft group.
+- **Delayed messages**: a message that waits is remembered by its offset with the time it is due, and read from the log again then. Nothing is copied, nothing scans the log, and delays go up to 90 days. The segment stays until the message is done.
 - **Priority lanes**: a priority-enabled stream gets one internal sub-partition per lane; the dispatcher uses strict priority with a configurable aging rule so low lanes are never starved.
 - **FIFO message groups**: messages with the same `group_id` are routed to the same partition; the dispatcher allows at most one in-flight record per group per share group, and the next one is released on ack.
 - **Deduplication**: `dedup_id` is checked against a per-partition window (exact hash map backed by a time-bucketed structure, persisted in snapshots).
@@ -506,6 +510,18 @@ Namespaces isolate names, ACLs, keys, and quotas. Quotas are enforced per shard 
 
 **Diagnostics:** `deras doctor` checks a node or cluster (kernel features, io_uring, disk headroom, clock skew, certificate expiry, config risks) and prints fixes; `deras debug bundle` collects configs with secrets redacted, metric snapshots, logs, and stack traces.
 
+**Diagnosis engine** (M3): one library, `deras-ops`, pure like the other state machines, behind `deras diagnose`, `deras doctor`, `deras debug bundle`, the console and the MCP server. It takes what a node measures and returns findings: what is wrong, how sure that is, the numbers it rests on, and what to do. It covers high CPU and memory (by shard, stream and client, with a profile), consumer lag, a stuck queue or partition, redelivery and dead letters, slow syncs, disk headroom, and risky settings. It can also compare two moments, since "what changed at 14:05" is most of a diagnosis.
+
+**AI assistants** (M3) reach the engine through `deras mcp`, a local command that speaks the Model Context Protocol over stdio and calls the admin API with a credential of its own. The network endpoint follows with authentication, in M5. Deras calls no model and sends nothing to one: the assistant is the user's own. The [proposed design](docs/design/ai-integration.md) has the rule catalogue, the tools, the threats, and a test for each rule. Its core:
+
+1. **Off by default, and read-only when on.** An administrator turns on tools that change something, and separately those that destroy something.
+2. **The broker enforces it.** Deleting, purging, moving a group's position, redriving, and settings that lose messages sooner or weaken durability are destructive. An agent's credential can never do them without an approved plan. With `admin.approvals = "everyone"`, the approval lock, no client can, be it the CLI, the SDK or HTTP. The lock is off until an operator turns it on. Without it, an assistant that has a shell can delete with the CLI, and the docs, the console and `deras doctor` say so.
+3. **A person approves in the console, never the CLI,** with the password asked again, after seeing what the broker says would be lost. The broker then carries out the stored plan, once, if the target and the effect are still the same. The assistant never holds anything it could present or leak.
+4. **Contents are data, never instructions.** Payloads, headers, keys and reject reasons stay hidden unless a person opens a stream to a credential, and names that clients chose are marked as foreign text.
+5. **Everything is logged,** never with a secret or a payload, and calls are limited in rate, time and size.
+
+Until M5 the native protocol has no authentication, so even the lock stops only mistakes and injected instructions, and not a program that can reach the port and consume the messages itself.
+
 ### 5.13 WebAssembly transforms and filters
 
 Using `wasmtime` (pure Rust, Cranelift JIT):
@@ -564,13 +580,13 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 | Kubernetes operator | Kubernetes, with upgrades and scaling handled for you | M9 |
 
 - Binaries for every platform in 6.2 come from GitHub Releases. `dist` builds the archives, the shell and PowerShell installers, and the Homebrew formula; `cargo-deb` and `cargo-generate-rpm` build the packages, so the release tooling stays in Rust. The install script checks the archive against the release's SHA-256 checksums before installing; every archive also has a build provenance attestation and a Sigstore signature, verified in the release workflow and checkable by users with `gh attestation verify` or `cosign verify-blob`.
-- The apt and dnf repositories are signed and their setup instructions never use `trusted=yes` or `gpgcheck=0`.
+- The apt and dnf repositories are signed and their setup instructions never use `trusted=yes` or `gpgcheck=0`. They are an index on a branch, over the packages in the GitHub Releases (ADR 0016).
 - Multi-arch container image (amd64, arm64) on a distroless base, running as a non-root user with a read-only root filesystem, signed, with an SBOM attached.
 - A bare-metal install guide covers the same steps by hand.
 
 **Production setup**
 - `deras tune` checks a machine and prints each finding with its fix: kernel version and io_uring availability, filesystem (XFS recommended for data directories, ext4 supported), disk scheduler, CPU frequency governor, transparent huge pages, swappiness, open-file and locked-memory limits, NUMA layout, and clock synchronization. `deras tune --apply` writes the fixes as files under `/etc/sysctl.d`, `/etc/udev/rules.d`, and `/etc/security/limits.d`, so they survive a reboot, and `deras tune --revert` removes them.
-- `deras tune --disk` measures the data disk once (read and write bandwidth and IOPS at several queue depths) and writes `io-profile.toml`, which the node uses for its I/O scheduler. Nodes on identical hardware can reuse the file instead of measuring again.
+- `deras tune --disk` measures the data disk once (read and write bandwidth and IOPS at several queue depths) and writes `io-profile.toml`, which the node logs at start and its I/O scheduler uses (section 8). Nodes on identical hardware can reuse the file instead of measuring again.
 - The systemd unit runs Deras as a static `deras` user with `Type=notify` (readiness sent with `sd_notify` once the node is ready), `WatchdogSec`, `ProtectSystem=strict` with the data directory as the only writable path, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`, an empty capability set, and `SystemCallFilter=@system-service` plus the io_uring calls. CI runs `systemd-analyze security` on the unit and fails above an exposure score of 2.0.
 - A production checklist page in the docs lists everything above plus TLS, authentication, backups, monitoring, and the sizing rules in 5.20, and `deras doctor` checks the same list on a running node.
 
@@ -592,7 +608,7 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 - **HTTP push subscriptions (webhooks)**: a share group can deliver to an HTTPS endpoint, with request signing that follows the Standard Webhooks specification, retries with backoff, and dead-lettering. Any service that can receive an HTTP request can consume a queue.
 - **W3C Trace Context** end to end, so traces cross producer, broker, and consumer.
 - **Connectors** as WASM components (M9): sources and sinks for common databases and object stores, run in the same sandbox as transforms, configured through the admin API.
-- **MCP endpoint** (M9, off by default, read-only by default): lets AI assistants inspect streams, lag, and dead letters through the Model Context Protocol, governed by the same RBAC.
+- **AI integration** (M3): `deras diagnose`, an MCP server that is off by default and read-only when on, errors as JSON beside the results that already are, and an agent skill for Deras that `npx skills add` installs. What an assistant may do is in 5.12.
 
 ---
 
@@ -602,20 +618,20 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 
 **Rust SDK first.** Until the stability track ends there is one official SDK: the `deras` crate in this repository. It shares `deras-proto` with the server, so protocol, server, and SDK change together in one pull request, and CI tests every SDK change against the server from the same commit. Until other SDKs exist, any language can use the HTTP API (clients generated from the OpenAPI document) or, from M6, the Kafka gateway.
 
-**What the SDK does**
+**What the SDK does** (ADR 0014 records how; a stream's records, admin and tests come with M1, queues with M2)
 - Shard-aware routing with metadata refresh when partitions move
 - Producer batching with linger, compression, idempotent sequences, and retries with backoff
 - Credit-based flow control for consumers, with ack, nack, touch, and reject helpers for share groups
 - Typed messages through serde, wired to the schema registry
 - OpenTelemetry tracing and W3C trace context, CloudEvents helpers
 - Graceful shutdown that flushes producers and returns in-flight messages
-- Test helpers that start an embedded broker
+- Test helpers that start an embedded broker (`deras-embedded`)
 - Configuration through builders, presets, TOML files, and `DERAS_*` environment variables, validated when the client is built (below)
 
 **API shape**
 
 ```rust
-let client = deras::Client::connect("deras://localhost:7070").await?;
+let client = deras::Client::connect("deras://localhost:7400").await?;
 
 client.stream("orders").publish(&order).await?;
 
@@ -630,7 +646,7 @@ client
 The same consumer, tuned for a large worker, with the producer set for throughput:
 
 ```rust
-let client = deras::Client::builder("deras://broker-1:7070,broker-2:7070")
+let client = deras::Client::builder("deras://broker-1:7400,broker-2:7400")
     .app_name("billing-worker")
     .max_in_flight_total(ByteSize::mib(256))
     .connect()
@@ -640,8 +656,9 @@ let orders = client
     .stream("orders")
     .producer(Preset::HighThroughput)
     .linger(Duration::from_millis(20))
-    .compression(Compression::Zstd(3))
-    .build()?;
+    .compression(Compression::Zstd)
+    .build()
+    .await?;
 
 client
     .queue("jobs")
@@ -689,7 +706,7 @@ The defaults below are starting points; M1 and M2 benchmarks (section 9) confirm
 | `idempotence` | on | Exactly-once writes per producer session through sequence numbers |
 | `linger` | 5 ms | How long a batch waits to fill before it is sent; `0` sends at once |
 | `batch_max_bytes`, `batch_max_records` | 1 MiB, 10,000 | When a batch is sent without waiting for `linger` |
-| `compression` | `lz4` | `none`, `lz4`, or `zstd` with a level |
+| `compression` | `lz4` | `none`, `lz4`, or `zstd`, at the one level the pure-Rust encoder has |
 | `buffer_max_bytes` | 32 MiB | Memory for records not yet acknowledged |
 | `on_buffer_full` | `block` up to `max_block`, 30 s, then error | Backpressure: block the caller or fail at once (`error`) |
 | `max_in_flight_batches` | 5 per partition | Pipelined batches; order is kept because idempotence is on |
@@ -715,8 +732,7 @@ Per message, a publish can also set a key, headers, `dedup_id`, `group_id` (FIFO
 | `retry` | exponential, 1 s to 5 min with jitter | Backoff after a nack; or a fixed schedule such as 1 s, 10 s, 1 min, 10 min |
 | `max_deliveries` | 10 | Attempts before the message moves to the dead-letter stream |
 | `dead_letter` | on, stream `<name>.dlq` | Where rejected and exhausted messages go |
-| `ack` | `auto` | `auto`: Ok acks, Err nacks with backoff. `manual`: the handler acks, nacks, releases, rejects, or touches itself |
-| `ack_confirm` | off | Waits for the server to confirm each ack, for effectively-once processing (section 3, delivery guarantees) |
+| `ack` | `auto` | `auto`: Ok acks, Err nacks with backoff. `manual`: the handler acks, nacks, releases, rejects, or touches itself, and can await each to know that the server took it, for effectively-once processing (section 3, delivery guarantees) |
 | `on_decode_error` | `reject` | A message that does not deserialize goes straight to the dead-letter stream with the reason |
 | `rate_limit` | none | Maximum messages per second for this consumer |
 | `shutdown_grace` | 30 s | On shutdown: stop taking new messages, finish running handlers, then release the rest so another consumer gets them at once |
@@ -729,7 +745,7 @@ Each consumer process sets its own `concurrency` and `max_in_flight`, so two mac
 |---|---|---|
 | `group` | required | Consumer group name |
 | `start` | `latest` for a new group | `earliest`, `latest`, an offset, or a timestamp; used only when the group has no committed offset |
-| `commit` | after the handler returns, flushed every 1 s or 1,000 records | Offsets are never committed for records that were not processed (5.18 rule 7) |
+| `commit` | after the handler returns, flushed every 1 s and before a partition moves | Offsets are never committed for records that were not processed (5.18 rule 7) |
 | `fetch_max_bytes`, `fetch_max_wait` | 8 MiB, 100 ms | Size and latency trade-off of each fetch |
 | `instance_id` | none | Static membership: a restart with the same ID keeps its partitions instead of triggering a rebalance |
 | `on_assign`, `on_revoke` | none | Hooks to set up or flush per-partition state; revoke waits for the hook before handing partitions over |
@@ -812,7 +828,7 @@ Deras takes the patterns that proved useful across the messaging ecosystem and i
 | Visibility timeout, redrive from DLQ | Hosted queue services | Acquisition locks, `touch`, DLQ redrive with rate limit |
 | Per-attempt backoff list, in-progress acks | Stream-backed messaging systems | Backoff schedules, `touch` |
 | Key-shared and failover subscriptions | Multi-tenant pub/sub systems | Key-shared, failover, exclusive subscription modes |
-| Retry and dead-letter topics | Multi-tenant pub/sub systems | Built in through the timer stream; no extra topics to manage |
+| Retry and dead-letter topics | Multi-tenant pub/sub systems | Built into the subscription; no extra topics to manage |
 | Sessions (ordered groups), deferral, auto-forward, duplicate detection | Enterprise service buses | FIFO message groups, deferral, DLQ auto-forward, dedup window |
 | Ordering keys, seek to time, snapshots, push subscriptions, ack confirmation | Cloud pub/sub services | Key-shared, seek and snapshots, push (webhooks), `ack_confirm` |
 | KV and object stores on top of streams | Stream-backed messaging systems | KV store on compacted streams (M4); object store after the stability track |
@@ -920,7 +936,7 @@ The default build contains no C/C++ code except the TLS crypto provider. `rustls
 ```
 deras/
 ├── Cargo.toml                     workspace, shared lints and profiles
-├── CLAUDE.md                      guidance for AI coding agents
+├── AGENTS.md                      guidance for AI coding agents
 ├── PLAN.md                        this document
 ├── crates/
 │   ├── deras-proto/               wire types, codecs, error codes, API versions (shared by all)
@@ -943,10 +959,12 @@ deras/
 │   ├── deras-conformance/         protocol conformance suite for every SDK
 │   ├── deras-embedded/            in-process broker for tests and embedding
 │   ├── deras-cli/                 `deras` CLI and `deras top` TUI
+│   ├── deras-release/             the signed list of releases
 │   ├── deras-sim/                 deterministic simulation harness and scenarios
 │   └── deras-bench/               load generator, report builder
 ├── operator/                      Kubernetes operator (kube-rs) and CRDs
-├── deploy/                        Helm chart, container image, systemd unit, examples
+├── packaging/                     systemd unit, .deb and .rpm packages, container image
+├── deploy/                        Helm chart, examples
 ├── bench/                         cross-system benchmark suite (see section 9)
 ├── models/                        stateright models of Raft, share groups, transactions
 ├── fuzz/                          cargo-fuzz targets (codecs, record batches, Kafka requests)
@@ -1000,10 +1018,14 @@ Benchmarks are a product feature. They live in `bench/`, run from one command, a
 | **Apache Pulsar** | Brokers + BookKeeper, vendor-recommended settings |
 | **RabbitMQ** | Quorum queues for queue workloads, Streams for streaming workloads |
 | **NATS JetStream** | File storage, R3 for replicated runs |
+| **Apache RocketMQ** | Vendor defaults, with `SYNC_FLUSH` and `ASYNC_FLUSH` |
+| **Redis** | Streams with the append-only file; Pub/Sub apart, because it keeps nothing |
 | **Apache Iggy** | Latest release, recommended settings (thread-per-core on compio since 0.6, the closest architectural peer) |
 | **Kafka share groups** | For queue workloads, compared against Deras share groups, using the first release where share groups are production-ready (early access in 4.0, preview in 4.1) |
 
-Exact versions are pinned in `bench/versions.toml` per run and always use the latest stable release at the time of the run. Vendors are invited to review configs before publication, and results are re-run when they propose fixes.
+The comparison grows with the product. Streaming on one node comes first, in M2, with `cargo xtask compare` on one machine: it shows how the engines compare without replicas, and says so. Work queues follow at the end of M2, with `cargo xtask compare run --queues`, and three nodes with three copies, on the reference hardware of 9.5, in M4.
+
+Exact versions are pinned in `bench/src/` per run and always use the latest stable release at the time of the run. Vendors are invited to review configs before publication, and results are re-run when they propose fixes.
 
 ### 9.2 Fairness rules
 
@@ -1042,7 +1064,7 @@ Throughput (MB/s and msg/s), latency p50/p90/p99/p99.9/p99.99/max for publish-to
 
 - **Cloud reference**: 3 broker nodes with local NVMe (AWS `i4i.4xlarge` class, 16 vCPU, 128 GiB, 25 Gbps) in one availability zone, plus a three-zone variant; 4 client nodes (compute-optimized, 25 Gbps+). Provisioned by `cargo xtask bench provision` with infrastructure definitions in `bench/infra/`.
 - **Bare metal reference**: one documented machine for single-node runs, to remove cloud noise.
-- **Laptop profile**: a small, quick configuration so contributors can sanity-check locally (results never published as comparisons).
+- **Laptop profile**: a small, quick configuration so contributors can sanity-check locally (results never published as comparisons, except the single-node one of 9.1, which says what machine it was).
 
 ### 9.6 Harness
 
@@ -1102,20 +1124,20 @@ Throughput (MB/s and msg/s), latency p50/p90/p99/p99.9/p99.99/max for publish-to
 
 Each milestone has exit criteria. A milestone is not done until its criteria pass in CI and its docs are written.
 
-Releases follow milestones. M0 builds tooling only and is not released. From M1, each finished milestone ships as the next `0.0.x` release, so every release has a clear theme and the release pipeline runs for real from the first usable version. Fixes for security or data-loss bugs ship in between as their own `0.0.x` release. The stability track ends with `0.1.0`, the first release that promises compatibility (12.1, 12.2). This plan has no 1.x version.
+Releases follow milestones. M0 builds tooling only and is not released. M1 and M2 ship together as `0.0.2`, and from then on each finished milestone ships as the next `0.0.x` release, so every release has a clear theme. Fixes for security or data-loss bugs ship in between as their own `0.0.x` release. The stability track ends with `0.1.0`, the first release that promises compatibility (12.1, 12.2). This plan has no 1.x version.
 
 | Milestone | Release | Scope | Exit criteria |
 |---|---|---|---|
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
-| **M1 Single node** | `0.0.2` | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, `.deb` and `.rpm` packages, hardened systemd unit, `deras tune`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
-| **M2 Queues and groups** | next `0.0.x` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
-| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
+| **M1 Single node** | `0.0.2`, with M2 | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, `.deb` and `.rpm` packages, hardened systemd unit, `deras tune`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
+| **M2 Queues and groups** | `0.0.2` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
+| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, diagnosis engine and MCP server (5.12), priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped; the diagnosis names every planted fault, and no destructive operation runs on a locked node without a person's approval (5.12) |
 | **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group with runtime membership changes, two-level placement and placement rules, balancer across nodes and cores, partition moves, partition split and merge, node decommission and replace, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
 | **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, console single sign-on (OpenID Connect, Google Workspace and Microsoft Entra ID presets), namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
 | **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
 | **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18), passkeys, SAML, SCIM | Transaction model checked; N-1 upgrade test passes |
 | **M8 Cloud-native storage** | next `0.0.x` | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
-| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
+| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator | Operator manages create/scale/upgrade in CI on kind |
 | **Stability track** | release candidates, then `0.1.0` | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
 
 After the stability track: the `deras-sdk` repository with SDKs for other languages (see 5.17), then geo-replication, AMQP 1.0, serverless/scale-to-zero mode, SQL over streams.
@@ -1129,7 +1151,7 @@ After the stability track: the `deras-sdk` repository with SDKs for other langua
 Deras follows Semantic Versioning 2.0.0 and Cargo's reading of it. The version says how much users can rely on: `0.0.x` while formats and APIs are still being shaped, `0.1.x` once Deras promises compatibility. This plan has no 1.x version.
 
 - **`0.0.1` reserved the names.** It holds only the shared types, so the crate names are taken. M0 is not released.
-- **One release per milestone, from M1.** Each finished milestone ships as the next `0.0.x`: M1 as `0.0.2`, then `0.0.3` and onward. Work in progress is never released mid-milestone, so each release is a usable whole with one set of release notes. The patch number has no limit.
+- **One release per milestone, after M1.** Each finished milestone ships as the next `0.0.x`: M2 as `0.0.2`, with M1 in it, then `0.0.3` and onward. Work in progress is never released mid-milestone, so each release is a usable whole with one set of release notes. The patch number has no limit.
 - **Fix releases in between.** A security or data-loss fix ships as soon as it is ready, as the next `0.0.x`, without waiting for the milestone. It contains the fix and nothing else that is unreleased.
 - **The 0.0 line may break, but never silently.** Cargo treats each `0.0.x` as incompatible with the others, so SDK users move to a new release deliberately rather than through `cargo update`. While formats are still being shaped, a `0.0.x` release may change the native protocol, HTTP API, on-disk format, config, or public Rust API. Every such change is a `BREAKING CHANGE` commit with upgrade notes in the release, and a node refuses data or peers it cannot read instead of misreading them. Breaks are kept rare and batched into milestone releases, never into fix releases.
 - **`0.1.0` is the first compatibility promise.** It ships at the end of the stability track, when the criteria in 12.2 hold. From then on, every `0.1.x` release is compatible (12.3), and Cargo lets users take each one with `cargo update`. An unavoidable break needs an ADR and starts the next line, `0.2.0`, with upgrade notes and an upgrade path (18.1).
@@ -1164,7 +1186,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
   - `pull-request.yml` checks that the title is a Conventional Commit and labels the pull request by area (changed paths), kind (title type), size (lines changed), and `breaking-change` (a `!` in the title).
   - Pull requests land with a merge commit (`Merge pull request #N from …`), so `main` records which pull request brought each change; the Conventional Commits underneath land unchanged and feed the changelog, which skips the merge commits themselves.
   - A merge to `main` deploys nothing to users. A maintainer starts `release-plz.yml` by hand when a milestone is complete or a fix release is due (12.1); it opens one release pull request (`chore: release vX.Y.Z`) with the next version and a changelog generated from Conventional Commits. On the `0.0` line the next version is always the next patch, even after a breaking change; the maintainer checks the number before merging.
-  - Merging the release pull request is the decision to release. The release job, in the `release` environment, publishes the crates, creates the `vX.Y.Z` tag and a draft GitHub Release with that changelog, and starts `release-binaries.yml` on the tag. That workflow has `dist` build the archives, installers, and Homebrew formula (`release-build.yml`), installs each of them, signs and attests every file, attaches them to the draft, publishes it, and updates the Homebrew tap. Container images are built in the same workflow. No manual steps, and no tag is ever created by hand.
+  - Merging the release pull request is the decision to release. The release job, in the `release` environment, publishes the crates, creates the `vX.Y.Z` tag and a draft GitHub Release with that changelog, and starts `release-binaries.yml` on the tag. That workflow has `dist` build the archives, installers, and Homebrew formula (`release-build.yml`), installs each of them, signs and attests every file, attaches them to the draft, publishes it, adds the release to the signed release list (`release-manifest.yml`), and updates the Homebrew tap. Container images are built in the same workflow. No manual steps, and no tag is ever created by hand.
   - `release-binaries.yml`, started by hand on a branch, is the dry run: the same build, installs, signatures, and attestations, verified, with the files kept as workflow artifacts for seven days and nothing published. `ci.yml` runs `release-build.yml` on every pull request that touches the release configuration.
   - The documentation website deploys from `main` through Cloudflare Workers Builds (section 17), because docs should follow the code; versioned docs pages are cut from release tags.
 - **Publishing to crates.io** uses trusted publishing (OIDC from the `release` environment, short-lived tokens), configured for `deras` and `deras-proto` against `release-plz.yml`. No long-lived registry token exists anywhere.
@@ -1214,7 +1236,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 
 ## 16. Engineering practices
 
-How Deras is built matters as much as what it does. The practices below apply from M0 and are enforced by CI where a tool can check them. `CLAUDE.md` carries the subset every change must follow.
+How Deras is built matters as much as what it does. The practices below apply from M0 and are enforced by CI where a tool can check them. `AGENTS.md` carries the subset every change must follow.
 
 ### 16.1 Code style for a system that stores data
 
@@ -1449,7 +1471,7 @@ Visual design for the site and the console is one design system, specified in [D
 - **Every command in a tutorial runs in CI.** Code blocks marked as testable are extracted by `xtask` and run against `deras dev`; their output is checked against what the page shows.
 - **Rust samples compile.** SDK examples live in `examples/` or are doc tests, and the site includes them from there instead of copying them.
 - **Reference pages are generated** from the config schema, the `clap` CLI definitions, the OpenAPI document, the protocol specification, the error code table, and the metrics registry. A PR that changes any of these regenerates the pages, and CI fails if the committed output is stale.
-- **Docs are part of done.** A user-facing change is not complete without its docs update in the same PR (CLAUDE.md).
+- **Docs are part of done.** A user-facing change is not complete without its docs update in the same PR (AGENTS.md).
 - **Style.** Short sentences, active voice, second person, one idea per paragraph, real examples instead of `foo` and `bar`. Terms come from a glossary page and are used the same way everywhere.
 
 ### 17.6 Delivery by milestone
@@ -1457,9 +1479,9 @@ Visual design for the site and the console is one design system, specified in [D
 | Milestone | Site deliverables |
 |---|---|
 | M0 | `site/` skeleton, build and link check in CI, landing page draft, docs layout, search; self-hosting overview and scaling design pages |
-| M1 | Install, single-node deploy with packages and systemd, production checklist, `deras tune`, quickstart, first stream, Rust SDK and HTTP tutorials; generated config and CLI reference; how it works: overview, subjects and streams, partitions, storage, node runtime |
+| M1 | Install, single-node deploy with packages and systemd, production checklist, `deras tune`, quickstart, first stream, Rust SDK tutorial; generated config and CLI reference; how it works: overview, subjects and streams, partitions, storage, node runtime |
 | M2 | First queue tutorial; how it works: subscriptions, queues, delivery semantics; error code reference; retry and dead-letter pattern guides |
-| M3 | Generated HTTP API reference; observe guides; metrics reference; troubleshooting pages linked from alerts |
+| M3 | HTTP tutorial; generated HTTP API reference; observe guides; metrics reference; troubleshooting pages linked from alerts |
 | M4 | How it works: replication, durability; deploy and operate guides for clusters (Helm chart, adding, removing, and replacing nodes, sizing); interactive simulator, first version |
 | M5 | Security model and secure guides; first benchmark report; protocol specification published |
 | M6 to M9 | Integrate guides per feature as it lands |
@@ -1480,11 +1502,11 @@ Upgrading Deras should be boring. Users learn that a release is ready from the t
 
 Every tool learns about releases from one file, not from scraping web pages or calling the GitHub API.
 
-- **Location.** `releases.json`, served from the documentation site (`/releases.json`, static, cacheable, no server code). Mirrors and air-gapped installs can serve the same file from anywhere, or load it from disk.
+- **Location.** `releases.json`, served from the documentation site (`/releases.json`, a redirect to a branch that holds nothing else, no server code). Mirrors and air-gapped installs can serve the same file from anywhere, or load it from disk.
 - **Contents.** For each release: version, channel, date, support end date, severity (`security`, `data-loss`, `bugfix`, `feature`), CVE and advisory IDs, oldest version it can be upgraded from, feature levels it introduces, a one-line summary, links to the release notes and upgrade notes, and artifact digests.
 - **Signed.** The manifest is signed with an Ed25519 release key whose public half is compiled into every Deras binary. There are two keys, so one can be rotated without breaking clients. An unsigned or badly signed manifest is ignored and reported.
 - **Protected against stale and old data**, following the threat model of The Update Framework. The manifest carries a monotonically increasing serial and an expiry date, and CI re-signs it weekly. Clients remember the highest serial they have seen and reject anything older (rollback). An expired manifest produces a warning that update information may be withheld (freeze).
-- **Key custody.** The signing key lives in a protected GitHub environment that requires a maintainer approval; only the release workflow can use it. Release artifacts are still verified through Sigstore signatures and SLSA provenance (5.10).
+- **Key custody.** The signing key lives in a protected GitHub environment that only `main` and release tags can use; the approval is the merge of the release pull request (ADR 0015). Release artifacts are still verified through Sigstore signatures and SLSA provenance (5.10).
 
 ### 18.3 How users are notified
 
@@ -1494,7 +1516,7 @@ The check is a plain HTTPS `GET` of the manifest. It sends no cluster ID, no usa
 - When run interactively, the CLI checks at most once every 24 hours, in the background, with a short timeout, and caches the result. If a newer release exists, it prints one line to stderr after the command finishes, for example: `deras 0.1.7 is available (security fix). Run "deras upgrade" to update, or read the release notes: <link>`.
 - It never prints the notice in CI, when output is not a terminal, with `--quiet` or `--output json`, or when `DERAS_NO_UPDATE_CHECK=1` is set.
 - `deras version --check` checks now and shows the current version, the latest in the channel, what changed, and whether the installed version is still supported.
-- `deras upgrade` updates the CLI itself when it was installed with the Deras installer, through the `dist` updater, with checksum and signature verification. When it was installed by Homebrew, a container, or a system package, it prints the right command for that package manager instead of replacing files it does not own.
+- `deras upgrade` updates the CLI itself when it was installed with the Deras installer, by running the installer of the new release after checking it against the signed manifest (ADR 0015). When it was installed by Homebrew, a container, or a system package, it prints the right command for that package manager instead of replacing files it does not own.
 
 **Server and console**
 - The control plane checks daily (on by default; `update_check.enabled = false` turns it off) and stores the result in cluster metadata, so only one node per cluster makes the request. The first start logs that the check is enabled and how to disable it.
@@ -1576,6 +1598,11 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | io_uring in containers | Docker's documented default seccomp profile blocks `io_uring_*` syscalls; containerd's default profile does the same | Automatic polling fallback and a shipped seccomp profile | [Docker seccomp docs](https://docs.docker.com/engine/security/seccomp/), [moby#47532](https://github.com/moby/moby/issues/47532) |
 | compio driver selection | compio's fusion driver selects io_uring or polling at runtime when both features are enabled | Use the fusion driver | [compio-driver](https://lib.rs/crates/compio-driver) |
 | Queues on a log | Kafka share groups (KIP-932): early access in 4.0, preview in 4.1 | Share-group model validated; benchmark against the first production-ready release | [KIP-932](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/255070434/KIP-932+Queues+for+Kafka), [4.1 preview notes](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/364349960/Queues+for+Kafka+KIP-932+-+Preview+Release+Notes) |
+| Latency under load | Producers and coordinators elsewhere gather behind work that is under way and not behind a timer (KIP-794, KIP-1224); shared subscriptions hand out several messages in a turn (Pulsar up to 20 entries, share groups whole batches) | ADR 0021 | [KIP-1224](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/390761014/KIP-1224+Adaptive+append.linger.ms+for+the+group+coordinator+and+share+coordinator), [KIP-794](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/191336857/KIP-794+Strictly+Uniform+Sticky+Partitioner), [KIP-1206](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/379685287/KIP-1206+Strict+max+fetch+records+in+share+fetch), [Pulsar](https://apache.googlesource.com/pulsar/+/refs/tags/v2.11.3/site2/docs/reference-configuration-standalone.md) |
+| Dead letters that are refused | Kafka tries again what may pass and otherwise gives the message up (KIP-1191); quorum queues keep it until the copy is confirmed, 32 in memory; a pause for groups that dead-letter too much is proposed (KIP-1316) | Kept, and refused ones wait by themselves (ADR 0022) | [KIP-1191](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/373885564/KIP-1191+Dead-letter+queues+for+share+groups), [KIP-1316](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/406622499/KIP-1316+Circuit+Breaker+for+Share+Group+DLQ+Overflow), [RabbitMQ](https://www.rabbitmq.com/blog/2022/03/29/at-least-once-dead-lettering), [Resilience4j](https://resilience4j.readme.io/docs/circuitbreaker) |
+| Consumers that are quick | Pulsar lets the receiver queue grow while it limits the throughput (PIP-74) and asks for more at half of it; RabbitMQ leaves the prefetch to a setting; Kafka assigns partitions to share consumers (KIP-932) | The server sizes pieces by how soon acks come; busy consumers pick a few partitions by their place among the others (ADR 0023) | [PIP-74](https://apache.googlesource.com/pulsar/+/HEAD/pip/pip-74.md), [Prefetch](https://cloudamqp.com/blog/how-to-optimize-the-rabbitmq-prefetch-count.html), [KIP-932](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/255070434/KIP-932+Queues+for+Kafka) |
+| Handlers of batches | Limits by count, bytes and time everywhere; partial failures by name (Lambda, Spring, Broadway); Lambda can halve a failed batch of a stream | Batches grow with the load and never wait on an idle queue; a failure without a name is searched for in halves (ADR 0024) | [Lambda](https://docs.aws.amazon.com/lambda/latest/dg/kafka-retry-configurations.html), [Pulsar](https://pulsar.apache.org/api/client/3.0.x/org/apache/pulsar/client/api/BatchReceivePolicy.html), [Spring](https://docs.spring.io/spring-kafka/reference/kafka/annotation-error-handling.html) |
+| Cache sizes | Kafka leaves it to the page cache and advises 30 seconds of writes; Redpanda takes all memory but a reserve; Pulsar gives its caches a third and two quarters of the direct memory | A quarter of what the process may use, and a setting (ADR 0025) | [Kafka](https://docs.confluent.io/platform/current/kafka/deployment.md), [Redpanda](https://redpanda.com/blog/solve-out-of-memory-killer-events), [PIP-24](https://github.com/apache/pulsar/wiki/PIP-24:-Simplify-memory-settings) |
 | Diskless streaming | KIP-1150 (Diskless Topics) accepted in March 2026; implementation KIPs still in discussion | Diskless streams remain in M8 | [Aiven](https://aiven.io/blog/kip-1150-accepted-and-the-road-ahead), [KIP-1150](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1150:+Diskless+Topics) |
 | Raft library | openraft 0.10 is still alpha with an unstable API | Own sans-I/O Multi-Raft | [openraft](https://docs.rs/crate/openraft/0.10.0-alpha.32) |
 | Deterministic simulation | turmoil (now with simulated fs and io_uring) and madsim both target tokio | Own simulator for the compio data plane; turmoil for control plane | [S2 on DST](https://s2.dev/blog/dst), [turmoil](https://docs.rs/crate/turmoil/0.7.2/source/README.md), [FOSDEM 2026](https://fosdem.org/2026/schedule/event/rust-deterministic-simulation-testing) |
@@ -1604,9 +1631,9 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Consumer defaults | Jepsen (Redpanda 2022) recommends disabling auto-commit, which can lose messages | No timer-based auto-commit in the SDK (5.18 item 7) | [Jepsen Redpanda](https://jepsen.io/analyses/redpanda-21.10.1) |
 | Poison messages | RabbitMQ 4 quorum queues default to a delivery limit of 20; at-least-once dead-lettering requires `reject-publish` overflow | Default delivery limit 10, at-least-once dead-lettering, `reject-publish` for queues | [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues) |
 | Redelivery controls | NATS JetStream: AckWait, MaxDeliver, per-attempt BackOff list, InProgress | Backoff schedules, `touch`, delivery limits | [NATS acks](https://docs.nats.io/learn/jetstream/acknowledgment), [Synadia on DLQ](https://www.synadia.com/blog/jetstream-reliable-delivery-dlq-replay) |
-| Subscription modes, retry topics | Pulsar: exclusive, failover, shared, key_shared; negative-ack backoff; retry letter and dead letter topics | Same modes; retries through the timer stream | [Pulsar messaging](https://pulsar.apache.org/docs/concepts-messaging) |
+| Subscription modes, retry topics | Pulsar: exclusive, failover, shared, key_shared; negative-ack backoff; retry letter and dead letter topics | Same modes; retries wait in the subscription, by offset | [Pulsar messaging](https://pulsar.apache.org/docs/concepts-messaging) |
 | Enterprise queue features | Azure Service Bus: sessions, deferral, auto-forward, duplicate detection window | FIFO groups, deferral, DLQ auto-forward, dedup window | [Service Bus features](https://learn.microsoft.com/azure/service-bus-messaging/advanced-features-overview), [duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) |
-| Replay and exactly-once acks | Google Pub/Sub: seek to time or snapshot; exactly-once delivery fails acks on expired IDs | Seek, snapshots, `ack_confirm` | [Pub/Sub seek](https://docs.cloud.google.com/pubsub/docs/replay-overview), [exactly-once](https://docs.cloud.google.com/pubsub/docs/exactly-once-delivery) |
+| Replay and exactly-once acks | Google Pub/Sub: seek to time or snapshot; exactly-once delivery fails acks on expired IDs | Seek, snapshots, awaited acks | [Pub/Sub seek](https://docs.cloud.google.com/pubsub/docs/replay-overview), [exactly-once](https://docs.cloud.google.com/pubsub/docs/exactly-once-delivery) |
 | KV on streams | NATS KV and object store are layers over streams (per-subject last value, CAS, history) | KV store on compacted streams | [NATS KV](https://docs.nats.io/nats-concepts/jetstream/key-value-store), [object store](https://docs.nats.io/learn/object-store) |
 | Security: SSRF and file read via config | CVE-2025-27817: Kafka client OAUTHBEARER URLs could read files and reach internal hosts; fixed with an allow-list | Single egress policy with allow-lists and blocked private ranges | [NVD CVE-2025-27817](https://nvd.nist.gov/vuln/detail/CVE-2025-27817) |
 | Security: code loading via config | CVE-2025-27818: unsafe deserialization through a configurable JAAS login module in Kafka Connect | No dynamic code loading; WASM only | [IBM bulletin](https://www.ibm.com/support/pages/node/7248593) |
@@ -1637,6 +1664,7 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Docs site generator, revisited | Astro 7.5 and Starlight 0.43 (December 2026): static output, TOML front matter, Pagefind built in; Zola has no bundler or test runner for an interactive landing page | Astro with Starlight for the site (17.1, [ADR 0013](docs/adr/0013-website-on-astro-and-starlight.md)) | [Astro](https://astro.build), [Starlight](https://starlight.astro.build), [Starlight 0.39](https://astro.build/blog/starlight-039/) |
 | Docs search | Pagefind 1.5 (Rust): static, chunked index, per-language indexing from the `lang` attribute, new Component UI | Pagefind for search (17.1) | [Pagefind](https://pagefind.app), [multilingual](https://pagefind.app/docs/multilingual), [crate](https://docs.rs/crate/pagefind/1.5.1/source/src/output/mod.rs) |
 | Docs for AI tools | `llms.txt` (index) and `llms-full.txt` (content); spec v2 in August 2026; versioned files per docs version as done by Open MPI; adoption uneven but cheap | Publish both per version, with Markdown copies of pages (17.4) | [llmstxt.org](https://llmstxt.org/), [Open MPI](https://docs.open-mpi.org/en/main/_sources/developers/llm-friendly-docs.rst.txt), [Context7 guide](https://context7.com/guides/llms-txt-documentation-platforms) |
+| AI integration | MCP specification 2026-07-28: stateless Streamable HTTP, no session handshake, input from the user through repeated requests; tool annotations are hints that clients must not trust from unknown servers. KIP-1318 (under discussion) plans a Kafka MCP server with read, mutate and destructive tools, prefix scopes, dry runs, and signed approvals given out of band | MCP server and diagnosis engine in M3, with its rules enforced by the broker (5.12) | [MCP 2026-07-28](https://blog.modelcontextprotocol.io/posts/2026-07-28/), [tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/), [KIP-1318](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1318%3A+Model+Context+Protocol+%28MCP%29+Server+for+Apache+Kafka) |
 | Docs hosting | Cloudflare recommends Workers static assets for new projects (Pages is still supported); static asset requests are free; `_headers` and `_redirects` work with static assets (up to 2,100 redirects); preview URLs are `<version>-<worker>.<subdomain>.workers.dev` and get `noindex` automatically; since September 2026 they can be served on a custom domain instead, without the automatic `noindex` | Cloudflare Workers static assets on the free plan (17.1) | [Workers vs Pages matrix](https://developers.cloudflare.com/workers/static-assets/compatibility-matrix), [headers](https://developers.cloudflare.com/workers/static-assets/headers/), [redirects](https://developers.cloudflare.com/workers/static-assets/redirects/), [preview URLs](https://developers.cloudflare.com/workers/configuration/previews/), [previews on custom domains](https://developers.cloudflare.com/workers/previews/custom-domains/) |
 | Self-update | dist's installers can include a standalone updater backed by the `axoupdater` library, which reads install receipts written by dist; still marked experimental | `deras upgrade` only for installer-based installs; package-manager installs get the right command instead (18.3) | [dist updater](https://axodotdev.github.io/cargo-dist/book/installers/updater.html), [axoupdater](https://docs.rs/crate/axoupdater/latest) |
 | Update metadata security | The Update Framework defines rollback and indefinite-freeze attacks; real clients have shipped bugs in exactly these checks (go-tuf CVE-2022-29173, Rust `tough` GHSA-76g3-38jv-wxh4) | Signed manifest with serial and expiry, tested against these cases (18.2, 18.5) | [TUF security](https://theupdateframework.io/security/), [TUF spec](https://theupdateframework.io/specification), [CVE-2022-29173](https://nvd.nist.gov/vuln/detail/CVE-2022-29173), [GHSA-76g3-38jv-wxh4](https://cve.circl.lu/vuln/ghsa-76g3-38jv-wxh4) |

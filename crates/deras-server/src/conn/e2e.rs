@@ -11,9 +11,9 @@ use deras_io::Instant;
 use deras_io::mem::{MemFs, block_on};
 use deras_meta::StoreOptions;
 use deras_proto::api::{
-    Acks, AlterStreamRequest, ApiKey, ApiVersions, CreateStreamRequest, CreditRequest, Credits,
-    DeleteStreamRequest, DescribeStreamRequest, ErrorResponse, FetchPartition, FetchRequest,
-    HelloRequest, InitProducerIdRequest, List, Message, MetadataRequest, Position,
+    Acks, AlterStreamRequest, ApiKey, ApiVersions, ConfigEntry, CreateStreamRequest, CreditRequest,
+    Credits, DeleteStreamRequest, DescribeStreamRequest, ErrorResponse, FetchPartition,
+    FetchRequest, HelloRequest, InitProducerIdRequest, List, Message, MetadataRequest, Position,
     ProducePartition, ProduceRequest, Response, StreamRef, SubscribeRequest,
 };
 use deras_proto::error::ErrorCode;
@@ -21,9 +21,13 @@ use deras_proto::frame::{self, Decoded, Flags, Header, Kind, PREAMBLE, RequestId
 use deras_proto::{Offset, PartitionUid, RequestToken, ShardId, StreamUid};
 
 use super::*;
-use crate::engine::MetaConfig;
 use crate::engine::local::Local;
 use crate::engine::sample::{self, From};
+use crate::engine::{Claim, MetaConfig};
+
+mod groups;
+mod limits;
+mod shares;
 
 const WALL: i64 = 1_700_000_000_000;
 
@@ -201,6 +205,16 @@ impl Client {
         subject: &str,
         partitions: u32,
     ) -> (StreamUid, Vec<PartitionUid>) {
+        self.create_with(name, subject, partitions, &[])
+    }
+
+    fn create_with(
+        &mut self,
+        name: &str,
+        subject: &str,
+        partitions: u32,
+        configs: &[ConfigEntry<'_>],
+    ) -> (StreamUid, Vec<PartitionUid>) {
         let subjects = [subject];
         let token = u128::from(self.next_id) + 1000;
         self.send(
@@ -209,7 +223,7 @@ impl Client {
                 name,
                 List::new(&subjects),
                 partitions,
-                List::new(&[]),
+                List::new(configs),
                 RequestToken::new(token),
             ),
             &[],
@@ -247,6 +261,13 @@ impl Client {
             &[],
         )
     }
+}
+
+/// What this client's node has on shard `shard`, out of `parts`.
+fn on_shard(client: &Client, parts: &[PartitionUid], shard: u16) -> PartitionUid {
+    let there = parts.iter().copied();
+    let mut there = there.filter(|&part| client.shard_of(part) == ShardId::new(shard));
+    there.next().unwrap()
 }
 
 fn orders(partition: PartitionUid, n: usize) -> Vec<u8> {
@@ -418,8 +439,8 @@ fn a_fetch_reads_from_every_position_and_long_polls_for_new_data() {
     client.advance(1);
     let got = client.one();
     assert_eq!(fetched(&got), (0, Offset::new(4)));
-    assert!(client.node.next_deadline().is_none(), "no watch is left");
-    assert!(client.node.next_request_deadline().is_none());
+    let next = client.node.next_request_deadline();
+    assert!(next.is_none(), "no watch is left");
 }
 
 #[test]
@@ -435,7 +456,7 @@ fn a_subscription_pushes_within_its_credits_and_ends_on_cancel() {
     client.take();
     let id = client.send(
         Flags::EMPTY,
-        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(1, 1 << 20)),
+        &SubscribeRequest::new(p, Position::Earliest, None, Credits::new(1, 1 << 20), None),
         &[],
     );
     client.run();
@@ -474,7 +495,7 @@ fn a_subscription_pushes_within_its_credits_and_ends_on_cancel() {
     let remote = *parts.iter().find(|q| **q != p).unwrap();
     client.send(
         Flags::EMPTY,
-        &SubscribeRequest::new(remote, Position::Earliest, None, Credits::new(1, 1)),
+        &SubscribeRequest::new(remote, Position::Earliest, None, Credits::new(1, 1), None),
         &[],
     );
     let (code, _, hint) = client.one().status();
@@ -765,6 +786,78 @@ fn a_fetch_reads_again_within_what_each_partition_still_takes() {
     assert_eq!(got[0].data.len(), big.len() + 2 * small.len());
 }
 
+/// The reads and watches the session queued, each with its partition.
+fn queued(client: &mut Client) -> Vec<(CallRef, PartitionUid)> {
+    let queued = client.session.take_work();
+    let queued = queued.filter_map(|work| match work.op {
+        WorkOp::Data(DataOp::Read(read)) => Some((work.call, read.partition)),
+        WorkOp::Data(DataOp::Watch { partition, .. }) => Some((work.call, partition)),
+        WorkOp::Data(DataOp::Unwatch { .. }) => None,
+        other => panic!("{other:?}"),
+    });
+    queued.collect()
+}
+
+/// What a fetch read before the damage goes out as it is, and only the
+/// partitions that are not damaged are waited on.
+#[test]
+fn a_fetch_that_runs_into_damage_keeps_what_it_read_before() {
+    let mut client = client_on(0, limits());
+    let (_, parts) = client.create("orders", "orders.>", 2);
+    let (a, b) = (parts[0], parts[1]);
+    let wanted = [a, b].map(|p| FetchPartition::new(p, Position::Earliest, 1 << 20));
+    client.send(
+        Flags::EMPTY,
+        &FetchRequest::new(1 << 20, 1_000, 1 << 20, None, List::new(&wanted)),
+        &[],
+    );
+    let batch = orders(a, 1);
+    let read = |data: &[u8], next: u64, failure| {
+        Completion::Data(Done::Read(ReadDone {
+            failure,
+            high_watermark: Offset::new(3),
+            log_start_offset: Offset::ZERO,
+            batch_count: u32::from(!data.is_empty()),
+            next_offset: Offset::new(next),
+            data: data.to_vec(),
+            claim: Claim::default(),
+        }))
+    };
+    let complete = |client: &mut Client, call, done| {
+        client.session.complete(at(0), call, done, &mut client.out);
+    };
+    let reads = queued(&mut client);
+    assert_eq!(reads.iter().map(|r| r.1).collect::<Vec<_>>(), [a, b]);
+    complete(&mut client, reads[0].0, read(&batch, 1, None));
+    complete(&mut client, reads[1].0, read(&[], 0, None));
+    let watches = queued(&mut client);
+    assert_eq!(watches.len(), 2, "both may still get more");
+    let fired = Completion::Data(Done::Watched { fired: true });
+    complete(&mut client, watches[0].0, fired);
+
+    let reads = queued(&mut client);
+    assert_eq!(reads.iter().map(|r| r.1).collect::<Vec<_>>(), [a, b]);
+    complete(&mut client, reads[1].0, read(&[], 0, None));
+    assert_eq!(queued(&mut client).len(), 0, "a is still being read");
+    let damage = Failure::new(ErrorCode::DATA_DAMAGED, "offsets 1 up to 2 are damaged");
+    complete(&mut client, reads[0].0, read(&[], 2, Some(damage)));
+    let watches = queued(&mut client);
+    assert_eq!(watches.len(), 1, "a fetch goes no further than the damage");
+    assert_eq!(watches[0].1, b);
+
+    client.session.expire(at(1_000), &mut client.out);
+    let ended = Completion::Data(Done::Watched { fired: false });
+    complete(&mut client, watches[0].0, ended);
+    let got = client.one();
+    assert_eq!(fetched(&got), (1, Offset::new(3)));
+    assert_eq!(got.data, batch);
+    let Response::Fetch(fetch) = got.response() else {
+        panic!("{got:?}");
+    };
+    let first = fetch.partitions.iter().next().unwrap();
+    assert_eq!(first.next_offset, Offset::new(1), "the damage starts there");
+}
+
 #[test]
 fn a_partition_over_its_limit_is_answered_without_waiting() {
     let mut client = client_on(0, limits());
@@ -793,7 +886,7 @@ fn deleting_a_stream_ends_its_subscriptions_and_unknowns_its_partitions() {
     assert_eq!(client.shard_of(p), ShardId::new(0));
     client.send(
         Flags::EMPTY,
-        &SubscribeRequest::new(p, Position::Latest, None, Credits::new(1, 1)),
+        &SubscribeRequest::new(p, Position::Latest, None, Credits::new(1, 1), None),
         &[],
     );
     client.run();
@@ -877,6 +970,33 @@ fn a_closing_connection_ends_what_it_has_in_flight() {
     client.run();
     // A record that would have woken the fetch now wakes nothing.
     client.produce(p, &[orders(p, 1)]);
+    client.run();
+    let got = client.one();
+    assert_eq!(got.header.api_key, ApiKey::PRODUCE);
+    assert_eq!(base_offset(&got), Offset::ZERO);
+}
+
+#[test]
+fn a_stopping_node_ends_what_waits_for_records_and_finishes_the_rest() {
+    let mut client = client_on(0, limits());
+    let (_, parts) = client.create("orders", "orders.>", 1);
+    let p = parts[0];
+    let subscribe = SubscribeRequest::new(p, Position::Latest, None, Credits::new(10, 1000), None);
+    client.send(Flags::EMPTY, &subscribe, &[]);
+    client.fetch(p, Position::Latest, 60_000);
+    client.run();
+    assert_eq!(client.take().len(), 1, "the subscription was accepted");
+    client.produce(p, &[orders(p, 1)]);
+    assert_eq!(client.session.in_flight(), 3);
+
+    client.session.drain(&[], &mut client.out);
+    let ended = client.take();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    for got in &ended {
+        assert_eq!(got.code(), ErrorCode::SHUTTING_DOWN);
+        assert!(got.header.flags.contains(Flags::END));
+        assert_ne!(got.header.api_key, ApiKey::PRODUCE);
+    }
     client.run();
     let got = client.one();
     assert_eq!(got.header.api_key, ApiKey::PRODUCE);

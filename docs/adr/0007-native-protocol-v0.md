@@ -190,11 +190,19 @@ Codes are grouped by range: 1-19 connection and request, 20-39 streams, partitio
 | 33 | `storage_full` | throttled | The disk reached its limit; produce is refused until retention frees space (#81) |
 | 34 | `storage_error` | retryable | The partition hit an I/O error and is recovering (5.18) |
 | 35 | `not_enough_replicas` | retryable | Fewer in-sync replicas than `acks=quorum` needs (M4) |
+| 36 | `data_damaged` | fatal | The disk damaged the records at this offset; read on from `next_offset` (ADR 0017) |
+| 37 | `stream_full` | throttled | The stream keeps no more than this, and nothing in it may make way (ADR 0020) |
+| 38 | `wrong_last_offset` | fatal | Another message came since the one the publish expects to be the last; the response gives the last one (ADR 0020) |
+| 39 | `too_many_subjects` | fatal | The partition knows as many subjects as it can (ADR 0020) |
 | 40 | `out_of_order_sequence` | fatal | A sequence number gap; the producer must re-initialize |
 | 41 | `producer_fenced` | fatal | A newer instance with the same producer name took over |
 | 42 | `unknown_producer` | fatal | The producer ID expired or was never issued; call `InitProducerId` again |
 | 43 | `too_many_producers` | throttled | The partition, or the node's list of named producers, holds as many producers as it may, none idle long enough to drop; retry later (#86) |
-| 60 | `unknown_subscription` | fatal | `Credit` or `Cancel` named no live subscription |
+| 60 | `unknown_subscription` | fatal | The stream has no such subscription, or `Credit` or `Cancel` named none that is open |
+| 61 | `subscription_exists` | fatal | The stream has a subscription with this name (ADR 0018) |
+| 62 | `subscription_in_use` | retryable | The subscription is exclusive and has its consumer (ADR 0018) |
+| 63 | `too_many_consumers` | throttled | The subscription has as many consumers as its `max_consumers` allows (ADR 0018) |
+| 64 | `lock_lost` | fatal | The message was settled already, or went to somebody else since (ADR 0018) |
 
 The SDK retries only `retryable`, `refresh_and_retry`, and `throttled` errors, and retries writes only when they are idempotent (PLAN 16.3). Codes marked M5 or M4 are reserved now so their numbers are stable.
 
@@ -213,10 +221,25 @@ All at version 0. Field lists name the fixed fields; anything optional is a tagg
 | 6 | `DeleteStream` | `stream_uid`, expected epoch, `request_token` | `error_code` only |
 | 7 | `DescribeStream` | `stream_uid` or name | name, `stream_uid`, epoch, subjects, config with the source of each value, partitions with start and end offsets |
 | 8 | `Produce` | `acks` (`none`, `leader`, `quorum`); per partition: `partition_uid`, batch count. Data: the batches, in that order | per partition: `error_code`, `base_offset`, `log_append_time`, `log_start_offset` |
-| 9 | `Fetch` | `max_bytes`, `max_wait_ms`, `min_bytes`, `filter`; per partition: `partition_uid`, position (offset, timestamp, `earliest`, or `latest`), `partition_max_bytes` | per partition: `error_code`, `high_watermark`, `log_start_offset`, batch count. Data: the batches |
+| 9 | `Fetch` | `max_bytes`, `max_wait_ms`, `min_bytes`, `filter`; per partition: `partition_uid`, position (offset, timestamp, `earliest`, or `latest`), `partition_max_bytes` | per partition: `error_code`, `high_watermark`, `log_start_offset`, batch count, `next_offset` (ADR 0017). Data: the batches |
 | 10 | `Subscribe` | `partition_uid`, position, `filter`, initial credits (records, bytes) | first response: the resolved start offset. Pushes: `partition_uid`, batch count, `high_watermark`; data: the batches. Final response: the reason it ended |
 | 11 | `Credit` | subscription `request_id`, records, bytes | none (`no_reply`) |
 | 12 | `InitProducerId` | `producer_name` (optional), current `producer_id` and `producer_epoch` (optional) | `producer_id`, `producer_epoch` |
+
+M2 adds these, also at version 0 (ADR 0018):
+
+| Key | API | Request | Response |
+|---:|---|---|---|
+| 13 | `CreateSubscription` | `stream_uid`, name, mode, `filter`, start (`earliest`, `latest`, or a timestamp), config, `request_token` | the subscription as `DescribeSubscription` returns it |
+| 14 | `AlterSubscription` | `stream_uid`, name, expected epoch, changed config, new `filter`, `request_token` | the subscription after the change |
+| 15 | `DeleteSubscription` | `stream_uid`, name, `request_token` | `error_code` only |
+| 16 | `DescribeSubscription` | `stream_uid` or stream name, name | name, `subscription_uid`, epoch, mode, filter, start, config with the source of each value, and per partition the oldest message not done, the backlog, and the counts of messages in flight, waiting, and dying, and of consumers |
+| 17 | `ListSubscriptions` | `stream_uid` or stream name | per subscription: name, `subscription_uid`, epoch, mode, backlog, in flight, consumers |
+| 18 | `Consume` | `partition_uid`, `subscription_uid`, capacity (records, bytes), `lock_ms` | first response: attached. Pushes: batch count, `lock_ms`, how many more are ready, and the ranges handed out, each with its attempt and deliveries; data: the batches, cut to those messages. Final response: the reason it ended |
+| 19 | `Settle` | `partition_uid`, `subscription_uid`, settlements (first offset, count, attempt, verdict), a consumer's new capacity | the ranges that did not count, with `lock_lost`; none with `no_reply` |
+| 25 | `PurgeStream` | `partition_uid`, offset, time or end before which messages go, `filter` (optional) | the first offset left, the offset before which messages went, and how many went if that is known (ADR 0020) |
+
+`Produce` got a tagged field with what its one batch expects to be the last message, and its answer one with the last offset for `wrong_last_offset` (ADR 0020). Neither takes a byte where it is not used.
 
 - **Admin requests are idempotent.** `CreateStream`, `AlterStream`, and `DeleteStream` take a `request_token` chosen by the client, so a retry after a lost response does not act twice (PLAN 16.4). `AlterStream` and `DeleteStream` take the epoch from `DescribeStream` and fail with `invalid_request` if the stream changed in between.
 - **`acks=quorum`** is the default. On one node it means the same as `leader` (#88).

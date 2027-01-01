@@ -233,6 +233,14 @@ class Parsers(unittest.TestCase):
         code, found, _ = self.budgets_case(at_limit)
         self.assertEqual([f["rule"] for f in found if f["level"] == "must-fix"], [])
 
+    def test_a_heavy_empty_partition_is_over_its_budget(self):
+        def heavy(report, series):
+            series[("candidate", "polling")]["partition_memory_bytes"] = {"min": 9000, "median": 9000, "max": 9000}
+        code, found, _ = self.budgets_case(heavy)
+        self.assertEqual(code, 1)
+        self.assertEqual([(f["level"], f["rule"]) for f in found], [("must-fix", "budget-partition_memory")])
+        self.assertIn("Median 8.8 KiB over 1 start; the budget is 8.0 KiB", found[0]["detail"])
+
     def test_over_budget_on_main_too_does_not_block(self):
         def both(report, series):
             for role in ("candidate", "baseline"):
@@ -445,13 +453,12 @@ class Verdict(unittest.TestCase):
         self.assertTrue(result["passed"])
         self.assertEqual(result["counts"]["main"]["critical"], 1)
 
-    def test_light_mode_reaches_the_verdict_only_as_a_time(self):
-        def until(outputs):
-            return verdict.decide({"mode": {"result": "success", "outputs": outputs}}, [], self.NAMES)["light_until"]
-        self.assertEqual(until({"full": "false", "light_until": "2026-12-25T07:00:00Z"}), "2026-12-25T07:00:00Z")
-        self.assertEqual(until({"full": "true", "light_until": "2026-12-25T07:00:00Z"}), "")
-        self.assertEqual(until({"full": "false", "light_until": "@everyone"}), "")
-        self.assertEqual(verdict.decide({"fmt": {"result": "success"}}, [], self.NAMES)["light_until"], "")
+    def test_the_verdict_says_when_the_slow_checks_were_left_out(self):
+        def left_out(needs):
+            return verdict.decide(needs, [], self.NAMES)["without_slow"]
+        self.assertTrue(left_out({"mode": {"result": "success", "outputs": {"full": "false"}}}))
+        self.assertFalse(left_out({"mode": {"result": "success", "outputs": {"full": "true"}}}))
+        self.assertFalse(left_out({"fmt": {"result": "success"}}))
 
     def test_job_names_strip_matrix_expressions(self):
         names = verdict.job_names(HERE.parent.parent / "workflows" / "ci.yml")
@@ -468,13 +475,12 @@ class Render(unittest.TestCase):
                 "improvements": [], "jobs": [{"id": "fmt", "name": "Format", "result": "success"}],
                 "counts": {}}
 
-    def test_light_mode_names_the_checks_it_left_out(self):
-        skipped = self.verdict() | {"light_until": "2026-12-25T07:00:00Z"}
+    def test_the_slow_checks_that_were_left_out_are_named(self):
+        skipped = self.verdict() | {"without_slow": True}
         skipped["jobs"] = skipped["jobs"] + [{"id": "miri", "name": "Miri", "result": "skipped"}]
-        body = render.render(skipped, "o/r", "a" * 40)
-        self.assertIn("Light mode until 2026-12-25T07:00:00Z", body)
-        self.assertIn("on main afterwards: Miri.", body)
-        self.assertNotIn("Light mode", render.render(self.verdict(), "o/r", "a" * 40))
+        said = "these checks run on main after the merge: Miri."
+        self.assertIn(said, render.render(skipped, "o/r", "a" * 40))
+        self.assertNotIn("after the merge", render.render(self.verdict(), "o/r", "a" * 40))
 
     def test_untrusted_text_cannot_ping_or_inject_markup(self):
         body = render.render(self.verdict(F.make("Clippy", "must-fix", "@everyone <img src=x> **bold** [x](y)")),
@@ -616,11 +622,9 @@ class ReviewPlan(unittest.TestCase):
         self.assertIsNone(review.load_verdict('{"schema": 99}'))
         self.assertIsNone(review.load_verdict("not json"))
 
-    def test_the_end_of_light_mode_is_checked_before_it_is_shown(self):
-        self.assertEqual(review.load_verdict({"schema": 1, "light_until": "2026-12-25T07:00:00Z"})["light_until"],
-                         "2026-12-25T07:00:00Z")
-        for bad in ("[x](y)", 7, None):
-            self.assertEqual(review.load_verdict({"schema": 1, "light_until": bad})["light_until"], "")
+    def test_only_true_says_that_slow_checks_were_left_out(self):
+        for value in (True, "true", 1, None):
+            self.assertEqual(review.load_verdict({"schema": 1, "without_slow": value})["without_slow"], value is True)
 
 
 if __name__ == "__main__":

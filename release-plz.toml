@@ -63,9 +63,9 @@ Deras is in development and not yet recommended for production data.
 ## Install
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releases/download/v{{ version }}/deras-server-installer.sh | sh
-brew install aprian1337/tap/deras-server
-cargo binstall --git https://github.com/aprian1337/deras --tag v{{ version }} deras-server
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releases/download/v{{ version }}/deras-cli-installer.sh | sh
+brew install aprian1337/tap/deras
+cargo binstall --git https://github.com/aprian1337/deras --tag v{{ version }} deras-cli
 ```
 
 Every file is signed with Sigstore and has a build provenance attestation. To check an archive before you run it, see https://deras.aprian1337.dev/docs/internals/releases/.

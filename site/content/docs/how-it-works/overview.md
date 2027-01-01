@@ -4,9 +4,13 @@ description = "One log, many ways to read it."
 weight = 1
 +++
 
-> This page describes the design. None of it ships yet: milestone M1 builds the log, streams, and partitions on a single node, and later milestones add the rest.
-
 Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
+
+This is the design that Deras is built towards:
+
+![The architecture of Deras. Clients connect over the Deras protocol, the Kafka protocol, MQTT, HTTP or the console to a cluster of nodes that all run the same binary. In a node, a control plane stands beside a data plane with one thread for each core, and each core has its own connections, partitions, cache and part of the log. Each partition has a leader on one node and followers on the others, kept equal by Raft, and older segments move to object storage. Below, one log is read as a stream by consumer groups and as a queue by workers.](@/diagrams/architecture.svg)
+
+> One node of this works today, with the log, streams, partitions, subjects, live tail, queues and consumer groups, from the command line and the Rust SDK. The [roadmap](https://github.com/aprian1337/deras/blob/main/PLAN.md#11-roadmap) says when the rest arrives.
 
 ## The log
 
@@ -14,7 +18,9 @@ A **stream** is a partitioned log. Each **partition** is ordered and append-only
 
 Messages are never dropped silently. A message is removed only for an explicit, counted reason, such as retention or every subscriber being done with it.
 
-Retention keeps a stream within a time limit, a size limit, or both. It removes whole segment files, oldest first: a segment goes once its newest message is older than the time limit, or once the partition is still at or over the size limit without it. The segment being written is never removed, so a partition can hold a little more than its limits until that segment fills up or rolls over. Removal runs only when the partition has no writes waiting and within a budget of disk operations, so a producer waits at most for the one removal already running when it arrives. A read before the earliest offset still kept fails with an "offset out of range" error that names that offset. Each shard shares one budget among all its partitions, so one busy partition cannot take a core's whole disk budget. It looks for due segments right after a segment rolls over and otherwise once a second, and a change to a stream's limits applies from the next look. Every removal is counted by stream and by reason, size or time.
+Retention keeps a stream within a time limit, a size limit, or both. It removes whole segment files, oldest first. A stream can also have an exact limit, at which it drops its oldest messages or has its producers wait, and limits for each subject. [What a stream keeps](@/docs/how-it-works/limits.md) has the details.
+
+Removal runs only when the partition has no writes waiting and within a budget of disk operations, so a producer waits at most for the one removal already running when it arrives. Each shard shares one budget among all its partitions, so one busy partition cannot take a core's whole disk budget. It looks for due segments right after a segment rolls over and otherwise once a second, and a change to a stream's limits applies from the next look.
 
 ## Subjects
 
@@ -41,7 +47,7 @@ Several subscriptions can read the same stream at once, so the same history can 
 
 ## Queues
 
-A **queue** in Deras is a stream with a share group attached and queue-friendly defaults: messages are removed once every subscriber is done with them, and failed messages move to a dead-letter stream.
+A **queue** in Deras is a stream with a share group attached and queue-friendly defaults: messages are removed once every subscriber is done with them, and failed messages move to a dead-letter stream. [Queues](@/docs/how-it-works/queues.md) goes through it step by step.
 
 ## Namespaces
 

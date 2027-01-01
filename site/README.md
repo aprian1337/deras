@@ -31,6 +31,7 @@ Or from `site/`: `npm ci`, then `npm run dev`, `npm test`, or `npm run build`.
 | `src/scripts/logsim/` | The landing page's model of one partition (`sim.ts`, seeded and deterministic), the diagram's geometry shared by the server and the browser (`flat.ts`), and the player that animates it (`stage.ts`) |
 | `src/styles/` | `tokens.css` (the tokens in DESIGN.md), `fonts.css` (IBM Plex Sans and JetBrains Mono from Fontsource), `docs.css` (Starlight in those tokens), `landing.css` |
 | `src/lib/sidebar.mjs` | Builds the docs sidebar from the sections and the `weight` in each page's front matter |
+| `src/lib/release.mjs` | Whether there is a release yet. Until then, pages with `needs_release = true` in their front matter say that there is none |
 | `tests/` | Tests of the model and the current, run with Node's test runner (`npm test`) |
 | `public/` | Files served as they are: the favicon, `img/buoy.webp` and `_headers` (security headers and caching) |
 | `art/` | Sources for rendered pictures: `buoy.mjs`, the buoy as a `make-ui-images` object |

@@ -31,10 +31,11 @@ mod reference;
 pub mod settings;
 mod shards;
 mod store;
+mod subscription;
 
 pub use catalog::{
-    AlterStream, ApplyError, Catalog, CatalogError, Change, CreateStream, Done, Limits, Op,
-    PartitionMeta, Pending, Plan, REMEMBERED_TOKENS, StreamMeta,
+    AlterStream, AlterSubscription, ApplyError, Catalog, CatalogError, Change, CreateStream, Done,
+    Limits, Op, PartitionMeta, Pending, Plan, REMEMBERED_TOKENS, StreamMeta, Subscribe,
 };
 pub use name::{DEFAULT_NAMESPACE, MAX_NAME_LEN, NameError, StreamName};
 pub use partition_meta::{PARTITION_META, PartitionFile, PartitionFileError};
@@ -43,6 +44,10 @@ pub use producers::{
     ProducerIdError, ProducerIdLimits, ProducerIdSnapshot, ProducerIds, ProducerName,
     ProducerNameError,
 };
-pub use settings::{Explicit, Source, StreamSettings, TimestampType};
+pub use settings::{Explicit, OfStream, Source, StreamSettings, TimestampType};
 pub use shards::ShardMap;
-pub use store::{NodeStore, Outcome, Recovery, StoreError, StoreOptions};
+pub use store::{NodeStore, Outcome, Recovery, StoreError, StoreOptions, Subscribed};
+pub use subscription::{
+    DEAD_LETTER_SUFFIX, OfSubscription, SUBSCRIPTION_SETTINGS, Start, SubscriptionMeta,
+    SubscriptionName,
+};

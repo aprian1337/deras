@@ -29,10 +29,17 @@ A stream that sets nothing has every default. A request to change settings names
 
 | Setting | Default | Accepted values | What it does |
 |---|---|---|---|
+| `delete_acked` | `false` | `true` or `false` | Remove a segment as soon as every subscription is done with its messages, as a queue does. |
 | `fsync` | `per-batch` | `per-batch`, `interval:<ms>` with 1 to 4294967295 milliseconds, or `none` | When a written batch counts as durable: synced before every acknowledgement, at most this often, or never (benchmarks and caches only). |
+| `keep_unread` | `true` | `true` or `false` | Keep a segment past the retention limits while a subscription still needs its messages. |
+| `max_bytes` | `-1` | A whole number of bytes from 1 to 9223372036854775807, or -1 for no limit | How many bytes of messages each partition keeps. `overflow` says what happens to one more. |
 | `max_message_bytes` | `1048576` | A whole number of bytes from 1024 to 68157440 | The largest batch of messages a producer may send to the stream. |
+| `max_messages` | `-1` | A whole number from 1 to 9223372036854775807, or -1 for no limit | How many messages each partition keeps. `overflow` says what happens to one more. |
+| `overflow` | `auto` | `auto`, `drop-oldest` or `reject-publish` | At `max_messages` or `max_bytes`: remove the oldest messages, or refuse the publish until there is room. `auto` refuses with `delete_acked`, as a queue must not lose messages, and removes otherwise. |
 | `retention_bytes` | `-1` | A whole number of bytes from 1 to 9223372036854775807, or -1 for no limit | How much data each partition keeps before its oldest segments are removed. |
 | `retention_ms` | `604800000` | A whole number of milliseconds from 1 to 9223372036854775807, or -1 to keep messages forever | How long messages are kept before their segment is removed. |
+| `subject_index` | `false` | `true` or `false` | Know the last message of every subject, so that a publish can depend on it. Costs about 100 bytes of memory per subject. |
+| `subject_limits` | none | Up to 16 rules separated by `;`, each a subject pattern and one or more of `messages=N`, `bytes=N` and `age=MILLISECONDS` | How much is kept of each subject, such as `device.*.status messages=1`. The first rule whose pattern matches a subject holds for it. |
 | `timestamp_type` | `create` | `create` (the producer's time) or `append` (the node's time when it writes) | Which time a message's timestamp records. |
 
 A request that gets a setting wrong is refused as a whole, with a message that names the setting and what it takes:
@@ -40,14 +47,14 @@ A request that gets a setting wrong is refused as a whole, with a message that n
 ```text
 `retention_ms` cannot be `1d`: expected a whole number of milliseconds from 1 to 9223372036854775807, or -1 to keep messages forever
 there is no stream setting `retention_mss`; did you mean `retention_ms`?
-byte 6 of the stream name is 0x20, which names do not allow; use ASCII letters, digits, and . _ -
+byte 6 of the name is 0x20, which names do not allow; use ASCII letters, digits, and . _ -
 ```
 
 ## Keys and partitions
 
 Each partition owns an even share of the 64-bit hash space, and a message with a key goes to the partition whose share holds the key's xxh3 hash. Every message with the same key lands in the same partition, in order, and stays there across restarts. The hash function is recorded in each stream's metadata, so a later version of Deras can add another without moving the keys of streams that exist.
 
-Messages without a key are spread over the partitions in turn, one batch at a time.
+Messages without a key are spread over the partitions in turn. Each partition gets at least 16 KiB of them before the next one does, so that messages which come one by one still share writes.
 
 ## Adding partitions
 

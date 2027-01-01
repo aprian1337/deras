@@ -1,0 +1,21 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Replace this program with the newest release.
+
+Usage:
+  deras upgrade [options]
+
+Examples:
+  deras upgrade --dry-run  what would change
+  deras upgrade            install the newest release
+
+Options:
+  --dry-run  say what would be done, and change nothing
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

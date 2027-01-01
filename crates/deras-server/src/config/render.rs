@@ -11,10 +11,10 @@ use std::path::Path;
 use deras_term::{Painter, Style, json};
 
 use super::options::{
-    MAX_CONTROL_PLANE_CORES, MAX_DRAIN_TIMEOUT_MS, MAX_SHARDS, OPTIONS, SHARDS, SHARED_CORES_UP_TO,
-    Spec, Value,
+    CACHE_BYTES, MAX_CONTROL_PLANE_CORES, MAX_DRAIN_TIMEOUT_MS, MAX_SHARDS, OPTIONS, SHARDS,
+    SHARED_CORES_UP_TO, Spec, Value,
 };
-use super::{Config, Loaded, Problem, Shards, Source};
+use super::{CacheSize, Config, Loaded, Node, Problem, Shards, Source};
 
 /// The configuration as TOML. With `effective`, every option, each with the
 /// source of its value in a comment and the shard count resolved for this
@@ -179,6 +179,12 @@ fn rows(loaded: &Loaded, effective: bool) -> impl Iterator<Item = Row<'_>> {
                 note = Some(shards_reason(&loaded.config, loaded.node.cores));
             }
         }
+        if effective && spec.key == CACHE_BYTES {
+            value = Value::Integer(loaded.node.cache_bytes);
+            if loaded.config.cache.value == CacheSize::Auto {
+                note = Some(cache_reason(&loaded.node));
+            }
+        }
         Some(Row {
             spec,
             value,
@@ -201,6 +207,21 @@ pub(crate) fn shards_reason(config: &Config, cores: NonZeroUsize) -> String {
         format!("auto: {cores} CPUs, all {reserved} asked for the control plane, so 1 shard")
     } else {
         format!("auto: {cores} CPUs, {reserved} for the control plane")
+    }
+}
+
+/// Why `"auto"` gives the caches what it does on this machine.
+pub(crate) fn cache_reason(node: &Node) -> String {
+    match node.memory {
+        Some(memory) if memory / 4 == node.cache_bytes => {
+            format!("auto: a quarter of {} MiB of memory", memory >> 20)
+        }
+        Some(memory) => format!(
+            "auto: the least {} shards take, of {} MiB of memory",
+            node.shards,
+            memory >> 20
+        ),
+        None => String::from("auto: 128 MiB for each shard"),
     }
 }
 
@@ -274,11 +295,11 @@ The node checks the whole configuration before it touches the data directory. If
 
 ```sh
 # Check the file, without starting the node.
-deras-server config validate --config deras.toml
+deras config validate --config deras.toml
 # Print every value and where it came from.
-deras-server config show --effective --config deras.toml
+deras config show --effective --config deras.toml
 # The same for a script, as one line of JSON.
-deras-server config show --effective --config deras.toml --output json
+deras config show --effective --config deras.toml --output json
 ```
 
 ## JSON output
@@ -310,6 +331,7 @@ mod tests {
             env: &env,
             flags: &[],
             cores: NonZeroUsize::new(cores).unwrap(),
+            memory: Some(16 << 30),
         })
         .unwrap()
     }
@@ -334,6 +356,8 @@ mod tests {
         [storage]
         disk_reserve_percent = 5  # default
         disk_check_interval_ms = 1000  # default
+        cache_bytes = 4294967296  # auto: a quarter of 16384 MiB of memory; default
+        scrub_bytes_per_sec = 8388608  # default
         "#);
     }
 
@@ -416,6 +440,27 @@ mod tests {
     /// The site's configuration reference is generated; regenerate it with
     /// `cargo run -p deras-server -- config reference > site/content/docs/reference/configuration.md`.
     #[test]
+    fn auto_explains_the_caches() {
+        let node = |memory, cache_bytes| Node {
+            memory,
+            cache_bytes,
+            ..loaded(&[("DERAS_RUNTIME_SHARDS", "2")], 8).node
+        };
+        assert_eq!(
+            cache_reason(&node(Some(8 << 30), 2 << 30)),
+            "auto: a quarter of 8192 MiB of memory"
+        );
+        assert_eq!(
+            cache_reason(&node(Some(100 << 20), 32 << 20)),
+            "auto: the least 2 shards take, of 100 MiB of memory"
+        );
+        assert_eq!(
+            cache_reason(&node(None, 256 << 20)),
+            "auto: 128 MiB for each shard"
+        );
+    }
+
+    #[test]
     fn site_reference_is_current() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -441,6 +486,7 @@ mod tests {
             env: &[],
             flags: &[],
             cores: NonZeroUsize::MIN,
+            memory: Some(16 << 30),
         })
         .unwrap_err();
         let doc = validation_json(Some(&file.path), &invalid.problems, &invalid.warnings);

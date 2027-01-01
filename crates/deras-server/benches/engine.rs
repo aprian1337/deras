@@ -5,7 +5,7 @@
 //! appending produced batches, checking their subjects, committing them in
 //! one group, answering the producers, and reading them back for fetches,
 //! whole and through a subject filter. Callgrind counts the instructions,
-//! and DHAT fails the run if any of it allocates (CLAUDE.md, architecture
+//! and DHAT fails the run if any of it allocates (AGENTS.md, architecture
 //! rule 4).
 //!
 //! The shard has served the same work for a while first, so its queues,
@@ -32,8 +32,8 @@ use deras_proto::api::{Acks, Position};
 use deras_proto::subject::Pattern;
 use deras_proto::{Offset, PartitionUid, StreamUid};
 use deras_server::engine::{
-    DataConfig, DataOp, Done, Offsets, OpenPartition, Partitions, ProduceOp, ReadOp, StreamView,
-    sample,
+    Claim, DataConfig, DataOp, Done, Offsets, OpenPartition, Partitions, ProduceOp, ReadOp,
+    StreamView, sample,
 };
 use deras_storage::{LogConfig, Partition, PartitionConfig, ProducerConfig, TailCache};
 use gungraun::{
@@ -87,7 +87,10 @@ fn shard() -> Partitions<MemFs, u32> {
             subjects: vec![Pattern::new("orders.>").unwrap_or_else(|e| panic!("{e}"))],
             explicit: Explicit::default(),
             settings: StreamSettings::default(),
+            limits: Arc::default(),
             partitions: Vec::new(),
+            subscriptions: Vec::new(),
+            dead_letters: Vec::new(),
         });
         let open = OpenPartition {
             uid: P,
@@ -111,10 +114,12 @@ fn round(busy: &mut Busy) {
         batches.clear();
         batches.extend_from_slice(&busy.batch);
         let op = DataOp::Produce(ProduceOp {
+            claim: Claim::none(),
             partition: P,
             acks: Acks::Quorum,
             batches,
             count: 1,
+            expect: None,
         });
         let _ = busy.shard.submit(op, u32::try_from(i).unwrap_or(0));
     }

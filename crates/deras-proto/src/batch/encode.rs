@@ -5,8 +5,8 @@
 
 use super::lz4::Lz4Encoder;
 use super::{
-    BODY_FIXED_LEN, BatchInfo, Compression, EncodeError, FLAG_QUEUE_FIELDS, HEADER_LEN,
-    HEADER_VERSION, Limits, Link, MAGIC, Record, at, compression, header_crc, reserved,
+    BODY_FIXED_LEN, BatchInfo, Compression, EncodeError, FLAG_QUEUE_FIELDS, FLAG_SYNCED_BEFORE,
+    HEADER_LEN, HEADER_VERSION, Limits, Link, MAGIC, Record, at, compression, header_crc, reserved,
 };
 use crate::{Offset, Term};
 
@@ -16,8 +16,8 @@ use crate::{Offset, Term};
 #[derive(Debug, Default)]
 pub struct BatchEncoder {
     scratch: Vec<u8>,
-    lz4: Lz4Encoder,
-    limits: Limits,
+    pub(super) lz4: Lz4Encoder,
+    pub(super) limits: Limits,
 }
 
 impl BatchEncoder {
@@ -56,7 +56,49 @@ impl BatchEncoder {
         out: &mut Vec<u8>,
     ) -> Result<Link, EncodeError> {
         let start = out.len();
-        let result = self.encode_at(start, info, records, out);
+        let queue_fields = records.iter().any(has_queue_field);
+        let kept = (records.len(), queue_fields);
+        let result = self.encode_at(start, info, kept, out, |out, start, max| {
+            write_records(records, out, start, max)
+        });
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    /// Appends a batch holding `records` as they are stored in another batch
+    /// ([`Records::raw`](super::Records::raw)) with the same base offset and
+    /// base timestamp. Each of `parts` holds one or more that follow each
+    /// other, `count` in all, and `queue_fields` says whether one of them has
+    /// a queue field header.
+    ///
+    /// # Errors
+    ///
+    /// As for [`encode`](Self::encode).
+    pub fn encode_raw(
+        &mut self,
+        info: &BatchInfo,
+        parts: &[&[u8]],
+        (count, queue_fields): (usize, bool),
+        out: &mut Vec<u8>,
+    ) -> Result<Link, EncodeError> {
+        let start = out.len();
+        let result = self.encode_at(
+            start,
+            info,
+            (count, queue_fields),
+            out,
+            |out, start, max| {
+                for part in parts {
+                    out.extend_from_slice(part);
+                }
+                let len = out.len() - start;
+                (len <= max)
+                    .then_some(())
+                    .ok_or(EncodeError::TooLong { len, max })
+            },
+        );
         if result.is_err() {
             out.truncate(start);
         }
@@ -67,8 +109,9 @@ impl BatchEncoder {
         &mut self,
         start: usize,
         info: &BatchInfo,
-        records: &[Record<'_>],
+        (count, queue_fields): (usize, bool),
         out: &mut Vec<u8>,
+        write: impl FnOnce(&mut Vec<u8>, usize, usize) -> Result<(), EncodeError>,
     ) -> Result<Link, EncodeError> {
         let codec =
             info.attributes
@@ -76,7 +119,7 @@ impl BatchEncoder {
                 .map_err(|_| EncodeError::UnsupportedCompression {
                     codec: info.attributes.get().to_le_bytes()[0] & 0b111,
                 })?;
-        let count = i32::try_from(records.len()).map_err(|_| EncodeError::FieldTooLong)?;
+        let count = i32::try_from(count).map_err(|_| EncodeError::FieldTooLong)?;
 
         out.resize(start + HEADER_LEN, 0);
         write_body_fixed(out, info, count);
@@ -84,16 +127,11 @@ impl BatchEncoder {
         let max_records = usize::try_from(limits.max_records_len).unwrap_or(usize::MAX);
         match codec {
             Compression::None => {
-                write_records(
-                    records,
-                    out,
-                    start + HEADER_LEN + BODY_FIXED_LEN,
-                    max_records,
-                )?;
+                write(out, start + HEADER_LEN + BODY_FIXED_LEN, max_records)?;
             }
             Compression::Lz4 | Compression::Zstd => {
                 self.scratch.clear();
-                write_records(records, &mut self.scratch, 0, max_records)?;
+                write(&mut self.scratch, 0, max_records)?;
                 let records_at = out.len();
                 compression::compress(codec, &self.scratch, out, &mut self.lz4);
                 let compressed = out.len() - records_at;
@@ -114,30 +152,38 @@ impl BatchEncoder {
                 max: max_batch,
             });
         }
-        let body_crc = crc32c::crc32c(&out[start + HEADER_LEN..]);
-        let flags = if records.iter().any(has_queue_field) {
-            FLAG_QUEUE_FIELDS
-        } else {
-            0
-        };
-        let mut header = [0; HEADER_LEN];
-        header[..4].copy_from_slice(&MAGIC);
-        header[at::VERSION] = HEADER_VERSION;
-        header[at::FLAGS] = flags;
-        put(&mut header, at::HEADER_LEN, &64_u16.to_le_bytes());
-        // batch_len is at most max_batch_len, a u32.
-        let batch_len = u32::try_from(batch_len).unwrap_or(u32::MAX);
-        put(&mut header, at::BATCH_LEN, &batch_len.to_le_bytes());
-        put(&mut header, at::BODY_CRC, &body_crc.to_le_bytes());
-        put(
-            &mut header,
-            at::PARTITION_UID,
-            &info.partition_uid.to_le_bytes(),
-        );
-        let link = set_position(&mut header, info.base_offset, info.term, info.prev_link);
+        let (header, link) = header_of(info, &out[start + HEADER_LEN..], queue_fields);
         out[start..start + HEADER_LEN].copy_from_slice(&header);
         Ok(link)
     }
+}
+
+/// The header of a batch with this `body`, and its link. The caller checked
+/// that the batch is within a `u32`.
+pub(super) fn header_of(
+    info: &BatchInfo,
+    body: &[u8],
+    queue_fields: bool,
+) -> ([u8; HEADER_LEN], Link) {
+    let mut header = [0; HEADER_LEN];
+    header[..4].copy_from_slice(&MAGIC);
+    header[at::VERSION] = HEADER_VERSION;
+    header[at::FLAGS] = if queue_fields { FLAG_QUEUE_FIELDS } else { 0 };
+    put(&mut header, at::HEADER_LEN, &64_u16.to_le_bytes());
+    let batch_len = u32::try_from(HEADER_LEN + body.len()).unwrap_or(u32::MAX);
+    put(&mut header, at::BATCH_LEN, &batch_len.to_le_bytes());
+    put(
+        &mut header,
+        at::BODY_CRC,
+        &crc32c::crc32c(body).to_le_bytes(),
+    );
+    put(
+        &mut header,
+        at::PARTITION_UID,
+        &info.partition_uid.to_le_bytes(),
+    );
+    let link = set_position(&mut header, info.base_offset, info.term, info.prev_link);
+    (header, link)
 }
 
 /// Writes a batch's position in its partition into its header, recomputes
@@ -157,6 +203,16 @@ pub fn set_position(
     let crc = header_crc(header);
     put(header, at::HEADER_CRC, &crc.to_le_bytes());
     Link::of_header(header)
+}
+
+/// Says in a batch's header whether every batch before it is durable (ADR
+/// 0017). [`set_position`] has to follow, which computes the checksum.
+pub const fn set_synced_before(header: &mut [u8; HEADER_LEN], synced: bool) {
+    if synced {
+        header[at::FLAGS] |= FLAG_SYNCED_BEFORE;
+    } else {
+        header[at::FLAGS] &= !FLAG_SYNCED_BEFORE;
+    }
 }
 
 /// Marks a whole, checked batch as timestamped by the node at `wall_ms`:
@@ -193,11 +249,11 @@ pub fn set_log_append_time(batch: &mut [u8], wall_ms: i64) {
     put(header, at::HEADER_CRC, &header_crc.to_le_bytes());
 }
 
-fn put<const N: usize>(block: &mut [u8; N], at: usize, bytes: &[u8]) {
+pub(super) fn put<const N: usize>(block: &mut [u8; N], at: usize, bytes: &[u8]) {
     block[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-fn write_body_fixed(out: &mut Vec<u8>, info: &BatchInfo, count: i32) {
+pub(super) fn write_body_fixed(out: &mut Vec<u8>, info: &BatchInfo, count: i32) {
     let before = out.len();
     out.extend_from_slice(&info.attributes.get().to_be_bytes());
     out.extend_from_slice(&info.last_offset_delta.to_be_bytes());

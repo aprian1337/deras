@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 366">
+  <path class="dash" d="M60 34L60 360"/>
+  <path class="dash" d="M300 34L300 360"/>
+  <rect class="night" x="8" y="0" width="104" height="34" rx="8"/>
+  <text class="b inv" x="60" y="21.8" text-anchor="middle">Consumer</text>
+  <rect class="night" x="248" y="0" width="104" height="34" rx="8"/>
+  <text class="b inv" x="300" y="21.8" text-anchor="middle">Queue</text>
+  <path class="flow" d="M298 70L71 70"/>
+  <path class="tip" d="M64 70L71 66L71 74Z"/>
+  <text class="s" x="180" y="63" text-anchor="middle">message 7, first try</text>
+  <rect class="water" x="0" y="82" width="120" height="36" rx="8"/>
+  <text class="s" x="60" y="104.5" text-anchor="middle">does the work</text>
+  <path class="flow" d="M62 144L289 144"/>
+  <path class="tip" d="M296 144L289 148L289 140Z"/>
+  <text class="s" x="180" y="137" text-anchor="middle">ack 7</text>
+  <rect class="done" x="214" y="156" width="172" height="36" rx="8"/>
+  <text x="300" y="178.8" text-anchor="middle">7 is done, on disk</text>
+  <path class="flow hot" d="M300 218L160 218"/>
+  <path class="flow hot" d="M147 213L157 223M147 223L157 213"/>
+  <text class="s" x="116" y="211" text-anchor="middle">done</text>
+  <text class="s hot" x="72" y="240">connection breaks</text>
+  <path class="flow" d="M62 276L289 276"/>
+  <path class="tip" d="M296 276L289 280L289 272Z"/>
+  <text class="s" x="180" y="269" text-anchor="middle">ack 7 again, on a new connection</text>
+  <path class="flow" d="M298 312L71 312"/>
+  <path class="tip" d="M64 312L71 308L71 316Z"/>
+  <text class="s" x="180" y="305" text-anchor="middle">done</text>
+  <rect class="mark" x="0" y="324" width="120" height="36" rx="8"/>
+  <text class="b on" x="60" y="346.8" text-anchor="middle">Done once</text>
+</svg>

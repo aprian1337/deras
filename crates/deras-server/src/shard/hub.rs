@@ -23,14 +23,20 @@ use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use deras_io::compio::CompioFs;
-use deras_io::{Fs, SeededRng};
+use deras_io::{Fs, Instant, SeededRng};
+use deras_proto::error::ErrorCode;
 use deras_proto::{PartitionUid, ShardId};
 
 use super::Clock;
-use crate::conn::{AdminDone, AdminRequest, CallRef, Completion, Session, Target, Work, WorkOp};
+use crate::ahead::{self, Ahead};
+use crate::conn::{
+    AdminDone, AdminRequest, CallRef, Completion, OUTPUT_HIGH_WATER, Session, Target, Work, WorkOp,
+};
 use crate::engine::admin::{self, Shards};
-use crate::engine::{self, DataOp, Done, Failure, Meta, OpenPartition, Partitions, Pool, View};
+use crate::engine::{
+    self, Budget, Burial, DataConfig, DataOp, Done, Expired, Failure, Meta, OpenPartition,
+    Partitions, Pool, StreamView, View,
+};
 use crate::log;
 use crate::ring::{Lane, Port};
 use crate::shutdown::first;
@@ -82,6 +88,10 @@ pub(crate) enum Control {
         partition: PartitionUid,
         failure: Failure,
     },
+    Share {
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    },
     Publish(Arc<View>),
 }
 
@@ -102,7 +112,11 @@ pub(crate) struct Hub {
     index: usize,
     ring: Ring,
     clock: Clock,
+    /// How far the partitions' clock is ahead of the connections'.
+    ahead: Arc<Ahead>,
     pool: Pool,
+    /// What this shard's connections took in and partitions did not write.
+    unwritten: Budget,
     view: RefCell<Arc<View>>,
     /// Answered calls in flight to each shard, at most a ring's capacity.
     outstanding: Box<[Cell<usize>]>,
@@ -112,7 +126,44 @@ pub(crate) struct Hub {
     mailboxes: RefCell<Mailboxes>,
     /// Reused to answer work refused while a session's work is taken.
     refused: RefCell<Vec<(CallRef, Completion)>>,
+    /// Dead letters on their way to their streams.
+    burials: RefCell<Burials>,
     max_jobs: usize,
+}
+
+/// Dead letters on their way, each at its number.
+#[derive(Default)]
+struct Burials(Vec<Option<Burial>>);
+
+impl Burials {
+    /// Keeps `burial` and returns whom its answer goes to.
+    fn add(&mut self, burial: Burial) -> ConnId {
+        let free = self.0.iter().position(Option::is_none);
+        let number = free.unwrap_or_else(|| {
+            self.0.push(None);
+            self.0.len() - 1
+        });
+        self.0[number] = Some(burial);
+        ConnId {
+            index: ConnId::BURIALS,
+            generation: u32::try_from(number).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn take(&mut self, conn: ConnId) -> Option<Burial> {
+        self.0.get_mut(conn.generation as usize)?.take()
+    }
+}
+
+impl ConnId {
+    /// Whoever nobody answers.
+    const NOBODY: Self = Self {
+        index: u32::MAX - 1,
+        generation: 0,
+    };
+    /// The index that says that the answer is not for a connection, but for
+    /// the dead letter whose number is the generation.
+    const BURIALS: u32 = u32::MAX;
 }
 
 impl core::fmt::Debug for Hub {
@@ -123,12 +174,27 @@ impl core::fmt::Debug for Hub {
     }
 }
 
+/// Whether the shard's partitions are being closed for good.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stopping {
+    /// They are served.
+    #[default]
+    No,
+    /// The storage task closes them next.
+    Asked,
+    /// They are closed, and this many could not be.
+    Done(usize),
+}
+
 /// The storage task's queues.
 #[derive(Default)]
 struct Storage {
     ops: RefCell<VecDeque<(DataOp, Reply)>>,
     controls: RefCell<VecDeque<(Control, AckTo)>>,
     waker: RefCell<Option<Waker>>,
+    stop: Cell<Stopping>,
+    /// Woken once the partitions are closed.
+    stopped: RefCell<Option<Waker>>,
 }
 
 impl Storage {
@@ -139,7 +205,9 @@ impl Storage {
     }
 
     fn is_empty(&self) -> bool {
-        self.ops.borrow().is_empty() && self.controls.borrow().is_empty()
+        self.ops.borrow().is_empty()
+            && self.controls.borrow().is_empty()
+            && self.stop.get() != Stopping::Asked
     }
 }
 
@@ -231,6 +299,16 @@ impl Acks {
     }
 }
 
+#[cfg(test)]
+impl Hub {
+    /// Refuses the oldest change that waits for the metadata task.
+    pub(super) async fn refuse_admin(&self) {
+        let (_, reply) = self.admin.pop().await;
+        let failure = Failure::busy("refused by the test");
+        self.answer(reply, Completion::Admin(AdminDone::Failed(failure)));
+    }
+}
+
 /// The answers waiting for each open connection.
 #[derive(Default)]
 struct Mailboxes {
@@ -262,17 +340,19 @@ impl Hub {
     /// The hub of shard `ring.shard()`, routing by `view`.
     pub(crate) fn new(
         ring: Ring,
-        clock: Clock,
+        (clock, ahead): (Clock, Arc<Ahead>),
         pool: Pool,
         view: Arc<View>,
-        max_jobs: usize,
+        limits: &DataConfig,
     ) -> Self {
         let outstanding = (0..ring.shards()).map(|_| Cell::new(0)).collect();
         Self {
             index: ring.shard(),
             ring,
             clock,
+            ahead,
             pool,
+            unwritten: Budget::new(limits.max_unwritten_bytes),
             view: RefCell::new(view),
             outstanding,
             storage: Storage::default(),
@@ -280,13 +360,26 @@ impl Hub {
             acks: Acks::default(),
             mailboxes: RefCell::default(),
             refused: RefCell::default(),
-            max_jobs,
+            burials: RefCell::default(),
+            max_jobs: limits.max_jobs,
         }
+    }
+
+    /// The time the partitions go by, and the date.
+    fn partition_time(&self) -> (Instant, i64) {
+        let by = self.ahead.by();
+        (ahead::later(self.clock.now(), by), super::wall_ms(by))
     }
 
     /// The buffers this shard's sessions and partitions share.
     pub(crate) const fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// Counts what this shard's connections took in and partitions did not
+    /// write yet.
+    pub(crate) const fn unwritten(&self) -> &Budget {
+        &self.unwritten
     }
 
     /// The view this shard routes by now.
@@ -371,7 +464,9 @@ impl Hub {
         if new_view {
             session.set_view(self.view());
         }
-        loop {
+        // What is left is delivered once this is sent, so a client that
+        // reads slowly has its answers wait once, not twice.
+        while out.len() < OUTPUT_HIGH_WATER {
             let next = self
                 .mailboxes
                 .borrow_mut()
@@ -413,29 +508,24 @@ impl Hub {
             call: work.call,
         };
         match (work.target, work.op) {
-            (Target::Shard(shard), WorkOp::Data(op)) => {
+            (Target::Shard(shard), WorkOp::Data(mut op)) => {
+                if let DataOp::Watch { until, .. } = &mut op {
+                    *until = ahead::later(*until, self.ahead.by());
+                }
                 let to = usize::from(shard.get());
                 let refused = if to == self.index {
                     self.queue_data(op, reply).err()
                 } else {
                     self.forward_data(to, op, reply).err()
                 };
-                let done = refused?.refused(Partitions::<CompioFs, Reply>::busy())?;
+                let done = refused?.refused(engine::busy())?;
                 Some((work.call, Completion::Data(done)))
             }
-            (_, WorkOp::Admin(request)) => {
-                let refused = if self.index == 0 {
-                    self.queue_admin(request, reply).is_err()
-                } else {
-                    self.forward(0, true, Box::new(Envelope::Admin { reply, request }))
-                        .is_err()
-                };
-                refused.then(|| {
-                    let failure =
-                        Failure::busy("the metadata shard has as many changes queued as it takes");
-                    (work.call, Completion::Admin(AdminDone::Failed(failure)))
-                })
-            }
+            (_, WorkOp::Admin(request)) => self.route_admin(request, reply).is_err().then(|| {
+                let failure =
+                    Failure::busy("the metadata shard has as many changes queued as it takes");
+                (work.call, Completion::Admin(AdminDone::Failed(failure)))
+            }),
             // Sessions send data work to the shard that serves it.
             (Target::Meta, WorkOp::Data(_)) => None,
         }
@@ -445,12 +535,13 @@ impl Hub {
     fn queue_data(&self, op: DataOp, reply: Reply) -> Result<(), DataOp> {
         let mut ops = self.storage.ops.borrow_mut();
         // Work that ends or credits other work is never refused, but a
-        // client could send credits without end: past twice the queue,
-        // those are dropped.
+        // client could send credits, or settlements that need no answer,
+        // without end: past twice the queue, those are dropped.
         let full = if op.refusable() {
             ops.len() >= self.max_jobs
         } else {
-            matches!(op, DataOp::Credit { .. }) && ops.len() >= 2 * self.max_jobs
+            matches!(op, DataOp::Credit { .. } | DataOp::Settle(_))
+                && ops.len() >= 2 * self.max_jobs
         };
         if full {
             return Err(op);
@@ -459,6 +550,15 @@ impl Hub {
         drop(ops);
         self.storage.wake();
         Ok(())
+    }
+
+    /// Sends a change to the metadata shard, unless its queue is full.
+    fn route_admin(&self, request: AdminRequest, reply: Reply) -> Result<(), ()> {
+        if self.index == 0 {
+            return self.queue_admin(request, reply).map_err(drop);
+        }
+        let envelope = Box::new(Envelope::Admin { reply, request });
+        self.forward(0, true, envelope).map_err(drop)
     }
 
     fn queue_admin(&self, request: AdminRequest, reply: Reply) -> Result<(), AdminRequest> {
@@ -526,7 +626,74 @@ impl Hub {
         );
     }
 
+    /// Brings a dead letter to its stream, on whichever shard.
+    fn bury(&self, mut burial: Burial) {
+        let batch = core::mem::take(&mut burial.batch);
+        let to = burial.to;
+        let route = self.view.borrow().route(to).map(|route| route.shard);
+        let conn = self.burials.borrow_mut().add(burial);
+        let reply = Reply {
+            shard: self.index,
+            conn,
+            call: CallRef::NONE,
+        };
+        let claim = self.unwritten.claim(batch.capacity());
+        let op = DataOp::bury(to, batch, claim);
+        let sent = match route.map(|shard| usize::from(shard.get())) {
+            Some(to) if to == self.index => self.queue_data(op, reply),
+            Some(to) => self.forward_data(to, op, reply),
+            None => {
+                self.buried(conn, Some(Failure::unknown(to)));
+                return;
+            }
+        };
+        if sent.is_err() {
+            let busy =
+                Failure::busy("the shard of the dead-letter stream has as much to do as it takes");
+            self.buried(conn, Some(busy));
+        }
+    }
+
+    /// Has the metadata shard delete a consumer group that was idle for long
+    /// enough. If it cannot now, the group asks again.
+    fn expire(&self, expired: &Expired) {
+        let Some(request) = expired.delete(&self.view()) else {
+            return;
+        };
+        log::line(&format!(
+            "deleting consumer group {}: it had no member for as long as its expire_after_ms says",
+            expired.subscription
+        ));
+        let reply = Reply {
+            shard: self.index,
+            conn: ConnId::NOBODY,
+            call: CallRef::NONE,
+        };
+        let _ = self.route_admin(request, reply);
+    }
+
+    /// Tells the partition a dead letter is of whether it is written.
+    fn buried(&self, conn: ConnId, refused: Option<Failure>) {
+        let burial = self.burials.borrow_mut().take(conn);
+        if let Some(burial) = burial {
+            let reply = Reply {
+                shard: self.index,
+                conn,
+                call: CallRef::NONE,
+            };
+            // Never refused.
+            let _ = self.queue_data(burial.done(refused), reply);
+        }
+    }
+
     fn deliver_local(&self, conn: ConnId, call: CallRef, completion: Completion) {
+        if conn.index == ConnId::BURIALS {
+            if let Completion::Data(Done::Produced(done)) = &completion {
+                self.buried(conn, done.failure.clone());
+            }
+            self.recycle(completion);
+            return;
+        }
         let mut mailboxes = self.mailboxes.borrow_mut();
         if let Some(mailbox) = mailboxes.get(conn) {
             mailbox.done.push_back((call, completion));
@@ -545,9 +712,25 @@ impl Hub {
             Completion::Data(Done::Read(read)) => self.pool.give(read.data),
             Completion::Data(Done::Pushed(push)) => self.pool.give(push.data),
             Completion::Data(Done::Produced(produced)) => self.pool.give(produced.batches),
-            Completion::Data(Done::Watched { .. } | Done::Subscribed(_) | Done::Ended(_))
-            | Completion::Admin(_) => {}
+            Completion::Data(Done::Handed(handed)) => self.pool.give(handed.data),
+            Completion::Data(_) | Completion::Admin(_) => {}
         }
+    }
+
+    /// Closes every partition of the shard, once what was asked of them
+    /// before is done, and returns how many could not be closed. What is
+    /// asked later is refused.
+    pub(crate) async fn stop(&self) -> usize {
+        self.storage.stop.set(Stopping::Asked);
+        self.storage.wake();
+        poll_fn(|cx| {
+            if let Stopping::Done(failed) = self.storage.stop.get() {
+                return Poll::Ready(failed);
+            }
+            *self.storage.stopped.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
     }
 
     /// Takes in what the other shards send, for as long as the shard runs.
@@ -570,7 +753,7 @@ impl Hub {
         match envelope {
             Envelope::Data { reply, op } => {
                 if let Err(op) = self.queue_data(op, reply)
-                    && let Some(done) = op.refused(Partitions::<CompioFs, Reply>::busy())
+                    && let Some(done) = op.refused(engine::busy())
                 {
                     self.answer(reply, Completion::Data(done));
                 }
@@ -630,7 +813,7 @@ impl Hub {
 
 /// Runs this shard's partitions: the work its sessions and the other
 /// shards send, and the changes the metadata task asks for.
-pub(crate) async fn storage(hub: Rc<Hub>, mut data: Partitions<CompioFs, Reply>) {
+pub(crate) async fn storage<S: Fs + Clone>(hub: Rc<Hub>, mut data: Partitions<S, Reply>) {
     loop {
         loop {
             let next = hub.storage.controls.borrow_mut().pop_front();
@@ -647,44 +830,88 @@ pub(crate) async fn storage(hub: Rc<Hub>, mut data: Partitions<CompioFs, Reply>)
                 break;
             };
             if let Err((op, reply)) = data.submit(op, reply)
-                && let Some(done) = op.refused(Partitions::<CompioFs, Reply>::busy())
+                && let Some(done) = op.refused(engine::busy())
             {
                 hub.answer(reply, Completion::Data(done));
             }
         }
-        let now = hub.clock.now();
+        let by = hub.ahead.by();
+        let (now, wall_ms) = hub.partition_time();
+        if hub.storage.stop.get() == Stopping::Asked {
+            // Boxed, so that the task is not as large as this one step.
+            let failure = shutting_down();
+            let failed = Box::pin(data.stop(&failure, now, wall_ms)).await;
+            hub.storage.stop.set(Stopping::Done(failed));
+            if let Some(waker) = hub.storage.stopped.borrow_mut().take() {
+                waker.wake();
+            }
+        }
         if data.has_work(now) {
-            data.step(now, super::wall_ms()).await;
+            data.step(now, wall_ms).await;
         }
         answer_all(&hub, &mut data);
-        if !hub.storage.is_empty() || data.has_work(hub.clock.now()) {
+        hub.ahead.follow(hub.index, by);
+        if !hub.storage.is_empty() || data.has_work(hub.partition_time().0) {
             // A step that finds everything in memory finishes without
             // waiting, so the task lets the shard's others run before the
             // next round.
             super::yield_now().await;
         } else {
             let more = poll_fn(|cx| {
-                if hub.storage.is_empty() {
+                if hub.storage.is_empty() && !hub.ahead.moved(hub.index, by, cx.waker()) {
                     *hub.storage.waker.borrow_mut() = Some(cx.waker().clone());
                     Poll::Pending
                 } else {
                     Poll::Ready(())
                 }
             });
-            match data.next_deadline() {
+            let deadline = data.next_deadline();
+            let more = first(more, data.resumable());
+            match deadline {
                 Some(at) => {
-                    let _ = first(more, compio::time::sleep_until(hub.clock.to_std(at))).await;
+                    let at = hub.clock.to_std(ahead::earlier(at, by));
+                    let _ = first(more, compio::time::sleep_until(at)).await;
                 }
-                None => more.await,
+                None => {
+                    let _ = more.await;
+                }
             }
         }
     }
 }
 
-fn answer_all(hub: &Hub, data: &mut Partitions<CompioFs, Reply>) {
+/// What a request gets that comes to a partition closed for good.
+fn shutting_down() -> Failure {
+    Failure::new(
+        ErrorCode::SHUTTING_DOWN,
+        "the node is stopping; connect again once it runs",
+    )
+}
+
+/// Logs what was found on the disk: a warning where data is or may be lost,
+/// and a plain line where a crash was cleaned up after.
+pub(super) fn log_notices<S: Fs + Clone>(data: &mut Partitions<S, Reply>) {
+    for notice in data.take_notices() {
+        if notice.is_warning() {
+            log::warn(&notice.to_string());
+        } else {
+            log::line(&notice.to_string());
+        }
+    }
+}
+
+fn answer_all<S: Fs + Clone>(hub: &Hub, data: &mut Partitions<S, Reply>) {
     for (reply, done) in data.take_done() {
         hub.answer(reply, Completion::Data(done));
     }
+    let burials: Vec<_> = data.take_burials().collect();
+    for burial in burials {
+        hub.bury(burial);
+    }
+    for expired in data.take_expired() {
+        hub.expire(&expired);
+    }
+    log_notices(data);
     for event in data.take_space_events() {
         log_space(&event);
     }
@@ -707,16 +934,17 @@ fn space_line(event: &deras_storage::SpaceEvent) -> String {
     }
 }
 
-async fn apply(
+async fn apply<S: Fs + Clone>(
     hub: &Hub,
-    data: &mut Partitions<CompioFs, Reply>,
+    data: &mut Partitions<S, Reply>,
     control: Control,
 ) -> Option<Failure> {
-    let now = hub.clock.now();
+    let (now, wall_ms) = hub.partition_time();
     match control {
+        Control::Open(_) if hub.storage.stop.get() != Stopping::No => Some(shutting_down()),
         Control::Open(partition) => {
             let uid = partition.uid;
-            match data.open(partition, super::wall_ms(), now).await {
+            match data.open(partition, wall_ms, now).await {
                 Ok(()) => None,
                 Err(e) => {
                     log::line(&format!("cannot open partition {uid}: {e}"));
@@ -728,8 +956,19 @@ async fn apply(
             data.close(partition, &failure, now).await;
             None
         }
+        Control::Share { partition, stream } => {
+            let shared = data.share(partition, &stream, now, wall_ms);
+            let failure = shared.await.err();
+            if let Some(failure) = &failure {
+                log::warn(&format!(
+                    "partition {partition} does not follow its subscriptions: {}",
+                    failure.message
+                ));
+            }
+            failure
+        }
         Control::Publish(view) => {
-            data.update_streams(|uid| view.route(uid).map(|route| &route.stream));
+            data.update_streams(|uid| view.route(uid).map(|route| &route.stream), now);
             hub.publish(view);
             None
         }
@@ -744,19 +983,22 @@ pub(crate) async fn open_partitions<S: Fs + Clone>(
 ) -> Result<(), String> {
     for partition in partitions {
         let uid = partition.uid;
-        data.open(partition, super::wall_ms(), hub.clock.now())
+        let (now, wall_ms) = hub.partition_time();
+        data.open(partition, wall_ms, now)
             .await
             .map_err(|e| format!("cannot open partition {uid}: {e}"))?;
+        log_notices(data);
     }
     Ok(())
 }
 
 /// Makes the node's changes, one at a time, on shard 0.
-pub(crate) async fn metadata(hub: Rc<Hub>, mut meta: Meta<CompioFs>, mut rng: SeededRng) {
+pub(crate) async fn metadata<S: Fs + Clone>(hub: Rc<Hub>, mut meta: Meta<S>, mut rng: SeededRng) {
     loop {
         let (request, reply) = hub.admin.pop().await;
         let mut shards = RingShards { hub: &hub };
-        let done = admin::run(&mut meta, &request, &mut rng, super::wall_ms(), &mut shards).await;
+        let (_, wall_ms) = hub.partition_time();
+        let done = admin::run(&mut meta, &request, &mut rng, wall_ms, &mut shards).await;
         hub.pool.give(request.meta);
         hub.answer(reply, Completion::Admin(done));
     }
@@ -819,6 +1061,16 @@ impl Shards for RingShards<'_> {
                 failure.message
             ));
         }
+    }
+
+    async fn share(
+        &mut self,
+        shard: ShardId,
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    ) -> Result<(), Failure> {
+        let to = usize::from(shard.get());
+        self.one(to, Control::Share { partition, stream }).await
     }
 
     async fn publish(&mut self, view: Arc<View>) {

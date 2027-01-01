@@ -1,16 +1,24 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::num::NonZeroU16;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use deras_io::Instant;
+use deras_io::SeededRng;
+use deras_io::mem::{MemFs, block_on};
+use deras_meta::{Catalog, Change, CreateStream, Explicit, Plan, ShardMap, StreamSettings};
 use deras_proto::api::ApiKey;
-use deras_proto::{Offset, PartitionUid, ShardId};
+use deras_proto::error::ErrorCode;
+use deras_proto::{Offset, PartitionUid, ShardId, StreamUid};
+use deras_storage::LogConfig;
 
 use super::*;
 use crate::conn::{Limits, Node};
-use crate::engine::SubscriptionId;
+
+use crate::engine::{
+    CommitOp, OpenPartition, PartitionView, Published, StreamView, SubscriptionId,
+};
 use crate::ring;
 
 const P: PartitionUid = PartitionUid::new(7);
@@ -21,10 +29,13 @@ fn hubs(shards: usize, capacity: usize, max_jobs: usize) -> Vec<Hub> {
         .map(|port| {
             Hub::new(
                 port,
-                Clock::new(),
-                Pool::new(4, 1024),
+                (Clock::new(), Arc::new(Ahead::new(Duration::ZERO, 1))),
+                Pool::own(),
                 Arc::default(),
-                max_jobs,
+                &DataConfig {
+                    max_jobs,
+                    ..DataConfig::small()
+                },
             )
         })
         .collect()
@@ -61,6 +72,16 @@ fn mail(hub: &Hub, conn: ConnId) -> usize {
     mailboxes.slots[conn.index as usize].done.len()
 }
 
+fn node() -> Node {
+    Node {
+        version: "0.0.0",
+        shard: ShardId::new(0),
+        port: 7400,
+        shard_ports: vec![7401],
+        limits: Limits::default(),
+    }
+}
+
 #[test]
 fn a_full_queue_refuses_work_and_drops_credits_past_twice_its_size() {
     let hub = hubs(1, 32, 4).remove(0);
@@ -84,6 +105,7 @@ fn the_admin_queue_holds_its_limit() {
     let hub = hubs(1, 32, 4).remove(0);
     let (conn, _) = hub.open();
     let request = || AdminRequest {
+        only: None,
         api_key: ApiKey::CREATE_STREAM,
         api_version: 0,
         meta: Vec::new(),
@@ -127,13 +149,7 @@ fn an_answer_for_a_closed_connection_never_reaches_the_next_one() {
 fn a_session_is_handed_each_new_view_once() {
     let hub = hubs(1, 32, 4).remove(0);
     let (conn, number) = hub.open();
-    let node = Rc::new(Node {
-        version: "0.0.0",
-        shard: ShardId::new(0),
-        port: 7400,
-        shard_ports: vec![7401],
-        limits: Limits::default(),
-    });
+    let node = Rc::new(node());
     let mut session = Session::open(
         node,
         hub.view(),
@@ -173,6 +189,34 @@ fn answered_calls_free_their_room_on_the_ring() {
 }
 
 #[test]
+fn who_nobody_answers_is_no_dead_letter() {
+    assert_ne!(ConnId::NOBODY.index, ConnId::BURIALS);
+}
+
+/// Whatever has an answer is counted, or the answer comes for nothing.
+#[test]
+fn a_commit_is_answered_across_shards() {
+    let [here, there] = &hubs(2, 2, 8)[..] else {
+        unreachable!("two were asked for");
+    };
+    let commit = CommitOp {
+        partition: P,
+        subscription: deras_proto::SubscriptionUid::new(1),
+        epoch: 1,
+        offset: 1,
+    };
+    let (conn, _) = here.open();
+    here.forward_data(1, DataOp::Commit(commit), reply(0, conn))
+        .unwrap();
+    assert_eq!(here.outstanding[1].get(), 1);
+    there.answer(reply(0, conn), Completion::Data(Done::Committed(Ok(1))));
+    let (lane, from, envelope) = here.ring.try_recv().expect("the answer came back");
+    here.take(lane, from, *envelope);
+    assert_eq!(here.outstanding[1].get(), 0);
+    assert_eq!(mail(here, conn), 1);
+}
+
+#[test]
 fn a_full_disk_is_logged_as_a_warning_and_its_return_as_a_plain_line() {
     let mut guard = deras_storage::SpaceGuard::new(
         std::path::Path::new("/data"),
@@ -193,4 +237,96 @@ fn a_full_disk_is_logged_as_a_warning_and_its_return_as_a_plain_line() {
         .expect("writes resume");
     let line = space_line(&resumed);
     assert!(line.starts_with("the disk holding /data has"), "{line}");
+}
+
+#[test]
+fn a_connection_is_handed_no_more_answers_than_it_can_send_at_once() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let (conn, number) = hub.open();
+    let mut session = Session::open(Rc::new(node()), hub.view(), number, "", hub.clock.now());
+    for _ in 0..3 {
+        let done = Completion::Data(Done::Watched { fired: false });
+        hub.deliver_local(conn, CallRef::NONE, done);
+    }
+    let mut out = vec![0; OUTPUT_HIGH_WATER];
+    hub.deliver(conn, &mut session, &mut out);
+    assert_eq!(mail(&hub, conn), 3, "the output is sent first");
+    out.pop();
+    hub.deliver(conn, &mut session, &mut out);
+    assert_eq!(mail(&hub, conn), 0);
+}
+
+#[test]
+fn dead_letters_go_to_the_shard_of_their_stream() {
+    let hubs = hubs(2, 32, 4);
+    let burial = |to: PartitionUid| Burial {
+        from: P,
+        subscription: deras_proto::SubscriptionUid::new(1),
+        offsets: vec![3],
+        to,
+        batch: vec![0; 8],
+    };
+    let mut catalog = Catalog::new(deras_meta::Limits::DEFAULT);
+    let mut request = CreateStream::new("orders", vec!["orders.>"]);
+    request.partitions = 2;
+    let Plan::Write(change) = catalog
+        .plan_create(&request, &mut SeededRng::new(7))
+        .unwrap()
+    else {
+        panic!("a new stream is written");
+    };
+    let uid = change.stream();
+    catalog.apply(&change).unwrap();
+    catalog.apply(&Change::Commit { uid }).unwrap();
+    let shards = ShardMap::build(NonZeroU16::new(2).unwrap(), catalog.streams());
+    let view = View::build(1, catalog.streams(), &shards, &mut Published::default());
+    let partitions = &view.named("orders").unwrap().partitions;
+    let to = [0, 1].map(|shard| {
+        let on = |p: &&PartitionView| p.shard == ShardId::new(shard);
+        partitions.iter().find(on).unwrap().uid
+    });
+    hubs[0].publish(Arc::new(view));
+    // To this shard itself, over the ring, and nowhere, which comes back.
+    hubs[0].bury(burial(to[0]));
+    assert_eq!(hubs[0].storage.ops.borrow().len(), 1);
+    hubs[0].bury(burial(to[1]));
+    assert_eq!(hubs[0].storage.ops.borrow().len(), 1);
+    assert_eq!(hubs[0].burials.borrow().0.iter().flatten().count(), 2);
+    hubs[0].bury(burial(P));
+    assert_eq!(hubs[0].storage.ops.borrow().len(), 2, "it was not written");
+    assert_eq!(hubs[0].burials.borrow().0.iter().flatten().count(), 2);
+}
+
+#[test]
+fn a_shard_that_stops_opens_no_more_partitions() {
+    let hub = hubs(1, 32, 4).remove(0);
+    let mut data = Partitions::new(MemFs::new(), DataConfig::small()).unwrap();
+    let mut open = || {
+        let stream = StreamView {
+            uid: StreamUid::new(1),
+            name: "orders".into(),
+            epoch: 1,
+            subjects: Vec::new(),
+            explicit: Explicit::default(),
+            settings: StreamSettings::default(),
+            limits: Arc::default(),
+            partitions: Vec::new(),
+            subscriptions: Vec::new(),
+            dead_letters: Vec::new(),
+        };
+        let partition = OpenPartition {
+            uid: P,
+            dir: "p".into(),
+            log: LogConfig::DEFAULT,
+            stream: Arc::new(stream),
+            offsets: Arc::default(),
+        };
+        block_on(apply(&hub, &mut data, Control::Open(partition))).unwrap()
+    };
+    let missing = open();
+    assert_eq!(missing.code, ErrorCode::STORAGE_ERROR, "it has no files");
+    for stop in [Stopping::Asked, Stopping::Done(0)] {
+        hub.storage.stop.set(stop);
+        assert_eq!(open().code, ErrorCode::SHUTTING_DOWN, "{stop:?}");
+    }
 }

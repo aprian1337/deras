@@ -8,7 +8,10 @@ use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Poll, Waker};
+
+use futures_util::task::AtomicWaker;
 
 /// A shard-local flag that, once set, wakes every task waiting on it.
 #[derive(Clone, Debug, Default)]
@@ -18,6 +21,35 @@ pub(crate) struct Shutdown(Rc<Inner>);
 struct Inner {
     triggered: Cell<bool>,
     waiters: RefCell<Waiters>,
+}
+
+/// Asks shards on other threads to stop, as SIGTERM does for a process.
+#[derive(Debug, Default)]
+pub(crate) struct StopFlag {
+    asked: AtomicBool,
+    waker: AtomicWaker,
+}
+
+impl StopFlag {
+    pub(crate) fn stop(&self) {
+        self.asked.store(true, Ordering::Release);
+        self.waker.wake();
+    }
+
+    /// Resolves once [`stop`](Self::stop) was called. One task waits at a
+    /// time.
+    pub(crate) async fn asked(&self) {
+        poll_fn(|cx| {
+            // Registered before the look, so a stop in between wakes it.
+            self.waker.register(cx.waker());
+            if self.asked.load(Ordering::Acquire) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
 }
 
 /// One slot per pending [`Shutdown::wait`], freed when that future is

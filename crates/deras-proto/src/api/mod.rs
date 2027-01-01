@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The messages of the native protocol's M1 APIs (ADR 0007), one type per
+//! The messages of the native protocol's APIs (ADR 0007), one type per
 //! message and version, and the version table the handshake announces.
 //!
 //! A message is the `meta` section of a frame. Its fixed fields come first,
@@ -42,34 +42,55 @@ use crate::wire::{self, EnumShape, Field, FieldShape, Reader, Shape, VariantShap
 
 pub use crate::wire::{Iter, List};
 
+#[cfg(test)]
+mod errors_page;
 mod fetch;
+mod group;
 mod handshake;
 mod metadata;
 mod produce;
 mod producer;
 #[cfg(test)]
 mod reference;
+mod share;
 mod stream;
 mod subscribe;
 #[cfg(test)]
 mod tests;
 
 pub use fetch::{FetchPartition, FetchPartitionResponse, FetchRequest, FetchResponse, Position};
+pub use group::{
+    CommitRequest, CommitResponse, GroupHeartbeatRequest, GroupHeartbeatResponse, GroupRead,
+    JoinGroupPush, JoinGroupRequest, JoinGroupResponse, OwnedPartition, SeekSubscriptionRequest,
+    SeekSubscriptionResponse,
+};
 pub use handshake::{HelloRequest, HelloResponse, PingRequest, PingResponse};
 pub use metadata::{
     MetadataRequest, MetadataResponse, NodeInfo, PartitionMetadata, StreamMetadata,
 };
 pub use produce::{
-    Acks, ProducePartition, ProducePartitionResponse, ProduceRequest, ProduceResponse,
+    Acks, ExpectOf, Expectation, ProducePartition, ProducePartitionResponse, ProduceRequest,
+    ProduceResponse,
 };
 pub use producer::{
     InitProducerIdRequest, InitProducerIdResponse, ProducerEpoch, ProducerId, ProducerIdentity,
     Sequence,
 };
+pub use share::{
+    AlterSubscriptionRequest, AlterSubscriptionResponse, ConsumePush, ConsumeRequest,
+    ConsumeResponse, ConsumerCapacity, ConsumerPlace, CreateSubscriptionRequest,
+    CreateSubscriptionResponse, DeleteSubscriptionRequest, DeleteSubscriptionResponse, Delivery,
+    DescribeSubscriptionRequest, DescribeSubscriptionResponse, GroupMember,
+    ListSubscriptionsRequest, ListSubscriptionsResponse, OffsetRange, PurgeSubscriptionRequest,
+    PurgeSubscriptionResponse, SettleRequest, SettleResponse, Settlement, SubscriptionDescription,
+    SubscriptionMode, SubscriptionPartition, SubscriptionStart, SubscriptionSummary,
+    SubscriptionTrouble, Verdict,
+};
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
     CreateStreamRequest, CreateStreamResponse, DeleteStreamRequest, DeleteStreamResponse,
-    DescribeStreamRequest, DescribeStreamResponse, PartitionInfo, StreamDescription, StreamRef,
+    DescribeStreamRequest, DescribeStreamResponse, PartitionInfo, PurgeStreamRequest,
+    PurgeStreamResponse, StreamDescription, StreamRef,
 };
 pub use subscribe::{CreditRequest, Credits, SubscribePush, SubscribeRequest, SubscribeResponse};
 
@@ -122,6 +143,32 @@ api_keys! {
     CREDIT = 11, "Credit";
     /// Issues or bumps an idempotent producer's identity.
     INIT_PRODUCER_ID = 12, "InitProducerId";
+    /// Creates a subscription.
+    CREATE_SUBSCRIPTION = 13, "CreateSubscription";
+    /// Changes a subscription's configuration or filter.
+    ALTER_SUBSCRIPTION = 14, "AlterSubscription";
+    /// Deletes a subscription.
+    DELETE_SUBSCRIPTION = 15, "DeleteSubscription";
+    /// One subscription, its configuration, and where it stands.
+    DESCRIBE_SUBSCRIPTION = 16, "DescribeSubscription";
+    /// The subscriptions of a stream.
+    LIST_SUBSCRIPTIONS = 17, "ListSubscriptions";
+    /// Takes messages of a subscription one by one.
+    CONSUME = 18, "Consume";
+    /// Says how the work on them went.
+    SETTLE = 19, "Settle";
+    /// Drops messages of a subscription that are not done.
+    PURGE_SUBSCRIPTION = 20, "PurgeSubscription";
+    /// Joins a consumer group and learns which partitions to read.
+    JOIN_GROUP = 21, "JoinGroup";
+    /// Says that a member of a group is there, and what it holds.
+    GROUP_HEARTBEAT = 22, "GroupHeartbeat";
+    /// Commits how far a consumer group got on a partition.
+    COMMIT = 23, "Commit";
+    /// Has a consumer group read on from another point.
+    SEEK_SUBSCRIPTION = 24, "SeekSubscription";
+    /// Removes messages of a stream's partition.
+    PURGE_STREAM = 25, "PurgeStream";
 }
 
 impl ApiKey {
@@ -175,6 +222,19 @@ pub const SUPPORTED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::SUBSCRIBE, 0, 0),
     ApiVersions::new(ApiKey::CREDIT, 0, 0),
     ApiVersions::new(ApiKey::INIT_PRODUCER_ID, 0, 0),
+    ApiVersions::new(ApiKey::CREATE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::ALTER_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DELETE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DESCRIBE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::LIST_SUBSCRIPTIONS, 0, 0),
+    ApiVersions::new(ApiKey::CONSUME, 0, 0),
+    ApiVersions::new(ApiKey::SETTLE, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::JOIN_GROUP, 0, 0),
+    ApiVersions::new(ApiKey::GROUP_HEARTBEAT, 0, 0),
+    ApiVersions::new(ApiKey::COMMIT, 0, 0),
+    ApiVersions::new(ApiKey::SEEK_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_STREAM, 0, 0),
 ];
 
 impl ApiVersions {
@@ -427,10 +487,12 @@ impl<'a> Status<'a> {
         }
     }
 
-    fn write_tags(&self, out: &mut Vec<u8>) {
+    /// Writes the count of tagged fields, of which `more` follow, and those
+    /// of the status.
+    fn write_tags(&self, more: usize, out: &mut Vec<u8>) {
         let count =
             usize::from(self.retry_after_ms.is_some()) + usize::from(self.shard_hint.is_some());
-        wire::put_len(out, count);
+        wire::put_len(out, count + more);
         if let Some(ms) = self.retry_after_ms {
             wire::put_varint(out, TAG_RETRY_AFTER_MS);
             wire::put_len(out, wire::varint_len(u64::from(ms)));
@@ -461,6 +523,7 @@ impl<'a> Field<'a> for Status<'a> {
                 wire: Wire::Option(&Wire::Str),
             },
         ],
+        tagged: &[],
     });
 
     fn read(r: &mut Reader<'a>, _field: &'static str) -> Result<Self, MessageError> {
@@ -536,7 +599,7 @@ impl<'a> ErrorResponse<'a> {
     /// Appends the encoded response to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         self.status.write(out);
-        self.status.write_tags(out);
+        self.status.write_tags(0, out);
     }
 }
 
@@ -562,6 +625,17 @@ fn read_tags<'a>(
         }
     }
     Ok(())
+}
+
+/// Writes a tagged field, whose value takes less than 128 bytes.
+fn write_tag<'a, T: Field<'a>>(tag: u64, value: &T, out: &mut Vec<u8>) {
+    wire::put_varint(out, tag);
+    let len_at = out.len();
+    out.push(0);
+    value.write(out);
+    let len = out.len() - len_at - 1;
+    debug_assert!(len < 128, "a longer value needs a longer length");
+    out[len_at] = u8::try_from(len).unwrap_or(0) & 0x7f;
 }
 
 /// One message of one API version: the `meta` of a request, response, or
@@ -635,6 +709,136 @@ macro_rules! message {
         }
         $crate::api::message!(@impl Response, $api, $name<$lt>, status);
     };
+    (
+        $(#[doc = $doc:literal])*
+        request $api:ident pub struct $name:ident<$lt:lifetime> { $($fixed:tt)* }
+        tagged { $($tagged:tt)* }
+    ) => {
+        $crate::api::message!(@tagged Request, $api, [$($doc)*], $name, [<$lt>], $lt, { $($fixed)* }, { $($tagged)* }, []);
+    };
+    (
+        $(#[doc = $doc:literal])*
+        request $api:ident pub struct $name:ident { $($fixed:tt)* }
+        tagged { $($tagged:tt)* }
+    ) => {
+        $crate::api::message!(@tagged Request, $api, [$($doc)*], $name, [], 'de, { $($fixed)* }, { $($tagged)* }, []);
+    };
+    (
+        $(#[doc = $doc:literal])*
+        push $api:ident pub struct $name:ident<$lt:lifetime> { $($fixed:tt)* }
+        tagged { $($tagged:tt)* }
+    ) => {
+        $crate::api::message!(@tagged Push, $api, [$($doc)*], $name, [<$lt>], $lt, { $($fixed)* }, { $($tagged)* }, []);
+    };
+    (
+        $(#[doc = $doc:literal])*
+        response $api:ident pub struct $name:ident<$lt:lifetime> { $($fixed:tt)* }
+        tagged { $($tagged:tt)* }
+    ) => {
+        $crate::api::message!(@tagged Response, $api, [$($doc)*], $name, [<$lt>], $lt, {
+            /// Success, or the error and its hints.
+            pub status: $crate::api::Status<$lt>,
+            $($fixed)*
+        }, { $($tagged)* }, [status]);
+    };
+    // A message with tagged fields of its own, which take no byte unless they
+    // are there.
+    (@tagged $kind:ident, $api:ident, [$($doc:literal)*], $name:ident, [$($of:tt)*], $lt:lifetime,
+        { $( $(#[doc = $fdoc:literal])* pub $field:ident: $ty:ty, )* },
+        { $( $tag:literal => $(#[doc = $tdoc:literal])* pub $tagged:ident: $tty:ty, )* },
+        [$($status:ident)?]
+    ) => {
+        $(#[doc = $doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub struct $name $($of)* {
+            $( $(#[doc = $fdoc])* pub $field: $ty, )*
+            $( $(#[doc = $tdoc])* pub $tagged: Option<$tty>, )*
+        }
+
+        impl $($of)* $name $($of)* {
+            /// A value with every field that is always there, in the order they
+            /// are encoded.
+            #[must_use]
+            pub const fn new($( $field: $ty ),*) -> Self {
+                Self { $( $field, )* $( $tagged: None, )* }
+            }
+        }
+
+        impl<$lt> $crate::wire::Field<$lt> for $name $($of)* {
+            const WIRE: $crate::wire::Wire = $crate::wire::Wire::Struct(&$crate::wire::Shape {
+                name: stringify!($name),
+                doc: concat!($($doc, "\n",)*),
+                fields: &[$(
+                    $crate::wire::FieldShape {
+                        name: stringify!($field),
+                        doc: concat!($($fdoc, "\n",)*),
+                        wire: <$ty as $crate::wire::Field<$lt>>::WIRE,
+                    },
+                )*],
+                tagged: &[$(
+                    ($tag, $crate::wire::FieldShape {
+                        name: stringify!($tagged),
+                        doc: concat!($($tdoc, "\n",)*),
+                        wire: <$tty as $crate::wire::Field<$lt>>::WIRE,
+                    }),
+                )*],
+            });
+
+            fn read(
+                r: &mut $crate::wire::Reader<$lt>,
+                _field: &'static str,
+            ) -> Result<Self, $crate::api::MessageError> {
+                Ok(Self::new($(
+                    <$ty as $crate::wire::Field<$lt>>::read(
+                        r,
+                        concat!(stringify!($name), ".", stringify!($field)),
+                    )?,
+                )*))
+            }
+
+            fn write(&self, out: &mut Vec<u8>) {
+                $( $crate::wire::Field::write(&self.$field, out); )*
+            }
+        }
+
+        impl<$lt> $crate::api::Message<$lt> for $name $($of)* {
+            const API_KEY: $crate::api::ApiKey = $crate::api::ApiKey::$api;
+            const API_VERSION: u16 = 0;
+            const KIND: $crate::frame::Kind = $crate::frame::Kind::$kind;
+
+            fn decode(meta: &$lt [u8]) -> Result<Self, $crate::api::MessageError> {
+                let mut r = $crate::wire::Reader::new(meta);
+                let mut message = <Self as $crate::wire::Field<$lt>>::read(&mut r, "")?;
+                $crate::api::read_tags(&mut r, |tag, value| match tag {
+                    $( $tag => {
+                        let field = concat!(stringify!($name), ".", stringify!($tagged));
+                        message.$tagged = Some(<$tty as $crate::wire::Field<$lt>>::read(value, field)?);
+                        Ok(true)
+                    } )*
+                    $( _ if message.$status.read_tag(tag, value)? => Ok(true), )?
+                    _ => Ok(false),
+                })?;
+                r.finish("message")?;
+                Ok(message)
+            }
+
+            fn encode(&self, out: &mut Vec<u8>) {
+                $crate::wire::Field::write(self, out);
+                let count = 0 $( + usize::from(self.$tagged.is_some()) )*;
+                $crate::api::message!(@write_count [$($status)?], self, count, out);
+                $( if let Some(value) = &self.$tagged {
+                    $crate::api::write_tag($tag, value, out);
+                } )*
+            }
+        }
+    };
+    (@write_count [], $self:ident, $count:ident, $out:ident) => {
+        $crate::wire::put_len($out, $count);
+    };
+    (@write_count [$status:ident], $self:ident, $count:ident, $out:ident) => {
+        $self.$status.write_tags($count, $out);
+    };
     (@impl $kind:ident, $api:ident, $name:ident $(<$lt:lifetime>)?, $tags:ident) => {
         $crate::api::message!(@trait $kind, $api, $name $(<$lt>)?, [$($lt)?], $tags);
     };
@@ -674,7 +878,7 @@ macro_rules! message {
         $crate::api::read_tags(&mut $r, |_, _| Ok(false))?;
     };
     (@write_tags status, $self:ident, $out:ident) => {
-        $self.status.write_tags($out);
+        $self.status.write_tags(0, $out);
     };
     (@write_tags untagged, $self:ident, $out:ident) => {
         // No tagged fields in this version.
@@ -890,11 +1094,11 @@ macro_rules! dispatch {
         /// A push of any API, as a client receives it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[non_exhaustive]
-        pub enum Push {
+        pub enum Push<'a> {
             $( #[doc = concat!("A `", stringify!($pvariant), "` push.")] $pvariant($pty), )*
         }
 
-        impl Push {
+        impl<'a> Push<'a> {
             /// Decodes a push's `meta` by the frame's `api_key` and
             /// `api_version`.
             ///
@@ -902,11 +1106,11 @@ macro_rules! dispatch {
             ///
             /// [`MessageError`] if the API or version is not known, the API
             /// has no push, or the message is malformed.
-            pub fn decode(api_key: ApiKey, api_version: u16, meta: &[u8]) -> Result<Self, MessageError> {
+            pub fn decode(api_key: ApiKey, api_version: u16, meta: &'a [u8]) -> Result<Self, MessageError> {
                 ApiVersions::check(api_key, api_version)?;
                 $(
-                    if api_key == <$pty as Message<'_>>::API_KEY {
-                        return <$pty as Message<'_>>::decode(meta).map(Self::$pvariant);
+                    if api_key == <$pty as Message<'a>>::API_KEY {
+                        return <$pty as Message<'a>>::decode(meta).map(Self::$pvariant);
                     }
                 )*
                 Err(MessageError::NoSuchMessage { api_key, kind: Kind::Push })
@@ -947,6 +1151,19 @@ dispatch! {
         Subscribe(SubscribeRequest<'a>),
         Credit(CreditRequest),
         InitProducerId(InitProducerIdRequest<'a>),
+        CreateSubscription(CreateSubscriptionRequest<'a>),
+        AlterSubscription(AlterSubscriptionRequest<'a>),
+        DeleteSubscription(DeleteSubscriptionRequest<'a>),
+        DescribeSubscription(DescribeSubscriptionRequest<'a>),
+        ListSubscriptions(ListSubscriptionsRequest<'a>),
+        Consume(ConsumeRequest),
+        Settle(SettleRequest<'a>),
+        PurgeSubscription(PurgeSubscriptionRequest),
+        JoinGroup(JoinGroupRequest<'a>),
+        GroupHeartbeat(GroupHeartbeatRequest<'a>),
+        Commit(CommitRequest),
+        SeekSubscription(SeekSubscriptionRequest),
+        PurgeStream(PurgeStreamRequest<'a>),
     }
     responses {
         Hello(HelloResponse<'a>),
@@ -960,21 +1177,36 @@ dispatch! {
         Fetch(FetchResponse<'a>),
         Subscribe(SubscribeResponse<'a>),
         InitProducerId(InitProducerIdResponse<'a>),
+        CreateSubscription(CreateSubscriptionResponse<'a>),
+        AlterSubscription(AlterSubscriptionResponse<'a>),
+        DeleteSubscription(DeleteSubscriptionResponse<'a>),
+        DescribeSubscription(DescribeSubscriptionResponse<'a>),
+        ListSubscriptions(ListSubscriptionsResponse<'a>),
+        Consume(ConsumeResponse<'a>),
+        Settle(SettleResponse<'a>),
+        PurgeSubscription(PurgeSubscriptionResponse<'a>),
+        JoinGroup(JoinGroupResponse<'a>),
+        GroupHeartbeat(GroupHeartbeatResponse<'a>),
+        Commit(CommitResponse<'a>),
+        SeekSubscription(SeekSubscriptionResponse<'a>),
+        PurgeStream(PurgeStreamResponse<'a>),
     }
     pushes {
         Subscribe(SubscribePush),
+        Consume(ConsumePush<'a>),
+        JoinGroup(JoinGroupPush<'a>),
     }
 }
 
 impl Request<'_> {
     /// Whether the request may set `no_reply`: only `Produce` with
-    /// `acks=none` and `Credit` (ADR 0007). A server refuses the flag on
-    /// any other request.
+    /// `acks=none`, `Credit` and `Settle` (ADR 0007). A server refuses the
+    /// flag on any other request.
     #[must_use]
     pub const fn allows_no_reply(&self) -> bool {
         match self {
             Self::Produce(produce) => matches!(produce.acks, Acks::None),
-            Self::Credit(_) => true,
+            Self::Credit(_) | Self::Settle(_) => true,
             Self::Hello(_)
             | Self::Ping(_)
             | Self::Metadata(_)
@@ -984,7 +1216,19 @@ impl Request<'_> {
             | Self::DescribeStream(_)
             | Self::Fetch(_)
             | Self::Subscribe(_)
-            | Self::InitProducerId(_) => false,
+            | Self::InitProducerId(_)
+            | Self::CreateSubscription(_)
+            | Self::AlterSubscription(_)
+            | Self::DeleteSubscription(_)
+            | Self::DescribeSubscription(_)
+            | Self::ListSubscriptions(_)
+            | Self::Consume(_)
+            | Self::PurgeSubscription(_)
+            | Self::JoinGroup(_)
+            | Self::GroupHeartbeat(_)
+            | Self::Commit(_)
+            | Self::SeekSubscription(_)
+            | Self::PurgeStream(_) => false,
         }
     }
 }

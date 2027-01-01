@@ -33,7 +33,7 @@ impl Command {
     /// The words that name the command, for messages.
     const fn name(self) -> &'static str {
         match self {
-            Self::Run => "deras-server",
+            Self::Run => "start",
             Self::Validate => "config validate",
             Self::Show { .. } => "config show",
             Self::Reference => "config reference",
@@ -90,7 +90,7 @@ const OTHER_FLAGS: [&str; 7] = [
 ];
 
 /// Points at the help text, for fixes that cannot be more specific.
-const SEE_HELP: &str = "run `deras-server --help` to see every command and option";
+const SEE_HELP: &str = "run `deras start --help` to see every command and option";
 
 /// The config commands, for messages and suggestions.
 const CONFIG_COMMANDS: [&str; 3] = ["validate", "show", "reference"];
@@ -99,7 +99,8 @@ const CONFIG_COMMANDS: [&str; 3] = ["validate", "show", "reference"];
 const USE_CONFIG: &str = "use `config validate`, `config show`, or `config reference`";
 
 impl Args {
-    /// Parses the arguments after the program name.
+    /// Parses the arguments after the program name: `start`, which may be
+    /// left out, or `config` and its command, then options.
     ///
     /// `--help` and `--version` win over anything else on the line, so asking
     /// for help with a broken command line still shows the help. Otherwise
@@ -109,7 +110,9 @@ impl Args {
         let mut parser = Parser::default();
         let mut args = args.into_iter().peekable();
         let mut command = Command::Run;
-        if args.peek().map(String::as_str) == Some("config") {
+        if args.peek().map(String::as_str) == Some("start") {
+            args.next();
+        } else if args.peek().map(String::as_str) == Some("config") {
             args.next();
             match args.next().as_deref() {
                 Some("validate") => command = Command::Validate,
@@ -161,7 +164,7 @@ impl Parser {
     fn arg(&mut self, arg: &str, rest: &mut impl Iterator<Item = String>) {
         if !arg.starts_with('-') || arg == "-" {
             let fix = if arg == "config" {
-                "put `config` first, as in `deras-server config validate --config deras.toml`"
+                "put `config` first, as in `deras config validate --config deras.toml`"
             } else {
                 SEE_HELP
             };
@@ -304,7 +307,7 @@ fn check(args: &Args, effective: bool, output: bool) -> Option<Diagnostic> {
         return misplaced(
             "--effective",
             "`config show`",
-            "remove it, or run `deras-server config show --effective`",
+            "remove it, or run `deras config show --effective`",
         );
     }
     if output && !matches!(command, Command::Validate | Command::Show { .. }) {
@@ -347,10 +350,10 @@ pub(crate) fn usage(painter: Painter) -> String {
     let _ = writeln!(out, "{}", heading("Usage:"));
     let mut forms = Table::new().style(0, Style::Literal);
     for form in [
-        "deras-server [options]",
-        "deras-server config validate [options]",
-        "deras-server config show [--effective] [options]",
-        "deras-server config reference",
+        "deras start [options]",
+        "deras config validate [options]",
+        "deras config show [--effective] [options]",
+        "deras config reference",
     ] {
         forms.row([form]);
     }
@@ -359,15 +362,12 @@ pub(crate) fn usage(painter: Painter) -> String {
     let _ = writeln!(out, "\n{}", heading("Examples:"));
     let mut examples = Table::new().style(0, Style::Literal);
     for (command, what) in [
-        ("deras-server --data-dir /var/lib/deras", "start a node"),
+        ("deras start --data-dir /var/lib/deras", "start a node"),
         (
-            "deras-server config validate --config deras.toml",
+            "deras config validate --config deras.toml",
             "check without starting",
         ),
-        (
-            "deras-server config show --effective",
-            "list values and sources",
-        ),
+        ("deras config show --effective", "list values and sources"),
     ] {
         examples.row([command, what]);
     }
@@ -456,6 +456,8 @@ mod tests {
     fn runs_the_node_by_default() {
         let args = parse(&[]).unwrap();
         assert_eq!(args.command, Command::Run);
+        assert_eq!(command(&["start"]), Command::Run);
+        assert!(error(&["start", "start"]).contains("unexpected argument `start`"));
         assert_eq!(args.config, None);
         assert!(args.flags.is_empty());
         assert_eq!(args.color, ColorChoice::Auto);
@@ -586,15 +588,15 @@ mod tests {
         ");
         insta::assert_snapshot!(error(&["--bogus=1"]), @"
         error: unknown option `--bogus`
-          fix: run `deras-server --help` to see every command and option
+          fix: run `deras start --help` to see every command and option
         ");
         insta::assert_snapshot!(error(&["-x"]), @"
         error: unknown option `-x`
-          fix: run `deras-server --help` to see every command and option
+          fix: run `deras start --help` to see every command and option
         ");
         insta::assert_snapshot!(error(&["serve"]), @"
         error: unexpected argument `serve`
-          fix: run `deras-server --help` to see every command and option
+          fix: run `deras start --help` to see every command and option
         ");
         insta::assert_snapshot!(error(&["--shards", "1", "--shards=2"]), @"
         error: --shards is given more than once
@@ -609,12 +611,12 @@ mod tests {
           fix: give it once
         ");
         insta::assert_snapshot!(error(&["--effective"]), @"
-        error: --effective goes with `config show`, not `deras-server`
-          fix: remove it, or run `deras-server config show --effective`
+        error: --effective goes with `config show`, not `start`
+          fix: remove it, or run `deras config show --effective`
         ");
         insta::assert_snapshot!(error(&["config", "validate", "--effective"]), @"
         error: --effective goes with `config show`, not `config validate`
-          fix: remove it, or run `deras-server config show --effective`
+          fix: remove it, or run `deras config show --effective`
         ");
         insta::assert_snapshot!(error(&["config"]), @"
         error: `config` needs a command
@@ -638,10 +640,10 @@ mod tests {
         ");
         insta::assert_snapshot!(error(&["--shards", "2", "config"]), @"
         error: unexpected argument `config`
-          fix: put `config` first, as in `deras-server config validate --config deras.toml`
+          fix: put `config` first, as in `deras config validate --config deras.toml`
         ");
         insta::assert_snapshot!(error(&["--output", "json"]), @"
-        error: --output goes with `config validate` and `config show`, not `deras-server`
+        error: --output goes with `config validate` and `config show`, not `start`
           fix: remove it
         ");
         insta::assert_snapshot!(error(&["config", "show", "--output", "yaml"]), @"
@@ -670,7 +672,7 @@ mod tests {
     fn the_first_problem_is_reported() {
         insta::assert_snapshot!(error(&["--bogus", "1", "serve"]), @"
         error: unknown option `--bogus`
-          fix: run `deras-server --help` to see every command and option
+          fix: run `deras start --help` to see every command and option
         ");
     }
 
@@ -707,15 +709,15 @@ mod tests {
         Runs a Deras node, or checks and prints its configuration without starting it.
 
         Usage:
-          deras-server [options]
-          deras-server config validate [options]
-          deras-server config show [--effective] [options]
-          deras-server config reference
+          deras start [options]
+          deras config validate [options]
+          deras config show [--effective] [options]
+          deras config reference
 
         Examples:
-          deras-server --data-dir /var/lib/deras            start a node
-          deras-server config validate --config deras.toml  check without starting
-          deras-server config show --effective              list values and sources
+          deras start --data-dir /var/lib/deras      start a node
+          deras config validate --config deras.toml  check without starting
+          deras config show --effective              list values and sources
 
         Options:
           --config PATH       TOML configuration file (also DERAS_CONFIG)

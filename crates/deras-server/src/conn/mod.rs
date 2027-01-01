@@ -32,9 +32,12 @@
 //! simulator in this repository; it is not a stable API.
 
 mod calls;
+mod consume;
 mod describe;
 #[cfg(test)]
 mod e2e;
+mod group;
+mod purge;
 #[cfg(test)]
 mod tests;
 
@@ -46,21 +49,23 @@ use std::time::Duration;
 use deras_core::subject::SubjectFilter;
 use deras_io::Instant;
 use deras_proto::api::{
-    Acks, ApiKey, ApiVersions, CreditRequest, DeleteStreamResponse, DescribeStreamRequest,
-    ErrorResponse, FetchPartitionResponse, FetchRequest, FetchResponse, HelloResponse,
-    InitProducerIdResponse, List, MetadataRequest, PingResponse, Position,
-    ProducePartitionResponse, ProduceRequest, ProduceResponse, ProducerIdentity, Request, Status,
-    SubscribePush, SubscribeRequest, SubscribeResponse,
+    Acks, ApiKey, ApiVersions, CreditRequest, DeleteStreamResponse, DeleteSubscriptionResponse,
+    DescribeStreamRequest, ErrorResponse, ExpectOf, FetchPartitionResponse, FetchRequest,
+    FetchResponse, HelloResponse, InitProducerIdResponse, List, MetadataRequest, PingResponse,
+    Position, ProducePartitionResponse, ProduceRequest, ProduceResponse, ProducerIdentity, Request,
+    Status, SubscribePush, SubscribeRequest, SubscribeResponse,
 };
+use deras_proto::batch;
 use deras_proto::error::ErrorCode;
 use deras_proto::frame::{
     self, DecodeError, Decoded, Flags, Frame, HEADER_LEN, Header, Kind, PREAMBLE, PREAMBLE_LEN,
     Preamble, RequestId,
 };
-use deras_proto::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid};
+use deras_proto::{ClusterId, NodeId, Offset, PartitionUid, ShardId, StreamUid, SubscriptionUid};
 
 use crate::engine::{
-    DataOp, Done, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp, SubscriptionId, View,
+    Budget, DataOp, Done, Expect, Failure, Pool, ProduceOp, ReadDone, ReadOp, SubscribeOp,
+    SubscriptionId, View, last_offset,
 };
 use calls::{Kind as CallKind, Part, Slots};
 
@@ -81,6 +86,19 @@ pub const SERVED: &[ApiVersions] = &[
     ApiVersions::new(ApiKey::SUBSCRIBE, 0, 0),
     ApiVersions::new(ApiKey::CREDIT, 0, 0),
     ApiVersions::new(ApiKey::INIT_PRODUCER_ID, 0, 0),
+    ApiVersions::new(ApiKey::CREATE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::ALTER_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DELETE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::DESCRIBE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::LIST_SUBSCRIPTIONS, 0, 0),
+    ApiVersions::new(ApiKey::CONSUME, 0, 0),
+    ApiVersions::new(ApiKey::SETTLE, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::JOIN_GROUP, 0, 0),
+    ApiVersions::new(ApiKey::GROUP_HEARTBEAT, 0, 0),
+    ApiVersions::new(ApiKey::COMMIT, 0, 0),
+    ApiVersions::new(ApiKey::SEEK_SUBSCRIPTION, 0, 0),
+    ApiVersions::new(ApiKey::PURGE_STREAM, 0, 0),
 ];
 
 /// The most streams one `Metadata` page may hold, so that a small request
@@ -184,12 +202,16 @@ pub enum Target {
 /// than an owned copy of every field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminRequest {
-    /// `CreateStream`, `AlterStream`, `DeleteStream` or `InitProducerId`.
+    /// `CreateStream`, `AlterStream`, `DeleteStream`, the same for a
+    /// subscription, or `InitProducerId`.
     pub api_key: ApiKey,
     /// The API's version.
     pub api_version: u16,
     /// The request's `meta`.
     pub meta: Vec<u8>,
+    /// The subscription that the node itself deletes, and its epoch: it does
+    /// so only while the name is that of this one, unchanged.
+    pub only: Option<(SubscriptionUid, u64)>,
 }
 
 /// What a request needs done, and where.
@@ -219,7 +241,9 @@ pub struct Work {
 pub enum AdminDone {
     /// The stream exists as the view now shows it.
     Stream(StreamUid),
-    /// The stream is gone.
+    /// The subscription exists as the view now shows it.
+    Subscription(StreamUid, SubscriptionUid),
+    /// The stream or subscription is gone.
     Deleted,
     /// The producer's identity.
     Producer(ProducerIdentity),
@@ -262,6 +286,10 @@ pub struct Session {
     calls: Slots,
     work: Vec<Work>,
     pool: Pool,
+    /// Counts the batches taken in and not yet written.
+    unwritten: Budget,
+    /// How much the last read brought, as a guess at the next.
+    typical_read: usize,
     /// Reused to encode responses with a part per partition.
     produce_parts: Vec<ProducePartitionResponse<'static>>,
     fetch_parts: Vec<FetchPartitionResponse>,
@@ -292,6 +320,8 @@ impl Session {
             calls,
             work: Vec::new(),
             pool: Pool::own(),
+            unwritten: Budget::new(usize::MAX),
+            typical_read: 0,
             produce_parts: Vec::new(),
             fetch_parts: Vec::new(),
         }
@@ -364,6 +394,14 @@ impl Session {
         self
     }
 
+    /// Counts the batches it takes in against `unwritten` from now on. The
+    /// driver reads no more requests while that is spent.
+    #[must_use]
+    pub fn with_budget(mut self, unwritten: Budget) -> Self {
+        self.unwritten = unwritten;
+        self
+    }
+
     /// Handles what the client sent: `input` is everything received and not
     /// yet consumed. Answers go to the end of `out`.
     pub fn receive(&mut self, now: Instant, input: &[u8], out: &mut Vec<u8>) -> Progress {
@@ -412,8 +450,10 @@ impl Session {
 
     /// The node is stopping: answers each whole request in `input` with
     /// `shutting_down`, so the client knows to reconnect elsewhere, and ends
-    /// the session. Send the output, then close the connection. Requests in
-    /// flight are left to finish; [`end_all`](Self::end_all) ends them.
+    /// the session. Send the output, then close the connection. What waits for
+    /// new records, such as a subscription, ends too, since it would never
+    /// finish. Other requests in flight are left to finish;
+    /// [`end_all`](Self::end_all) ends them.
     pub fn drain(&mut self, input: &[u8], out: &mut Vec<u8>) {
         let mut rest = input;
         if matches!(self.phase, Phase::Hello | Phase::Ready) {
@@ -434,6 +474,14 @@ impl Session {
             }
         }
         self.phase = Phase::Closed;
+        for index in self.calls.idle_indexes() {
+            self.finish_with(
+                index,
+                ErrorCode::SHUTTING_DOWN,
+                "the node is stopping; reconnect",
+                out,
+            );
+        }
     }
 
     /// Ends every request in flight with `code` and `message`, and queues
@@ -503,6 +551,22 @@ impl Session {
                 }
                 self.pool.give(push.data);
             }
+            Completion::Data(Done::Consuming(result)) => self.consuming(index, result, out),
+            Completion::Data(Done::Handed(handed)) => self.handed(index, *handed, out),
+            Completion::Data(Done::Settled(done)) => {
+                let slot = self.calls.get(index);
+                match slot.kind {
+                    CallKind::Purge => consume::answer_purge(out, &slot.header, &done),
+                    _ => consume::answer_settle(out, &slot.header, &done),
+                }
+                self.release(index);
+            }
+            Completion::Data(Done::Joined(result)) => self.joined(index, result, out),
+            Completion::Data(Done::Assigned(assignment)) => self.assigned(index, &assignment, out),
+            Completion::Data(Done::Heard(result)) => self.heard(index, result, out),
+            Completion::Data(Done::Committed(result)) => self.committed(index, result, out),
+            Completion::Data(Done::Sought(result)) => self.sought(index, result, out),
+            Completion::Data(Done::Erased(result)) => self.erased(index, result, out),
             Completion::Data(Done::Ended(failure)) => {
                 let header = self.calls.get(index).header;
                 send_failure(out, &header, &failure);
@@ -518,8 +582,8 @@ impl Session {
             Completion::Data(Done::Read(read)) => self.pool.give(read.data),
             Completion::Data(Done::Pushed(push)) => self.pool.give(push.data),
             Completion::Data(Done::Produced(produced)) => self.pool.give(produced.batches),
-            Completion::Data(Done::Watched { .. } | Done::Subscribed(_) | Done::Ended(_))
-            | Completion::Admin(_) => {}
+            Completion::Data(Done::Handed(handed)) => self.pool.give(handed.data),
+            Completion::Data(_) | Completion::Admin(_) => {}
         }
     }
 
@@ -624,11 +688,13 @@ impl Session {
         let silent = match &request {
             Request::Produce(produce) => produce.acks == Acks::None,
             Request::Credit(_) => true,
+            // Either way, as the consumer likes.
+            Request::Settle(_) => !reply,
             _ => false,
         };
         if !reply && !silent {
-            // Only Produce with acks=none and Credit may set no_reply; the
-            // node refuses the flag on anything else by not running it.
+            // Only Produce with acks=none, Credit and Settle may set
+            // no_reply; the node refuses the flag on anything else by not running it.
             return;
         }
         if reply && silent {
@@ -650,19 +716,53 @@ impl Session {
             return;
         }
         let deadline = self.deadline(now, header.deadline_ms);
-        match request {
+        match &request {
+            Request::Produce(produce) => self.produce(header, produce, frame, deadline, out),
+            Request::Fetch(fetch) => self.fetch(now, header, fetch, deadline, out),
+            Request::Settle(settle) => self.settle(header, settle, reply, deadline, out),
+            Request::Credit(credit) => self.credit(credit),
             Request::Hello(_) => self.hello(now, header, out),
             Request::Ping(ping) => send(out, header, &PingResponse::new(Status::OK, ping.echo)),
-            Request::Metadata(metadata) => self.metadata(header, &metadata, out),
-            Request::DescribeStream(describe) => self.describe(header, &describe, out),
+            other => self.rarer(other, frame, deadline, out),
+        }
+    }
+
+    /// Handles the requests that a connection makes now and then, kept apart
+    /// so that the others stay small.
+    fn rarer(
+        &mut self,
+        request: &Request<'_>,
+        frame: &Frame<'_>,
+        deadline: Instant,
+        out: &mut Vec<u8>,
+    ) {
+        let header = &frame.header;
+        match request {
+            Request::Metadata(metadata) => self.metadata(header, metadata, out),
+            Request::DescribeStream(describe) => self.describe(header, describe, out),
             Request::CreateStream(_)
             | Request::AlterStream(_)
             | Request::DeleteStream(_)
+            | Request::CreateSubscription(_)
+            | Request::AlterSubscription(_)
+            | Request::DeleteSubscription(_)
             | Request::InitProducerId(_) => self.admin(header, frame.meta, deadline, out),
-            Request::Produce(produce) => self.produce(header, &produce, frame, deadline, out),
-            Request::Fetch(fetch) => self.fetch(now, header, &fetch, deadline, out),
-            Request::Subscribe(subscribe) => self.subscribe(header, &subscribe, deadline, out),
-            Request::Credit(credit) => self.credit(&credit),
+            Request::Subscribe(subscribe) => self.subscribe(header, subscribe, deadline, out),
+            Request::DescribeSubscription(describe) => {
+                describe::describe_subscription(out, header, describe, &self.view);
+            }
+            Request::ListSubscriptions(list) => {
+                describe::list_subscriptions(out, header, list, &self.view);
+            }
+            Request::Consume(consume) => self.consume(header, consume, deadline, out),
+            Request::PurgeSubscription(purge) => self.purge(header, purge, deadline, out),
+            Request::JoinGroup(join) => self.join(header, join, deadline, out),
+            Request::GroupHeartbeat(heartbeat) => {
+                self.heartbeat(header, heartbeat, deadline, out);
+            }
+            Request::Commit(commit) => self.commit(header, commit, deadline, out),
+            Request::SeekSubscription(seek) => self.seek(header, seek, deadline, out),
+            Request::PurgeStream(purge) => self.erase(header, purge, deadline, out),
             // Refused above: not in SERVED.
             _ => {}
         }
@@ -740,7 +840,7 @@ impl Session {
         let Some(index) = self.take_slot(header, CallKind::Admin, deadline, out) else {
             return;
         };
-        let mut copy = self.pool.take();
+        let mut copy = self.pool.take(meta.len());
         copy.extend_from_slice(meta);
         let slot = self.calls.get_mut(index);
         slot.outstanding = 1;
@@ -749,6 +849,7 @@ impl Session {
             call,
             target: Target::Meta,
             op: WorkOp::Admin(AdminRequest {
+                only: None,
                 api_key: header.api_key,
                 api_version: header.api_version,
                 meta: copy,
@@ -762,6 +863,12 @@ impl Session {
         match done {
             AdminDone::Failed(failure) => send_failure(out, &header, &failure),
             AdminDone::Stream(uid) => describe::answer_stream(out, &header, &self.view, uid),
+            AdminDone::Subscription(stream, uid) => {
+                describe::answer_subscription(out, &header, &self.view, stream, uid);
+            }
+            AdminDone::Deleted if header.api_key == ApiKey::DELETE_SUBSCRIPTION => {
+                send(out, &header, &DeleteSubscriptionResponse::new(Status::OK));
+            }
             AdminDone::Deleted => send(out, &header, &DeleteStreamResponse::new(Status::OK)),
             AdminDone::Producer(identity) => send(
                 out,
@@ -812,14 +919,20 @@ impl Session {
             };
             Some(index)
         };
+        let mut expect = request.expect.map(|expect| {
+            Box::new(Expect {
+                of_subject: expect.of == ExpectOf::Subject,
+                last: expect.last_offset,
+            })
+        });
         let mut batches = frame.batches();
         let mut forwarded = Forwarded::None;
         for (part, partition) in request.partitions.iter().enumerate() {
-            let mut buffer = self.pool.take();
-            for _ in 0..partition.batch_count {
-                if let Some(Ok(batch)) = batches.next() {
-                    buffer.extend_from_slice(batch);
-                }
+            let count = partition.batch_count as usize;
+            let len = batches.clone().take(count).flatten().map(<[u8]>::len).sum();
+            let mut buffer = self.pool.take(len);
+            for batch in batches.by_ref().take(count).flatten() {
+                buffer.extend_from_slice(batch);
             }
             let call = match index {
                 Some(index) => {
@@ -847,8 +960,11 @@ impl Session {
                 op: WorkOp::Data(DataOp::Produce(ProduceOp {
                     partition: partition.partition_uid,
                     acks: request.acks,
+                    claim: self.unwritten.claim(buffer.capacity()),
                     batches: buffer,
                     count: partition.batch_count,
+                    // One that expects something has one batch.
+                    expect: expect.take(),
                 })),
             });
         }
@@ -890,6 +1006,10 @@ impl Session {
             );
             self.produce_parts = parts;
         } else {
+            let failures = slot.parts.iter().filter_map(|part| part.failure.as_ref());
+            if let Some(ms) = failures.filter_map(|failure| failure.retry_after_ms).max() {
+                status = status.with_retry_after_ms(ms);
+            }
             let parts: Vec<_> = slot
                 .parts
                 .iter()
@@ -908,11 +1028,12 @@ impl Session {
                     )
                 })
                 .collect();
-            send(
-                out,
-                &header,
-                &ProduceResponse::new(status, List::new(&parts)),
-            );
+            let mut response = ProduceResponse::new(status, List::new(&parts));
+            // Only a produce of one batch expects an offset.
+            let first = slot.parts.first();
+            response.last_offset =
+                first.and_then(|part| last_offset(part.failure.as_ref(), part.base_offset));
+            send(out, &header, &response);
         }
         self.release(index);
     }
@@ -999,7 +1120,7 @@ impl Session {
                 position: part.position,
                 max_bytes: part.max.saturating_sub(held),
                 filter: filter.clone(),
-                out: self.pool.take(),
+                out: self.pool.take(self.typical_read),
             });
             self.work.push(Work {
                 call,
@@ -1022,6 +1143,7 @@ impl Session {
         done: ReadDone,
         out: &mut Vec<u8>,
     ) {
+        self.typical_read = done.data.len();
         let slot = self.calls.get_mut(index);
         // An answer from an earlier round of the fetch is stale.
         let part = slot.parts.get_mut(call.part as usize);
@@ -1031,6 +1153,18 @@ impl Session {
         };
         part.high_watermark = done.high_watermark;
         part.log_start_offset = done.log_start_offset;
+        let damaged = |failure: &Failure| failure.code == ErrorCode::DATA_DAMAGED;
+        if !part.data.is_empty() && done.failure.as_ref().is_some_and(damaged) {
+            // The fetch returns the batches before the damage, and the next
+            // one, which starts at it, learns of it.
+            part.full = true;
+            slot.outstanding = slot.outstanding.saturating_sub(1);
+            self.pool.give(done.data);
+            if self.calls.get(index).outstanding == 0 {
+                self.after_reads(now, index, out);
+            }
+            return;
+        }
         part.failure = done.failure;
         part.position = Position::Offset(done.next_offset);
         part.next_offset = done.next_offset;
@@ -1039,28 +1173,28 @@ impl Session {
         // round adds to it.
         if part.data.is_empty() {
             let empty = core::mem::replace(&mut part.data, done.data);
+            part.claim = done.claim;
             self.pool.give(empty);
         } else {
             // Only the first batch of a part may go past its limit: what a
             // later read brings beyond it waits for the next fetch.
             let mut total = part.data.len();
             let (bytes, _) = keep_within(&done.data, &mut total, part.max as usize);
-            match deras_proto::batch::decode(
-                &done.data[bytes..],
-                part.partition,
-                &deras_proto::batch::Limits::DEFAULT,
-            ) {
-                Ok(deras_proto::batch::Decoded::Batch(view, _)) => {
-                    part.next_offset = view.base_offset();
-                    part.position = Position::Offset(part.next_offset);
-                    part.data.extend_from_slice(&done.data[..bytes]);
-                    part.full = true;
-                }
-                // Nothing was left out, or the batch left out is one this
-                // node cannot read here: the read is returned whole, so that
-                // the fetch never skips a batch.
-                _ => part.data.extend_from_slice(&done.data),
-            }
+            let taken =
+                match batch::decode(&done.data[bytes..], part.partition, &batch::Limits::DEFAULT) {
+                    Ok(batch::Decoded::Batch(view, _)) => {
+                        part.next_offset = view.base_offset();
+                        part.position = Position::Offset(part.next_offset);
+                        part.full = true;
+                        &done.data[..bytes]
+                    }
+                    // Nothing was left out, or the batch left out is one this
+                    // node cannot read here: the read is returned whole, so that
+                    // the fetch never skips a batch.
+                    _ => &done.data[..],
+                };
+            part.data.extend_from_slice(taken);
+            part.claim.grow(taken.len());
             self.pool.give(done.data);
         }
         if self.calls.get(index).outstanding == 0 {
@@ -1180,6 +1314,13 @@ impl Session {
         let mut total = 0_usize;
         for part in &mut slot.parts {
             let (bytes, batches) = keep_within(&part.data, &mut total, max_bytes);
+            // The next fetch starts with the first batch left out.
+            if let Some(header) = part.data[bytes..].first_chunk()
+                && let Ok(left_out) =
+                    batch::decode_header(header, part.partition, &batch::Limits::DEFAULT)
+            {
+                part.next_offset = left_out.base_offset;
+            }
             part.data.truncate(bytes);
             part.batch_count = batches;
         }
@@ -1196,6 +1337,7 @@ impl Session {
                 part.high_watermark,
                 part.log_start_offset,
                 part.batch_count,
+                part.next_offset,
             )
         }));
         let data_len: usize = slot.parts.iter().map(|p| p.data.len()).sum();
@@ -1216,6 +1358,29 @@ impl Session {
         self.release(index);
     }
 
+    /// Whether this shard serves `partition`. If it does not, the client is
+    /// told where to go with a request that stays open.
+    fn is_here(&mut self, header: &Header, partition: PartitionUid, out: &mut Vec<u8>) -> bool {
+        let Some(route) = self.view.route(partition) else {
+            send_failure(out, header, &unknown_partition(partition));
+            return false;
+        };
+        let shard = route.shard;
+        if shard == self.node.shard {
+            return true;
+        }
+        self.message.clear();
+        let _ = write!(
+            self.message,
+            "partition {partition} is served by shard {}; send {} to that shard's port",
+            shard.get(),
+            header.api_key
+        );
+        let status = Status::error(ErrorCode::WRONG_SHARD, &self.message).with_shard_hint(shard);
+        status_only(out, header, status);
+        false
+    }
+
     fn subscribe(
         &mut self,
         header: &Header,
@@ -1223,22 +1388,7 @@ impl Session {
         deadline: Instant,
         out: &mut Vec<u8>,
     ) {
-        let Some(route) = self.view.route(request.partition_uid) else {
-            send_failure(out, header, &unknown_partition(request.partition_uid));
-            return;
-        };
-        let shard = route.shard;
-        if shard != self.node.shard {
-            self.message.clear();
-            let _ = write!(
-                self.message,
-                "partition {} is served by shard {}; subscribe on that shard's port",
-                request.partition_uid,
-                shard.get()
-            );
-            let status =
-                Status::error(ErrorCode::WRONG_SHARD, &self.message).with_shard_hint(shard);
-            status_only(out, header, status);
+        if !self.is_here(header, request.partition_uid, out) {
             return;
         }
         let filter = match request.filter.map(SubjectFilter::parse).transpose() {
@@ -1262,7 +1412,7 @@ impl Session {
         let call = slot.call_ref(0);
         self.work.push(Work {
             call,
-            target: Target::Shard(shard),
+            target: Target::Shard(self.node.shard),
             op: WorkOp::Data(DataOp::Subscribe(SubscribeOp {
                 partition: request.partition_uid,
                 id: subscription_id(self.id, index),
@@ -1270,6 +1420,9 @@ impl Session {
                 filter,
                 records: request.credit.records,
                 bytes: request.credit.bytes,
+                group: request
+                    .group
+                    .map(|read| (read.subscription_uid, read.epoch)),
             })),
         });
     }
@@ -1316,18 +1469,28 @@ impl Session {
     fn cancel(&mut self, header: &Header, out: &mut Vec<u8>) {
         // A request that already finished has nothing to cancel.
         if let Some(index) = self.calls.find_request(header.request_id) {
-            self.finish_with(
-                index,
-                ErrorCode::CANCELLED,
-                "the request was cancelled",
-                out,
-            );
+            // Whoever cancels is not at work on what it holds.
+            let why = (ErrorCode::CANCELLED, "the request was cancelled");
+            self.end(index, why, true, out);
         }
     }
 
     /// Ends the request in `index` with an error: answers it, and queues
     /// the work that frees what it holds on the shards.
     fn finish_with(&mut self, index: usize, code: ErrorCode, message: &str, out: &mut Vec<u8>) {
+        // A consumer that is cut off may still be at work on what it holds.
+        self.end(index, (code, message), false, out);
+    }
+
+    /// As [`finish_with`](Self::finish_with), and says whether a consumer
+    /// gives back what it holds.
+    fn end(
+        &mut self,
+        index: usize,
+        (code, message): (ErrorCode, &str),
+        releases: bool,
+        out: &mut Vec<u8>,
+    ) {
         let header = self.calls.get(index).header;
         error(out, &header, code, message);
         self.unwatch(index, None);
@@ -1341,6 +1504,8 @@ impl Session {
                 }),
             });
         }
+        self.leave(index, releases);
+        self.part(index);
         self.release(index);
     }
 
@@ -1418,6 +1583,12 @@ fn check_produce(
             "the request says its data holds {wanted} batches, but it holds {found}"
         );
         return Err((ErrorCode::INVALID_REQUEST, None));
+    }
+    if request.expect.is_some() && (request.partitions.len() != 1 || wanted != 1) {
+        return Err((
+            ErrorCode::INVALID_REQUEST,
+            Some("a produce that expects an offset has one batch, for one partition"),
+        ));
     }
     Ok(())
 }

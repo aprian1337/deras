@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+[deras]
+name=Deras
+baseurl=https://deras.aprian1337.dev/rpm/$basearch
+gpgkey=https://deras.aprian1337.dev/deras.asc
+gpgcheck=1
+repo_gpgcheck=1

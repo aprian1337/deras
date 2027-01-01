@@ -18,13 +18,14 @@ use std::io;
 use std::path::Path;
 
 use deras_io::mem::{MemFs, block_on};
-use deras_io::{File, Fs, Instant, OpenMode};
-use deras_proto::batch::{Attributes, Link};
+use deras_io::{DirectBuf, File, Fs, Instant, OpenMode};
+use deras_proto::batch::{self, Attributes, Link};
 use deras_proto::{Offset, PartitionUid, Term};
 use deras_storage::{
     AppendError, Corruption, FileKind, FsyncPolicy, IoBudget, LogConfig, PartitionLog,
     PendingAppends, Recovery, Retained, Retention, RetentionReason, SEAL_LEN, SEAL_MAGIC,
-    STATE_FILE_NAMES, SealError, StorageError, TailCache, file_name,
+    STATE_FILE_NAMES, SealError, SegmentCache, SegmentCacheConfig, SegmentCacheStats, StorageError,
+    TailCache, file_name,
 };
 use support::{PARTITION, partition_fs, produced, seal_trailer, segment_cache};
 
@@ -290,10 +291,84 @@ fn reads_at_the_tail_come_from_memory_and_older_ones_from_disk() {
     });
 }
 
-/// A segment opens its file for direct reads the first time a read needs
-/// it, and keeps the handle.
+/// Reading every batch beside other work brings the same bytes as waiting
+/// for the file does, a block at a time, and the cache counts what was read.
 #[test]
-fn each_segment_opens_for_direct_reads_once() {
+fn cold_reads_bring_what_reads_that_wait_do() {
+    const BLOCK: usize = 4096;
+    let fs = partition_fs();
+    let mut tail = TailCache::new(0);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut tail).await;
+        for i in 0..100 {
+            let mut batch = produced(1 + i % 3, 300, 0, 0);
+            log.append(&mut batch, T1, 0, &mut tail).await.unwrap();
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        assert!(log.segment_count() > 3);
+        let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
+
+        let mut config = SegmentCacheConfig::DEFAULT;
+        config.capacity_bytes = 160 * BLOCK;
+        (config.block_bytes, config.read_bytes) = (BLOCK, BLOCK);
+        config.read_ahead_bytes = 0;
+        let mut segments = SegmentCache::new(config).unwrap();
+        assert_eq!(segments.cold_reads(), 16, "a tenth is for new blocks");
+        let mut other = SegmentCache::new(config).unwrap();
+        let mut landing = DirectBuf::new(config.read_bytes);
+        let before = fs.stats();
+        let (mut out, mut next) = (Vec::new(), Offset::ZERO);
+        let (mut cold, mut lacked) = (0, false);
+        while next < log.committed_offset() {
+            let read = log
+                .read_or_cold(next, 1 << 20, &mut out, &mut tail, &mut segments)
+                .await
+                .unwrap();
+            match read {
+                Ok(read) => (next, lacked) = (read.next_offset, false),
+                Err(lacking) => {
+                    cold += 1;
+                    assert!(!lacked || cold <= 3, "what is in memory is read first");
+                    lacked = true;
+                    // A read that is cut short brings nothing, nor does one
+                    // for another cache, and both are made again.
+                    if cold == 1 {
+                        fs.faults().short_next_read(512);
+                    }
+                    let landed = lacking.run(landing).await;
+                    let cache = if cold == 2 { &mut other } else { &mut segments };
+                    cache.keep_cold(&landed);
+                    landing = landed.into_landing();
+                }
+            }
+        }
+        assert_eq!(out, all);
+        assert_eq!(other.stats(), SegmentCacheStats::default());
+        let (stats, files) = (segments.stats(), fs.stats());
+        assert_eq!(files.reads - before.reads, cold);
+        assert_eq!(stats.reads, cold - 2);
+        assert_eq!(stats.misses, cold - 2, "one block each");
+        let first = BLOCK as u64;
+        assert_eq!(
+            stats.read_bytes,
+            files.bytes_read - before.bytes_read - 512 - first
+        );
+
+        // A cache too small for reads beside each other waits for the file.
+        config.read_bytes = 32 * BLOCK;
+        let mut segments = SegmentCache::new(config).unwrap();
+        assert_eq!(segments.cold_reads(), 0);
+        let read = log
+            .read_or_cold(Offset::ZERO, 1, &mut out, &mut tail, &mut segments)
+            .await;
+        assert_eq!(read.unwrap().unwrap().count, 1);
+    });
+}
+
+/// A segment opens its file for direct I/O with its first append, or its
+/// first read if it is an old one, and keeps the handle.
+#[test]
+fn each_segment_opens_for_direct_io_once() {
     let fs = partition_fs();
     let mut tail = TailCache::new(0);
     block_on(async {
@@ -301,7 +376,11 @@ fn each_segment_opens_for_direct_reads_once() {
         let batches = fill(&mut log, 60, &mut tail).await;
         let bases = segment_bases(&fs).await;
         assert!(bases.len() >= 3, "{bases:?}");
-        assert_eq!(fs.stats().direct_opens, 0, "no read has needed one yet");
+        let opened = bases.len() as u64;
+        assert_eq!(fs.stats().direct_opens, opened, "by their appends");
+        log.close(&mut tail).await.unwrap();
+        let (mut log, _) = open(&fs, small(), &mut tail).await.unwrap();
+        assert_eq!(fs.stats().direct_opens, opened, "nothing has needed one");
         let mut segments = segment_cache(8);
         let mut out = Vec::new();
         for _ in 0..2 {
@@ -309,21 +388,17 @@ fn each_segment_opens_for_direct_reads_once() {
                 .await
                 .unwrap();
         }
-        assert_eq!(fs.stats().direct_opens, 1, "the oldest segment, once");
+        assert_eq!(fs.stats().direct_opens, opened + 1, "the oldest, once");
         let last = Offset::new(log.committed_offset().get() - 1);
         for _ in 0..2 {
             log.read(last, 1, &mut out, &mut tail, &mut segments)
                 .await
                 .unwrap();
         }
-        assert_eq!(fs.stats().direct_opens, 2, "the active segment, once");
+        assert_eq!(fs.stats().direct_opens, opened + 2, "the active, once");
         let all = read_all(&mut log, Offset::ZERO, &mut tail).await;
         assert_eq!(all, batches.concat());
-        assert_eq!(
-            fs.stats().direct_opens,
-            bases.len() as u64,
-            "every segment, once"
-        );
+        assert_eq!(fs.stats().direct_opens, 2 * opened, "every segment, once");
     });
 }
 
@@ -728,6 +803,160 @@ fn recovery_cuts_a_torn_tail_and_keeps_every_committed_batch() {
             "recovery syncs once"
         );
         assert_eq!(fs.stats().syncs, fs.stats().syncs);
+    });
+}
+
+/// Appends a batch for each size, all in one commit.
+async fn flush(
+    log: &mut PartitionLog<MemFs>,
+    sizes: &[usize],
+    cache: &mut TailCache,
+) -> Vec<(u64, Vec<u8>)> {
+    let mut batches = Vec::new();
+    for &size in sizes {
+        let mut batch = produced(1, size, 0, 0);
+        let at = log.append(&mut batch, T1, 0, cache).await.unwrap();
+        batches.push((u64::from(at.position.get()), batch));
+    }
+    log.commit(Instant::ZERO).await.unwrap();
+    batches
+}
+
+/// Flushes the batches of `flushes` one flush at a time, crashes, flips a
+/// bit in each of the batches `damaged`, and opens the log again. Returns
+/// the log, what recovery found, and the batches as they were.
+async fn damaged_past_the_point(
+    flushes: &[&[usize]],
+    damaged: &[usize],
+    cache: &mut TailCache,
+) -> (PartitionLog<MemFs>, Recovery, Vec<(u64, Vec<u8>)>) {
+    let fs = partition_fs();
+    let mut log = create(&fs, small(), cache).await;
+    let mut batches = Vec::new();
+    for sizes in flushes {
+        batches.extend(flush(&mut log, sizes, cache).await);
+    }
+    assert_eq!(
+        log.recovery_offset(),
+        Offset::ZERO,
+        "no point past the start"
+    );
+    assert_eq!(log.segment_count(), 1);
+    drop(log);
+    fs.crash();
+    for &i in damaged {
+        let (at, batch) = &batches[i];
+        let middle = at + batch.len() as u64 / 2;
+        assert!(fs.faults().flip_bit(&log_path(0, FileKind::Log), middle, 3));
+    }
+    let (log, recovery) = open(&fs, small(), cache).await.unwrap();
+    (log, recovery, batches)
+}
+
+/// A batch says in its header that all before it was synced, so a hole
+/// before it is damage: nothing after the hole is cut, and the hole is
+/// reported (ADR 0017).
+#[test]
+fn a_hole_before_a_later_flush_is_damage_and_not_the_end() {
+    // Batches of several blocks, and a flush with more than one batch.
+    let flushes: [&[usize]; 5] = [&[700], &[900], &[600, 800], &[1200], &[500, 400]];
+    // The batches hit, and the range of offsets reported.
+    let cases: [(&[usize], (u64, u64)); 7] = [
+        (&[0], (0, 1)),
+        (&[1], (1, 2)),
+        // The first of a flush, the second, and both.
+        (&[2], (2, 3)),
+        (&[3], (3, 4)),
+        (&[2, 3], (2, 4)),
+        // No index says where the batch between two holes belongs: one range
+        // holds it too.
+        (&[1, 3], (1, 4)),
+        (&[0, 1, 2, 3, 4], (0, 5)),
+    ];
+    let mut cache = TailCache::new(1 << 16);
+    for (hit, range) in cases {
+        block_on(async {
+            let (mut log, recovery, batches) =
+                damaged_past_the_point(&flushes, hit, &mut cache).await;
+            let recovered = recovery.active.unwrap();
+            assert_eq!(log.next_offset(), Offset::new(7), "{hit:?}: {recovered:?}");
+            assert_eq!(recovered.torn, None, "{hit:?}");
+            assert!(!recovered.index_rebuilt, "no point, so nothing to rebuild");
+            let found: Vec<_> = log
+                .damages()
+                .iter()
+                .map(|d| (d.first.get(), d.resume.get()))
+                .collect();
+            assert_eq!(found, [range], "{hit:?}");
+            for (i, (_, batch)) in batches.iter().enumerate() {
+                let mut out = Vec::new();
+                let read = log
+                    .read(
+                        Offset::new(i as u64),
+                        1,
+                        &mut out,
+                        &mut cache,
+                        &mut segment_cache(4),
+                    )
+                    .await;
+                if (range.0..range.1).contains(&(i as u64)) {
+                    assert!(
+                        matches!(read, Err(StorageError::Damaged(_))),
+                        "{hit:?}: {i}"
+                    );
+                } else {
+                    read.unwrap();
+                    assert_eq!(&out, batch, "{hit:?}: {i}");
+                }
+            }
+            // The log goes on after them.
+            flush(&mut log, &[300], &mut cache).await;
+            assert_eq!(log.committed_offset(), Offset::new(8));
+        });
+    }
+}
+
+/// What the last flush wrote has no later batch to speak for it: a hole in
+/// it may be the write the crash tore, and the log ends there.
+#[test]
+fn a_hole_in_the_last_flush_is_a_torn_write() {
+    let flushes: [&[usize]; 3] = [&[700], &[900], &[600, 800, 500]];
+    let mut cache = TailCache::new(1 << 16);
+    for (hit, kept) in [(2, 2), (3, 3), (4, 4)] {
+        block_on(async {
+            let (log, recovery, _) = damaged_past_the_point(&flushes, &[hit], &mut cache).await;
+            let recovered = recovery.active.unwrap();
+            assert_eq!(log.next_offset(), Offset::new(kept), "{hit}");
+            assert!(recovered.torn.is_some(), "{hit}: {recovered:?}");
+            assert_eq!(log.damages(), [], "{hit}");
+        });
+    }
+}
+
+fn says_synced_before(batch: &[u8]) -> bool {
+    match batch::decode(batch, PARTITION, &batch::Limits::default()).unwrap() {
+        batch::Decoded::Batch(view, _) => view.synced_before(),
+        batch::Decoded::Incomplete { .. } => panic!("a whole batch"),
+    }
+}
+
+/// The log says what it synced, whatever the producer's bytes say.
+#[test]
+fn only_the_first_batch_of_a_flush_vouches_for_those_before_it() {
+    let fs = partition_fs();
+    let mut cache = TailCache::new(1 << 16);
+    block_on(async {
+        let mut log = create(&fs, small(), &mut cache).await;
+        for (sent, synced) in [(false, true), (true, false), (false, false)] {
+            let mut batch = produced(1, 100, 0, 0);
+            batch::set_synced_before(batch.first_chunk_mut().unwrap(), sent);
+            log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+            assert_eq!(says_synced_before(&batch), synced);
+        }
+        log.commit(Instant::ZERO).await.unwrap();
+        let mut batch = produced(1, 100, 0, 0);
+        log.append(&mut batch, T1, 0, &mut cache).await.unwrap();
+        assert!(says_synced_before(&batch));
     });
 }
 

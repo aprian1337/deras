@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "deras-bench"
+description = "Open-loop load generator for Deras, and the reports of its benchmarks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+# Run from the repository, with `cargo xtask bench`.
+publish = false
+
+[dependencies]
+clap.workspace = true
+deras.workspace = true
+fastrand.workspace = true
+hdrhistogram.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+  "macros",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["param", "thread"] }
+
+[lints]
+workspace = true

@@ -30,8 +30,9 @@ const LOG_PER_CACHE: usize = 8;
 const WARM_ROUNDS: usize = 3;
 /// Most bytes one read asks for.
 const MAX_READ: u64 = 16 * 1024;
-/// Most bytes in one batch.
-const MAX_BATCH: usize = 8 * 1024;
+/// Most bytes in one batch. The smallest cache's recent data still holds
+/// several of them past the part a read may walk through.
+const MAX_BATCH: usize = 5 * 1024;
 
 /// What the scenario saw, beyond whether its invariants held.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -258,6 +259,9 @@ impl State {
                 log.commit(Instant::from_nanos(0))
                     .await
                     .map_err(|e| violation(format!("commit failed: {e}")))?;
+            }
+            if bytes.len() > MAX_BATCH {
+                return Err(violation(format!("a batch of {} bytes", bytes.len())));
             }
             written += bytes.len();
             trace.write(&bytes);

@@ -40,11 +40,11 @@ pub struct SegmentConfig {
 
 impl SegmentConfig {
     /// The defaults of ADR 0006: 4 KiB index interval, 4 KiB blocks, a
-    /// 1 MiB write buffer, 32 MiB preallocation, and segments up to 4 GiB.
+    /// 4 MiB write buffer, 32 MiB preallocation, and segments up to 4 GiB.
     pub const DEFAULT: Self = Self {
         index_interval_bytes: 4096,
         block_bytes: 4096,
-        write_buffer_bytes: 1024 * 1024,
+        write_buffer_bytes: 4 * 1024 * 1024,
         preallocate_bytes: 32 * 1024 * 1024,
         max_segment_bytes: MAX_SEGMENT_END,
         limits: Limits::DEFAULT,
@@ -180,17 +180,6 @@ pub enum ConfigError {
     /// A partition's `checkpoint_bytes` is zero.
     #[error("checkpoint_bytes is 0; use at least 1 (the default is 524288, 512 KiB)")]
     CheckpointBytes,
-    /// The newest segment holds synced batches past `max_segment_bytes`,
-    /// which was lowered since they were written. Opening would cut them.
-    #[error(
-        "max_segment_bytes is {found}, but the newest segment holds synced batches up to byte {synced}; use at least {synced}"
-    )]
-    BelowSynced {
-        /// The value given.
-        found: u32,
-        /// Where the synced batches end.
-        synced: u32,
-    },
 }
 
 #[cfg(test)]

@@ -14,13 +14,13 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use deras_io::Instant;
 use deras_io::compio::{CompioFs, Driver, runtime};
+use deras_io::{File as _, Fs as _, Instant};
 use deras_proto::batch::Link;
 use deras_proto::{Offset, Term};
 use deras_storage::{
-    ActiveSegment, LogConfig, PartitionLog, SEAL_LEN, SEAL_MAGIC, SealedSegment, SegmentCache,
-    SegmentCacheConfig, SegmentConfig, SegmentHeader, TailCache,
+    ActiveSegment, FileKind, LogConfig, PartitionLog, SEAL_LEN, SEAL_MAGIC, SealedSegment,
+    SegmentCache, SegmentCacheConfig, SegmentConfig, SegmentHeader, TailCache, file_name,
 };
 use support::{Chain, PARTITION, Spec, check, produced};
 
@@ -70,9 +70,7 @@ fn round_trip(driver: Driver, name: &str) {
         check(&mut sealed, base, &model).await;
         assert_eq!(next.header().base_offset, chain.next);
         drop((sealed, next));
-        let log =
-            std::fs::read(root.join(deras_storage::file_name(base, deras_storage::FileKind::Log)))
-                .unwrap();
+        let log = std::fs::read(root.join(file_name(base, FileKind::Log))).unwrap();
         let last = model.last().unwrap();
         let end = last.position as usize + last.bytes.len();
         assert_eq!(
@@ -121,10 +119,19 @@ fn segments_work_on_io_uring() {
 /// commits, a reopen that reads every batch back, and recovery from a torn
 /// write after the last batch (issue #79).
 fn log_round_trip(driver: Driver, name: &str) {
+    for buffered in [false, true] {
+        log_round_trip_through(driver, name, buffered);
+    }
+}
+
+fn log_round_trip_through(driver: Driver, name: &str, buffered: bool) {
     let root = temp_dir(name);
     let rt = runtime(driver).unwrap();
     rt.block_on(async {
-        let fs = CompioFs::new(&root);
+        let mut fs = CompioFs::new(&root);
+        if buffered {
+            fs = fs.buffered();
+        }
         // The partition's directory exists before its log is created.
         std::fs::create_dir(root.join("p")).unwrap();
         let mut config = LogConfig::default();
@@ -154,6 +161,11 @@ fn log_round_trip(driver: Driver, name: &str) {
         }
         log.commit(Instant::ZERO).await.unwrap();
         assert!(log.segment_count() > 3, "the appends rolled segments");
+        // The file system says itself whether it has direct I/O.
+        let name = file_name(log.start_offset(), FileKind::Log);
+        let file = fs.open_direct(&Path::new("p").join(name)).await.unwrap();
+        assert_eq!(log.writes_directly(), file.is_direct());
+        assert!(!(buffered && file.is_direct()));
         let next = log.next_offset();
         log.close(&mut cache).await.unwrap();
 

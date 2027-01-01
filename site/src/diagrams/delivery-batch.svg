@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 372">
+  <path class="dash" d="M60 34L60 366"/>
+  <path class="dash" d="M300 34L300 366"/>
+  <rect class="night" x="8" y="0" width="104" height="34" rx="8"/>
+  <text class="b inv" x="60" y="21.8" text-anchor="middle">Producer</text>
+  <rect class="night" x="248" y="0" width="104" height="34" rx="8"/>
+  <text class="b inv" x="300" y="21.8" text-anchor="middle">Partition</text>
+  <path class="flow" d="M62 72L289 72"/>
+  <path class="tip" d="M296 72L289 76L289 68Z"/>
+  <text class="s" x="180" y="65" text-anchor="middle">sequence 200, 100 messages</text>
+  <rect class="done" x="214" y="84" width="172" height="44" rx="8"/>
+  <text x="300" y="102.9" text-anchor="middle">written at</text>
+  <text class="n ink" x="300" y="119.4" text-anchor="middle">1,500 to 1,599</text>
+  <path class="flow hot" d="M300 158L160 158"/>
+  <path class="flow hot" d="M147 153L157 163M147 163L157 153"/>
+  <text class="s" x="116" y="151" text-anchor="middle">1,500 to 1,599</text>
+  <text class="s hot" x="72" y="180">no answer</text>
+  <path class="flow" d="M62 226L289 226"/>
+  <path class="tip" d="M296 226L289 230L289 222Z"/>
+  <text class="s" x="180" y="219" text-anchor="middle">sequence 200, the same batch</text>
+  <rect class="box" x="214" y="238" width="172" height="44" rx="8"/>
+  <text class="s" x="300" y="255.9" text-anchor="middle">seen before, so</text>
+  <text class="s" x="300" y="273" text-anchor="middle">nothing is written</text>
+  <path class="flow" d="M298 314L71 314"/>
+  <path class="tip" d="M64 314L71 310L71 318Z"/>
+  <text class="s" x="180" y="307" text-anchor="middle">1,500 to 1,599</text>
+  <rect class="mark" x="0" y="326" width="120" height="40" rx="8"/>
+  <text class="b on" x="60" y="350.8" text-anchor="middle">Written once</text>
+</svg>

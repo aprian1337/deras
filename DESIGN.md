@@ -4,6 +4,8 @@ A visitor should first see a chart: a river on buff land, its water in three blu
 
 This is the design system for the website and, from M3, the web console. It was made with the [ui-skills](https://github.com/aprian1337/ui-skills) at commit b23a098 (`build-ui`, the `find-ui-references` library, `add-ui-motion`, `make-ui-images` and the `check-ui` scans), [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill), [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky, and the repository's `ui-taste` skill. Read it before any UI work. `site/src/styles/tokens.css` holds the tokens below; a change to a token changes this file in the same pull request.
 
+New work on the site, the console, charts and images uses the UI skills in this repository, which came after the ones above: [AGENTS.md](AGENTS.md#agent-skills) says which and when.
+
 ## Why this direction
 
 Six earlier designs from December 2026 were dropped. The last, a dark slate page with one orange accent and a current drawn in offsets, kept its structure and words but read as monotonous: one dark ground from top to bottom, one accent, no picture, every section laid out the same way. The maintainer asked for something modern and lively, on the newest ui-skills.
@@ -39,7 +41,7 @@ Looked at and not taken: the chart's magenta, which fights the logo's orange, so
 2. **The picture is made of the product.** The river is offsets on water; the buoy is the committed offset; the window is the log model in `site/src/scripts/logsim/sim.ts`. No orb, glow, gradient or stock picture.
 3. **Each section has its own ground.** Hero on land, the window at night over white, the reading modes on white with three coloured panels, the promise at night, testing on land, the roadmap on white, contributing on shallows, the footer at night. Two neighbours never share a ground.
 4. **Three colours with jobs, plus ink.** Blue is water and what has been read; buff is land and ground to stand on; orange marks the one primary action, the buoy, dead letters and the current milestone. Green means an invariant held, and nothing else.
-5. **Say what is real.** No release yet, no benchmark yet. Planned features carry the milestone that builds them.
+5. **Say what is real.** No release yet, and numbers only from the published benchmark. Planned features carry the milestone that builds them.
 6. **Sentence case, no full stop on short strings.** Headlines, labels, buttons and captions end without a period; paragraphs keep theirs.
 
 ## Color
@@ -51,6 +53,7 @@ By day:
 | `paper` | #ffffff | White sections, buttons, pins |
 | `land` | #f2e6c6 | The hero, the testing section, the queue panel |
 | `land-2` | #e6d4a4 | Darker land |
+| `sand` | #faf5e6 | The ground of a diagram in the docs |
 | `shallow` | #d6eaf5 | The river's first step, the stream panel, the contributing section |
 | `shallow-2` | #b7d9ec | The river's second step, roadmap segments still to come |
 | `shallow-3` | #93c3e0 | The river's channel, records already read |
@@ -84,9 +87,9 @@ Shared:
 
 Hover shades: `accent` #ff7c33 for the primary button, `raised` #21476f for night buttons.
 
-The diagram in the window: ready records #1d2740 with a #3a4763 outline; in flight #33507a with #6f8fbf; acknowledged #141c2e with #2a3550 (also the outline of an empty slot); falling records #a7b8d0; the workers' lines #5d7091.
+The diagram in the window: ready records #1d2740 with a #3a4763 outline; in flight #33507a with #6f8fbf; waiting for another try, the ready fill with the in-flight outline; acknowledged #141c2e with #2a3550 (also the outline of an empty slot); falling records #a7b8d0; the workers' lines #5d7091.
 
-Docs only, for Starlight's grey and accent steps. By day: #1c3550, #8094a8, #c9d8e4, #ecf5fa, and accent shades #fde3d1 and #6b2405. At night: #e2e8f0, #6a8099, #24456a, and accent shades #3b1d0c and #ffd0b3.
+Docs only, for Starlight's grey and accent steps. By day: #1c3550, #8094a8, #c9d8e4, #ecf5fa, and accent shades #fde3d1 and #6b2405. At night: #e2e8f0, #6a8099, #24456a, and accent shades #3b1d0c and #ffd0b3. What is done in a diagram at night: #2c5f8d.
 
 The river's glyphs, from faint to bright: #7fb2d6, #5f97c2, #3f78a6, #2a5d88, #1a4469, #0d2236. Its contour lines are #4f86b3 at 55%.
 
@@ -98,6 +101,16 @@ How much on the first screen at 1440 x 900: land about 55%, water about 30%, ink
 - **The buoy.** A pillar buoy rendered in 3D with `make-ui-images` from `site/art/buoy.mjs` (orange float, white bands, the number 7 for the seed): `--turn 30 --tilt 14 --width 1100 --no-shadow`, saved as `site/public/img/buoy.webp`. It is moored on the river where the committed pin points, and reused small on the roadmap at the milestone in progress.
 - **The ways to read.** Each panel has a small SVG drawn from the same cells as the window: read records in blue with the reader's triangle, records held by two workers in orange, two readers on one copy.
 - **The window.** The live diagram, an SVG built from `site/src/scripts/logsim/flat.ts`, first drawn on the server after 260 steps of seed 7 and played on in the browser from the same seed. Visitors can stop a worker or pause.
+
+## Diagrams
+
+A page gets a diagram where a picture explains what a paragraph cannot: what moves when, who has what, what happens after a failure. Facts to look up stay in tables, and terminal output and directory trees stay text.
+
+- **Where they are.** One SVG for each in `site/src/diagrams/`, written into a page as an image in a paragraph of its own: `![what it says, in words](@/diagrams/queue-message.svg)`. The build puts the SVG into the page, so it takes the page's fonts and theme. It has classes from `site/src/styles/diagrams.css` and no colors, styles or ids of its own, which `npm test` checks.
+- **Size.** 400 wide, text at 14 and 13, shown at most 480px wide in a panel of sand, so the same drawing reads on a phone and on a desk. A phone's panel runs from edge to edge. Only the architecture is wider, and has a second drawing for phones, `architecture-narrow.svg`.
+- **Colors.** The chart's: white boxes, shallow water for a place that holds things, `shallow-3` for what is read, done or on the disk, navy for a fixed part or the end of the way, a dashed outline for what is gone. Orange marks the one thing the picture is about, and a lost answer or a refusal.
+- **Words.** Names as the program prints them in JetBrains Mono, everything else in IBM Plex Sans, short enough to read at a glance. Every label is checked against the code, and a picture of something planned stands beside a sentence that says so.
+- **The README's.** `node scripts/readme-diagram.mjs` in `site/` writes `assets/architecture-light.svg` and `-dark.svg` from the one on the site.
 
 ## Type
 
@@ -144,6 +157,8 @@ Plain, short, second person, using the glossary's terms. Headlines are sentence-
 Starlight in the same tokens, by day by default and at night when the visitor's system or the theme menu asks for it. Headings in JetBrains Mono, reading text in IBM Plex Sans. By day the header sits on land and the current sidebar item on shallow with an orange edge; at night both use the night tokens. The header carries the sections as links (Start here, Concepts, Reference, Contributing) beside the search; the current section is underlined in orange.
 
 The sections, in order: Start here, Concepts, Guides, Reference (generated from the code) and Contributing. The front page follows ui-ux-pro-max's documentation pattern: a search box first ("/" opens it), the goals to start from, every section as a card with its page count, the questions people ask first, and where to report a problem. By day the section cards take shallow, land and night in turn.
+
+**The benchmark figure.** One line for each load, acknowledgement latency on a log scale over percentiles that get rarer to the right, as HdrHistogram's own plots draw it. Each line carries its name at its end, so no legend and no colour is needed to read it: W1 #1f5fa8, W2 #d9560f, W3 #1a9a86 by day, #4a86d8, #e0692c, #1fa58f at night, told apart under every colour-vision deficiency; the higher rates of a workload are dashed, then dotted. Text stays in the ink ramp. On a phone the figure scrolls sideways like the tables, which hold the same numbers.
 
 ## Console (from M3)
 

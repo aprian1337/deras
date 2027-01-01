@@ -5,6 +5,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
 import { zolaLinks } from './src/plugins/zola-links.mjs';
+import { diagrams } from './src/plugins/diagrams.mjs';
 import { docsSidebar } from './src/lib/sidebar.mjs';
 
 const repository = 'https://github.com/aprian1337/deras';
@@ -21,7 +22,7 @@ export default defineConfig({
   // only by hash (scripts/postbuild.mjs), so fewer inline blocks means fewer hashes.
   build: { inlineStylesheets: 'never', assets: '_astro' },
   vite: { build: { assetsInlineLimit: 0 } },
-  markdown: { processor: satteri({ mdastPlugins: [zolaLinks] }) },
+  markdown: { processor: satteri({ mdastPlugins: [zolaLinks, diagrams] }) },
   integrations: [
     starlight({
       title: 'Deras',
@@ -31,7 +32,7 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'Source code on GitHub', href: repository }],
       editLink: { baseUrl: `${repository}/edit/main/site/` },
       sidebar: docsSidebar(new URL('./content/docs/', import.meta.url)),
-      customCss: ['./src/styles/fonts.css', './src/styles/tokens.css', './src/styles/docs.css'],
+      customCss: ['./src/styles/fonts.css', './src/styles/tokens.css', './src/styles/docs.css', './src/styles/diagrams.css'],
       components: {
         Header: './src/components/starlight/Header.astro',
         MarkdownContent: './src/components/starlight/MarkdownContent.astro',

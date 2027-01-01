@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The configuration of deras.service. Every option and its default:
+# https://deras.aprian1337.dev/docs/reference/configuration/
+#
+# Check it with `deras config validate --config /etc/deras/deras.toml`, then
+# `systemctl restart deras`.
+#
+# The data directory is set by the service (DERAS_DATA_DIR), so that its
+# sandbox and the node agree on it: change it with `systemctl edit deras`.
+
+[listen]
+# Only programs on this machine reach the node. There is no authentication
+# yet: put another address here only on a network you trust.
+native = "127.0.0.1:7400"

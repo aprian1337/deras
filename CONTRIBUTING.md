@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Contributing to Deras
 
-Thanks for your interest. Deras is in early development; the design lives in [PLAN.md](PLAN.md), and the working rules in [CLAUDE.md](CLAUDE.md) apply to every contributor, human or agent.
+Thanks for your interest. Deras is in early development; the design lives in [PLAN.md](PLAN.md), and the working rules in [AGENTS.md](AGENTS.md) apply to every contributor, human or agent.
 
 ## Before you start
 
@@ -16,7 +16,7 @@ Thanks for your interest. Deras is in early development; the design lives in [PL
 ## Making a change
 
 1. Install the toolchain from `rust-toolchain.toml` (rustup does this on first build).
-2. Make the change with tests at the layer `CLAUDE.md` requires.
+2. Make the change with tests at the layer `AGENTS.md` requires.
 3. Run `cargo xtask ci` until it passes.
 4. Commit each meaningful change on its own; an issue usually takes several commits. Every commit is a Conventional Commit and references its issue:
 
@@ -61,20 +61,20 @@ Each finding says where it is, what is wrong, the command that reproduces it, an
 | Instruction counts | | A benchmark needs more than 2% more instructions than the base branch | The same with `Accepted regression:` in the description; any rise from 0.5% |
 | Fuzz smoke | A crash or out-of-memory that happens again on its saved input | A timeout | A crash that does not happen again |
 | Miri | Undefined behavior, or a test that fails under Miri | | |
-| Crash tests | An acknowledged batch lost or a batch read back wrong after a crash; a run with the data syncs removed that loses nothing | The runs could not go on (LazyFS did not build or mount) | |
+| Crash tests | An acknowledged batch or record lost, written twice, or read back wrong after a crash; a run with one kind of sync removed that loses nothing | The runs could not go on (LazyFS did not build or mount) | |
 | Spelling, licenses, and workflows | A high-severity workflow finding | A file without an SPDX header; a medium-severity workflow finding; a failing test of the CI scripts | A misspelling; a low-severity workflow finding |
-| Documentation site, systemd unit, Release build | | The check fails; a Release build finding names the failed step | |
-| Resource budgets | The node does not start and report ready | The median time to ready or idle memory is over its budget in `docs/quality/budgets.toml` | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
+| Documentation site, Packaging, Release build | | The check fails; a Release build finding names the failed step | |
+| Resource budgets | The node does not start and report ready | The median time to ready or idle memory, or the memory of each empty partition, is over its budget in `docs/quality/budgets.toml`; under load, the node takes more memory than it says its caches and buffers take, plus a tenth | A clear rise from the base branch: the ranges do not overlap and the change is past the notable size in the budgets file; the base branch could not be measured |
 
-The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build.
+The resource budgets check starts the release node five times per driver, alternating with the base branch built on the same runner, and compares medians. It then creates 10,000 empty partitions on each to see what one costs, and puts the node under the load of W1 for a few seconds to see that its memory stays within what it logs at start. Run it locally with `cargo xtask budgets` (Linux only); `--baseline <binary>` compares against another build. The load is `cargo xtask bench run W1 --profile smoke --check-memory`.
 
 A workflow finding that zizmor is not confident about moves down one level. Benchmarks that get 2% or more faster are listed under "Faster than main". The rules live in `.github/scripts/collect.py` and are tested against real tool output in `.github/scripts/tests/`; change both together.
 
-### Light mode
+### Slow checks
 
-When short pull request runs matter more than complete ones for a few hours, set `LIGHT_UNTIL` at the top of `.github/workflows/ci.yml` to a UTC time. Until then a pull request runs the build, lints, tests on Linux, docs, and dependency checks, and leaves out mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, and the other systems' tests. The verdict lists what did not run. Light mode ends by itself and never applies to pushes to `main`.
+A pull request runs the build, lints, tests on Linux, docs, and dependency checks. It does not wait for mutation testing, instruction counts, fuzzing, crash tests, Miri, resource budgets, the release build, CodeQL, and the other systems' tests; the verdict lists them. Run the ones your change can break on your own machine before you merge, for the crates it touches. They run on `main`: most after each merge, and the ones that compare with a base (mutation testing, instruction counts, fuzzing) once a day over everything that merged since the day before. Whoever merged the change fixes what they find.
 
-Run what it leaves out on your own machine before you merge. Afterwards, run the full set on `main` for everything that merged in the meantime, where the base is the last commit that had a full run:
+To have pull requests wait for all of them, set `SLOW_CHECKS_ON_PULL_REQUESTS` to `"true"` at the top of `.github/workflows/ci.yml`. To run everything on `main` over the changes since some commit:
 
 ```sh
 gh workflow run ci.yml --ref main -f base=<full commit SHA>
@@ -102,6 +102,10 @@ Everything a benchmark function does is counted, including dropping its argument
 
 If a slower result is worth it, for example for a correctness fix, add a line to the pull request description that starts with `Accepted regression:` and says why, then re-run the Instruction counts check (it reads the description as it is when it runs); the finding becomes a Suggestion, and the reviewer decides.
 
+To see what a node does under load, run `cargo xtask bench run`. It builds the node and `deras-bench`, gives each half of the machine's CPUs, and runs W1 (highest rate), W2 (latency at fixed rates) and W3 (100-byte records) from [PLAN 9.3](PLAN.md#93-workloads); name W6 (a work queue) or W7 (a million messages scheduled over an hour) to run those; put `--data-root` on the disk to measure, and see `--help` for shorter and longer runs. Results land in `target/bench`, and `cargo xtask bench report DIR --data URL` turns them into the page under "How it works" on the site. Numbers from a laptop or a shared machine show what a change does on that machine, before and after; they are not published as a comparison.
+
+`cargo xtask compare run` puts Deras and other brokers under the same load, one after the other, each in a container. The load is in `bench/`, outside the workspace, because the clients of the others bring C code and many crates; it needs Docker, CMake, and `protoc`. To add a system, or to set one up better, see `bench/src/plan.rs` and the file of the system in `bench/src/systems/`. `cargo xtask compare publish DIR` writes [the page on the site](https://deras.aprian1337.dev/docs/how-it-works/comparison/) and the table in the README, so neither is edited by hand. With `--queues` it compares them as work queues instead, and `publish` writes [that page](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) from those results. Update every image to the newest stable version before a run, and publish what comes out, whoever wins.
+
 ### Fuzzing and Miri
 
 Anything that parses bytes from the network or disk has a [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) target in `fuzz/`, and CI runs every target for 60 seconds on every pull request, with a seed taken from the commit so a run can be repeated. Each crash is run again on its saved input, on the pull request and on the base branch, so a crash the pull request did not cause does not block it. The crashing inputs are kept as the `fuzz-crashes` artifact of the run. Both need nightly Rust; CI pins the version in `NIGHTLY` in `.github/workflows/ci.yml`:
@@ -124,15 +128,32 @@ MIRIFLAGS=-Zmiri-disable-isolation PROPTEST_CASES=8 cargo +nightly miri test -p 
 
 ### Crash tests
 
-`crates/deras-crash` checks the partition log on a real file system, where the simulator cannot see a wrong system call. Each cycle starts a writer that appends with `per-batch` fsync and prints every acknowledged batch, kills it with `SIGKILL` at a seeded point, recovers the log as a restart would, and checks that every acknowledged batch is there and every batch read back is the one written at its offset. Under [LazyFS](https://github.com/dsrhaslab/lazyfs) every kill is also a power loss: writes that were not synced are dropped, and some cycles tear a write in the middle. A last run removes the data syncs and must lose data, which shows the checks can see that bug. LazyFS keeps file data only, so directory syncs are left to the simulator.
+`crates/deras-crash` crashes Deras on a real file system, where the simulator cannot see a wrong system call. It has two kinds of run:
 
-On every pull request that touches `deras-storage`, `deras-io`, `deras-proto`, `deras-server`, or the tester, CI runs 300 kill cycles and 200 power-loss cycles on ext4 and on XFS, with each compio driver. A failed cycle prints its seed, its kill point, and a command that runs the same cycles again; the logs are kept as the `crash-logs-<file system>-<driver>` artifact. To run them locally on Linux (`crash-setup.sh` needs sudo and mounts a fresh file system):
+- `run` crashes the partition log. Each cycle starts a writer that appends with `per-batch` fsync and prints every acknowledged batch, kills it with `SIGKILL` at a seeded point, recovers the log as a restart would, and checks that every acknowledged batch is there and every batch read back is the one written at its offset.
+- `server` crashes a whole node while clients of the Rust SDK use it. The clients live through every crash and send again what was not confirmed. After each restart every partition is read back: what was acknowledged must be at its offset, and nothing may be there twice, out of order, or changed. At the end, every record ever published must be there. Meanwhile a queue and a consumer group work through one of the streams: no message whose ack was confirmed may come again, and no record below a confirmed commit.
+
+With `--lazyfs` every kill is also a power loss. [LazyFS](https://github.com/dsrhaslab/lazyfs) drops file data that was not synced, and some cycles tear a write in the middle. The tester itself keeps a journal of changes to directories and takes back those no sync covered, since LazyFS does not. The last runs leave out the syncs of segments, or of directories, and must lose data, which shows the checks can see those bugs.
+
+On every pull request that touches the SDK, `deras-storage`, `deras-io`, `deras-meta`, `deras-proto`, `deras-server`, or the tester, CI runs 300 kill cycles and 200 power-loss cycles of the log, and 200 and 100 of a node, on ext4 and on XFS, with each compio driver. A failed cycle prints its seed, its kill point, and a command that runs the same cycles again; the logs are kept as the `crash-logs-<file system>-<driver>` artifact. To run them locally on Linux (`crash-setup.sh` needs sudo and mounts a fresh file system):
 
 ```sh
-cargo build --release -p deras-crash
+cargo build --release -p deras-crash -p deras-server
 target/release/deras-crash run --work /tmp/crash-kill --cycles 300              # kill runs, any file system
+target/release/deras-crash server --work /tmp/crash-node --cycles 200 --server target/release/deras-server
 .github/scripts/crash-setup.sh ext4 /mnt/crash /tmp/lazyfs                      # LazyFS and a fresh ext4
 target/release/deras-crash run --work /mnt/crash/power-loss --cycles 200 --lazyfs /tmp/lazyfs/lazyfs/build/lazyfs
+target/release/deras-crash server --work /mnt/crash/node --cycles 100 --lazyfs /tmp/lazyfs/lazyfs/build/lazyfs
+```
+
+### Tests of the SDK
+
+The tests of `crates/deras`, and every example in its documentation and in the site's [SDK guide](site/content/docs/guides/rust-sdk.md), run against a node from the same commit, started inside the test by `deras-embedded`. `tests/support` has a network between the two that cuts connections, loses answers, and hides the shards' own ports.
+
+`deras-testcontainers` starts the container image instead. Its test needs Docker and an image:
+
+```sh
+DERAS_TEST_IMAGE=deras:dev cargo nextest run -p deras-testcontainers --run-ignored all
 ```
 
 ### The systemd unit
@@ -141,12 +162,38 @@ target/release/deras-crash run --work /mnt/crash/power-loss --cycles 200 --lazyf
 
 ```sh
 systemd-analyze security --offline=true packaging/systemd/deras.service   # the score alone, safe anywhere
-cargo build -p deras-server && sudo packaging/systemd/test-unit.sh target/debug/deras-server
+cargo build -p deras-cli && sudo packaging/systemd/test-unit.sh target/debug/deras
+```
+
+### Tuning a machine
+
+`packaging/test-tune.sh` runs `deras tune` in a container and compares every file before and after: a check changes nothing, `--apply` writes only its own files under `/etc`, and `--revert` leaves nothing behind. It needs Docker:
+
+```sh
+cargo build -p deras-cli && packaging/test-tune.sh target/debug/deras
+```
+
+### Packages and the container image
+
+`packaging/test-packages.sh` signs apt and dnf repositories with a key it makes, then installs, upgrades, and removes the packages in clean containers. Pack two versions of a binary first. Name the images whose glibc is as new as your machine's, unless you built the binary on an old one, as a release does:
+
+```sh
+cargo build -p deras-cli
+packaging/packages.sh target/debug/deras /tmp/old
+packaging/packages.sh target/debug/deras /tmp/new 99.0.0
+packaging/test-packages.sh /tmp/old /tmp/new debian:13 fedora:45
+```
+
+It needs Docker, `cargo-deb`, `cargo-generate-rpm`, `apt-utils`, `createrepo-c`, and `rpm`. The container image needs Docker alone:
+
+```sh
+packaging/container/build.sh --amd64 target/debug/deras -- --load --tag deras:dev
+packaging/container/test-image.sh deras:dev
 ```
 
 ### Mutation testing
 
-CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to eight jobs that run side by side. Each process in the job is capped at 3 GiB of memory, so a mutant that keeps growing a buffer fails its own tests instead of exhausting the runner and losing the rest of its job. Run the same check locally with:
+CI runs [cargo-mutants](https://mutants.rs) on the lines each pull request changes, and fails if a mutant survives: that means no test notices when the code is broken in that spot. Each survivor also gets an inline review comment on its line, with the change that went unnoticed, and its thread resolves itself once a test catches it. Large changes are split across up to 18 jobs that run side by side. Each process in the job is capped at 3 GiB of memory, so a mutant that keeps growing a buffer fails its own tests instead of exhausting the runner and losing the rest of its job. Run the same check locally with:
 
 ```sh
 git diff origin/main... -- '*.rs' > pr.diff
@@ -161,14 +208,14 @@ Pull requests run short versions of the long checks. Every night, `.github/workf
 
 | Check | Each night |
 | --- | --- |
-| Simulation | 4 million seeds that no earlier night ran, in four jobs, each using every core |
+| Simulation | 1.2 million seeds that no earlier night ran, in eight jobs, each using every core |
 | Fuzzing | 30 minutes per target on every core, starting from the corpus the earlier nights grew |
 | Crash tests | 5,000 kill cycles and 2,000 power-loss cycles for each of ext4 and XFS with each compio driver |
 | Mutation testing | Sundays: every mutant of `deras-storage`, `deras-core`, and `deras-proto` |
 
 Nightly results never block a pull request. Instead, each distinct failure gets one issue, labelled `bug`, with the exact command that reproduces it: a seed for the simulator, the crash input itself (base64, small enough to paste) for a fuzz target, a `cargo mutants` command for a survivor, a seed and a cycle count for the crash tests. A failure that comes back the next night updates the same issue rather than opening another. Before each night's new work, the seeds and inputs of open issues run again, and an issue closes itself only when its own failure passes. A check that does not finish gets an issue too, labelled `area/ci`. The run's summary says how many seeds, inputs, and mutants ran.
 
-To fix a nightly failure, fix the bug and add the seed or input as a regression test in the same pull request (see "Testing requirements" in `CLAUDE.md`): a test in `crates/deras-sim/tests/` that runs the seed, or a unit test with the input plus the input in `fuzz/corpus/<target>/`. The night after it merges, the issue closes.
+To fix a nightly failure, fix the bug and add the seed or input as a regression test in the same pull request (see "Testing requirements" in `AGENTS.md`): a test in `crates/deras-sim/tests/` that runs the seed, or a unit test with the input plus the input in `fuzz/corpus/<target>/`. The night after it merges, the issue closes.
 
 Maintainers can start a run from the Actions tab with other sizes or a fixed seed range. A run on a branch only reports what it would change in issues, unless "Open and close issues" is ticked. The logic lives in `.github/scripts/nightly.py`, tested in `.github/scripts/tests/test_nightly.py`.
 

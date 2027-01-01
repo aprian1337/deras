@@ -20,11 +20,11 @@ The node checks the whole configuration before it touches the data directory. If
 
 ```sh
 # Check the file, without starting the node.
-deras-server config validate --config deras.toml
+deras config validate --config deras.toml
 # Print every value and where it came from.
-deras-server config show --effective --config deras.toml
+deras config show --effective --config deras.toml
 # The same for a script, as one line of JSON.
-deras-server config show --effective --config deras.toml --output json
+deras config show --effective --config deras.toml --output json
 ```
 
 ## JSON output
@@ -58,6 +58,8 @@ drain_timeout_ms = 5000
 [storage]
 disk_reserve_percent = 5
 disk_check_interval_ms = 1000
+cache_bytes = "auto"
+scrub_bytes_per_sec = 8388608
 ```
 
 ## `data_dir`
@@ -154,6 +156,30 @@ Longest time between two readings of the data disk's free space. Each shard also
 | Default | `1000` |
 | Accepts | a whole number of milliseconds from 1 to 3600000 |
 | Environment | `DERAS_STORAGE_DISK_CHECK_INTERVAL_MS` |
+| Flag | none |
+
+## `storage.cache_bytes`
+
+Memory that holds messages for consumers, for all shards together. Three quarters of it hold the newest messages, so consumers that are close to the end of a stream read nothing from the disk, and a quarter holds what was read of older ones. `"auto"` takes a quarter of the memory the process may use, which respects cgroup limits, or 128 MiB for each shard where the system does not say how much that is. Give a machine that runs nothing else more, such as half of its memory. It fills as messages arrive and is then kept. The node writes and reads past the page cache of the system, so this is all the memory its messages take once they are on the disk.
+
+| | |
+|---|---|
+| Type | integer or "auto" |
+| Default | `"auto"` |
+| Accepts | "auto" or a whole number of bytes, at least 16 MiB for each shard |
+| Environment | `DERAS_STORAGE_CACHE_BYTES` |
+| Flag | none |
+
+## `storage.scrub_bytes_per_sec`
+
+How much the node reads each second to check the data on its disk against its checksums, 8 MiB by default. A pass reads every segment once, 1 TiB in about 36 hours, and the next begins a day after the last one did at the earliest. The reads come after client requests and wait while the disk is busy or full. Damage found is logged, and reads of the damaged records fail with `data_damaged`. `0` turns the checks off; damage is then found when a client reads the records.
+
+| | |
+|---|---|
+| Type | integer |
+| Default | `8388608` |
+| Accepts | a whole number of bytes from 0 to 10737418240 |
+| Environment | `DERAS_STORAGE_SCRUB_BYTES_PER_SEC` |
 | Flag | none |
 
 ## Limits

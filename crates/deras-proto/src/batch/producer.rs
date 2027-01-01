@@ -3,7 +3,8 @@
 
 //! The idempotent producer fields of a batch (ADR 0011).
 
-use super::{BODY_FIXED_LEN, BatchError, HEADER_LEN, MIN_BATCH_LEN, at, field};
+use super::encode::put;
+use super::{BODY_FIXED_LEN, BatchError, HEADER_LEN, MIN_BATCH_LEN, at, field, header_crc};
 use crate::api::{ProducerEpoch, ProducerId, ProducerIdentity, Sequence};
 
 /// The records of one idempotent producer's batch: who wrote them and which
@@ -86,6 +87,43 @@ pub fn producer_of(batch: &[u8]) -> Result<Option<ProducerBatch>, BatchError> {
         first,
         delta,
     )))
+}
+
+/// Gives the whole batch in `batch` another producer and first sequence, and
+/// recomputes `body_crc` and `header_crc`: nothing else in it changes.
+///
+/// A producer does this to a batch the server refused, before it sends the
+/// batch again under a new identity (ADR 0011, ADR 0014).
+///
+/// # Panics
+///
+/// If `batch` is shorter than [`MIN_BATCH_LEN`]: the caller passes a batch
+/// it encoded.
+pub fn set_producer(batch: &mut [u8], producer: ProducerIdentity, first: Sequence) {
+    assert!(
+        batch.len() >= MIN_BATCH_LEN,
+        "an encoded batch holds its header and fixed body fields"
+    );
+    let (header, body) = batch.split_at_mut(HEADER_LEN);
+    let fields: [(usize, &[u8]); 3] = [
+        // Both are below the sign bit, as their types keep them.
+        (at::body::PRODUCER_ID, &producer.id.get().to_be_bytes()),
+        (
+            at::body::PRODUCER_EPOCH,
+            &producer.epoch.get().to_be_bytes(),
+        ),
+        (at::body::BASE_SEQUENCE, &first.get().to_be_bytes()),
+    ];
+    for (at, bytes) in fields {
+        body[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    let crc = crc32c::crc32c(body);
+    let mut whole = [0; HEADER_LEN];
+    whole.copy_from_slice(header);
+    put(&mut whole, at::BODY_CRC, &crc.to_le_bytes());
+    let crc = header_crc(&whole);
+    put(&mut whole, at::HEADER_CRC, &crc.to_le_bytes());
+    header.copy_from_slice(&whole);
 }
 
 #[cfg(test)]

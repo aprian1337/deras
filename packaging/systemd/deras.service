@@ -10,7 +10,7 @@
 
 [Unit]
 Description=Deras message broker
-Documentation=https://deras.aprian1337.dev/docs/get-started/self-hosting/
+Documentation=https://deras.aprian1337.dev/docs/guides/single-node/
 Wants=network-online.target
 After=network-online.target
 
@@ -19,7 +19,7 @@ After=network-online.target
 # keeps making progress, and STOPPING=1 when SIGTERM starts a drain.
 Type=notify
 NotifyAccess=main
-ExecStart=/usr/bin/deras-server --config /etc/deras/deras.toml
+ExecStart=/usr/bin/deras start --config /etc/deras/deras.toml
 Environment=DERAS_DATA_DIR=%S/deras
 # A shard that stops making progress for this long gets the node killed with
 # SIGABRT and restarted. On SIGTERM the node asks for its drain timeout plus a

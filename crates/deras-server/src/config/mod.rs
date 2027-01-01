@@ -23,15 +23,17 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::engine::DataConfig;
 use deras_io::compio::Driver;
 use deras_storage::SpaceConfig;
 use deras_term::Diagnostic;
 
 pub(crate) use options::{OPTIONS, Spec, by_flag};
 
+pub(crate) use options::quote;
 #[cfg(any(test, feature = "fuzzing"))]
-pub(crate) use options::{MAX_SHARDS, SHARDS, Value, quote};
-pub(crate) use render::{reference, shards_reason, show, show_json, validation_json};
+pub(crate) use options::{CACHE_BYTES, MAX_SHARDS, SHARDS, Value};
+pub(crate) use render::{cache_reason, reference, shards_reason, show, show_json, validation_json};
 
 #[cfg(not(any(test, feature = "fuzzing")))]
 use options::MAX_SHARDS;
@@ -41,8 +43,17 @@ use options::SHARED_CORES_UP_TO;
 /// bytes; anything near this is a mistake, such as pointing at a data file.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Environment variables with the `DERAS_` prefix that are not options.
-const NOT_OPTIONS: [&str; 2] = ["DERAS_CONFIG", "DERAS_FAULT"];
+/// Environment variables with the `DERAS_` prefix that are not options: the
+/// node's own, and those of the program it is part of.
+const NOT_OPTIONS: [&str; 7] = [
+    "DERAS_CONFIG",
+    "DERAS_CONTAINER",
+    "DERAS_FAULT",
+    "DERAS_NO_UPDATE_CHECK",
+    "DERAS_SERVERS",
+    "DERAS_TEST_RELEASE_KEYS",
+    "DERAS_UPDATE_URL",
+];
 
 /// Longest piece of a rejected value or an unknown name quoted back in a
 /// message.
@@ -101,6 +112,20 @@ pub(crate) enum Shards {
     Count(NonZeroUsize),
 }
 
+/// How much memory the caches of all shards take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheSize {
+    /// Size from the memory the process may use.
+    Auto,
+    Bytes(u64),
+}
+
+/// The least a shard's caches take. With less, reads of older messages would
+/// drop blocks before they are used.
+pub(crate) const MIN_SHARD_CACHE_BYTES: u64 = 16 << 20;
+/// What they take where the system does not say how much memory there is.
+const USUAL_SHARD_CACHE_BYTES: u64 = 128 << 20;
+
 /// The merged configuration, each value with its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -112,6 +137,8 @@ pub(crate) struct Config {
     pub(crate) drain_timeout: Setting<Duration>,
     pub(crate) disk_reserve_percent: Setting<u8>,
     pub(crate) disk_check_interval: Setting<Duration>,
+    pub(crate) cache: Setting<CacheSize>,
+    pub(crate) scrub_bytes_per_sec: Setting<u64>,
 }
 
 impl Default for Config {
@@ -125,6 +152,8 @@ impl Default for Config {
             drain_timeout: Setting::default(Duration::from_millis(5000)),
             disk_reserve_percent: Setting::default(SpaceConfig::DEFAULT.reserve_percent),
             disk_check_interval: Setting::default(SpaceConfig::DEFAULT.check_interval),
+            cache: Setting::default(CacheSize::Auto),
+            scrub_bytes_per_sec: Setting::default(DataConfig::DEFAULT.scrub_bytes_per_sec),
         }
     }
 }
@@ -141,6 +170,17 @@ impl Config {
                 .clamp(1, MAX_SHARDS),
         }
     }
+
+    /// Bytes for the caches of all `shards`, where the process may use
+    /// `memory` bytes.
+    pub(crate) fn cache_bytes(&self, shards: usize, memory: Option<u64>) -> u64 {
+        let shards = shards as u64;
+        match (self.cache.value, memory) {
+            (CacheSize::Bytes(bytes), _) => bytes,
+            (CacheSize::Auto, Some(memory)) => (memory / 4).max(MIN_SHARD_CACHE_BYTES * shards),
+            (CacheSize::Auto, None) => USUAL_SHARD_CACHE_BYTES * shards,
+        }
+    }
 }
 
 /// What the node runs with: the configuration resolved for this machine.
@@ -155,6 +195,25 @@ pub(crate) struct Node {
     pub(crate) drain_timeout: Duration,
     /// Free space kept on the data disk, and how often it is read.
     pub(crate) space: SpaceConfig,
+    /// Memory the process may use, if the system says.
+    pub(crate) memory: Option<u64>,
+    /// Bytes the caches of all shards take together.
+    pub(crate) cache_bytes: u64,
+    /// Bytes a second all shards together read to check the data at rest.
+    pub(crate) scrub_bytes_per_sec: u64,
+}
+
+impl Node {
+    /// What each shard keeps its data with: its part of what the node has.
+    pub(crate) fn data(&self) -> DataConfig {
+        let shards = self.shards.max(1) as u64;
+        let caches = usize::try_from(self.cache_bytes / shards).unwrap_or(usize::MAX);
+        let mut data = DataConfig::DEFAULT.with_cache(caches);
+        data.space = self.space;
+        // The rate is the node's, for its one disk.
+        data.scrub_bytes_per_sec = self.scrub_bytes_per_sec.div_ceil(shards);
+        data
+    }
 }
 
 /// A configuration file read from disk.
@@ -173,6 +232,8 @@ pub(crate) struct Inputs<'a> {
     pub(crate) flags: &'a [(&'static Spec, String)],
     /// CPUs the process may use.
     pub(crate) cores: NonZeroUsize,
+    /// Memory the process may use, if the system says.
+    pub(crate) memory: Option<u64>,
 }
 
 /// A valid configuration.
@@ -302,6 +363,7 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<Loaded, Invalid> {
 
     let shards = config.shard_count(inputs.cores);
     problems.extend(check_ports(&config, shards));
+    problems.extend(check_cache(&config, shards, inputs.memory));
     problems.extend(check_data_dir(&config));
     let space = match space_config(&config) {
         Ok(space) => space,
@@ -321,6 +383,9 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<Loaded, Invalid> {
         driver: config.driver.value,
         drain_timeout: config.drain_timeout.value,
         space,
+        memory: inputs.memory,
+        cache_bytes: config.cache_bytes(shards, inputs.memory),
+        scrub_bytes_per_sec: config.scrub_bytes_per_sec.value,
     };
     Ok(Loaded {
         config,
@@ -357,9 +422,7 @@ fn apply_env(
         let Some(spec) = options::by_env(name) else {
             let fix = match suggest(name, OPTIONS.iter().map(|s| s.env)) {
                 Some(known) => format!("rename it to {known}, or unset it"),
-                None => {
-                    String::from("unset it; `deras-server config reference` lists every option")
-                }
+                None => String::from("unset it; `deras config reference` lists every option"),
             };
             warnings.push(Problem {
                 option: None,
@@ -408,6 +471,33 @@ fn check_ports(config: &Config, shards: usize) -> Option<Problem> {
             "use a port of at most {}, fewer shards, or port 0 for any free ports",
             usize::from(u16::MAX) - shards
         ),
+    })
+}
+
+/// Caches that take all memory would end the node once they are full, and
+/// shards need a little each.
+fn check_cache(config: &Config, shards: usize, memory: Option<u64>) -> Option<Problem> {
+    let CacheSize::Bytes(bytes) = config.cache.value else {
+        return None;
+    };
+    let least = MIN_SHARD_CACHE_BYTES * shards as u64;
+    let (what, fix) = if bytes < least {
+        (
+            format!("{bytes} bytes are too few for the caches of {shards} shards"),
+            format!("use at least {least}, 16 MiB for each shard, or fewer shards"),
+        )
+    } else {
+        let memory = memory.filter(|&memory| bytes >= memory)?;
+        (
+            format!("{bytes} bytes are all of the {memory} bytes of memory the node may use"),
+            format!("use {} or less, half of it, or \"auto\"", memory / 2),
+        )
+    };
+    Some(Problem {
+        option: Some(options::CACHE_BYTES.to_owned()),
+        source: Some(config.cache.source.clone()),
+        what,
+        fix,
     })
 }
 

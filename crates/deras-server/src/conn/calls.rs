@@ -16,9 +16,9 @@ use deras_core::subject::SubjectFilter;
 use deras_io::Instant;
 use deras_proto::api::Position;
 use deras_proto::frame::{Header, RequestId};
-use deras_proto::{Offset, PartitionUid, ShardId};
+use deras_proto::{Offset, PartitionUid, ShardId, SubscriptionUid};
 
-use crate::engine::Failure;
+use crate::engine::{Claim, Failure};
 
 /// Where an answer goes: a slot, its generation, the round of work it
 /// belongs to, and the part of the request.
@@ -66,6 +66,34 @@ pub(super) enum Kind {
         /// subscription has no deadline.
         started: bool,
     },
+    Consume {
+        partition: PartitionUid,
+        subscription: SubscriptionUid,
+        /// As for a subscription.
+        started: bool,
+    },
+    Settle,
+    Purge,
+    /// A member of a consumer group.
+    Join {
+        partition: PartitionUid,
+        /// As for a subscription.
+        started: bool,
+    },
+    Heartbeat,
+    Commit,
+    Seek,
+    Erase,
+}
+
+impl Kind {
+    /// Whether the request goes on until one side ends it.
+    const fn stays(&self) -> bool {
+        matches!(
+            self,
+            Self::Subscribe { .. } | Self::Consume { .. } | Self::Join { .. }
+        )
+    }
 }
 
 /// One partition of a request.
@@ -84,6 +112,8 @@ pub(super) struct Part {
     pub(super) max: u32,
     pub(super) batch_count: u32,
     pub(super) data: Vec<u8>,
+    /// The memory `data` takes, counted until the fetch is answered.
+    pub(super) claim: Claim,
     /// A later round read a batch past `max`, which was left for the next
     /// fetch: the part takes nothing more.
     pub(super) full: bool,
@@ -112,6 +142,7 @@ impl Part {
             max: 0,
             batch_count: 0,
             data: Vec::new(),
+            claim: Claim::none(),
             full: false,
         }
     }
@@ -153,7 +184,10 @@ impl Slot {
     const fn has_deadline(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Free | Kind::Subscribe { started: true, .. }
+            Kind::Free
+                | Kind::Subscribe { started: true, .. }
+                | Kind::Consume { started: true, .. }
+                | Kind::Join { started: true, .. }
         )
     }
 }
@@ -253,11 +287,7 @@ impl Slots {
 
     /// Whether a subscription is live, which keeps its connection open.
     pub(super) fn has_subscription(&self) -> bool {
-        self.live > 0
-            && self
-                .all
-                .iter()
-                .any(|slot| matches!(slot.kind, Kind::Subscribe { .. }))
+        self.live > 0 && self.all.iter().any(|slot| slot.kind.stays())
     }
 
     /// The earliest deadline that still holds.
@@ -281,6 +311,19 @@ impl Slots {
             .iter()
             .enumerate()
             .filter(|(_, slot)| slot.has_deadline() && slot.deadline <= now)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The live slots that wait for records to come rather than for work to
+    /// finish: subscriptions, and fetches with nothing to return yet.
+    pub(super) fn idle_indexes(&self) -> Vec<usize> {
+        self.all
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| {
+                slot.kind.stays() || matches!(slot.kind, Kind::Fetch { watching: true, .. })
+            })
             .map(|(index, _)| index)
             .collect()
     }

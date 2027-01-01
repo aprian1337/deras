@@ -201,17 +201,25 @@ FAKE_CRASH = textwrap.dedent("""\
     args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
     seed, cycles = int(args["--seed"]), int(args["--cycles"])
     mode = "power-loss" if "--lazyfs" in args else "kill"
+    server = sys.argv[1] == "server"
+    if server and mode == "kill" and args.get("--server") != "deras-server":
+        sys.exit("a kill run of a node needs its binary")
     print(f"deras-crash: {cycles} {mode} cycles on the polling driver, seed {seed}, in {args['--work']}", file=sys.stderr)
     if seed == 666:
         print("deras-crash: LazyFS did not mount in 30s", file=sys.stderr)
         sys.exit(2)
-    if seed % 100 == 13 and mode == "power-loss":
+    if server and seed % 100 == 42 and mode == "kill":
+        print(f"deras-crash: cycle 8 failed; seed {seed}, kill point after 3 acknowledgements and 7 µs", file=sys.stderr)
+        print(f"  replay: deras-crash server --work <empty dir> --driver polling --seed {seed} --cycles 9", file=sys.stderr)
+        print("deras-crash: record 7 of `kept` is lost", file=sys.stderr)
+        sys.exit(1)
+    if not server and seed % 100 == 13 and mode == "power-loss":
         print(f"deras-crash: cycle 4 failed; seed {seed}, kill point after 3 acknowledgements and 7 µs", file=sys.stderr)
         print(f"  replay: deras-crash run --work <empty dir> --driver polling --seed {seed} --cycles 5 --lazyfs x", file=sys.stderr)
         print("deras-crash: acknowledged batch at offsets 32 to 35 is lost: the log recovered to offset 0", file=sys.stderr)
         sys.exit(1)
-    print(f"deras-crash: {cycles} cycles passed: 9 batches acknowledged, 9 checked after recovery, "
-          "1 kills while opening, 2 torn writes, 2 writers stopped by the file system; log starts at 0", file=sys.stderr)
+    print(f"deras-crash: {cycles} cycles passed: 9 {'records' if server else 'batches'} acknowledged, 9 checked after recovery, "
+          "1 kills while opening, 2 torn writes, 2 processes stopped by the file system; log starts at 0", file=sys.stderr)
     """)
 
 
@@ -229,15 +237,17 @@ class Crash(unittest.TestCase):
     def crash(self, seed, *argv):
         out = self.dir / "result.json"
         code = quiet(N.main, ["crash", "--binary", str(self.binary), "--cell", "ext4-polling", "--seed", str(seed),
-                              "--work", str(self.dir / "work"), "--lazyfs", "lazyfs", "--kill-cycles", "50",
-                              "--power-loss-cycles", "20", "--out", str(out), *argv])
+                              "--work", str(self.dir / "work"), "--lazyfs", "lazyfs", "--server", "deras-server",
+                              "--kill-cycles", "50", "--power-loss-cycles", "20", "--server-runs", "2",
+                              "--server-kill-cycles", "10", "--server-power-loss-cycles", "5",
+                              "--out", str(out), *argv])
         return code, json.loads(out.read_text())
 
     def test_a_clean_night_counts_every_cycle(self):
         code, res = self.crash(1)
         self.assertEqual(code, 0)
         self.assertTrue(res["complete"])
-        self.assertEqual(res["counts"]["cycles"], 70)
+        self.assertEqual(res["counts"]["cycles"], 100)
         self.assertEqual(res["failures"], [])
 
     def test_lost_data_is_a_failure_with_its_replay(self):
@@ -248,6 +258,29 @@ class Crash(unittest.TestCase):
         self.assertEqual(res["failures"][0]["items"],
                          [{"seed": 113, "cycles": 5, "mode": "power-loss",
                            "what": "acknowledged batch at offsets 32 to 35 is lost: the log recovered to offset 0"}])
+
+    def test_a_node_that_lost_data_is_a_failure_of_its_own_mode(self):
+        # The second of the two runs of a node has the next seed.
+        code, res = self.crash(41)
+        self.assertEqual(code, 1)
+        self.assertEqual(res["failures"][0]["items"],
+                         [{"seed": 42, "cycles": 9, "mode": "server-kill", "what": "record 7 of `kept` is lost"}])
+        known = self.dir / "known.json"
+        known.write_text(json.dumps({"failures": res["failures"]}))
+        code, res = self.crash(1, "--known", str(known))
+        self.assertEqual(code, 1)
+        self.assertEqual(res["counts"]["replayed"], 1)
+
+    def test_the_command_of_every_mode(self):
+        command = {mode: " ".join(N.crash_command("deras-crash", mode, "w", "polling", 7, 9, "lazyfs", "deras-server"))
+                   for mode in N.CRASH_MODES}
+        common = "--work w --driver polling --seed 7 --cycles 9"
+        self.assertEqual(command, {
+            "kill": f"deras-crash run {common}",
+            "power-loss": f"deras-crash run {common} --lazyfs lazyfs",
+            "server-kill": f"deras-crash server {common} --server deras-server",
+            "server-power-loss": f"deras-crash server {common} --lazyfs lazyfs",
+        })
 
     def test_a_run_that_could_not_go_on_is_not_a_clean_night(self):
         code, res = self.crash(666)

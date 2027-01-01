@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Terminal output
 
-Every Deras binary that prints to a terminal follows these rules: `deras-server`, the `deras-sim` simulator, the `deras` CLI (#92), `deras-bench` (#94), `deras tune` (#99), and `deras upgrade` (#100). The crate `deras-term` implements them, so a command gets them by using it rather than by reimplementing them. Users read the same rules on the site's [command output reference](../site/content/docs/reference/command-output.md), which is generated from that crate.
+Every Deras binary that prints to a terminal follows these rules: `deras` with all its commands, the node included, the `deras-sim` simulator, and `deras-bench` (#187). The crate `deras-term` implements them, so a command gets them by using it rather than by reimplementing them. Users read the same rules on the site's [command output reference](../site/content/docs/reference/command-output.md), which is generated from that crate.
 
 The rules follow the [Command Line Interface Guidelines](https://clig.dev/), [no-color.org](https://no-color.org/), and the `CLICOLOR` convention honored by cargo, ripgrep, and gh. Where they leave a choice open, this document makes it.
 
@@ -18,6 +18,7 @@ The rules follow the [Command Line Interface Guidelines](https://clig.dev/), [no
 | Log lines of a running node | stderr, uncolored, in the log format (tracing from M1) |
 
 - With `--output json`, stdout holds one JSON document per line and nothing else. When a command fails after it has a result to report, such as the list of problems in a configuration, that result is the document and the exit status says it failed. Failures that come before any result, such as a bad command line, stay text on stderr.
+- `deras consume` and `deras tail` write the value of a record to a pipe as it is, byte for byte, with a line feed after it, because that is what was asked for. On a terminal it is escaped like any other text from outside.
 - A closed or full stdout is a failure (exit 1): whoever asked for the output did not get it. Write it with `deras_term::write_stdout`, which reports this.
 - Every output is written in one locked write, so lines from two threads never interleave.
 
@@ -95,9 +96,10 @@ Help goes to stdout with exit status 0. In order:
 1. One sentence on what the command does.
 2. `Usage:`, one line per form.
 3. `Examples:`, the two or three commands people run most, each with a short comment.
-4. `Options:`, an aligned table: the flag with its value placeholder, then what it does.
-5. Anything that applies to every option, such as the order of precedence.
-6. `Exit status:`, from `Exit`.
+4. `Commands:` and `Arguments:`, where there are any.
+5. `Options:`, an aligned table: the flag with its value placeholder, then what it does. What several commands share comes last, under a heading of its own.
+6. Anything that applies to every option, such as the order of precedence.
+7. `Exit status:`, from `Exit`, in the help of the program as a whole.
 
 Headings are `Heading`, flags are `Literal`. Write placeholders in upper case (`PATH`, `N`, `MS`).
 

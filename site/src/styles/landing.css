@@ -206,6 +206,7 @@ main > section:not(.hero),
 .stage__note { font-size: 12px; fill: var(--text-3); }
 .cell rect { fill: var(--raised); stroke: #3a4763; stroke-width: 1; transition: fill var(--change) var(--ease); }
 .cell--inflight rect { fill: #33507a; stroke: #6f8fbf; }
+.cell--waiting rect { stroke: #6f8fbf; }
 .cell--acked rect { fill: #141c2e; stroke: #2a3550; }
 .cell--dead rect { fill: var(--accent); stroke: var(--accent); }
 .cell--gone rect { fill: none; stroke: #2a3550; stroke-dasharray: 3 3; }

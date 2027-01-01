@@ -22,7 +22,7 @@ use deras_io::{Fs, Instant};
 use deras_proto::{Offset, Term};
 use deras_storage::{
     FileKind, IoBudget, LogConfig, PartitionLog, RemovedSegment, Retained, Retention,
-    RetentionReason, SEGMENT_DELETE_OPS, STATE_FILE_NAMES, SegmentCache, SegmentCacheConfig,
+    RetentionReason, Roll, SEGMENT_DELETE_OPS, STATE_FILE_NAMES, SegmentCache, SegmentCacheConfig,
     StorageError, TailCache, parse_file_name,
 };
 use proptest::prelude::*;
@@ -216,6 +216,128 @@ fn segment_models(held: &[Held], bases: &[u64], end: u64) -> Vec<SegmentModel> {
         .collect()
 }
 
+/// A cut hides records at once, and their segments go whoever needs them.
+#[test]
+fn what_is_cut_is_gone_and_its_segments_follow() {
+    let fs = partition_fs();
+    block_on(async {
+        let mut f = Fixture::create(fs.clone(), small()).await;
+        for i in 0..60 {
+            f.append(3, 200, 1_000 + i, 1).await;
+        }
+        let before = bases(&fs).await;
+        let at = |segment: usize| Offset::new(before[segment]);
+        let inside = at(2).next().unwrap();
+        assert!(!f.log.is_due(&Retention::UNLIMITED, 0));
+        f.log.cut_to(inside);
+        assert!(f.log.is_due(&Retention::UNLIMITED, 0));
+        f.log.cut_to(at(1));
+        assert_eq!(f.log.start_offset(), inside, "it only moves up");
+        let error = f
+            .log
+            .read(at(2), 1, &mut Vec::new(), &mut f.cache, &mut f.segments)
+            .await
+            .unwrap_err();
+        let start = inside;
+        assert!(
+            matches!(error, StorageError::OffsetOutOfRange { start: s, .. } if s == start),
+            "{error}"
+        );
+        assert_ne!(f.read_from(inside).await, []);
+
+        let removed = f
+            .retain_all(&Retention::UNLIMITED.held_from(at(1)), 0)
+            .await;
+        assert_eq!(removed.len(), 2);
+        assert!(removed.iter().all(|r| r.reason == RetentionReason::Cut));
+        assert_eq!(removed[0].reason.as_str(), "cut");
+        assert_eq!(bases(&fs).await[0], before[2]);
+        assert_eq!(f.log.start_offset(), inside);
+
+        // All of it goes, the active segment too, and writes go on after it.
+        let end = f.log.next_offset();
+        f.log.cut_to(end.next().unwrap());
+        assert_eq!(f.log.start_offset(), end, "no further than what is written");
+        f.retain_all(&Retention::UNLIMITED, 0).await;
+        assert_eq!(bases(&fs).await, [end.get()]);
+        assert_eq!(f.log.size_bytes(), 0);
+        assert_eq!(f.retain_all(&Retention::UNLIMITED, 0).await, []);
+        f.append(1, 10, 0, 1).await;
+        assert_eq!(f.log.start_offset(), end);
+        assert_eq!(f.log.next_offset(), end.next().unwrap());
+    });
+}
+
+/// Nobody writes to a partition any more, and its last segment goes as well.
+#[test]
+fn an_idle_partition_ends_up_empty() {
+    let fs = partition_fs();
+    block_on(async {
+        let mut f = Fixture::create(fs.clone(), small()).await;
+        f.append(3, 10, 1_000, 1).await;
+        let day = Retention::new(ms(100), None);
+        let written = f.retain_all(&day, i64::MAX).await;
+        assert_eq!(written, [], "somebody writes to it");
+        let day = day.quiet();
+        assert_eq!(f.retain_all(&day, 1_102).await, []);
+        assert_eq!(f.log.segment_count(), 1);
+        let held = day.held_from(Offset::new(2));
+        assert!(!f.log.is_due(&held, 1_103));
+        assert_eq!(f.retain_all(&held, 1_103).await, [], "somebody needs it");
+        let read = day.held_from(Offset::new(3));
+        assert!(f.log.is_due(&read, 1_103));
+        let removed = f.retain_all(&read, 1_103).await;
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].reason, RetentionReason::Time);
+        assert_eq!(removed[0].next_offset, Offset::new(3));
+        assert_eq!(bases(&fs).await, [3]);
+        assert_eq!(f.retain_all(&day, i64::MAX).await, [], "nothing is left");
+        // It opens as it was.
+        let end = f.log.next_offset();
+        drop(f);
+        let mut cache = TailCache::new(1 << 16);
+        let opened = PartitionLog::open(fs, DIR, PARTITION, small(), 0, &mut cache).await;
+        let (log, _) = opened.unwrap();
+        assert_eq!((log.start_offset(), log.next_offset()), (end, end));
+    });
+}
+
+/// Records go once nobody needs them, and stay while somebody does, whatever
+/// the limits say.
+#[test]
+fn readers_say_what_goes_and_what_stays() {
+    let fs = partition_fs();
+    block_on(async {
+        let mut f = Fixture::create(fs.clone(), small()).await;
+        for i in 0..60 {
+            f.append(3, 200, 1_000 + i, 1).await;
+        }
+        let before = bases(&fs).await;
+        assert!(before.len() >= 6, "{} segments", before.len());
+        let at = |segment: usize| Offset::new(before[segment]);
+
+        // Done up to inside the third segment: the first two go.
+        let done = Retention::UNLIMITED.done_below(at(2).next().unwrap());
+        assert_eq!(f.retain_all(&done.held_from(at(1)), 0).await.len(), 1);
+        let removed = f.retain_all(&done, 0).await;
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].reason, RetentionReason::Done);
+        assert_eq!(removed[0].reason.as_str(), "done");
+        assert_eq!(f.log.start_offset(), at(2));
+
+        // A limit takes no segment with a record somebody needs.
+        let least = Retention::new(None, ms(1));
+        let need = at(4).next().unwrap();
+        let removed = f.retain_all(&least.held_from(need), 0).await;
+        assert!(removed.iter().all(|r| r.reason == RetentionReason::Size));
+        assert_eq!(f.log.start_offset(), at(4));
+        // The active segment stays though all of it is done.
+        let end = f.log.next_offset();
+        f.retain_all(&done.done_below(end), 0).await;
+        assert_eq!(f.log.start_offset().get(), *before.last().unwrap());
+    });
+}
+
 #[test]
 fn size_retention_keeps_at_least_the_limit_and_deletes_whole_segments() {
     let fs = partition_fs();
@@ -283,14 +405,14 @@ fn size_retention_keeps_at_least_the_limit_and_deletes_whole_segments() {
 }
 
 #[test]
-fn the_active_segment_is_never_deleted() {
+fn the_active_segment_is_never_deleted_for_its_size() {
     let fs = partition_fs();
     block_on(async {
         let mut f = Fixture::create(fs.clone(), small()).await;
         for i in 0..40 {
             f.append(2, 300, i, 1).await;
         }
-        let retention = Retention::new(ms(1), ms(1));
+        let retention = Retention::new(None, ms(1));
         let removed = f.retain_all(&retention, i64::MAX).await;
         assert_eq!(f.log.segment_count(), 1, "only the active segment is left");
         assert_eq!(bases(&fs).await.len(), 1);
@@ -305,6 +427,64 @@ fn the_active_segment_is_never_deleted() {
         f.append(1, 10, 0, 0).await;
         assert_eq!(f.retain_all(&retention, i64::MAX).await, NOTHING);
     });
+}
+
+/// A log that keeps little starts segments sooner, so that one segment does
+/// not hold more than the limit; no retention makes them larger or older
+/// than the log's settings.
+#[test]
+fn a_log_rolls_as_often_as_its_retention_needs() {
+    block_on(async {
+        let mut f = Fixture::create(partition_fs(), LogConfig::default()).await;
+        let mut roll = Roll::of(&LogConfig::default());
+        // Exactly three batches after the header.
+        let batch = u32::try_from(produced(1, 900, 0, 0).len()).unwrap();
+        (roll.bytes, roll.ms) = (4096 + 3 * batch, 1000);
+        f.log.roll_at(roll);
+        for _ in 0..3 {
+            f.append(1, 900, 0, 0).await;
+        }
+        assert_eq!(f.log.segment_count(), 1, "three fit");
+        f.append(1, 900, 0, 0).await;
+        assert_eq!(f.log.segment_count(), 2);
+
+        // By age, counted from the segment's creation.
+        let mut at = async |wall_ms| {
+            let mut batch = produced(1, 10, 0, 0);
+            let appended = f.log.append(&mut batch, T1, wall_ms, &mut f.cache).await;
+            appended.unwrap();
+            f.log.commit(Instant::ZERO).await.unwrap();
+            f.log.segment_count()
+        };
+        assert_eq!(at(999).await, 2);
+        assert_eq!(at(1000).await, 3);
+        assert_eq!(at(1999).await, 3);
+
+        let mut f = Fixture::create(partition_fs(), small()).await;
+        (roll.bytes, roll.ms) = (u32::MAX, u64::MAX);
+        f.log.roll_at(roll);
+        for _ in 0..20 {
+            f.append(1, 900, 0, 0).await;
+        }
+        assert!(f.log.segment_count() > 2, "the settings still hold");
+    });
+}
+
+/// The bounds of the share of the limits that one segment holds.
+#[test]
+fn a_segment_holds_an_eighth_of_what_is_kept_within_bounds() {
+    let config = LogConfig::default();
+    let roll = |time, bytes| {
+        let roll = Retention::new(ms(time), ms(bytes)).roll(&config);
+        (roll.ms, roll.bytes)
+    };
+    let (minute, mib) = (60_000, 1 << 20);
+    assert_eq!(roll(8 * minute - 1, 128 * mib - 1), (minute, 16 << 20));
+    assert_eq!(
+        roll(8 * minute + 8, 128 * mib + 8),
+        (minute + 1, (16 << 20) + 1)
+    );
+    assert_eq!(roll(u64::MAX, u64::MAX), (config.segment_ms, 1 << 30));
 }
 
 #[test]
@@ -380,11 +560,13 @@ fn time_retention_goes_by_each_segments_newest_record() {
         assert_eq!(f.log.start_offset().get(), models[late].base);
 
         // Once the clock passes its newest record, 5,001, by more than the
-        // limit, every sealed segment goes.
+        // limit, every segment goes, the active one last.
+        let retention = retention.quiet();
         assert_eq!(f.retain_all(&retention, 5_002).await, NOTHING);
         let removed = f.retain_all(&retention, 5_003).await;
-        assert_eq!(removed.len(), models.len() - 1 - late);
+        assert_eq!(removed.len(), models.len() - late);
         assert_eq!(f.log.segment_count(), 1);
+        assert_eq!(f.log.size_bytes(), 0);
 
         // The limit is strict: a segment exactly as old as the limit stays.
         let retention = Retention::new(ms(10_000), None);
@@ -681,7 +863,8 @@ proptest! {
 
     /// Whatever the batches and the policy, retention deletes a prefix of
     /// the sealed segments, each one due when it was deleted; the oldest
-    /// segment left is not due; the active segment stays; and every batch
+    /// segment left is not due; the active segment goes only by time and
+    /// after all others; and every batch
     /// from the new start offset on reads back unchanged.
     #[test]
     fn retained_data_always_satisfies_the_policy(
@@ -702,8 +885,13 @@ proptest! {
             let retention = Retention::new(limit_ms.and_then(NonZeroU64::new), limit_bytes.and_then(NonZeroU64::new));
             let removed = f.retain_all(&retention, wall_ms).await;
 
-            // A prefix, never the active segment.
-            prop_assert!(removed.len() < models.len());
+            // A prefix, with the active segment only if it is too old.
+            let all_gone = removed.len() == models.len();
+            if all_gone {
+                prop_assert_eq!(removed[models.len() - 1].reason, RetentionReason::Time);
+                prop_assert_eq!(&bases(&fs).await[..], &[end]);
+                prop_assert_eq!(f.log.start_offset().get(), end);
+            }
             let mut total: u64 = models.iter().map(|m| m.bytes).sum();
             for (segment, model) in removed.iter().zip(&models) {
                 prop_assert_eq!(segment.base_offset.get(), model.base);
@@ -723,6 +911,9 @@ proptest! {
             }
             prop_assert_eq!(f.log.size_bytes(), total);
             let kept = &models[removed.len()..];
+            if all_gone {
+                return Ok(());
+            }
             prop_assert_eq!(&bases(&fs).await[..], &before[removed.len()..]);
             // The oldest segment left is the active one or not due.
             if kept.len() > 1 {

@@ -17,14 +17,23 @@ use deras_io::{Fs, Instant, SeededRng};
 use deras_proto::{PartitionUid, ShardId};
 
 use super::admin::{self, Shards};
-use super::data::{DataConfig, Failure, OpenPartition, Partitions};
+use super::budget::Claim;
+use super::data::{DataConfig, DataOp, Done, Failure, OpenPartition, Partitions};
 use super::meta::{Meta, MetaConfig, MetaError};
 use super::pool::Pool;
-use super::view::View;
-use crate::conn::{CallRef, Completion, Session, Target, WorkOp};
+use super::share::Burial;
+use super::view::{StreamView, View};
+use crate::conn::{AdminDone, AdminRequest, CallRef, Completion, Session, Target, WorkOp};
 
 /// Which session an answer goes to, and where in it.
 pub type Reply = (usize, CallRef);
+
+/// The session a burial is answered to, less its number: past every session.
+const BURIALS: usize = 0x4000_0000;
+
+/// Far more rounds than work at one moment takes: past them, a shard is busy
+/// with nothing.
+const MAX_ROUNDS: u32 = 1_000_000;
 
 /// Why a [`Local`] node cannot open.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +57,9 @@ pub struct Local<S: Fs + Clone> {
     rng: SeededRng,
     view: Arc<View>,
     pool: Pool,
+    /// Dead letters on their way, each at its number.
+    /// Each with the shard it came from.
+    burials: Vec<Option<(usize, Burial)>>,
 }
 
 impl<S: Fs + Clone> core::fmt::Debug for Local<S> {
@@ -94,6 +106,7 @@ impl<S: Fs + Clone> Local<S> {
             rng: SeededRng::new(seed),
             view,
             pool,
+            burials: Vec::new(),
         })
     }
 
@@ -119,6 +132,10 @@ impl<S: Fs + Clone> Local<S> {
     /// Runs the work every session queued, and every shard's steps, until
     /// nothing more can run at `now`: answers go to `outs`, one per
     /// session. Returns whether anything ran.
+    ///
+    /// # Panics
+    ///
+    /// If a shard always has work and never gets done.
     pub async fn run(
         &mut self,
         sessions: &mut [Session],
@@ -127,7 +144,10 @@ impl<S: Fs + Clone> Local<S> {
         wall_ms: i64,
     ) -> bool {
         let mut ran = false;
+        let mut rounds = 0_u32;
         loop {
+            rounds += 1;
+            assert!(rounds < MAX_ROUNDS, "the shards never rest");
             let mut busy = false;
             for index in 0..sessions.len() {
                 let work: Vec<_> = sessions[index].take_work().collect();
@@ -138,7 +158,7 @@ impl<S: Fs + Clone> Local<S> {
                             if let Err((op, (session, call))) =
                                 shard_of(&mut self.shards, shard).submit(op, (index, work.call))
                             {
-                                let failure = Partitions::<S, Reply>::busy();
+                                let failure = super::busy();
                                 if let Some(done) = op.refused(failure) {
                                     sessions[session].complete(
                                         now,
@@ -150,23 +170,7 @@ impl<S: Fs + Clone> Local<S> {
                             }
                         }
                         (_, WorkOp::Admin(request)) => {
-                            let mut shards = LocalShards {
-                                shards: &mut self.shards,
-                                view: None,
-                                wall_ms,
-                                now,
-                            };
-                            let done = admin::run(
-                                &mut self.meta,
-                                &request,
-                                &mut self.rng,
-                                wall_ms,
-                                &mut shards,
-                            )
-                            .await;
-                            if let Some(view) = shards.view.take() {
-                                self.publish(view, sessions);
-                            }
+                            let done = self.change(&request, sessions, now, wall_ms).await;
                             sessions[index].pool().give(request.meta);
                             sessions[index].complete(
                                 now,
@@ -179,7 +183,10 @@ impl<S: Fs + Clone> Local<S> {
                     }
                 }
             }
-            for shard in &mut self.shards {
+            let mut buried = Vec::new();
+            let mut expired = Vec::new();
+            let mut answered = Vec::new();
+            for (number, shard) in self.shards.iter_mut().enumerate() {
                 if shard.has_work(now) {
                     busy = true;
                     shard.step(now, wall_ms).await;
@@ -187,17 +194,61 @@ impl<S: Fs + Clone> Local<S> {
                 // A close answers what waited on its partition, outside a step.
                 let done: Vec<_> = shard.take_done().collect();
                 busy |= !done.is_empty();
+                for burial in shard.take_burials() {
+                    busy = true;
+                    buried.push((number, burial));
+                }
+                expired.extend(shard.take_expired());
                 for ((session, call), done) in done {
-                    if let Some(session_ref) = sessions.get_mut(session) {
+                    if let Some(number) = session.checked_sub(BURIALS) {
+                        answered.push((number, done));
+                    } else if let Some(session_ref) = sessions.get_mut(session) {
                         session_ref.complete(now, call, Completion::Data(done), &mut outs[session]);
                     }
                 }
             }
+            for (from, burial) in buried {
+                self.bury(from, burial);
+            }
+            for (number, done) in answered {
+                self.buried(number, &done);
+            }
+            for expired in expired {
+                busy = true;
+                if let Some(request) = expired.delete(&self.view) {
+                    self.change(&request, sessions, now, wall_ms).await;
+                }
+            }
             if !busy {
-                return ran;
+                let Some(shard) = self.shards.iter_mut().find(|shard| shard.reads_files()) else {
+                    return ran;
+                };
+                shard.resumable().await;
             }
             ran = true;
         }
+    }
+
+    /// Runs a change, and has everyone see what came of it.
+    async fn change(
+        &mut self,
+        request: &AdminRequest,
+        sessions: &mut [Session],
+        now: Instant,
+        wall_ms: i64,
+    ) -> AdminDone {
+        let mut shards = LocalShards {
+            shards: &mut self.shards,
+            view: None,
+            wall_ms,
+            now,
+        };
+        let rng = &mut self.rng;
+        let done = admin::run(&mut self.meta, request, rng, wall_ms, &mut shards).await;
+        if let Some(view) = shards.view.take() {
+            self.publish(view, sessions, now);
+        }
+        done
     }
 
     /// When a shard next has work even if nothing is sent.
@@ -219,12 +270,51 @@ impl<S: Fs + Clone> Local<S> {
             .min()
     }
 
-    fn publish(&mut self, view: Arc<View>, sessions: &mut [Session]) {
+    /// Brings a dead letter to its stream.
+    fn bury(&mut self, from: usize, mut burial: Burial) {
+        let batch = core::mem::take(&mut burial.batch);
+        let to = burial.to;
+        let free = self.burials.iter().position(Option::is_none);
+        let number = free.unwrap_or_else(|| {
+            self.burials.push(None);
+            self.burials.len() - 1
+        });
+        self.burials[number] = Some((from, burial));
+        let failure = match self.view.route(to).map(|route| route.shard) {
+            Some(shard) => {
+                let op = DataOp::bury(to, batch, Claim::none());
+                let reply = (BURIALS + number, CallRef::NONE);
+                let queued = shard_of(&mut self.shards, shard).submit(op, reply);
+                queued.err().map(|_| Failure::busy("the shard is busy"))
+            }
+            None => Some(Failure::unknown(to)),
+        };
+        if failure.is_some() {
+            self.tell_buried(number, failure);
+        }
+    }
+
+    fn buried(&mut self, number: usize, done: &Done) {
+        if let Done::Produced(done) = done {
+            self.tell_buried(number, done.failure.clone());
+        }
+    }
+
+    /// Tells the partition the dead letter is of what became of it.
+    fn tell_buried(&mut self, number: usize, refused: Option<Failure>) {
+        let Some((from, burial)) = self.burials.get_mut(number).and_then(Option::take) else {
+            return;
+        };
+        // Never refused.
+        let _ = self.shards[from].submit(burial.done(refused), (usize::MAX, CallRef::NONE));
+    }
+
+    fn publish(&mut self, view: Arc<View>, sessions: &mut [Session], now: Instant) {
         for session in sessions {
             session.set_view(Arc::clone(&view));
         }
         for shard in &mut self.shards {
-            shard.update_streams(|uid| view.route(uid).map(|route| &route.stream));
+            shard.update_streams(|uid| view.route(uid).map(|route| &route.stream), now);
         }
         self.view = view;
     }
@@ -250,6 +340,17 @@ impl<S: Fs + Clone> Shards for LocalShards<'_, S> {
         shard_of(self.shards, shard)
             .close(partition, &failure, self.now)
             .await;
+    }
+
+    async fn share(
+        &mut self,
+        shard: ShardId,
+        partition: PartitionUid,
+        stream: Arc<StreamView>,
+    ) -> Result<(), Failure> {
+        shard_of(self.shards, shard)
+            .share(partition, &stream, self.now, self.wall_ms)
+            .await
     }
 
     async fn publish(&mut self, view: Arc<View>) {

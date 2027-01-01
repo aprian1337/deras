@@ -1,27 +1,30 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Buffers for direct reads, which bypass the kernel's page cache.
+//! Buffers for direct I/O, which bypasses the kernel's page cache.
 //!
-//! A direct read (`O_DIRECT` on Linux) moves data between the device and the
-//! caller's memory with no copy in between, so the kernel requires the file
+//! A direct read or write (`O_DIRECT` on Linux) moves data between the device
+//! and the caller's memory with no copy in between, so the kernel requires the file
 //! position, the length, and the memory address to be aligned. [`DirectBuf`]
 //! keeps an aligned window inside an ordinary allocation, so no `unsafe` code
 //! is needed to get one.
 
-/// The alignment of every direct read: position, length, and memory address.
+use std::ops::Range;
+
+/// The alignment of all direct I/O: position, length, and memory address.
 ///
 /// Devices report a logical block size of 512 or 4096 bytes, and their memory
 /// alignment is never larger than that, so 4096 satisfies all of them. A file
-/// system that needs more is read without direct I/O (see
+/// system that needs more is used without direct I/O (see
 /// [`Fs::open_direct`](crate::Fs::open_direct)).
 pub const DIRECT_ALIGN: usize = 4096;
 
 /// A buffer whose readable window starts at a [`DIRECT_ALIGN`]ed address, for
-/// [`File::read_direct`](crate::File::read_direct).
+/// [`File::read_direct`](crate::File::read_direct) and
+/// [`File::write_direct`](crate::File::write_direct).
 ///
 /// The window holds [`capacity`](Self::capacity) bytes, a multiple of
-/// [`DIRECT_ALIGN`]; a read fills it from its start. The buffer allocates once,
+/// [`DIRECT_ALIGN`]; it is filled from its start. The buffer allocates once,
 /// when it is made, and never again.
 ///
 /// ```
@@ -70,7 +73,8 @@ impl DirectBuf {
         self.capacity
     }
 
-    /// The bytes the last read put in the window.
+    /// The bytes in the window: those the last read put there, or those
+    /// [`push`](Self::push)ed.
     #[must_use]
     pub fn filled(&self) -> &[u8] {
         &self.bytes[self.pad..]
@@ -79,6 +83,50 @@ impl DirectBuf {
     /// Empties the window.
     pub fn clear(&mut self) {
         self.bytes.truncate(self.pad);
+    }
+
+    /// Appends `bytes` to the window.
+    ///
+    /// # Panics
+    ///
+    /// If the window has no room for them.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.make_room(bytes.len());
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    /// Appends zeros until the window holds `len` bytes; does nothing if it
+    /// holds as many already.
+    ///
+    /// # Panics
+    ///
+    /// If the window has no room for them.
+    pub fn pad_to(&mut self, len: usize) {
+        let missing = len.saturating_sub(self.filled().len());
+        self.make_room(missing);
+        self.bytes.resize(self.bytes.len() + missing, 0);
+    }
+
+    /// Moves the bytes of the window in `range` to its start and drops the
+    /// others.
+    ///
+    /// # Panics
+    ///
+    /// If the window holds no bytes there.
+    pub fn keep(&mut self, range: Range<usize>) {
+        let len = range.len();
+        let Self { bytes, pad, .. } = self;
+        bytes.copy_within(*pad + range.start..*pad + range.end, *pad);
+        bytes.truncate(*pad + len);
+    }
+
+    /// Panics if `more` bytes do not fit, which would move the window.
+    fn make_room(&self, more: usize) {
+        assert!(
+            more <= self.capacity - self.filled().len(),
+            "the window holds {} bytes",
+            self.capacity
+        );
     }
 
     /// Whether the window still starts at an aligned address; it always does.
@@ -91,19 +139,14 @@ impl DirectBuf {
             && self.bytes.capacity() >= self.pad + self.capacity
     }
 
-    /// The padding and the window, as a vector and the range of the window,
-    /// for a driver to read into; the window must be empty.
+    /// The padding and the window as one vector, where the window starts in
+    /// it, and the capacity, for a driver to read into or write from.
     #[cfg(any(test, feature = "compio"))]
     pub(crate) fn into_parts(self) -> (Vec<u8>, usize, usize) {
-        assert_eq!(
-            self.bytes.len(),
-            self.pad,
-            "a read starts with an empty window"
-        );
         (self.bytes, self.pad, self.capacity)
     }
 
-    /// The buffer again, after a driver read into the window.
+    /// The buffer again, after a driver used the window.
     ///
     /// # Panics
     ///
@@ -115,26 +158,16 @@ impl DirectBuf {
             pad,
             capacity,
         };
-        assert!(buf.is_aligned(), "a read never moves the buffer");
+        assert!(buf.is_aligned(), "a driver never moves the buffer");
         assert!(
             buf.bytes.len() <= pad + capacity,
             "a read stays inside the window"
         );
         buf
     }
-
-    /// Appends `bytes` to the window, for drivers that copy instead of
-    /// reading into it.
-    pub(crate) fn extend(&mut self, bytes: &[u8]) {
-        assert!(
-            self.filled().len() + bytes.len() <= self.capacity,
-            "a read stays inside the window"
-        );
-        self.bytes.extend_from_slice(bytes);
-    }
 }
 
-/// Whether a direct read of `len` bytes at `pos` is aligned.
+/// Whether direct I/O on `len` bytes at `pos` is aligned.
 pub(crate) const fn is_aligned(pos: u64, len: usize) -> bool {
     pos.is_multiple_of(DIRECT_ALIGN as u64) && len.is_multiple_of(DIRECT_ALIGN)
 }
@@ -183,23 +216,42 @@ mod tests {
     fn filling_and_clearing_keep_the_window_in_place() {
         let mut buf = DirectBuf::new(8192);
         let start = buf.filled().as_ptr().addr();
-        buf.extend(&[7; 5000]);
+        buf.push(&[7; 5000]);
         assert_eq!(buf.filled(), &[7; 5000][..]);
         assert_eq!(buf.filled().as_ptr().addr(), start);
         buf.clear();
         assert_eq!(buf.filled(), &[] as &[u8]);
         let (bytes, pad, capacity) = buf.into_parts();
         let mut buf = DirectBuf::from_parts(bytes, pad, capacity);
-        buf.extend(&[1; 8192]);
+        buf.push(&[1; 8192]);
         assert_eq!(buf.filled().len(), 8192);
         assert_eq!(buf.filled().as_ptr().addr(), start);
     }
 
     #[test]
-    #[should_panic(expected = "a read stays inside the window")]
+    #[should_panic(expected = "the window holds 4096 bytes")]
     fn a_window_does_not_overflow() {
         let mut buf = DirectBuf::new(4096);
-        buf.extend(&[0; 4097]);
+        buf.push(&[0; 4097]);
+    }
+
+    #[test]
+    fn a_window_is_padded_and_moved_down_in_place() {
+        let mut buf = DirectBuf::new(4096);
+        let start = buf.filled().as_ptr().addr();
+        buf.push(b"abcdef");
+        buf.pad_to(8);
+        assert_eq!(buf.filled(), b"abcdef\0\0");
+        buf.pad_to(3);
+        assert_eq!(buf.filled(), b"abcdef\0\0", "it never shrinks");
+        buf.keep(2..5);
+        assert_eq!(buf.filled(), b"cde");
+        buf.push(b"x");
+        buf.pad_to(4096);
+        assert_eq!(buf.filled()[..5], *b"cdex\0");
+        assert_eq!(buf.filled().as_ptr().addr(), start);
+        buf.keep(4096..4096);
+        assert_eq!(buf.filled(), b"");
     }
 
     #[test]

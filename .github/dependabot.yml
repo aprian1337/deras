@@ -17,6 +17,20 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+  # The clients of other brokers, for the comparison with them. One pull request a month.
+  - package-ecosystem: cargo
+    directory: /bench
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    labels: [area/bench, area/dependencies, kind/maintenance]
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      compare:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -30,6 +44,17 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The base of the container image.
+  - package-ecosystem: docker
+    directory: /packaging/container
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels: [area/dependencies, kind/maintenance]
+    commit-message:
+      prefix: build
+      include: scope
   # The website's build (ADR 0013). One grouped pull request a week.
   - package-ecosystem: npm
     directory: /site

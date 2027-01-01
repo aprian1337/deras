@@ -1,0 +1,75 @@
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The diagrams in src/diagrams/ (DESIGN.md, "Diagrams"). They are part of the page, so these
+   classes give them its type and its theme. site/scripts/readme-diagram.mjs reads this file as
+   well, for the one in the README. */
+:root {
+  --dg-panel: var(--sand);
+  --dg-text: var(--ink);
+  --dg-text-2: var(--ink-2);
+  --dg-box: var(--paper);
+  --dg-edge: rgb(13 34 54 / 0.28);
+  --dg-water: var(--shallow);
+  --dg-done: var(--shallow-3);
+  --dg-night: var(--page);
+  --dg-flow: var(--ink-2);
+  --dg-faint: rgb(13 34 54 / 0.35);
+  --dg-off: var(--ink-3);
+  --dg-hot: var(--accent-deep);
+}
+
+:root[data-theme='dark'] {
+  --dg-panel: var(--card);
+  --dg-text: var(--text);
+  --dg-text-2: var(--text-2);
+  --dg-box: var(--raised);
+  --dg-edge: rgb(241 245 249 / 0.28);
+  --dg-water: var(--page);
+  --dg-done: #2c5f8d;
+  --dg-night: var(--deep);
+  --dg-flow: var(--text-2);
+  --dg-faint: rgb(241 245 249 / 0.35);
+  --dg-off: var(--text-3);
+  --dg-hot: var(--accent-text);
+}
+
+.diagram { margin: 24px 0 32px; padding: 24px 16px; border-radius: var(--r-panel); background: var(--dg-panel); }
+.diagram .dg { display: block; overflow: visible; width: 100%; max-width: 480px; height: auto; margin-inline: auto; }
+.diagram .dg.wide { max-width: 720px; }
+.diagram .dg.on-narrow { display: none; }
+
+/* On a phone the panel runs from edge to edge, so that the drawing gets all of the column. */
+@media (max-width: 44rem) {
+  .diagram { margin-inline: calc(-1 * var(--sl-content-pad-x, 0px)); padding: 20px var(--sl-content-pad-x, 0px); border-radius: 0; }
+  .diagram .dg.on-wide { display: none; }
+  .diagram .dg.on-narrow { display: block; }
+}
+
+/* The drawing. Blue is done or read, orange the one thing the picture is about, navy a fixed
+   part or the end of the way, a dashed outline what is gone. */
+.dg text { font-family: var(--font-text); font-size: 14px; fill: var(--dg-text); }
+.dg .b { font-weight: 600; }
+.dg .s { font-size: 13px; fill: var(--dg-text-2); }
+.dg .m { font-family: var(--font-mono); font-size: 13px; }
+.dg .mb { font-family: var(--font-mono); font-size: 14px; font-weight: 500; }
+.dg .n { font-family: var(--font-mono); font-size: 12px; }
+.dg .h { font-family: var(--font-mono); font-size: 16px; font-weight: 500; }
+.dg .box { fill: var(--dg-box); stroke: var(--dg-edge); }
+.dg .water { fill: var(--dg-water); }
+.dg .done { fill: var(--dg-done); }
+.dg .mark { fill: var(--accent); }
+.dg .night { fill: var(--dg-night); }
+.dg .gone { fill: none; stroke: var(--dg-faint); stroke-dasharray: 3 3; }
+.dg .line { fill: none; stroke: var(--dg-faint); }
+.dg .dash { fill: none; stroke: var(--dg-faint); stroke-dasharray: 3 4; }
+.dg .flow { fill: none; stroke: var(--dg-flow); stroke-width: 1.5; }
+.dg .tip { fill: var(--dg-flow); }
+.dg .flow.hot { stroke: var(--dg-hot); }
+.dg .tip.hot { fill: var(--dg-hot); }
+.dg text.hot { fill: var(--dg-hot); }
+.dg .ink { fill: var(--dg-text); }
+.dg .on { fill: var(--on-accent); }
+.dg .inv { fill: var(--text); }
+.dg .inv2 { fill: var(--text-2); }
+.dg .off { fill: var(--dg-off); }

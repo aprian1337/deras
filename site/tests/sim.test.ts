@@ -5,7 +5,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DELIVERY_LIMIT, LogSim, STEP_MS, trace } from '../src/scripts/logsim/sim.ts';
+import { DELIVERY_LIMIT, LogSim, RETRY_MS, STEP_MS, trace } from '../src/scripts/logsim/sim.ts';
 
 const run = (sim: LogSim, ms: number) => {
   const events = [];
@@ -70,7 +70,7 @@ test('a record is delivered at most the delivery limit, and only to one worker a
   }
 });
 
-test("a crashed worker's record goes to another worker once its lease runs out", () => {
+test("a crashed worker's record goes to another worker once its lock runs out", () => {
   const sim = new LogSim(5, { history: 0, autoCrash: false });
   run(sim, 3000);
   const busy = sim.workers.find((w) => w.state === 'busy');
@@ -80,6 +80,36 @@ test("a crashed worker's record goes to another worker once its lease runs out",
   const events = run(sim, 4000);
   assert.ok(events.some((e) => e.kind === 'expire' && e.offset === offset));
   assert.ok(events.some((e) => e.kind === 'deliver' && e.offset === offset && e.worker !== busy.id));
+});
+
+test('a record that failed waits twice as long each time, and the others go on', () => {
+  const sim = new LogSim(4, { history: 0, autoCrash: false });
+  const failed = new Map<number, { at: number; wait: number }>();
+  let overtaken = 0;
+  let again = 0;
+  for (const event of run(sim, 120_000)) {
+    if (event.kind === 'fail') {
+      const record = sim.record(event.offset);
+      if (event.wait === null) {
+        failed.delete(event.offset);
+        if (record) assert.equal(record.state, 'dead');
+      } else {
+        failed.set(event.offset, { at: event.at, wait: event.wait });
+      }
+    }
+    if (event.kind === 'deliver') {
+      const before = failed.get(event.offset);
+      if (before) {
+        assert.equal(before.wait, RETRY_MS * 2 ** (event.delivery - 2));
+        assert.ok(event.at >= before.at + before.wait);
+        failed.delete(event.offset);
+        again += 1;
+      }
+      if ([...failed.keys()].some((offset) => offset < event.offset)) overtaken += 1;
+    }
+  }
+  assert.ok(again > 10, `only ${again} came again`);
+  assert.ok(overtaken > 0, 'a waiting record held up the rest');
 });
 
 test('memory stays bounded over a long run', () => {

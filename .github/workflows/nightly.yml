@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# The nightly long runs (PLAN.md 10.1 and 16.6): millions of simulation seeds, half an hour of
+# The nightly long runs (PLAN.md 10.1 and 16.6): over a million simulation seeds, half an hour of
 # fuzzing per target, thousands of crash cycles on a real file system per file system and
-# driver, and, every Sunday, every mutant of the storage, core, and protocol crates. Pull requests run short versions of the same checks (ci.yml); these find the rare
-# bugs a few minutes cannot.
+# driver, and, every Sunday, every mutant of the storage, core, and protocol crates. Pull
+# requests run short versions of the same checks (ci.yml); these find the rare bugs a few
+# minutes cannot.
 #
 # Nothing here blocks a pull request. Instead .github/scripts/nightly.py keeps one issue per
 # distinct failure: opened the first night it fails, updated every night it fails again, and
@@ -22,7 +23,7 @@ on:
       seeds:
         description: Simulation seeds, split across the simulation jobs
         type: number
-        default: 4000000
+        default: 1200000
       from:
         description: First seed (empty for tonight's range, which no other night runs)
         type: string
@@ -70,13 +71,13 @@ jobs:
     steps:
       - name: Harden the runner (audit outbound traffic)
         if: ${{ !github.event.repository.private }}
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-mutants
       # Each night runs its own range of seeds, derived from the date, so the nights together
@@ -85,7 +86,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          SEEDS: ${{ inputs.seeds || 4000000 }}
+          SEEDS: ${{ inputs.seeds || 1200000 }}
           FROM: ${{ inputs.from }}
           FUZZ_MINUTES: ${{ inputs.fuzz_minutes || 30 }}
           MUTANTS: ${{ inputs.mutants || 'auto' }}
@@ -105,8 +106,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # About 1,000 seeds a second per core on a hosted runner, so each job's million seeds take
-  # a few minutes over four processes. Job 1 also replays the seeds of an open issue.
+  # 14 to 18 seeds a second per core, so the 150,000 seeds of each job take about 40 minutes
+  # over four processes. Job 1 also replays the seeds of an open issue.
   sim:
     name: Simulation (${{ matrix.shard }})
     needs: plan
@@ -154,9 +155,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The crash tests of ci.yml at night size (#121): 5,000 SIGKILL cycles and 2,000 power-loss
-  # cycles under LazyFS for each file system and compio driver, each pair with its own seed
-  # from tonight's date. The runs of an open issue go first. The logs of a failed run are kept
+  # The crash tests of ci.yml at night size (#121, #184), for each file system and compio
+  # driver: 5,000 SIGKILL cycles and 2,000 power-loss cycles under LazyFS of the partition log,
+  # and 2,000 and 1,000 of a whole deras-server. Each pair has its own seeds from tonight's
+  # date. The runs of an open issue go first. The logs of a failed run are kept
   # as the nightly-crash-<pair> artifact.
   crash:
     name: Crash tests (${{ matrix.cell }})
@@ -182,7 +184,7 @@ jobs:
           name: nightly-plan
           path: ${{ runner.temp }}/nightly
       - name: Build the crash tester
-        run: cargo build --release --locked -p deras-crash
+        run: cargo build --release --locked -p deras-crash -p deras-server
       - name: Build LazyFS and mount a fresh file system
         env:
           CELL: ${{ matrix.cell }}
@@ -192,8 +194,9 @@ jobs:
           CELL: ${{ matrix.cell }}
           SEED: ${{ matrix.seed }}
         run: |
-          python3 .github/scripts/nightly.py crash --binary target/release/deras-crash --cell "${CELL}" \
-            --seed "${SEED}" --work /mnt/crash/runs --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" \
+          python3 .github/scripts/nightly.py crash --binary target/release/deras-crash \
+            --server target/release/deras-server --cell "${CELL}" --seed "${SEED}" --work /mnt/crash/runs \
+            --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" \
             --known "${RUNNER_TEMP}/nightly/known.json" --out "${RUNNER_TEMP}/results/crash-${CELL}.json"
       - name: Keep the logs of a failed run
         if: ${{ failure() }}
@@ -234,7 +237,7 @@ jobs:
           persist-credentials: false
       - name: Install nightly
         run: rustup toolchain install "${NIGHTLY}" --profile minimal
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-fuzz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -304,7 +307,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: "false"
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-mutants,cargo-nextest
       - name: Every mutant of deras-storage, deras-core, and deras-proto
@@ -354,7 +357,7 @@ jobs:
     steps:
       - name: Harden the runner (audit outbound traffic)
         if: ${{ !github.event.repository.private }}
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

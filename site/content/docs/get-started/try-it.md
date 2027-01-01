@@ -1,10 +1,10 @@
 +++
 title = "Run from source"
-description = "Clone the repository, run the simulator and the checks CI runs, and pick a first issue."
-weight = 1
+description = "Clone the repository, run a node, replay a cluster under faults, and pick a first issue."
+weight = 8
 +++
 
-There is no release to install until 0.0.2. You can still run Deras's simulator and its test suite today, which is also the setup for contributing.
+Build Deras yourself to run its simulator and its tests, or to try what has not been released yet. It is also the setup for contributing.
 
 ## What you need
 
@@ -18,6 +18,15 @@ git clone https://github.com/aprian1337/deras.git
 cd deras
 cargo build
 ```
+
+## Run a node
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+deras dev
+```
+
+It runs until Ctrl-C. In a second terminal, with the same `PATH`, follow the [Quickstart](@/docs/get-started/quickstart.md) from "Create a stream" on.
 
 ## Replay a cluster under faults
 
@@ -37,14 +46,17 @@ cargo xtask sim --seed 7
 
 ```text
 seed 7: counter: 2064 steps, trace ec0b91b18817083a
-seed 7: partition log: 350 steps, trace efec4380fc9b1606
-seed 7: retention: 439 steps, trace 34ae8f4e4699613e
-seed 7: disk full: 665 steps, trace 334efbd289de367e
-seed 7: stream catalog: 239 steps, trace bfc6c4e38eae0125
-seed 7: cold reads: 619 steps, trace 06b512cd2f8cbb85
-seed 7: idempotent producer: 286 steps, trace 9622cfc96a7d7517
-seed 7: serving: 406 steps, trace 7ef43144c1fa3848
-seed 7: storage faults (misdirected write): 87 steps, trace 12df7672d7b917b8
+seed 7: partition log: 350 steps, trace e8e12c387d86408e
+seed 7: retention: 439 steps, trace fc7e4f7b49e4308a
+seed 7: disk full: 665 steps, trace eb3eeb7360b0661c
+seed 7: stream catalog: 239 steps, trace 30344f0d23a62be3
+seed 7: cold reads: 619 steps, trace 8e30f7f2d58010c5
+seed 7: idempotent producer: 286 steps, trace 81c178cb91d568ce
+seed 7: serving: 406 steps, trace 1cb9b044674e7b8e
+seed 7: share groups: 549 steps, trace 5883bd97d1f18ddd
+seed 7: consumer groups: 645 steps, trace 89436f66f6459fc4
+seed 7: stream limits: 100 steps, trace c126402673723a8b
+seed 7: storage faults (misdirected write): 87 steps, trace a230ab8b5377bf94
 all invariants held
 ```
 

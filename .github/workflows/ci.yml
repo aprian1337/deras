@@ -15,6 +15,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "43 18 * * *" # daily, 18:43 UTC: every check, over what merged since the day before
   workflow_dispatch:
     inputs:
       base:
@@ -31,53 +33,60 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Enough for the lines in a backtrace, and a good part less to compile and link.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
   # One nightly for fuzzing and Miri, so a new nightly cannot fail a pull request that did not
   # change. Move it forward on purpose, in a pull request of its own.
   NIGHTLY: nightly-2026-12-14
-  # Light mode: a pull request run that starts before this time leaves out the slow checks, and
-  # the verdict names them. It ends by itself; set a new time, in UTC, to turn it on again. What
-  # merged in the meantime gets the full set from a manual run with `base` set to the last commit
-  # that had it. CONTRIBUTING.md, "Light mode", has the steps.
-  LIGHT_UNTIL: "2026-12-25T07:00:00Z"
+  # Whether pull requests wait for the slow checks, `true` or `false`. Without them, they run on
+  # main: most after each merge, and those that compare with a base in the daily run.
+  # CONTRIBUTING.md, "Slow checks", has the details.
+  SLOW_CHECKS_ON_PULL_REQUESTS: "false"
 
 jobs:
   mode:
     name: Checks to run
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read # find the commit a daily run compares with
     outputs:
       full: ${{ steps.mode.outputs.full }}
-      light_until: ${{ steps.mode.outputs.light_until }}
       test_os: ${{ steps.mode.outputs.test_os }}
       base: ${{ steps.mode.outputs.base }}
     steps:
-      - name: Full set or light mode?
+      - name: With the slow checks or without?
         id: mode
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           INPUT_BASE: ${{ inputs.base }}
         run: |
           full=true
-          light_until=
           test_os='["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest"]'
-          if [ "${EVENT}" = pull_request ] && [ "$(date -u +%s)" -lt "$(date -u -d "${LIGHT_UNTIL}" +%s)" ]; then
+          if [ "${EVENT}" = pull_request ] && [ "${SLOW_CHECKS_ON_PULL_REQUESTS}" != true ]; then
             full=false
-            light_until="${LIGHT_UNTIL}"
             test_os='["ubuntu-latest"]'
-            echo "::notice::Light mode until ${LIGHT_UNTIL}: the slow checks do not run."
+            echo "::notice::The slow checks run on main, not on this pull request."
           fi
           base="${PR_BASE:-${INPUT_BASE}}"
+          if [ "${EVENT}" = schedule ]; then
+            base="$(gh api "repos/${GITHUB_REPOSITORY}/commits?sha=main&until=$(date -u -d '1 day ago' +%FT%TZ)&per_page=1" --jq '.[0].sha')"
+            if [ "${base}" = "${GITHUB_SHA}" ]; then
+              echo "::notice::Nothing merged since the last daily run."
+              full=false
+              base=
+            fi
+          fi
           if [ -n "${base}" ] && ! [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::base must be a full commit SHA of 40 hex digits"
             exit 1
           fi
           {
             echo "full=${full}"
-            echo "light_until=${light_until}"
             echo "test_os=${test_os}"
             echo "base=${base}"
           } >> "${GITHUB_OUTPUT}"
@@ -94,7 +103,7 @@ jobs:
           persist-credentials: false
       - name: Rust formatting
         run: python3 .github/scripts/collect.py --check Format --parser fmt -- cargo fmt --all --check
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         if: ${{ !cancelled() }}
         with:
           tool: taplo-cli
@@ -153,7 +162,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-nextest
       # A test that fails and then passes on a retry is flaky. It blocks when it is in a crate
@@ -246,7 +255,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-hack
       # --no-dev-deps edits manifests for the run, which changes the lockfile, so it
@@ -274,7 +283,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-deny,cargo-machete
       # An advisory for a crate version that main already locks did not come from this pull
@@ -311,6 +320,12 @@ jobs:
           python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
           --fix "Keep runtime and simulator crates out of the sans-I/O crates' dependencies (ADR 0002)." --
           cargo xtask sans-io
+      - name: AGENTS.md names every agent skill
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
+          --fix "Add or remove the skill with npx skills, and its row in the skills table of AGENTS.md." --
+          cargo xtask skills
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings
@@ -331,7 +346,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: "false"
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-semver-checks
       - name: Compare published crates with the last release on crates.io
@@ -382,11 +397,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-mutants
       # Mutates only the lines this pull request changes, so the cost follows the size of the
-      # change, and splits the mutants into shards of about 80 that run side by side.
+      # change, and splits the mutants into shards of about 80 that run side by side. Each takes
+      # its mutants from every file in turn: those of the server take five times as long as those
+      # of the core, so a shard with only them did not finish in time.
       - name: Count the mutants of the changed lines
         id: plan
         env:
@@ -399,7 +416,7 @@ jobs:
             count="$(cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --list | grep -c . || true)"
           fi
           shards=$(( (count + 79) / 80 ))
-          [ "${shards}" -le 8 ] || shards=8
+          [ "${shards}" -le 18 ] || shards=18
           echo "${count} mutants of the changed lines, in ${shards} shards"
           echo "shards=$(jq -cn --argjson n "${shards}" '[range(1; $n + 1)]')" >> "${GITHUB_OUTPUT}"
 
@@ -424,7 +441,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: "false"
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-mutants,cargo-nextest
       # A mutant the tests miss is Must fix; accepted ones are listed, with a reason, in
@@ -443,7 +460,7 @@ jobs:
           git diff "${BASE_SHA}...${HEAD_SHA}" -- '*.rs' > "${RUNNER_TEMP}/pr.diff"
           python3 .github/scripts/collect.py --check "Mutation testing" --parser mutants --input mutants.out -- \
             cargo mutants --in-diff "${RUNNER_TEMP}/pr.diff" --shard "$(( SHARD - 1 ))/${SHARDS}" \
-            --test-tool nextest --no-shuffle --annotations=none
+            --sharding round-robin --test-tool nextest --no-shuffle --annotations=none
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings
@@ -473,7 +490,7 @@ jobs:
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
       # The runner version must match the gungraun crate in Cargo.lock.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: gungraun-runner@0.20.1
       # Instruction counts are stable on shared runners, unlike wall-clock time, so a 2% limit
@@ -530,7 +547,7 @@ jobs:
       # libFuzzer needs nightly sanitizer flags; the fuzz crate sits outside the workspace.
       - name: Install nightly
         run: rustup toolchain install "${NIGHTLY}" --profile minimal
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-fuzz
       # A minute per target, every target even after a crash, with the seed taken from the
@@ -557,11 +574,13 @@ jobs:
         with:
           name: fuzz
 
-  # Kill-and-recover and power-loss runs of the partition log on a real file system (#121):
-  # 300 SIGKILL cycles, then 200 under LazyFS, which drops unsynced writes and tears some, on
-  # ext4 and XFS with both compio drivers. A last run with the data syncs removed must lose
-  # data, which shows the checks can see the bug they exist for. Pull requests that touch
-  # neither the storage path nor these tests skip the runs; pushes to main always run them.
+  # Kill-and-recover and power-loss runs on a real file system (#121, #184), on ext4 and XFS
+  # with both compio drivers: 300 SIGKILL cycles of the partition log, and 200 of a whole
+  # deras-server that clients of the Rust SDK publish to; then 200 and 100 power losses under
+  # LazyFS, which drops unsynced writes and tears some. The last runs leave out one kind of
+  # sync and must lose data, which shows the checks can see the bug they exist for. Pull
+  # requests that touch neither the storage path nor these tests skip the runs; pushes to main
+  # always run them.
   # The nightly runs thousands of cycles per pair (nightly.yml).
   crash:
     name: Crash tests (${{ matrix.fs }}, ${{ matrix.driver }})
@@ -587,7 +606,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          paths='^(crates/(deras-storage|deras-io|deras-proto|deras-server|deras-crash)/|Cargo\.lock$|\.github/workflows/ci\.yml$|\.github/scripts/crash-setup\.sh$)'
+          paths='^(crates/(deras|deras-storage|deras-io|deras-meta|deras-proto|deras-server|deras-crash)/|Cargo\.lock$|\.github/workflows/ci\.yml$|\.github/scripts/crash-setup\.sh$)'
           if [ "${EVENT}" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -Eq "${paths}"; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
           else
@@ -599,11 +618,11 @@ jobs:
         with:
           shared-key: crash
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.fs == 'ext4' && matrix.driver == 'io_uring' }}
-      - name: Build the crash tester
+      - name: Build the crash tester and the server
         if: steps.scope.outputs.run == 'true'
         run: >-
           python3 .github/scripts/collect.py --check "Crash tests" --parser cargo --
-          cargo build --release --locked -p deras-crash --message-format=json-diagnostic-rendered-ansi
+          cargo build --release --locked -p deras-crash -p deras-server --message-format=json-diagnostic-rendered-ansi
       - name: Build LazyFS and mount a fresh ${{ matrix.fs }}
         id: setup
         if: steps.scope.outputs.run == 'true'
@@ -621,6 +640,14 @@ jobs:
         run: >-
           python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
           target/release/deras-crash run --work /mnt/crash/kill --driver "${DRIVER}" --cycles 300
+      - name: Kill and recover deras-server, 200 cycles
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: >-
+          python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
+          target/release/deras-crash server --work /mnt/crash/server-kill --driver "${DRIVER}" --cycles 200
+          --server target/release/deras-server
       - name: Power loss under LazyFS, 200 cycles
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
@@ -629,24 +656,38 @@ jobs:
           python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
           target/release/deras-crash run --work /mnt/crash/power-loss --driver "${DRIVER}" --cycles 200
           --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs"
-      - name: A run with the data syncs removed loses data
+      - name: Power loss of deras-server under LazyFS, 100 cycles
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:
           DRIVER: ${{ matrix.driver }}
         run: >-
           python3 .github/scripts/collect.py --check "Crash tests" --parser crash --
-          target/release/deras-crash run --work /mnt/crash/proof --driver "${DRIVER}" --cycles 50
-          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" --drop-data-sync --expect-loss
+          target/release/deras-crash server --work /mnt/crash/server-power-loss --driver "${DRIVER}" --cycles 100
+          --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs"
+      - name: Runs with one kind of sync removed lose data
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: |
+          failed=0
+          for target in run server; do
+            for sync in data dir; do
+              python3 .github/scripts/collect.py --check "Crash tests" --parser crash -- \
+                target/release/deras-crash "${target}" --work "/mnt/crash/proof-${target}-${sync}" \
+                --driver "${DRIVER}" --cycles 50 --lazyfs "${RUNNER_TEMP}/lazyfs/lazyfs/build/lazyfs" \
+                "--drop-${sync}-sync" --expect-loss || failed=1
+            done
+          done
+          exit "${failed}"
       - name: Keep the logs of a failed run
         if: ${{ failure() && steps.scope.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crash-logs-${{ matrix.fs }}-${{ matrix.driver }}
           path: |
-            /mnt/crash/kill/
-            /mnt/crash/power-loss/root/
-            /mnt/crash/power-loss/acks.log
-            /mnt/crash/power-loss/lazyfs.log
+            /mnt/crash/*kill/
+            /mnt/crash/*power-loss/root/
+            /mnt/crash/*power-loss/*.log
           if-no-files-found: ignore
           retention-days: 14
       - name: Report findings
@@ -697,7 +738,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: typos@1.53.0,zizmor@1.33.1
       # These checks read the whole tree. On a pull request, a finding in a file it does not
@@ -777,8 +818,8 @@ jobs:
         with:
           name: site
 
-  systemd:
-    name: systemd unit
+  packaging:
+    name: Packaging
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -792,21 +833,40 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the server
         run: >-
-          python3 .github/scripts/collect.py --check "systemd unit" --parser cargo --
-          cargo build -p deras-server --locked --message-format=json-diagnostic-rendered-ansi
+          python3 .github/scripts/collect.py --check "Packaging" --parser cargo --
+          cargo build -p deras-cli --locked --message-format=json-diagnostic-rendered-ansi
       # The runner is a disposable VM with systemd as PID 1, so the unit runs under the real
       # service manager with every sandbox directive in force. A container would need to be
       # privileged to create the namespaces those directives ask for, which tests less.
       - name: Score the unit, then run the node under it
         run: >-
-          python3 .github/scripts/collect.py --check "systemd unit" --parser generic
-          --fix "Run sudo packaging/systemd/test-unit.sh target/debug/deras-server on a Linux machine with systemd." --
-          sudo packaging/systemd/test-unit.sh target/debug/deras-server
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic
+          --fix "Run sudo packaging/systemd/test-unit.sh target/debug/deras on a Linux machine with systemd." --
+          sudo packaging/systemd/test-unit.sh target/debug/deras
+      - name: Tune a machine and take it back
+        run: >-
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic
+          --fix "Run packaging/test-tune.sh target/debug/deras on a machine with Docker." --
+          packaging/test-tune.sh target/debug/deras
+      - name: Run the container image with the compose file
+        run: |
+          strip -o "${RUNNER_TEMP}/deras" target/debug/deras
+          packaging/container/build.sh --amd64 "${RUNNER_TEMP}/deras" -- --load --tag deras:ci
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic \
+            --fix "Build the image with packaging/container/build.sh and run packaging/container/test-image.sh on it." -- \
+            packaging/container/test-image.sh deras:ci
+      - name: Run the image from a Rust test
+        env:
+          DERAS_TEST_IMAGE: deras:ci
+        run: >-
+          python3 .github/scripts/collect.py --check "Packaging" --parser generic
+          --fix "Run DERAS_TEST_IMAGE=deras:ci cargo test -p deras-testcontainers -- --ignored with an image of that name." --
+          cargo test -p deras-testcontainers --locked -- --ignored
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings
         with:
-          name: systemd
+          name: packaging
 
   budgets:
     name: Resource budgets
@@ -835,18 +895,18 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "${BASE_SHA}"
           git worktree add --detach "${RUNNER_TEMP}/base" "${BASE_SHA}"
-          if cargo build --release --locked -p deras-server \
+          if cargo build --release --locked -p deras-cli \
               --manifest-path "${RUNNER_TEMP}/base/Cargo.toml" --target-dir target; then
-            cp target/release/deras-server "${RUNNER_TEMP}/base-server"
+            cp target/release/deras "${RUNNER_TEMP}/base-server"
           else
             echo "::notice::The base branch does not build; comparing with the budgets only."
           fi
           git diff -z --name-only --diff-filter=d "${BASE_SHA}" HEAD | xargs -0 -r touch --
       # Both nodes start in turns on this runner, five times per I/O driver, so they see the
-      # same noise; medians are held against docs/quality/budgets.toml. Over a budget is Must
+      # same noise, and once more to get 10,000 empty partitions; medians are held against docs/quality/budgets.toml. Over a budget is Must
       # fix, a node that does not start is Critical, and a clear rise from the base branch is
       # a Suggestion. The numbers are in the job summary on every run.
-      - name: Time to ready and idle memory
+      - name: Time to ready and memory
         run: |
           baseline=()
           if [ -x "${RUNNER_TEMP}/base-server" ]; then
@@ -855,6 +915,17 @@ jobs:
           python3 .github/scripts/collect.py --check "Resource budgets" --parser budgets \
             --input "${RUNNER_TEMP}/budgets.json" -- \
             cargo xtask budgets "${baseline[@]}" --report "${RUNNER_TEMP}/budgets.json" --summary "${GITHUB_STEP_SUMMARY}"
+      # A few seconds of W1 fill every cache and buffer. The node logs what they take at
+      # most, and may take a tenth more for everything else.
+      - name: Memory under load
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          python3 .github/scripts/collect.py --check "Resource budgets" --parser generic \
+            --fix "Run cargo xtask bench run W1 --profile smoke --check-memory, and give what grew a limit that DataConfig::memory_bytes counts." -- \
+            cargo xtask bench run W1 --profile smoke --skip-disk --check-memory --driver io_uring,polling \
+              --data-root "${RUNNER_TEMP}" --out "${RUNNER_TEMP}/bench" 2>&1 | tee "${RUNNER_TEMP}/bench.txt"
+          { echo; echo "### Memory under load"; echo; echo '```text'; grep '^W1' "${RUNNER_TEMP}/bench.txt"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings
@@ -892,7 +963,7 @@ jobs:
           esac
           # The release build reports through collect.py on ubuntu-22.04, whose system Python
           # is 3.10, so a change to that script or the findings action builds the release too.
-          release_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|dist-workspace\.toml|release-plz\.toml|crates/deras-server/Cargo\.toml|\.github/workflows/release-[a-z-]+\.yml|\.github/scripts/(collect|findings)\.py|\.github/actions/findings/.+)$'
+          release_paths='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|dist-workspace\.toml|packaging/(deb|rpm)/.+|packaging/[a-z-]+\.(sh|py)|packaging/deras\.toml|site/public/(_redirects|deras\..+)|release-plz\.toml|crates/deras-cli/Cargo\.toml|\.github/workflows/release-[a-z-]+\.yml|\.github/scripts/(collect|findings)\.py|\.github/actions/findings/.+)$'
           if git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | grep -Eq "${release_paths}"; then
             echo "changed=true" >> "${GITHUB_OUTPUT}"
           else
@@ -915,7 +986,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [mode, fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, systemd, budgets, release-paths, release]
+    needs: [mode, fmt, clippy, test, docs, msrv, features, dependencies, semver, commits, mutants-plan, mutants, bench, fuzz, crash, miri, hygiene, site, packaging, budgets, release-paths, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

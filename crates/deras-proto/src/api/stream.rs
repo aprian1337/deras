@@ -3,7 +3,9 @@
 
 //! `CreateStream`, `AlterStream`, `DeleteStream`, and `DescribeStream`.
 
-use crate::api::{List, MessageError, enum_wire, message, variant, variant_shape, wire_enum};
+use crate::api::{
+    List, MessageError, Position, enum_wire, message, variant, variant_shape, wire_enum,
+};
 use crate::wire::{EnumShape, Field, Reader, Wire, wire_struct};
 use crate::{Offset, PartitionUid, RequestToken, StreamUid};
 
@@ -36,6 +38,8 @@ wire_enum! {
         Node = 1,
         /// Set on the stream.
         Stream = 2,
+        /// Set on the subscription.
+        Subscription = 3,
     }
 }
 
@@ -188,6 +192,31 @@ impl<'a> Field<'a> for StreamRef<'a> {
                 name.write(out);
             }
         }
+    }
+}
+
+message! {
+    /// Removes messages of one partition for good, whether they were read or
+    /// not. Subscriptions go on after them.
+    request PURGE_STREAM pub struct PurgeStreamRequest<'a> {
+        /// The partition.
+        pub partition_uid: PartitionUid,
+        /// Everything before this goes.
+        pub to: Position,
+        /// A subject pattern: only messages it matches go.
+        pub filter: Option<&'a str>,
+    }
+}
+
+message! {
+    /// The messages are gone, and stay so after a crash.
+    response PURGE_STREAM pub struct PurgeStreamResponse<'a> {
+        /// The first offset the partition still keeps.
+        pub log_start_offset: Offset,
+        /// The offset before which messages went.
+        pub before: Offset,
+        /// How many went, if the partition counts its messages.
+        pub purged: Option<u64>,
     }
 }
 

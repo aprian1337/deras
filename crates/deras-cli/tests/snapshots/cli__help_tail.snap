@@ -1,0 +1,31 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Print the records of a stream as they arrive.
+
+Usage:
+  deras tail STREAM [options]
+
+Examples:
+  deras tail orders     the last ten, and on
+  deras tail orders -v  with offset, time, and key
+
+Arguments:
+  STREAM  name of the stream
+
+Options:
+  --filter PATTERNS  only records whose subject matches, such as `orders.eu.*`; separate patterns with commas
+  --partition N      only this partition; can be given more than once
+  -v, --verbose      print partition, offset, time, subject, and key before each value
+  -n, --last N       print this many records of each partition that are there already (default 10)
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

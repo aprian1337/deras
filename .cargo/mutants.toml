@@ -9,19 +9,33 @@
 all_features = true
 
 # Repository tooling is exercised by running it in CI, not by unit tests. The fuzz checks in
-# deras-server and the storage fault and serving scenarios in deras-sim are test code: a mutant
-# there changes which inputs are tried or weakens a check, and only a test of the tests could
+# deras and deras-server, the storage fault, serving and share group scenarios in deras-sim, and
+# the models are test code: a mutant there changes which inputs are tried or weakens a check, and only a test of the tests could
 # catch it. The code they check is mutated as usual, and each scenario's own test plants a bug to
 # show that its checks still fail one. The crash tester (deras-crash) is test code the same way:
 # the storage code it runs is mutated as usual, and its CI job plants a missing data sync in
 # every run to show that its checks still catch one.
+#
+# deras-testcontainers says which image to start and when it is ready. Its test starts the
+# container, which takes Docker and an image, so it is not among the tests mutants run against.
+#
+# deras-bench is a tool too: CI runs it against a node on every change to either, and what it
+# measures is judged by a person.
 exclude_globs = [
   "xtask/**",
+  "crates/deras-bench/**",
   "crates/deras-crash/**",
+  "crates/deras-testcontainers/**",
+  "crates/deras/src/fuzzing.rs",
   "crates/deras-server/src/fuzzing.rs",
   "crates/deras-server/src/fuzzing/**",
   "crates/deras-sim/src/scenario/storage_faults.rs",
   "crates/deras-sim/src/scenario/serving.rs",
+  "crates/deras-sim/src/scenario/consumer_groups.rs",
+  "crates/deras-sim/src/scenario/share_groups.rs",
+  "crates/deras-sim/src/scenario/share_groups/**",
+  "crates/deras-sim/src/scenario/stream_limits.rs",
+  "models/**",
 ]
 
 # Accepted survivors: a mutant that cannot be caught, or is not worth a test. Each entry is a
@@ -31,6 +45,9 @@ exclude_re = [
   # A 64 KiB block that compresses to exactly its own size is as valid stored compressed as
   # stored raw, and the frame is the same length either way.
   'replace < with <= in Lz4Encoder::compress',
+  # The same of a whole batch: records that compress to exactly their size are as valid and as
+  # long either way.
+  'replace < with <= in BatchBuilder::finish',
   # A block of at most 64 KiB has a length below the uncompressed bit, and the FLG bits
   # refused together do not overlap: | and ^ give the same value.
   'replace \| with \^ in Lz4Encoder::compress',
@@ -58,6 +75,29 @@ exclude_re = [
   # so this skips nothing that runs there.
   'replace Notifier::open -> Result<Self, String> with Ok\(Default::default\(\)\)',
   'replace abstract_addr -> io::Result<std::os::unix::net::SocketAddr> with Ok\(Default::default\(\)\)',
+  # The two flags are different bits: | and ^ give the same value.
+  'batch/mod\.rs:\d+:\d+: replace \| with \^$',
+  # These save work that changes nothing: looking for messages of a consumer that has none,
+  # and sorting a list that is in order (column 19).
+  'replace > with >= in Group::detach',
+  'group\.rs:\d+:19: replace > with >= in Group::settle',
+  # A consumer without room that gets a turn is passed over.
+  'replace > with >= in Group::feed',
+  # An empty list, with or without the room of the last one, which the hot path check of the
+  # benchmarks counts.
+  'replace reuse -> Vec<U> with vec!\[\]',
+  # A cut file that says it has more than follows is refused either way: here before the room
+  # for it is taken, and otherwise at the first item that is not there.
+  "replace / with \\* in Reader<'a>::count",
+  # With the limit's part as large as the most, the two are the same number.
+  'replace < with <= in grain',
+  # A varint's seven bits never meet the bit that says more follow, nor an offset the top bit
+  # that marks a lane of its own: | and ^ give the same value.
+  "replace \\| with \\^ in Writer<'a>::put",
+  'replace \| with \^ in Group::lane_of',
+  # Whether anything may go out is asked again for each message; asking before a turn only saves
+  # the turn.
+  'replace < with <= in Group::fill',
   # xxh3 is the only key-hash version, and its code is 1: the mutant returns the right answer.
   'replace HashVersion::code -> u8 with 1',
   # Metadata recovery stops at the first index neither copy holds, so no record past a break
@@ -118,4 +158,109 @@ exclude_re = [
   # A time lookup stops at a readable batch or at the visible end, and no damage starts at
   # either, so < reads the same as <=.
   'replace < with <= in Reader<F>::find_time',
+  # Which system `deras tune` runs on is known when it is built; the tests run on Linux.
+  'tune/mod\.rs:\d+:26: replace == with != in run',
+  # The stub for systems without statvfs, which CI does not test; the real one has a test.
+  'replace free_bytes -> std::io::Result<u64> with Ok\((0|1)\)',
+  # `deras tune --disk` measures a real disk: where in the file a request lands changes the
+  # numbers it finds, which no test can expect.
+  'tune/disk\.rs:\d+:\d+: replace \* with [+/] in measure',
+  # One sync more or less at the very end of the time to measure.
+  'tune/disk\.rs:\d+:\d+: replace < with <= in measure',
+  # The stub for systems without positioned reads, which CI does not test; the real one has a
+  # test.
+  'tune/disk\.rs:\d+:\d+: replace read_at -> io::Result<\(\)> with Ok\(\(\)\)',
+  # When `deras consume` writes what it holds decides how many writes it takes, not what they say.
+  'consume\.rs:\d+:\d+: replace >= with < in Printer::print',
+  # A node that has just started creates the sample stream or has it: no test can make it fail
+  # another way.
+  'replace match guard e\.code\(\) == Some\(ErrorCode::STREAM_EXISTS\) with true in sample',
+  # The two halves of a byte share no bit, so | and ^ join them alike.
+  'replace \| with \^ in unhex',
+  # A broker that is dropped stops the same way. The rest of `stop` is the error of a node that
+  # had failed, which deras-server tests where a test can make a node fail.
+  'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',
+  # The stub for systems without CPU sets, which CI does not test; the real one has a test.
+  'deras-server/src/cpus\.rs:3\d:\d+: replace allowed -> Vec<usize> with vec!\[[01]?\]',
+  # The stub for systems that do not say how much memory there is; the one for Linux has a test.
+  'deras-server/src/memory\.rs:2\d:\d+: replace available -> Option<u64> with Some\([01]\)',
+  # A file system that opens a file for direct I/O and then says it has none takes a device with
+  # blocks over 4 KiB. `alignment_fits`, which reads the answer, has a test.
+  'replace match guard linux::takes_direct_io\(&file\) with true in <impl Fs for CompioFs>::open_direct',
+  # Whether the next step looks at a share group again: a look too many finds nothing to do.
+  'replace (&& with \|\||< with <=) in Shares<S, R>::advance',
+  # The largest batch of dead letters, to the byte.
+  'replace < with <= in Member<R>::bury',
+  # Whether a warning is logged that a subscription keeps the settings it was created with.
+  'queue/consumer\.rs:\d+:\d+: replace != with == in QueueConsumerBuilder::build',
+  # A broker that answers one question about dead letters and fails the next with another error:
+  # the question after it fails the same way.
+  'replace match guard error\.code\(\) == Some\(ErrorCode::UNKNOWN_(STREAM|SUBSCRIPTION)\) with true in DeadLetters::waiting',
+  # A member of a consumer group hears of a change in one of several ways, whichever comes
+  # first. Without one of them it hears a moment later in another, and which one comes first is
+  # up to the network: the simulator and the tests through a bad network try them all.
+  'group/member\.rs:\d+:\d+: replace (>= with <|< with ==|< with <=|\|\| with &&) in Member::reconcile',
+  'group/member\.rs:\d+:\d+: replace == with != in Member::step',
+  'group/mod\.rs:\d+:\d+: replace match guard !chunk\.track\.is_closed\(\) with true in GroupConsumer::poll_recv',
+  'group/member\.rs:\d+:\d+: replace \|\| with && in Member::take',
+  'group/member\.rs:\d+:\d+: replace != with == in Member::lose',
+  'group/member\.rs:\d+:\d+: (delete match arm Ok\(Step::(Came\(_\)|GaveUp\(indexes\))\)|replace > with (<|>=)|replace \|\| with &&) in Member::leave',
+  # A commit that is under way or not needed is made once more, and changes nothing.
+  'group/member\.rs:\d+:\d+: replace \|\| with && in Member::commit',
+  'group/member\.rs:\d+:\d+: replace > with >= in Held::due',
+  # How much of what it may hold each partition gets: a matter of speed.
+  'replace Member::divide with \(\)',
+  # An answer that says where a group would go waits for the journal, which has nothing to write.
+  'replace match guard op\.dry_run with false in Shares<S, R>::seek',
+  # Only a shard that never rests runs so many rounds.
+  'replace \+= with \*= in Local<S>::run',
+  # A look too many for something to push.
+  'replace && with \|\| in Served<S, R>::update_readers',
+  # A node too busy to move a group: asking again is what a user would do.
+  'replace match guard refusal\.code == ErrorCode::SUBSCRIPTION_IN_USE with true in SeekSubscription::apply',
+  # How long a consumer tries to join: only a node that is not there makes a difference.
+  'group/mod\.rs:\d+:\d+: replace \+ with - in GroupConsumerBuilder::build',
+  'group/member\.rs:\d+:\d+: replace (\+ with -|>= with <) in (Group::join|Member::run)',
+  # Which of two lists a produce waits in: a commit that passes it answers both.
+  'replace < with (==|>|<=) in Served<S, R>::wait',
+  # How much of the log is read at once to follow it, and how often the cut is written: a matter
+  # of speed.
+  'data/keep\.rs:\d+:\d+: replace << with >>',
+  'replace (\+= with \*=|\* with (/|\+)) in Served<S, R>::keep',
+  # Near the most subjects a partition knows, they are counted one by one, which says the same.
+  'replace <= with < in Keeper::takes_subjects',
+  # A file of the greatest length there is, and a read of no bytes at the end of one.
+  'cut_file\.rs:\d+:\d+: replace (> with (>=|==)|< with <=) in read_all',
+  # When the messages before a crash make way after it: the crash simulation of stream limits
+  # tells these apart, and it is in another package.
+  'replace && with \|\| in Served<S, R>::keep',
+  # Nothing is in the range that ends before it begins.
+  'replace < with <= in Member<R>::gather',
+  # Which partition comes first where there is less room than partitions: another one each time.
+  'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::everywhere',
+  # Whether room is spread or messages are given up a moment later, and telling a task that its room stays as it is.
+  'queue/station\.rs:\d+:\d+: replace < with <= in Shared::(everywhere|note)',
+  'queue/station\.rs:\d+:\d+: replace (== with !=|!= with ==) in Shared::note',
+  # A partition that has its share gets nothing, whether it is asked or not.
+  'queue/balance\.rs:\d+:\d+: replace < with <= in plan',
+  # Where a message is looked for first. It is found all the same.
+  'queue/shelf\.rs:\d+:\d+: replace - with \+ in Shelf<V>::find',
+  # How long a change of the room waits for company, how much room a connection has for what may
+  # come, and how the kernel hands over what is done: matters of speed.
+  "queue/station\\.rs:\\d+:\\d+: replace (< with ==|\\+ with -) in Reporter<'_>::next",
+  'replace > with == in take_input',
+  # Which trace the span of a single message belongs to, and a line in the log.
+  'queue/batch\.rs:\d+:\d+: delete match arm \[\(_, one\)\]',
+  'queue/batch\.rs:\d+:\d+: replace == with != in QueueConsumer::consume_batch',
+  # That is what it does.
+  'replace <impl IntoOutcomes for \(\)>::into_outcomes -> .* with Ok\(Default::default\(\)\)',
+  # A look too many for somebody who waits.
+  'replace && with \|\| in Fates::note',
+  'compio\.rs:\d+:\d+: replace (== with !=|!= with ==) in tuned',
+  # A batch that is whole and looked at message by message.
+  'replace - with \+ in Stretch::sift',
+  # A reader who gets every record gets the same ones when each is looked at, later.
+  'replace Keep<.a>::has_all_from -> bool with false',
+  # One message more in a batch of copies that has exactly 1 MiB.
+  'replace < with <= in Copy::has_room',
 ]

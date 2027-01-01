@@ -20,19 +20,35 @@
 //! repository; it is not a stable API.
 
 pub mod admin;
+mod budget;
+mod cold;
 mod data;
 mod error;
+mod health;
 pub mod local;
 mod meta;
 mod pool;
 pub mod sample;
+mod share;
 mod view;
 
+pub use budget::{Budget, Claim};
+pub(crate) use data::last_offset;
 pub use data::{
-    DataConfig, DataOp, Done, Failure, OpenPartition, Partitions, ProduceDone, ProduceOp, PushDone,
-    ReadDone, ReadOp, Removed, SubscribeOp, SubscriptionId,
+    DataConfig, DataOp, Done, Dropped, EraseOp, Erased, Expect, Failure, OpenPartition, Partitions,
+    ProduceDone, ProduceOp, PushDone, ReadDone, ReadOp, Removed, Shared, SubscribeOp,
+    SubscriptionId, busy,
 };
 pub use error::{partition_failure, storage_failure};
+pub use health::{Finding, Notice, StorageHealth};
+pub(crate) use meta::start_of;
 pub use meta::{Changed, Meta, MetaConfig, MetaError, Removal};
 pub use pool::Pool;
-pub use view::{Offsets, PartitionView, Route, StreamView, View};
+pub use share::{
+    Assignment, Burial, CommitOp, ConsumeOp, Expired, HandedDone, HeartbeatOp, JoinOp, PurgeOp,
+    SeekOp, SettleDone, SettleOp, Sought,
+};
+pub use view::{
+    MemberView, Members, Offsets, PartitionView, Published, Route, Standing, Standings, StreamView,
+    SubscriptionView, View,
+};

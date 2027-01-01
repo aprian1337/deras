@@ -34,6 +34,8 @@ Each side first sends an 8-byte preamble: the magic `DRSP`, the framing version,
 
 Every frame starts with a 24-byte header. All integers are little-endian.
 
+![A frame is a header, then meta, then data with record batches. The header has 24 bytes: frame_len at 0, kind at 4, flags at 5, header_len at 6, api_key at 8, api_version at 10, request_id at 12, meta_len at 16 and deadline_ms at 20.](@/diagrams/protocol-frame.svg)
+
 | Bytes | Field | Meaning |
 |---|---|---|
 | 0..4 | `frame_len` | The whole frame in bytes, this header included. At most `max_frame_bytes` from `Hello`, {max_frame} by default. |
@@ -228,6 +230,15 @@ fn fields(
             prose(field.doc)
         );
     }
+    for (tag, field) in shape.tagged {
+        let _ = writeln!(
+            out,
+            "| `{}`, tag {tag} | {} | {} |",
+            field.name,
+            encoding(&field.wire, structs, enums),
+            prose(field.doc)
+        );
+    }
 }
 
 fn encoding(
@@ -270,7 +281,7 @@ const fn kind_name(kind: Kind) -> &'static str {
 }
 
 /// A doc comment as one line of prose.
-fn prose(doc: &str) -> String {
+pub(super) fn prose(doc: &str) -> String {
     doc.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -1,0 +1,30 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Change a stream's settings, or add partitions.
+
+Usage:
+  deras stream alter STREAM [options]
+
+Examples:
+  deras stream alter orders --set retention_ms=3600000  keep an hour
+  deras stream alter orders --reset retention_ms        back to the default
+
+Arguments:
+  STREAM  name of the stream
+
+Options:
+  --partitions N    how many partitions it has from now on; never fewer than before
+  --set NAME=VALUE  a setting to change, such as `retention_ms=86400000`; can be given more than once
+  --reset NAME      a setting to put back to the node's default; can be given more than once
+
+Connection:
+  --server URL          address of a node, such as `deras://broker-1:7400` (also `DERAS_SERVERS`; default `deras://localhost:7400`)
+  --client-config PATH  TOML file with the client's options, as for the Rust SDK
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

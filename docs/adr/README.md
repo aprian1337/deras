@@ -25,3 +25,15 @@ Significant decisions are recorded here, one file per decision, numbered in orde
 | [0011](0011-idempotent-producer.md) | Idempotent producers: state per partition, IDs from the metadata log | Accepted |
 | [0012](0012-serving-requests-across-shards.md) | Serving requests across shards: sessions ask, shards answer over bounded rings | Accepted |
 | [0013](0013-website-on-astro-and-starlight.md) | Build the website with Astro and Starlight | Accepted |
+| [0014](0014-rust-sdk-and-embedded-node.md) | The Rust SDK runs on tokio, sends each partition from one queue, and is tested against an embedded node | Accepted |
+| [0015](0015-release-list-and-self-update.md) | One signed list tells every tool about releases, and `deras upgrade` runs the release's own installer | Accepted |
+| [0016](0016-packages-and-container-image.md) | The package repositories are an index over the GitHub Releases, and the image only packs their binaries | Accepted |
+| [0017](0017-damage-past-the-recovery-point.md) | A batch says that everything before it was synced | Accepted |
+| [0018](0018-share-groups.md) | Share groups: a journal of settlements beside each partition | Accepted |
+| [0019](0019-consumer-groups.md) | Consumer groups: the first partition coordinates, each partition keeps its offset | Accepted |
+| [0020](0020-limits-and-conditional-publish.md) | Limits, purges and conditional publish: a cut beside the log says what is there | Accepted |
+| [0021](0021-messages-travel-together.md) | Messages travel together once they come at a rate | Accepted |
+| [0022](0022-dead-letters-that-are-refused.md) | A dead letter that is refused holds back no other | Accepted |
+| [0023](0023-quick-consumers-on-fewer-partitions.md) | Consumers that are quick get larger pieces from fewer partitions | Accepted |
+| [0024](0024-handlers-of-many-messages.md) | A handler can take many messages at a time | Accepted |
+| [0025](0025-caches-by-the-memory-there-is.md) | Caches take a part of the memory there is | Accepted |

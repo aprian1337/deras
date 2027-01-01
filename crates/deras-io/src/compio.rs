@@ -62,7 +62,7 @@ impl ActiveDriver {
 /// Returns the operating system's error, for example when `io_uring` is forced
 /// on a kernel or container that blocks it.
 pub fn runtime(driver: Driver) -> io::Result<Runtime> {
-    builder(driver).build()
+    tuned(driver, |_| {})
 }
 
 /// Like [`runtime`], with the runtime's thread pinned to CPU `core`.
@@ -71,13 +71,35 @@ pub fn runtime(driver: Driver) -> io::Result<Runtime> {
 ///
 /// As for [`runtime`].
 pub fn pinned_runtime(driver: Driver, core: usize) -> io::Result<Runtime> {
-    builder(driver)
-        .thread_affinity(std::collections::HashSet::from([core]))
-        .build()
+    tuned(driver, |builder| {
+        builder.thread_affinity(std::collections::HashSet::from([core]));
+    })
 }
 
-fn builder(driver: Driver) -> RuntimeBuilder {
+/// Builds a runtime that asks the kernel to finish its work on what was
+/// submitted when the thread next enters it. By default the kernel interrupts
+/// the thread for that, which costs a busy shard about a tenth of its time.
+/// Kernels before 5.19 refuse, and get a runtime without it.
+fn tuned(driver: Driver, set: impl Fn(&mut RuntimeBuilder)) -> io::Result<Runtime> {
+    let build = |is_cooperative| {
+        let mut builder = builder(driver, is_cooperative);
+        set(&mut builder);
+        builder.build()
+    };
+    if driver != Driver::Polling
+        && let Ok(runtime) = build(true)
+        && runtime.driver_type() == DriverType::IoUring
+    {
+        return Ok(runtime);
+    }
+    build(false)
+}
+
+fn builder(driver: Driver, is_cooperative: bool) -> RuntimeBuilder {
     let mut proactor = ProactorBuilder::new();
+    proactor
+        .coop_taskrun(is_cooperative)
+        .taskrun_flag(is_cooperative);
     match driver {
         Driver::Auto => {}
         Driver::IoUring => {
@@ -116,13 +138,32 @@ pub fn os_seeded_rng() -> io::Result<SeededRng> {
 #[derive(Clone, Debug)]
 pub struct CompioFs {
     root: PathBuf,
+    /// Whether files are never opened for direct I/O.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only Linux has direct I/O here")
+    )]
+    buffered: bool,
 }
 
 impl CompioFs {
     /// Resolves every path relative to `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            buffered: false,
+        }
+    }
+
+    /// The same files, always through the kernel's page cache, as on a file
+    /// system without direct I/O.
+    #[must_use]
+    pub fn buffered(self) -> Self {
+        Self {
+            buffered: true,
+            ..self
+        }
     }
 }
 
@@ -149,22 +190,25 @@ impl Fs for CompioFs {
     }
 
     /// On Linux, opens with `O_DIRECT` and checks with `statx` that the file
-    /// system takes direct reads aligned to
+    /// system takes direct I/O aligned to
     /// [`DIRECT_ALIGN`](crate::DIRECT_ALIGN). Where it does not (`tmpfs`
     /// before Linux 6.6, a device with blocks over 4 KiB), and on other
-    /// platforms, the file is opened for ordinary reads instead.
+    /// platforms, the file is opened for ordinary I/O instead.
     async fn open_direct(&self, path: &Path) -> io::Result<CompioFile> {
         let path = self.root.join(path);
         #[cfg(target_os = "linux")]
-        {
+        if !self.buffered {
             let mut options = compio::fs::OpenOptions::new();
-            options.read(true).custom_flags(linux::o_direct());
+            options
+                .read(true)
+                .write(true)
+                .custom_flags(linux::o_direct());
             match options.open(&path).await {
-                Ok(file) if linux::takes_direct_reads(&file) => {
+                Ok(file) if linux::takes_direct_io(&file) => {
                     return Ok(CompioFile { file, direct: true });
                 }
-                // The file system cannot read this file directly: read it
-                // through the page cache.
+                // The file system has no direct I/O for this file: use the
+                // page cache.
                 Ok(_) => {}
                 Err(e) if linux::refuses_direct(&e) => {}
                 Err(e) => return Err(e),
@@ -172,6 +216,7 @@ impl Fs for CompioFs {
         }
         let file = compio::fs::OpenOptions::new()
             .read(true)
+            .write(true)
             .open(&path)
             .await?;
         Ok(CompioFile {
@@ -311,13 +356,13 @@ mod linux {
         e.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error())
     }
 
-    /// Whether direct reads aligned to [`DIRECT_ALIGN`] work on `file`.
+    /// Whether direct I/O aligned to [`DIRECT_ALIGN`] works on `file`.
     ///
     /// Linux 6.1 and later report the alignment direct I/O needs; 0 means
-    /// the file cannot be read directly. An older kernel reports nothing,
+    /// the file has none. An older kernel reports nothing,
     /// and then the `O_DIRECT` open having succeeded is all there is to go
     /// on: every common device has blocks of 512 or 4096 bytes.
-    pub(super) fn takes_direct_reads(file: &compio::fs::File) -> bool {
+    pub(super) fn takes_direct_io(file: &compio::fs::File) -> bool {
         statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::DIOALIGN).map_or(true, |stat| {
             alignment_fits(
                 stat.stx_mask,
@@ -388,6 +433,26 @@ impl File for CompioFile {
         // The kernel reads into the aligned window and nothing else.
         let CompioBufResult(result, slice) =
             self.file.read_at(bytes.slice(pad..pad + len), pos).await;
+        (
+            result,
+            DirectBuf::from_parts(slice.into_inner(), pad, capacity),
+        )
+    }
+
+    async fn write_direct(
+        &self,
+        buf: DirectBuf,
+        from: usize,
+        pos: u64,
+    ) -> (io::Result<usize>, DirectBuf) {
+        // `from` and the end both on a block are a whole number of blocks.
+        let aligned = direct::is_aligned(pos, buf.filled().len()) && direct::is_aligned(0, from);
+        if self.direct && !aligned {
+            return (Err(io::ErrorKind::InvalidInput.into()), buf);
+        }
+        let (bytes, pad, capacity) = buf.into_parts();
+        let mut file = &self.file;
+        let CompioBufResult(result, slice) = file.write_at(bytes.slice(pad + from..), pos).await;
         (
             result,
             DirectBuf::from_parts(slice.into_inner(), pad, capacity),
@@ -560,6 +625,7 @@ mod tests {
         let rt = runtime(driver).unwrap();
         let root = temp_root(name);
         rt.block_on(contract::fs(&CompioFs::new(&root)));
+        rt.block_on(contract::fs(&CompioFs::new(&root).buffered()));
         rt.block_on(contract::network(&CompioNetwork));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -636,13 +702,19 @@ mod tests {
     /// handle really is opened with `O_DIRECT`, and reports it.
     #[cfg(target_os = "linux")]
     #[test]
-    fn direct_reads_use_o_direct_where_the_file_system_allows() {
+    fn direct_io_uses_o_direct_where_the_file_system_allows() {
         let root = temp_root("direct");
         std::fs::write(root.join("blocks"), vec![7u8; 2 * crate::DIRECT_ALIGN]).unwrap();
         let rt = runtime(Driver::Polling).unwrap();
         let file = rt
             .block_on(CompioFs::new(&root).open_direct(Path::new("blocks")))
             .unwrap();
+        let buffered = rt.block_on(
+            CompioFs::new(&root)
+                .buffered()
+                .open_direct(Path::new("blocks")),
+        );
+        assert!(!buffered.unwrap().is_direct());
         let flags = rustix::fs::fcntl_getfl(&file.file).unwrap();
         assert_eq!(
             flags.contains(rustix::fs::OFlags::DIRECT),
@@ -651,8 +723,8 @@ mod tests {
         );
         assert_eq!(
             file.is_direct(),
-            linux::takes_direct_reads(&file.file),
-            "a file system that takes direct reads gets them"
+            linux::takes_direct_io(&file.file),
+            "a file system that takes direct I/O gets it"
         );
         let (n, buf) = rt.block_on(file.read_direct(
             DirectBuf::new(crate::DIRECT_ALIGN),
@@ -661,6 +733,16 @@ mod tests {
         ));
         assert_eq!(n.unwrap(), crate::DIRECT_ALIGN);
         assert!(buf.filled().iter().all(|&b| b == 7));
+        let (n, buf) = rt.block_on(file.write_direct(buf, 0, 1));
+        if file.is_direct() {
+            for refused in [n, rt.block_on(file.write_direct(buf, 1, 0)).0] {
+                let e = refused.unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(e.raw_os_error(), None, "the kernel is not asked");
+            }
+        } else {
+            assert_eq!(n.unwrap(), crate::DIRECT_ALIGN);
+        }
         drop(file);
         std::fs::remove_dir_all(root).unwrap();
     }

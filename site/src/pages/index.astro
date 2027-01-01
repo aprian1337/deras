@@ -4,6 +4,7 @@
 
 // The landing page (DESIGN.md). Every claim is true today or names the milestone that builds
 // it, and numbers appear only with their source.
+import { released } from '../lib/release.mjs';
 import '../styles/fonts.css';
 import '../styles/tokens.css';
 import '../styles/landing.css';
@@ -52,7 +53,7 @@ const ways = [
   {
     kind: 'queue',
     name: 'Work it as a queue',
-    text: 'A share group gives each record to one worker, which acknowledges it or hands it back. A lease returns what a stopped worker held, and a record that fails four times moves to the dead letters with its reason.',
+    text: 'A share group gives each record to one worker, which acknowledges it or hands it back. The lock on what a stopped worker held runs out, and a record that keeps failing moves to the dead letters with its reason.',
     href: '/docs/how-it-works/delivery-semantics/',
     link: 'Delivery semantics',
   },
@@ -67,10 +68,10 @@ const ways = [
 
 const modes = [
   { name: 'Stream', text: 'In order from any offset, as often as you like', when: '0.0.2' },
-  { name: 'Consumer group', text: 'Partitions split across members, each commits its offset', when: 'M2' },
-  { name: 'Share group', text: 'Each record to one worker, with acks, leases and dead letters', when: 'M2' },
-  { name: 'Key-shared', text: 'A queue that keeps each key in order on one worker', when: 'M2' },
-  { name: 'Failover', text: 'One active reader, a standby that takes over', when: 'M2' },
+  { name: 'Consumer group', text: 'Partitions split across members, each commits its offset', when: '0.0.2' },
+  { name: 'Share group', text: 'Each record to one worker, with acks, retries and dead letters', when: '0.0.2' },
+  { name: 'Key-shared', text: 'A queue that keeps each key in order on one worker at a time', when: '0.0.2' },
+  { name: 'Failover', text: 'One active reader, a standby that takes over', when: '0.0.2' },
   { name: 'Push', text: 'Signed webhooks to an HTTPS endpoint, retried with backoff', when: 'M3' },
 ];
 
@@ -94,7 +95,7 @@ const checks = [
   ['API checks', 'semver, the minimum Rust version, licences and spelling'],
 ];
 
-// `cargo xtask sim --seed 7` on main, 24 December 2026.
+// `cargo xtask sim --seed 7` on main, 25 December 2026.
 const simOutput = [
   ['counter', '2064', 'ec0b91b18817083a'],
   ['partition log', '350', 'efec4380fc9b1606'],
@@ -109,11 +110,11 @@ const simOutput = [
 
 const milestones = [
   { id: 'M0', name: 'Foundations', state: 'done', text: 'Workspace, CI, the I/O seam and the simulator' },
-  { id: 'M1', name: 'Single node', state: 'now', text: 'Storage, native protocol, streams, SDK and CLI. Ships as 0.0.2' },
-  { id: 'M2', name: 'Queues and groups', text: 'Share groups, dead letters, consumer groups' },
-  { id: 'M3', name: 'Console', text: 'Admin and HTTP APIs, web console, metrics' },
+  { id: 'M1', name: 'Single node', state: 'done', text: 'Storage, native protocol, streams, SDK and CLI' },
+  { id: 'M2', name: 'Queues and groups', state: 'done', text: 'Share groups, dead letters, consumer groups. First release, 0.0.2' },
+  { id: 'M3', name: 'Console', state: 'now', text: 'Admin and HTTP APIs, web console, metrics' },
   { id: 'M4', name: 'Cluster', text: 'Raft per partition, failover, placement' },
-  { id: 'M5', name: 'Hardening', text: 'TLS, access rules, first benchmark report' },
+  { id: 'M5', name: 'Hardening', text: 'TLS, access rules, a comparison on reference hardware' },
   { id: 'M6 to M9', name: 'Reach', text: 'Kafka gateway, transactions, tiered storage' },
   { id: '0.1.0', name: 'Stable', text: 'The first release that promises compatibility' },
 ];
@@ -164,18 +165,18 @@ const contribute = [
             takes it its own way: in order as a stream, or one at a time as a queue.
           </p>
           <div class="hero__actions">
-            <a class="button" href="/docs/get-started/try-it/">Run it from source</a>
+            <a class="button" href="/docs/get-started/quickstart/">Try it in five minutes</a>
             <a class="button button--quiet" href="/docs/">Read the docs</a>
           </div>
           <div class="cmd">
-            <p class="cmd__title" id="cmd-title">Replay a simulated cluster under faults, with Git and <a href="https://rustup.rs">rustup</a></p>
+            <p class="cmd__title" id="cmd-title">Replay a simulated node under faults, with Git and <a href="https://rustup.rs">rustup</a></p>
             <div class="cmd__box">
               <pre aria-labelledby="cmd-title"><code data-copy-source>git clone https://github.com/aprian1337/deras.git
 cd deras && cargo xtask sim --seed 7</code></pre>
               <button type="button" class="copy" data-copy hidden>Copy</button>
             </div>
           </div>
-          <p class="hero__status"><span>Pre-release</span> · <span>0.0.2 ships with milestone M1</span> · <span>Apache-2.0</span></p>
+          <p class="hero__status"><span>Pre-release</span> · <span>{released ? '0.0.2 is out' : '0.0.2 is next'}</span> · <span>Apache-2.0</span></p>
           <button type="button" class="current__toggle" data-current-toggle aria-pressed="false" hidden>Pause the current</button>
         </div>
 
@@ -207,8 +208,8 @@ cd deras && cargo xtask sim --seed 7</code></pre>
         </div>
         <p class="console__note">
           Records land at the head on the right. The stream reader moves along them in order; the three workers below share
-          them as a queue. Stop a worker and its record comes back when the lease runs out. Streams ship in 0.0.2 and share
-          groups in M2; the model is <a href={`${repository}/tree/main/site/src/scripts/logsim`}>about 300 lines of TypeScript</a>,
+          them as a queue. Stop a worker and its record goes to another when the lock runs out. A record that failed waits
+          before the next try, and the others go on. The model is <a href={`${repository}/tree/main/site/src/scripts/logsim`}>about 300 lines of TypeScript</a>,
           seeded like the real simulator.
         </p>
       </section>
@@ -282,7 +283,7 @@ cd deras && cargo xtask sim --seed 7</code></pre>
         <div class="proof__text">
           <h2 class="section-title" id="proof-title">Every failure replays from its seed</h2>
           <p>
-            Raft, storage and metadata never touch a clock, a socket or a disk. A simulator drives the real code through dropped,
+            Storage, queues and metadata never touch a clock, a socket or a disk. A simulator drives the real code through dropped,
             delayed and reordered messages and a failing disk, and checks every invariant after each step. A failure found in CI
             prints its seed and replays exactly on your laptop.
           </p>
@@ -296,10 +297,10 @@ cd deras && cargo xtask sim --seed 7</code></pre>
               ))
             }
           </dl>
-          <p class="proof__note">Every pull request runs all of these before it can merge</p>
+          <p class="proof__note">A pull request runs the quick ones before it can merge, and main runs all of them every day</p>
         </div>
         <figure class="term">
-          <figcaption><code>cargo xtask sim --seed 7</code><span>main, 24 December 2026</span></figcaption>
+          <figcaption><code>cargo xtask sim --seed 7</code><span>main, 25 December 2026</span></figcaption>
           <pre><code>{simOutput.map(([name, steps, hash]) => `${name.padEnd(20)}${steps.padStart(5)} steps  ${hash}\n`)}<span class="term__ok">all invariants held</span></code></pre>
         </figure>
       </section>
@@ -308,8 +309,8 @@ cd deras && cargo xtask sim --seed 7</code></pre>
         <div class="road__head">
           <h2 class="section-title" id="roadmap-title">Where it stands</h2>
           <p class="section-lede">
-            Built in milestones. From M1 on, each ships as the next 0.0.x release, and 0.1.0 is the first that promises
-            compatibility. <a href={`${repository}/milestone/2`}>Follow M1 on GitHub</a>
+            Built in milestones. From M2 on, each ships as the next 0.0.x release, and 0.1.0 is the first that promises
+            compatibility. <a href={`${repository}/milestones`}>Follow the milestones on GitHub</a>
           </p>
         </div>
         <ol class="track">
@@ -357,15 +358,18 @@ cd deras && cargo xtask sim --seed 7</code></pre>
     <footer class="foot band night">
       <div class="foot__brand">
         <a href="/" aria-label="Deras home"><LogoNight class="foot__logo" aria-hidden="true" /></a>
-        <p>Deras is Indonesian for a swift current. An open source message broker, written in Rust.</p>
+        <p>Deras is an open source message broker, written in Rust.</p>
       </div>
       <nav class="foot__col" aria-labelledby="foot-docs">
         <h2 id="foot-docs">Docs</h2>
         <ul>
           <li><a href="/docs/">Introduction</a></li>
-          <li><a href="/docs/get-started/try-it/">Run from source</a></li>
+          <li><a href="/docs/get-started/quickstart/">Quickstart</a></li>
           <li><a href="/docs/how-it-works/overview/">Architecture</a></li>
           <li><a href="/docs/reference/configuration/">Configuration</a></li>
+          <li><a href="/docs/how-it-works/benchmarks/">Benchmark results</a></li>
+          <li><a href="/docs/how-it-works/comparison/">Compared with others</a></li>
+          <li><a href="/docs/how-it-works/queue-comparison/">Work queues compared</a></li>
         </ul>
       </nav>
       <nav class="foot__col" aria-labelledby="foot-internals">

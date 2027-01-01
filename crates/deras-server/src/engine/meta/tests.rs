@@ -222,3 +222,28 @@ fn a_restart_builds_the_same_view() {
     let meta = open(&fs);
     assert_eq!(routes(&meta), before);
 }
+
+/// Whoever runs the node reads why it stopped taking changes, once.
+#[test]
+fn a_change_that_failed_is_logged_and_the_refusals_after_it_are_not() {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    crate::log::redirect(Arc::new(move |line| {
+        sink.lock().unwrap().push(line.to_owned());
+    }));
+    let failed = StoreError::Io {
+        op: "create",
+        path: "streams/x".into(),
+        source: std::io::Error::other("the disk is gone"),
+    };
+    for error in [failed, StoreError::Poisoned, StoreError::Poisoned] {
+        assert_eq!(store_failure(&error).code, ErrorCode::STORAGE_ERROR);
+    }
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("warning: the node could not write the change: cannot create")
+            && lines[0].contains("the disk is gone"),
+        "{lines:?}"
+    );
+}

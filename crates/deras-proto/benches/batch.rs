@@ -164,7 +164,7 @@ library_benchmark_group!(
     benchmarks = [encode_batch, decode_batch]
 );
 
-// The produce and fetch paths must not allocate (CLAUDE.md, architecture
+// The produce and fetch paths must not allocate (AGENTS.md, architecture
 // rule 4): DHAT fails the run if checking a batch allocates at all.
 library_benchmark_group!(
     name = batch_hot_path;

@@ -25,7 +25,7 @@ use deras_proto::{Offset, Term};
 use deras_storage::{IoBudget, PartitionLog, StorageError, TailCache};
 
 use crate::args::Args;
-use crate::sync::Changed;
+use crate::sync::FsArgs;
 use crate::workload::{self, PARTITION, PARTITION_DIR};
 
 /// Rounds of appends a writer makes before it stops by itself, so a writer
@@ -39,8 +39,7 @@ struct Options {
     data: PathBuf,
     driver: Driver,
     seed: u64,
-    drop_data_sync: bool,
-    buffered_reads: bool,
+    fs: FsArgs,
 }
 
 /// Runs the writer with the arguments after `write`.
@@ -50,16 +49,14 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         data: args.path("data")?,
         driver: args.driver()?,
         seed: args.number("seed")?.unwrap_or(0),
-        drop_data_sync: args.flag("drop-data-sync"),
-        buffered_reads: args.flag("buffered-reads"),
+        fs: FsArgs::parse(&mut args)?,
     };
     args.finish()?;
     let rt = runtime(options.driver).map_err(|e| format!("no runtime: {e}"))?;
-    let fs = Changed {
-        fs: CompioFs::new(&options.data),
-        drop_data_sync: options.drop_data_sync,
-        buffered_reads: options.buffered_reads,
-    };
+    let fs = options
+        .fs
+        .open(&options.data)?
+        .over(CompioFs::new(&options.data));
     rt.block_on(write(fs, options.seed))
 }
 

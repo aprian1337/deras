@@ -88,6 +88,19 @@ fn empty_log(count: u64) -> Run {
     (fs, log, cache, (0..count).map(produced).collect())
 }
 
+/// A log that has written one batch, and `count` more to append: the first
+/// append to a segment opens its file for direct writes, which the others
+/// do not repeat.
+fn started_log(count: u64) -> Run {
+    let (fs, mut log, mut cache, mut batches) = empty_log(count + 1);
+    block_on(async {
+        let mut first = batches.remove(0);
+        ok(log.append(&mut first, Term::new(1), 0, &mut cache).await);
+        ok(log.commit(Instant::ZERO).await);
+    });
+    (fs, log, cache, batches)
+}
+
 /// A log holding `count` committed batches, still in the tail cache.
 fn filled_log(count: u64) -> Run {
     let (fs, mut log, mut cache, batches) = empty_log(count);
@@ -125,7 +138,7 @@ fn crashed_log(count: u64) -> MemFs {
 
 // Group commit: the appends that arrived during one fsync, then one commit.
 #[library_benchmark]
-#[bench::group_64(args = (64), setup = empty_log, teardown = discard)]
+#[bench::group_64(args = (64), setup = started_log, teardown = discard)]
 fn append_commit_group((fs, mut log, mut cache, batches): Run) -> (Offset, Run) {
     let committed = block_on(async {
         for mut batch in batches {
@@ -140,7 +153,7 @@ fn append_commit_group((fs, mut log, mut cache, batches): Run) -> (Offset, Run) 
 
 // No grouping: every append is committed and synced on its own.
 #[library_benchmark]
-#[bench::each_64(args = (64), setup = empty_log, teardown = discard)]
+#[bench::each_64(args = (64), setup = started_log, teardown = discard)]
 fn append_commit_each((fs, mut log, mut cache, batches): Run) -> (Offset, Run) {
     let committed = block_on(async {
         let mut committed = Offset::ZERO;

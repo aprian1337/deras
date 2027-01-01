@@ -21,31 +21,42 @@
 //! so that tests and fuzz targets can reach the configuration and the
 //! command line without starting a process.
 
+mod ahead;
 mod args;
 mod config;
 #[doc(hidden)]
 pub mod conn;
+mod cpus;
 mod crash;
+#[doc(hidden)]
+pub mod embed;
 #[doc(hidden)]
 pub mod engine;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzzing;
+#[doc(hidden)]
+pub mod io_profile;
 mod listen;
 mod log;
+mod memory;
 mod notify;
+#[cfg(target_os = "linux")]
+mod open_files;
 mod ring;
 mod shard;
 mod shutdown;
 mod watchdog;
 
+use std::ffi::OsString;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ahead::Ahead;
 use args::{Args, Command, Rejected};
 use config::{Inputs, Loaded, Node, Problem};
 use deras_term::{
@@ -53,17 +64,30 @@ use deras_term::{
 };
 use notify::Notifier;
 use shard::Event;
+#[doc(hidden)]
+pub use shard::{Direct, Disk};
 use watchdog::{Heartbeats, Watchdog};
 
-/// Time asked of systemd for exiting after the drain deadline passed.
-const EXIT_MARGIN: Duration = Duration::from_secs(5);
+/// Time asked of systemd for closing the partitions and exiting after the
+/// drain deadline passed.
+const EXIT_MARGIN: Duration = Duration::from_secs(5).saturating_add(shard::CLOSE_TIMEOUT);
 
 /// Runs `deras-server` with the arguments and environment of this process.
 pub fn main() -> ExitCode {
-    let env = ColorEnv::from_process();
     // `env::args` would panic on an argument that is not UTF-8.
-    let parsed = std::env::args_os()
-        .skip(1)
+    main_on(std::env::args_os().skip(1), Direct)
+}
+
+/// Runs `deras-server` with `args`, on the file system `disk` makes of the
+/// data directory: for the crash tests, which run the whole node over a file
+/// system that leaves syncs out.
+#[doc(hidden)]
+pub fn main_on<D: Disk>(
+    args: impl Iterator<Item = OsString>,
+    disk: impl FnOnce(PathBuf) -> D,
+) -> ExitCode {
+    let env = ColorEnv::from_process();
+    let parsed = args
         .map(|arg| {
             arg.into_string().map_err(|arg| Rejected {
                 problem: Diagnostic::error(
@@ -86,7 +110,7 @@ pub fn main() -> ExitCode {
     let terminal = Terminal::detect(args.color, &env);
     match args.command {
         Command::Help => stdout(&args::usage(terminal.stdout)),
-        Command::Version => stdout(&format!("deras-server {}\n", env!("CARGO_PKG_VERSION"))),
+        Command::Version => stdout(&format!("deras {}\n", env!("CARGO_PKG_VERSION"))),
         Command::Reference => stdout(&line(&config::reference())),
         Command::Validate => {
             with_config(&args, terminal, |loaded| match (args.output, args.quiet) {
@@ -103,7 +127,9 @@ pub fn main() -> ExitCode {
             Format::Json => stdout(&config::show_json(loaded, effective)),
             Format::Text => stdout(&line(&config::show(loaded, effective, terminal.stdout))),
         }),
-        Command::Run => with_config(&args, terminal, |loaded| run(&loaded.node, loaded)),
+        Command::Run => with_config(&args, terminal, |loaded| {
+            run(&loaded.node, loaded, &disk(loaded.node.data_dir.clone()))
+        }),
     }
 }
 
@@ -135,6 +161,7 @@ fn with_config(
         env: &env,
         flags: &args.flags,
         cores,
+        memory: memory::available(),
     };
     match config::load(&inputs) {
         Ok(loaded) => {
@@ -201,7 +228,7 @@ fn stdout(text: &str) -> ExitCode {
 }
 
 /// Runs the node until SIGTERM or a failed shard.
-fn run(node: &Node, loaded: &Loaded) -> ExitCode {
+fn run(node: &Node, loaded: &Loaded, disk: &impl Disk) -> ExitCode {
     let crashes = node.data_dir.join(crash::DIR);
     if let Err(e) = std::fs::create_dir_all(&crashes) {
         log::line(&format!(
@@ -224,12 +251,28 @@ fn run(node: &Node, loaded: &Loaded) -> ExitCode {
         config::Shards::Count(_) => format!("{} shards", node.shards),
     };
     log::line(&format!(
-        "deras-server {} starting {shards}, data directory {}",
+        "deras {} starting {shards}, data directory {}",
         env!("CARGO_PKG_VERSION"),
         node.data_dir.display()
     ));
+    let each = node.data().memory_bytes() >> 20;
+    let caches = match loaded.config.cache.value {
+        config::CacheSize::Auto => format!(" ({})", config::cache_reason(node)),
+        config::CacheSize::Bytes(_) => String::new(),
+    };
+    log::line(&format!(
+        "caches hold up to {} MiB of messages{caches}",
+        node.cache_bytes >> 20
+    ));
+    log::line(&format!(
+        "caches and buffers take up to {} MiB, {each} MiB on each shard",
+        each * node.shards
+    ));
+    #[cfg(target_os = "linux")]
+    open_files::raise();
+    io_profile::report(&node.data_dir);
     let supervisor = Supervisor::from_env(node);
-    start_shards(node, &supervisor)
+    start_shards(node, disk, &supervisor)
 }
 
 /// The service manager this node reports to, if any.
@@ -293,7 +336,7 @@ impl Supervisor {
     }
 }
 
-fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
+fn start_shards(node: &Node, disk: &impl Disk, supervisor: &Supervisor) -> ExitCode {
     let bound = match listen::bind(node.listen, node.shards) {
         Ok(bound) => bound,
         Err(message) => {
@@ -308,6 +351,8 @@ fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
     // One clock for every shard: work that moves between them keeps its
     // deadlines.
     let epoch = Instant::now();
+    let ahead = Arc::new(Ahead::new(Duration::ZERO, node.shards));
+    let stops = shard::Stops::new(node.shards);
     let rings = ring::ports(node.shards, ring::capacity_for(node.shards));
     let wiring = bound
         .shards
@@ -327,8 +372,10 @@ fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
                 ports: bound.ports.clone(),
                 pulse,
                 epoch,
+                ahead: Arc::clone(&ahead),
                 ring,
                 boot,
+                stops: Arc::clone(&stops),
             },
         );
         let ready = bound_tx.clone();
@@ -338,12 +385,13 @@ fn start_shards(node: &Node, supervisor: &Supervisor) -> ExitCode {
             clean: false,
             events: events_tx.clone(),
         };
+        let disk = disk.clone();
         let spawned = thread::Builder::new()
             .name(format!("shard-{index}"))
             .spawn(move || {
                 // Bind the whole notice, so it moves into the thread and drops there.
                 let mut exit = exit;
-                exit.clean = shard::run(config, &ready, &events).is_ok();
+                exit.clean = shard::run(config, &disk, &ready, &events).is_ok();
             });
         if let Err(e) = spawned {
             log::line(&format!("cannot start shard {index}: {e}"));

@@ -1,0 +1,26 @@
+---
+source: crates/deras-cli/tests/cli.rs
+expression: help.stdout
+---
+Run a node to try things on; its data is gone when it stops.
+
+Usage:
+  deras dev [options]
+
+Examples:
+  deras dev                       a node on port 7400
+  deras dev --listen 127.0.0.1:0  on a free port
+  deras dev --data-dir ./data     keep the data
+
+Options:
+  --listen ADDRESS  where the node listens; port 0 picks a free one (default 127.0.0.1:7400)
+  --data-dir PATH   keep the data here instead of in a directory that is removed at the end
+  --shards N        how many shards the node runs, each with a thread (default 1)
+  --no-sample       start without the sample stream
+  -v, --verbose     print the node's log too
+
+Every command:
+  --output FORMAT  text, or json for scripts: one document per line
+  -q, --quiet      print only the result, warnings and errors
+  --color WHEN     auto, always, or never (default auto)
+  -h, --help       print this text

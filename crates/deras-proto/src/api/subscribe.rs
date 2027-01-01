@@ -3,7 +3,7 @@
 
 //! `Subscribe` and `Credit`: batches the server pushes as credits allow.
 
-use crate::api::{Position, message};
+use crate::api::{GroupRead, Position, message};
 use crate::frame::RequestId;
 use crate::wire::wire_struct;
 use crate::{Offset, PartitionUid};
@@ -33,6 +33,11 @@ message! {
         pub filter: Option<&'a str>,
         /// The first credits.
         pub credit: Credits,
+        /// The consumer group to read for, by the member that has the
+        /// partition. It starts at the group's committed offset and takes
+        /// what the group's filter does, whatever `position` and `filter`
+        /// say.
+        pub group: Option<GroupRead>,
     }
 }
 

@@ -284,6 +284,12 @@ macro_rules! uid {
 }
 
 uid! {
+    /// A subscription's identity, chosen at random when it is created and never
+    /// used again, so that one created under an old name is a new one.
+    SubscriptionUid, "0x5b"
+}
+
+uid! {
     /// The random 128-bit identity of one stream.
     ///
     /// Requests name a stream by this id, so a request meant for a stream
@@ -295,6 +301,12 @@ uid! {
 uid! {
     /// The random 128-bit identity of a cluster, chosen when it is created.
     ClusterId, "0xc1"
+}
+
+uid! {
+    /// A member of a consumer group: a random value that it makes up when it
+    /// starts and keeps until it ends.
+    MemberId, "0x3e3b"
 }
 
 uid! {

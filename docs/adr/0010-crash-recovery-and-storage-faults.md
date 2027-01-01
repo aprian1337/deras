@@ -1,6 +1,6 @@
 # 0010. Recover from a recovery point, and report damage instead of cutting it
 
-- Status: Accepted
+- Status: Accepted; a hole past the recovery point, and a lowered `max_segment_bytes`, are superseded by [0017](0017-damage-past-the-recovery-point.md)
 - Date: 2026-12-15
 - Issue: #80
 - Supersedes: the record layout of `raft.state` in [0006](0006-on-disk-format-v1.md) ("Raft state")

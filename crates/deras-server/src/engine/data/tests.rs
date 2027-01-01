@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::path::Path;
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
 use deras_io::mem::{MemFs, block_on};
-use deras_io::{Fs, Instant};
+use deras_io::{File, Fs, Instant, OpenMode};
 use deras_meta::{Explicit, StreamSettings, TimestampType};
 use deras_proto::api::{Acks, Position};
 use deras_proto::batch::{self, Decoded, Limits};
@@ -17,6 +18,8 @@ use deras_storage::{LogConfig, Partition, PartitionConfig, TailCache};
 
 use super::*;
 use crate::engine::sample::{self, From};
+
+mod keep;
 
 const P: PartitionUid = PartitionUid::new(0x88);
 const WALL: i64 = 1_700_000_000_000;
@@ -29,7 +32,10 @@ fn stream(settings: StreamSettings) -> Arc<StreamView> {
         subjects: vec![Pattern::new("orders.>").unwrap()],
         explicit: Explicit::default(),
         settings,
+        limits: Arc::default(),
         partitions: Vec::new(),
+        subscriptions: Vec::new(),
+        dead_letters: Vec::new(),
     })
 }
 
@@ -53,16 +59,27 @@ fn shard_on(
     settings: StreamSettings,
     log: LogConfig,
 ) -> Partitions<MemFs, u32> {
-    let fs = fs.clone();
     let mut shard = Partitions::new(fs.clone(), config).unwrap();
+    open_another(&mut shard, fs, (P, "p"), stream(settings), log);
+    shard
+}
+
+/// Has `shard` serve one more partition, new and in a directory of its own.
+fn open_another(
+    shard: &mut Partitions<MemFs, u32>,
+    fs: &MemFs,
+    (uid, dir): (PartitionUid, &str),
+    stream: Arc<StreamView>,
+    log: LogConfig,
+) {
+    let dir = Path::new(dir);
     block_on(async {
-        let dir = Path::new("p");
         fs.create_dir(dir).await.unwrap();
         let mut cache = TailCache::new(0);
         let partition = Partition::create(
             fs.clone(),
             dir,
-            P,
+            uid,
             PartitionConfig::new(log, ProducerConfig::DEFAULT),
             WALL,
             &mut cache,
@@ -71,15 +88,14 @@ fn shard_on(
         .unwrap();
         partition.close(at(0), &mut cache).await.unwrap();
         let open = OpenPartition {
-            uid: P,
+            uid,
             dir: dir.into(),
             log,
-            stream: stream(settings),
+            stream,
             offsets: Arc::new(Offsets::new()),
         };
         shard.open(open, WALL, at(0)).await.unwrap();
     });
-    shard
 }
 
 fn shard(config: DataConfig, settings: StreamSettings) -> Partitions<MemFs, u32> {
@@ -92,10 +108,12 @@ fn default_shard() -> Partitions<MemFs, u32> {
 
 fn produce(batches: &[Vec<u8>]) -> DataOp {
     DataOp::Produce(ProduceOp {
+        claim: Claim::none(),
         partition: P,
         acks: Acks::Quorum,
         batches: batches.concat(),
         count: u32::try_from(batches.len()).unwrap(),
+        expect: None,
     })
 }
 
@@ -171,6 +189,39 @@ fn produces_in_one_step_share_one_commit_and_are_answered_with_their_offsets() {
     assert!(!shard.has_work(at(1)));
     assert_eq!(shard.len(), 1);
     assert!(shard.serves(P));
+}
+
+/// More partitions than are committed side by side.
+#[test]
+fn a_step_commits_every_partition_it_wrote_to() {
+    let fs = MemFs::new();
+    let log = small_log();
+    let settings = StreamSettings::default();
+    let mut shard = shard_on(&fs, DataConfig::small(), settings, log);
+    let mut uids = vec![P];
+    for n in 1..40 {
+        let uid = PartitionUid::new(P.get() + n);
+        let dir = format!("p{n}");
+        open_another(&mut shard, &fs, (uid, &dir), stream(settings), log);
+        uids.push(uid);
+    }
+    for (reply, uid) in (0..).zip(&uids) {
+        let batch = sample::batch(*uid, &["orders.eu.created"], b"value", WALL, None).unwrap();
+        let DataOp::Produce(op) = produce(&[batch]) else {
+            unreachable!()
+        };
+        let op = ProduceOp {
+            partition: *uid,
+            ..op
+        };
+        shard.submit(DataOp::Produce(op), reply).unwrap();
+    }
+    let done = step(&mut shard, 1);
+    assert_eq!(done.len(), uids.len(), "each is answered in the same step");
+    assert!(done.iter().all(|(_, d)| produced(d).failure.is_none()));
+    for uid in uids {
+        assert_eq!(shard.committed(uid), Some(Offset::new(1)));
+    }
 }
 
 #[test]
@@ -383,7 +434,7 @@ fn a_watch_fires_when_data_comes_and_expires_when_none_does() {
         step(&mut shard, 400).is_empty(),
         "the cancelled watch is quiet"
     );
-    assert_eq!(shard.next_deadline(), None);
+    assert_eq!(shard.next_request_deadline(), None);
     // A watch on data that is already there answers at once.
     shard.submit(watch(0, 900, 4), 13).unwrap();
     assert_eq!(step(&mut shard, 401), [(13, Done::Watched { fired: true })]);
@@ -409,6 +460,7 @@ fn subscribe(id: u64, position: Position, records: u32, bytes: u64) -> DataOp {
         filter: None,
         records,
         bytes,
+        group: None,
     })
 }
 
@@ -541,7 +593,7 @@ fn a_full_queue_refuses_new_work_but_never_what_ends_work() {
             3,
         )
         .unwrap();
-    let busy = Partitions::<MemFs, u32>::busy();
+    let busy = busy();
     assert_eq!(busy.code, ErrorCode::SERVER_BUSY);
     assert!(busy.retry_after_ms.is_some());
 }
@@ -609,7 +661,7 @@ fn an_interval_policy_syncs_when_due_without_new_work() {
     let fsyncs = shard.served[&P].partition.log().stats().fsyncs;
     step(&mut shard, 60);
     assert_eq!(shard.served[&P].partition.log().stats().fsyncs, fsyncs + 1);
-    assert_eq!(shard.next_deadline(), None);
+    assert_eq!(shard.next_request_deadline(), None);
 }
 
 #[test]
@@ -641,9 +693,10 @@ fn a_produce_answer_hands_its_buffer_back() {
 fn the_defaults_are_as_documented() {
     let d = DataConfig::DEFAULT;
     assert_eq!(d.max_push_bytes, 1 << 20);
+    assert_eq!(d.memory_bytes() >> 20, 303);
     assert_eq!(d.tail_cache_bytes, 64 << 20);
     let small = DataConfig::small();
-    assert_eq!(small.tail_cache_bytes, 1 << 20);
+    assert_eq!(small.tail_cache_bytes, 64 << 10);
     assert_eq!(small.segment_cache.capacity_bytes, 1 << 20);
     assert_eq!(small.max_jobs, d.max_jobs);
 }
@@ -765,6 +818,7 @@ fn a_step_without_work_for_a_partition_does_not_sync_it() {
     shard.submit(read(Position::Earliest), 2).unwrap();
     step(&mut shard, 2);
     assert_eq!(shard.served[&P].partition.log().stats().fsyncs, fsyncs);
+    assert!(!shard.served[&P].wants_commit(at(2)));
 }
 
 #[test]
@@ -830,33 +884,27 @@ fn a_push_stops_at_the_byte_credit_and_a_subscriber_out_of_credit_gets_none() {
 }
 
 #[test]
-fn a_backlog_is_pushed_a_step_at_a_time() {
-    let one = orders(1);
+fn a_backlog_is_pushed_two_pushes_at_a_time() {
+    let one = sample::batch(P, &["orders.eu"], &[b'v'; 15_000], WALL, None).unwrap();
     let config = DataConfig {
         max_push_bytes: u32::try_from(one.len()).unwrap(),
+        tail_cache_bytes: 1 << 20,
         ..DataConfig::small()
     };
     let mut shard = shard(config, StreamSettings::default());
-    shard
-        .submit(produce(&[one.clone(), one.clone(), one]), 1)
-        .unwrap();
+    shard.submit(produce(&vec![one; 5]), 1).unwrap();
     step(&mut shard, 1);
     shard
         .submit(subscribe(1, Position::Earliest, 100, 1 << 20), 7)
         .unwrap();
-    let mut pushes = 0;
-    for ms in 2..10 {
+    // Two wait to be sent at most, so that no reader keeps the shard busy;
+    // they are sent before the next step.
+    for (ms, expected) in [(2, 2), (3, 2), (4, 1)] {
         let done = step(&mut shard, ms);
-        pushes += done
-            .iter()
-            .filter(|(_, d)| matches!(d, Done::Pushed(_)))
-            .count();
-        if pushes < 3 {
-            assert!(shard.has_work(at(ms)), "more to push after step {ms}");
-        }
+        assert_eq!(push_sizes(&done).len(), expected, "in step {ms}");
+        drop(done);
+        assert_eq!(shard.has_work(at(ms)), ms < 4, "after step {ms}");
     }
-    assert_eq!(pushes, 3, "one batch per push");
-    assert!(!shard.has_work(at(10)));
 }
 
 #[test]
@@ -911,10 +959,12 @@ fn a_failed_produce_reports_no_append_time() {
     shard
         .submit(
             DataOp::Produce(ProduceOp {
+                claim: Claim::none(),
                 partition: PartitionUid::new(404),
                 acks: Acks::Quorum,
                 batches: orders(1),
                 count: 1,
+                expect: None,
             }),
             1,
         )
@@ -987,7 +1037,7 @@ fn small_log() -> LogConfig {
 /// The value of the first record of the batch at `offset`.
 fn value_at(shard: &mut Partitions<MemFs, u32>, offset: Offset) -> Vec<u8> {
     shard.submit(read(Position::Offset(offset)), 99).unwrap();
-    let done = step(shard, 1_000);
+    let done = settle(shard, 1_000);
     let data = &read_done(&done[0].1).data;
     let Ok(Decoded::Batch(view, _)) = batch::decode(data, P, &Limits::DEFAULT) else {
         panic!("no batch at {offset}");
@@ -1093,7 +1143,7 @@ fn a_failed_sync_leaves_no_work_behind() {
     step(&mut shard, 60);
     // Rule 7: the partition is done, and nothing is left to retry.
     assert!(!shard.has_work(at(1_000)));
-    assert_eq!(shard.next_deadline(), None);
+    assert_eq!(shard.next_request_deadline(), None);
     shard.submit(produce(&[orders(1)]), 2).unwrap();
     let done = step(&mut shard, 1_000);
     assert_eq!(code(&done[0].1), Some(ErrorCode::STORAGE_ERROR));
@@ -1309,16 +1359,45 @@ fn retention_by_time_follows_the_streams_newest_settings() {
     let mut settings = StreamSettings::default();
     settings.retention_ms = core::num::NonZeroU64::new(60_000);
     let changed = stream(settings);
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     for i in 0..200 {
         step(&mut shard, 3_603_000 + i * 10);
     }
     let removed = shard.removed();
     assert_eq!(removed.len(), 1, "{removed:?}");
     assert_eq!(removed[0].reason, RetentionReason::Time);
-    // Every sealed segment is gone; the active one always stays.
-    assert_eq!(shard.served[&P].partition.log().segment_count(), 1);
     assert_eq!(removed[0].segments, segments as u64 - 1);
+    let end = shard.committed(P).unwrap();
+    // The newest one goes as well, once nobody wrote to it for a minute.
+    for i in 1..=3 {
+        step(&mut shard, 3_605_000 + i * 60_000);
+    }
+    assert_eq!(shard.removed()[0].segments, segments as u64);
+    let log = shard.served[&P].partition.log();
+    assert_eq!(log.segment_count(), 1);
+    assert_eq!((log.start_offset(), log.size_bytes()), (end, 0));
+    assert_eq!(shard.offsets(P), Some((end, end)));
+}
+
+/// A stream that keeps little starts segments sooner, from when its
+/// partition opens and from when its settings change.
+#[test]
+fn segments_roll_as_often_as_the_streams_retention_needs() {
+    let mut settings = StreamSettings::default();
+    settings.retention_ms = core::num::NonZeroU64::new(8 * 60_000);
+    let mut shard = shard_with(DataConfig::small(), settings, LogConfig::DEFAULT);
+    let segments_after = |shard: &mut Partitions<MemFs, u32>, ms| {
+        shard.submit(produce(&[orders(1)]), 1).unwrap();
+        step(shard, ms);
+        shard.served[&P].partition.log().segment_count()
+    };
+    assert_eq!(segments_after(&mut shard, 1), 1);
+    assert_eq!(segments_after(&mut shard, 60_001), 2, "an eighth of it");
+    settings.retention_ms = core::num::NonZeroU64::new(80 * 60_000);
+    let changed = stream(settings);
+    shard.update_streams(|_| Some(&changed), at(0));
+    assert_eq!(segments_after(&mut shard, 120_002), 2);
+    assert_eq!(segments_after(&mut shard, 660_002), 3);
 }
 
 /// One budget per shard: removing a backlog of segments spends it at its
@@ -1342,7 +1421,7 @@ fn retention_spends_the_shards_disk_budget_at_its_rate() {
     let mut settings = StreamSettings::default();
     settings.retention_bytes = core::num::NonZeroU64::new(1);
     let changed = stream(settings);
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     // Ten seconds, stepped every 10 ms: about ten removals and no more.
     for i in 1..=1_000_u64 {
         step(&mut shard, 1_000 + i * 10);
@@ -1359,6 +1438,8 @@ fn removals_are_counted_per_stream_and_reason() {
         turn: None,
         idle: 0,
         removed: Vec::new(),
+        dropped: Vec::new(),
+        idle_at: Instant::ZERO,
         errors: 0,
     };
     let (a, b) = (StreamUid::new(1), StreamUid::new(2));
@@ -1410,7 +1491,7 @@ fn retention_waits_its_interval_after_a_pass_with_nothing_due() {
     // A week's limit: nothing is due an hour later.
     step(&mut shard, 3_600_000);
     let changed = keep_a_minute();
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     step(&mut shard, 3_600_500);
     assert!(shard.removed().is_empty(), "{:?}", shard.removed());
     step(&mut shard, 3_601_000);
@@ -1423,7 +1504,14 @@ fn retention_waits_its_interval_after_a_pass_with_nothing_due() {
 fn the_next_deadline_counts_retention_only_where_it_can_remove() {
     let mut idle = default_shard();
     step(&mut idle, 10);
-    assert_eq!(idle.next_deadline(), None, "one segment: nothing to remove");
+    assert_eq!(idle.next_deadline(), None, "nothing in it to remove");
+    idle.submit(produce(&[orders(1)]), 1).unwrap();
+    step(&mut idle, 20);
+    assert_eq!(
+        idle.next_deadline(),
+        Some(at(60_010)),
+        "the only segment goes once nobody writes to it: it is looked at each minute"
+    );
 
     let mut shard = shard_with_segments(&MemFs::new(), StreamSettings::default());
     step(&mut shard, 3_600_000);
@@ -1438,8 +1526,35 @@ fn the_next_deadline_counts_retention_only_where_it_can_remove() {
     unlimited.retention_ms = None;
     unlimited.retention_bytes = None;
     let unlimited = stream(unlimited);
-    shard.update_streams(|_| Some(&unlimited));
+    shard.update_streams(|_| Some(&unlimited), at(0));
     assert_eq!(shard.next_deadline(), None, "no limit: nothing to remove");
+    let follows = shard.served[&P].keeper.is_some();
+    assert!(!follows, "no limits for subjects: nothing to follow");
+}
+
+/// What was purged leaves the disk, also where a stream keeps everything.
+#[test]
+fn a_purge_removes_segments_without_a_limit() {
+    let mut unlimited = StreamSettings::default();
+    unlimited.retention_ms = None;
+    unlimited.retention_bytes = None;
+    let mut shard = shard_with_segments(&MemFs::new(), unlimited);
+    let end = shard.committed(P).unwrap();
+    let purge = EraseOp {
+        partition: P,
+        to: Position::Offset(end),
+        pattern: None,
+    };
+    shard.submit(DataOp::Erase(purge), 1).unwrap();
+    // As fast as the disk budget lets it.
+    for i in 0..200 {
+        step(&mut shard, 50 + i * 10);
+    }
+    assert_eq!(shard.offsets(P), Some((end, end)));
+    let served = &shard.served[&P];
+    let log = served.partition.log();
+    assert_eq!((log.segment_count(), log.size_bytes()), (1, 0));
+    assert!(served.keeper.is_none(), "it hides nothing any more");
 }
 
 /// Free space is read when the check interval says so, not on every
@@ -1471,7 +1586,7 @@ fn a_failed_retention_step_is_counted_and_retention_goes_on() {
     let fs = MemFs::new();
     let mut shard = shard_with_segments(&fs, StreamSettings::default());
     let changed = keep_a_minute();
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     fs.faults()
         .fail_next_remove(std::io::ErrorKind::PermissionDenied);
     step(&mut shard, 3_600_000);
@@ -1496,7 +1611,7 @@ fn retention_leaves_a_failed_partition_alone() {
     assert!(failed.is_some(), "the failed sync is fatal");
     let segments = shard.served[&P].partition.log().segment_count();
     let changed = keep_a_minute();
-    shard.update_streams(|_| Some(&changed));
+    shard.update_streams(|_| Some(&changed), at(0));
     for ms in [3_600_000, 3_601_000, 3_602_000] {
         step(&mut shard, ms);
     }
@@ -1504,4 +1619,701 @@ fn retention_leaves_a_failed_partition_alone() {
     assert_eq!(shard.served[&P].failed, failed);
     assert_eq!(shard.served[&P].partition.log().segment_count(), segments);
     assert_eq!(shard.retention_errors(), 0);
+}
+
+/// A shard whose reads of old batches lack their blocks: the caches of
+/// batches just written and of segments are empty when a test reads.
+fn cold_shard(fs: &MemFs, segment_cache: SegmentCacheConfig) -> Partitions<MemFs, u32> {
+    let config = DataConfig {
+        tail_cache_bytes: 0,
+        segment_cache,
+        ..DataConfig::small()
+    };
+    shard_on(fs, config, StreamSettings::default(), LogConfig::DEFAULT)
+}
+
+fn one_cold_read() -> SegmentCacheConfig {
+    let config = DataConfig::small().segment_cache;
+    let cache = SegmentCache::new(config).unwrap();
+    assert_eq!(cache.cold_reads(), 1);
+    config
+}
+
+/// Steps until the shard has nothing to do, and returns the answers, none
+/// of them sent.
+fn settle(shard: &mut Partitions<MemFs, u32>, ms: u64) -> Vec<(u32, Done)> {
+    settle_with(shard, ms, |_| {})
+}
+
+/// The same, with each answer sent at once.
+fn settle_sending(shard: &mut Partitions<MemFs, u32>, ms: u64) -> Vec<(u32, Done)> {
+    settle_with(shard, ms, |done| match done {
+        Done::Read(ReadDone { claim, .. }) | Done::Pushed(PushDone { claim, .. }) => {
+            *claim = Claim::none();
+        }
+        _ => {}
+    })
+}
+
+fn settle_with(
+    shard: &mut Partitions<MemFs, u32>,
+    ms: u64,
+    mut each: impl FnMut(&mut Done),
+) -> Vec<(u32, Done)> {
+    let mut all = Vec::new();
+    for _ in 0..1000 {
+        if !shard.has_work(at(ms)) {
+            return all;
+        }
+        let mut done = step(shard, ms);
+        for (_, done) in &mut done {
+            each(done);
+        }
+        all.extend(done);
+    }
+    panic!("the shard still has work after 1000 steps");
+}
+
+fn pushed(done: &[(u32, Done)], reply: u32) -> Vec<u8> {
+    done.iter()
+        .filter(|(to, _)| *to == reply)
+        .filter_map(|(_, done)| match done {
+            Done::Pushed(push) => Some(push.data.as_slice()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+/// Appends `count` batches of 32 KiB, one step each.
+fn backlog(shard: &mut Partitions<MemFs, u32>, count: usize) {
+    let value = vec![b'v'; 32 * 1024];
+    let one = sample::batch(P, &["orders.eu"], &value, WALL, None).unwrap();
+    for _ in 0..count {
+        shard.submit(produce(slice::from_ref(&one)), 0).unwrap();
+        let done = step(shard, 1);
+        assert!(produced(&done[0].1).failure.is_none());
+    }
+}
+
+fn offsets(batches: &[u8]) -> Vec<u64> {
+    let mut rest = batches;
+    let mut offsets = Vec::new();
+    while !rest.is_empty() {
+        let Ok(Decoded::Batch(view, used)) = batch::decode(rest, P, &Limits::DEFAULT) else {
+            panic!("whole batches are pushed");
+        };
+        offsets.push(view.base_offset().get());
+        rest = &rest[used..];
+    }
+    offsets
+}
+
+#[test]
+fn a_reader_has_two_pushes_on_their_way() {
+    let push = 2 * SMALL_READ;
+    assert_eq!(room_for(0, false, push), Some(push));
+    assert_eq!(room_for(2 * push - 1, false, push), Some(push));
+    assert_eq!(room_for(2 * push, false, push), None);
+    // While all readers together have too much, one small push.
+    assert_eq!(room_for(0, true, push), Some(SMALL_READ));
+    assert_eq!(room_for(0, true, 10), Some(10));
+    assert_eq!(room_for(1, true, push), None);
+}
+
+#[test]
+fn a_reader_far_behind_holds_up_neither_writes_nor_other_readers() {
+    let fs = MemFs::new();
+    let mut shard = cold_shard(&fs, one_cold_read());
+    backlog(&mut shard, 40);
+    fs.faults().hold_direct_reads(true);
+    shard
+        .submit(subscribe(1, Position::Earliest, 1000, 1 << 30), 7)
+        .unwrap();
+    shard.submit(read(Position::Earliest), 8).unwrap();
+    let done = step(&mut shard, 2);
+    let subscribed = |(_, done): &(u32, Done)| matches!(done, Done::Subscribed(_));
+    assert!(done.iter().all(subscribed), "both wait: {done:?}");
+    assert!(shard.reads_files());
+    assert!(!shard.has_work(at(2)), "nothing to do until the read ends");
+
+    // A write is committed and answered while the reads wait.
+    shard.submit(produce(&[orders(1)]), 9).unwrap();
+    let done = step(&mut shard, 3);
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(produced(&done[0].1).base_offset, Offset::new(40));
+
+    fs.faults().hold_direct_reads(false);
+    block_on(shard.resumable());
+    let done = settle_sending(&mut shard, 4);
+    let expected: Vec<u64> = (0..41).collect();
+    assert_eq!(offsets(&pushed(&done, 7)), expected, "all, once, in order");
+    let read = done
+        .iter()
+        .find_map(|(to, done)| (*to == 8).then(|| read_done(done)))
+        .unwrap();
+    assert!(read.failure.is_none(), "{:?}", read.failure);
+    let count = usize::try_from(read.batch_count).unwrap();
+    assert!(count >= 1);
+    assert_eq!(offsets(&read.data), expected[..count]);
+    assert!(!shard.reads_files());
+}
+
+/// With room for one read of a file at a time, the other partition has its
+/// turn once that one ends.
+#[test]
+fn partitions_take_turns_at_reading_their_files() {
+    const Q: PartitionUid = PartitionUid::new(0x99);
+    let fs = MemFs::new();
+    let mut shard = cold_shard(&fs, one_cold_read());
+    let settings = StreamSettings::default();
+    open_another(
+        &mut shard,
+        &fs,
+        (Q, "q"),
+        stream(settings),
+        LogConfig::DEFAULT,
+    );
+    let on = |uid, op| match op {
+        DataOp::Produce(op) => DataOp::Produce(ProduceOp {
+            partition: uid,
+            ..op
+        }),
+        DataOp::Read(op) => DataOp::Read(ReadOp {
+            partition: uid,
+            ..op
+        }),
+        op => op,
+    };
+    for uid in [P, Q] {
+        let batch = sample::batch(uid, &["orders.eu"], b"value", WALL, None).unwrap();
+        shard.submit(on(uid, produce(&[batch])), 0).unwrap();
+    }
+    assert_eq!(step(&mut shard, 1).len(), 2);
+    fs.faults().hold_direct_reads(true);
+    for (uid, reply) in [(P, 1), (Q, 2), (Q, 3)] {
+        shard
+            .submit(on(uid, read(Position::Earliest)), reply)
+            .unwrap();
+    }
+    assert_eq!(step(&mut shard, 2).len(), 0);
+    assert_eq!(shard.file_reads(), 1, "one at a time");
+    assert!(!shard.has_work(at(2)), "nobody has a turn yet");
+    // The read that ends was for a partition that is gone by then.
+    let gone = Failure::unknown(P);
+    assert!(block_on(shard.close(P, &gone, at(3))));
+    let failed = step(&mut shard, 3);
+    assert!(read_done(&failed[0].1).failure.is_some());
+    fs.faults().hold_direct_reads(false);
+    block_on(shard.resumable());
+    assert!(shard.has_work(at(3)), "it is the other's turn");
+    let mut answered = Vec::new();
+    while shard.has_work(at(3)) || shard.reads_files() {
+        if shard.reads_files() {
+            block_on(shard.resumable());
+        }
+        for (reply, done) in settle(&mut shard, 3) {
+            assert_eq!(read_done(&done).batch_count, 1);
+            answered.push(reply);
+        }
+    }
+    assert_eq!(answered, [2, 3]);
+    assert_eq!(shard.file_reads(), 2);
+}
+
+#[test]
+fn a_batch_the_cache_cannot_hold_is_still_read() {
+    let fs = MemFs::new();
+    let mut config = one_cold_read();
+    config.capacity_bytes = 2 * config.block_bytes;
+    let mut shard = cold_shard(&fs, config);
+    let value = vec![b'v'; 4 * config.capacity_bytes];
+    let large = sample::batch(P, &["orders.eu"], &value, WALL, None).unwrap();
+    shard.submit(produce(&[large, orders(1)]), 1).unwrap();
+    assert!(produced(&step(&mut shard, 1)[0].1).failure.is_none());
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    shard
+        .submit(subscribe(1, Position::Earliest, 1000, 1 << 30), 7)
+        .unwrap();
+    let done = settle_sending(&mut shard, 2);
+    assert_eq!(offsets(&pushed(&done, 7)), [0, 1]);
+    let answer = done.iter().find(|(to, _)| *to == 2).unwrap();
+    assert_eq!(offsets(&read_done(&answer.1).data)[0], 0);
+
+    let before = shard.file_reads();
+    shard.submit(read(Position::Earliest), 3).unwrap();
+    assert_eq!(settle_sending(&mut shard, 3).len(), 1);
+    assert_eq!(shard.file_reads() - before, u64::from(COLD_TRIES));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_fails_its_readers() {
+    let fs = MemFs::new();
+    let mut shard = cold_shard(&fs, one_cold_read());
+    backlog(&mut shard, 4);
+    // The file loses its batches: every read of it comes back short.
+    block_on(async {
+        let names = fs.list(Path::new("p")).await.unwrap();
+        let log = names.iter().find(|n| n.to_string_lossy().ends_with(".log"));
+        let path = Path::new("p").join(log.unwrap());
+        let file = fs.open(&path, OpenMode::Existing).await.unwrap();
+        file.set_len(4096).await.unwrap();
+    });
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    shard
+        .submit(subscribe(1, Position::Earliest, 1000, 1 << 30), 7)
+        .unwrap();
+    let done = settle(&mut shard, 2);
+    let failed = |(_, done): &(u32, Done)| match done {
+        Done::Read(read) => read.failure.is_some(),
+        done => matches!(done, Done::Ended(_)),
+    };
+    assert_eq!(done.iter().filter(|done| failed(done)).count(), 2);
+    assert!(shard.served[&P].subscriptions.is_empty(), "it has ended");
+}
+
+#[test]
+fn closing_a_partition_answers_reads_waiting_for_the_disk() {
+    let fs = MemFs::new();
+    let mut shard = cold_shard(&fs, one_cold_read());
+    backlog(&mut shard, 4);
+    fs.faults().hold_direct_reads(true);
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    assert_eq!(step(&mut shard, 2).len(), 0);
+    let gone = Failure::unknown(P);
+    assert_eq!(shard.parked, 1);
+    assert!(block_on(shard.close(P, &gone, at(3))));
+    assert_eq!(shard.parked, 0);
+    assert!(shard.has_work(at(3)));
+    let done = step(&mut shard, 3);
+    assert_eq!(done.len(), 1);
+    assert!(read_done(&done[0].1).failure.is_some());
+    fs.faults().hold_direct_reads(false);
+    block_on(shard.resumable());
+    assert!(!shard.has_work(at(4)), "the read's end wakes nobody");
+}
+
+#[test]
+fn reads_waiting_for_the_disk_count_against_the_queue() {
+    let fs = MemFs::new();
+    let config = DataConfig {
+        max_jobs: 2,
+        tail_cache_bytes: 0,
+        ..DataConfig::small()
+    };
+    let mut shard = shard_on(&fs, config, StreamSettings::default(), LogConfig::DEFAULT);
+    backlog(&mut shard, 2);
+    fs.faults().hold_direct_reads(true);
+    for reply in 1..=2 {
+        shard.submit(read(Position::Earliest), reply).unwrap();
+    }
+    assert_eq!(step(&mut shard, 2).len(), 0);
+    assert!(shard.submit(read(Position::Earliest), 3).is_err());
+    fs.faults().hold_direct_reads(false);
+    block_on(shard.resumable());
+    assert_eq!(settle(&mut shard, 3).len(), 2);
+    shard.submit(read(Position::Earliest), 3).unwrap();
+}
+
+/// Pushes among `done`, as their sizes.
+fn push_sizes(done: &[(u32, Done)]) -> Vec<usize> {
+    done.iter()
+        .filter_map(|(_, done)| match done {
+            Done::Pushed(push) => Some(push.data.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_reader_that_takes_nothing_is_pushed_no_more_than_two_pushes() {
+    let one = sample::batch(P, &["orders.eu"], &[b'v'; 15_000], WALL, None).unwrap();
+    let config = DataConfig {
+        max_push_bytes: u32::try_from(one.len()).unwrap(),
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    shard.submit(produce(&vec![one; 5]), 1).unwrap();
+    step(&mut shard, 1);
+    shard
+        .submit(subscribe(1, Position::Earliest, 1000, 1 << 30), 7)
+        .unwrap();
+    let mut held = settle(&mut shard, 2);
+    assert_eq!(push_sizes(&held).len(), 2, "the rest waits for these");
+    shard.let_go();
+    assert!(shard.held_back, "nothing was sent");
+    // Each push sent lets another one go.
+    for left in [2, 1, 0] {
+        let first = held
+            .iter()
+            .position(|(_, done)| matches!(done, Done::Pushed(_)))
+            .unwrap();
+        held.remove(first);
+        assert!(shard.has_work(at(3)));
+        block_on(shard.resumable());
+        let more = settle(&mut shard, 3);
+        assert_eq!(push_sizes(&more).len(), 1, "{left} left");
+        held.extend(more);
+    }
+    held.clear();
+    let done = settle(&mut shard, 4);
+    assert_eq!(push_sizes(&done), [0; 0]);
+    assert_eq!(shard.unsent.used(), 0);
+}
+
+/// The pages on subscriptions and on memory give these.
+#[test]
+fn the_budgets_are_as_documented() {
+    let config = DataConfig::DEFAULT;
+    let budgets = [
+        config.max_unwritten_bytes,
+        config.max_unsent_bytes,
+        config.max_waiting_bytes,
+    ];
+    assert_eq!(budgets.map(|bytes| bytes >> 20), [32, 32, 64]);
+}
+
+#[test]
+fn readers_get_little_at_a_time_while_too_much_is_unsent() {
+    let one = sample::batch(P, &["orders.eu"], &vec![b'v'; 30_000], WALL, None).unwrap();
+    let config = DataConfig {
+        max_unsent_bytes: 200_000,
+        tail_cache_bytes: 1 << 20,
+        ..DataConfig::small()
+    };
+    let mut shard = shard(config, StreamSettings::default());
+    shard.submit(produce(&vec![one.clone(); 10]), 1).unwrap();
+    step(&mut shard, 1);
+    // The first reader takes all there is, and keeps it.
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    let large = settle(&mut shard, 2);
+    assert_eq!(read_done(&large[0].1).batch_count, 10);
+    assert!(shard.unsent.is_spent());
+
+    shard.submit(read(Position::Earliest), 3).unwrap();
+    for id in [1, 2] {
+        shard
+            .submit(subscribe(id, Position::Earliest, 1000, 1 << 30), 7)
+            .unwrap();
+    }
+    let small = settle(&mut shard, 3);
+    let read = small.iter().find(|(to, _)| *to == 3).unwrap();
+    assert_eq!(read_done(&read.1).data.len(), 2 * one.len());
+    assert_eq!(push_sizes(&small), [2 * one.len(); 2], "one push each");
+
+    // Once the large answer is sent, the others get what they asked for.
+    drop((large, small));
+    let rest = settle_sending(&mut shard, 4);
+    let rest = push_sizes(&rest);
+    assert_eq!(rest[0], 8 * one.len(), "all that was left for the first");
+    assert_eq!(rest.iter().sum::<usize>(), 16 * one.len());
+}
+
+#[test]
+fn a_produce_is_counted_until_its_answer_is_taken() {
+    let unwritten = Budget::new(1);
+    let mut shard = default_shard();
+    let mut op = produce(&[orders(1)]);
+    if let DataOp::Produce(produce) = &mut op {
+        produce.claim = unwritten.claim(100);
+    }
+    shard.submit(op, 1).unwrap();
+    let done = step(&mut shard, 1);
+    assert_eq!(unwritten.used(), 100);
+    drop(done);
+    assert_eq!(unwritten.used(), 0);
+}
+
+/// Flips a bit in the middle of the batch that holds `offset`, which `shard`
+/// wrote alone in one segment with the batches before it, each `len` bytes.
+fn damage_batch(fs: &MemFs, index: u64, len: usize) {
+    let log = Path::new("p").join("00000000000000000000.log");
+    let middle = 4096 + index * len as u64 + len as u64 / 2;
+    assert!(fs.faults().flip_bit(&log, middle, 1));
+}
+
+/// A shard over partition `P`, with ten batches of one record on its disk
+/// and none in its caches, and how long each batch is.
+fn ten_batches_on_disk(config: DataConfig) -> (MemFs, Partitions<MemFs, u32>, usize) {
+    let fs = MemFs::new();
+    // It keeps messages for ever, so nothing but the scrubber is ever due.
+    let mut settings = StreamSettings::default();
+    settings.retention_ms = None;
+    let mut shard = shard_on(&fs, config, settings, LogConfig::DEFAULT);
+    let batch = orders(1);
+    for _ in 0..10 {
+        shard
+            .submit(produce(core::slice::from_ref(&batch)), 1)
+            .unwrap();
+        step(&mut shard, 1);
+    }
+    assert_eq!(block_on(shard.stop(&stopping(), at(1), WALL)), 0);
+    assert!(shard.is_empty());
+    let mut shard = Partitions::new(fs.clone(), config).unwrap();
+    let open = OpenPartition {
+        uid: P,
+        dir: "p".into(),
+        log: LogConfig::DEFAULT,
+        stream: stream(settings),
+        offsets: Arc::new(Offsets::new()),
+    };
+    block_on(shard.open(open, WALL, at(0))).unwrap();
+    (fs, shard, batch.len())
+}
+
+fn stopping() -> Failure {
+    Failure::new(ErrorCode::SHUTTING_DOWN, "stopping")
+}
+
+#[test]
+fn damaged_records_are_refused_reported_once_and_served_around() {
+    let (fs, mut shard, len) = ten_batches_on_disk(DataConfig::small());
+    assert_eq!(shard.take_notices().count(), 0, "a clean stop has no news");
+    assert_eq!(shard.health(), StorageHealth::default());
+    damage_batch(&fs, 4, len);
+    for _ in 0..2 {
+        shard
+            .submit(read(Position::Offset(Offset::new(4))), 1)
+            .unwrap();
+        let done = settle(&mut shard, 1);
+        let answer = read_done(&done[0].1);
+        let failure = answer.failure.as_ref().unwrap();
+        assert_eq!(failure.code, ErrorCode::DATA_DAMAGED, "{failure:?}");
+        assert!(
+            failure.message.ends_with("read on from offset 5") && answer.next_offset.get() == 5,
+            "{failure:?}"
+        );
+        assert_eq!(answer.data, [0_u8; 0]);
+    }
+    let notices: Vec<_> = shard.take_notices().collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].is_warning());
+    let text = notices[0].to_string();
+    assert!(text.starts_with("stream orders, partition "), "{text}");
+    assert!(
+        text.contains("offsets 4 up to 5 are damaged on disk"),
+        "{text}"
+    );
+    assert_eq!(shard.health().damaged_ranges, 1);
+    for offset in (0..10).filter(|&offset| offset != 4) {
+        assert_eq!(value_at(&mut shard, Offset::new(offset)), b"value");
+    }
+}
+
+#[test]
+fn a_subscription_reads_on_after_damage_and_the_log_says_so() {
+    let (fs, mut shard, len) = ten_batches_on_disk(DataConfig::small());
+    damage_batch(&fs, 4, len);
+    shard
+        .submit(
+            DataOp::Subscribe(SubscribeOp {
+                partition: P,
+                id: SubscriptionId(1),
+                position: Position::Earliest,
+                filter: None,
+                records: 100,
+                bytes: 1 << 20,
+                group: None,
+            }),
+            1,
+        )
+        .unwrap();
+    let mut batches = 0;
+    for ms in 1..20 {
+        for (_, done) in settle(&mut shard, ms) {
+            if let Done::Pushed(push) = done {
+                batches += push.batch_count;
+            }
+        }
+    }
+    assert_eq!(batches, 9);
+    assert_eq!(shard.take_notices().count(), 1);
+}
+
+#[test]
+fn a_crash_that_tore_a_write_is_said_at_the_next_start() {
+    let (fs, shard, len) = ten_batches_on_disk(DataConfig::small());
+    drop(shard);
+    // Nothing follows the point of the clean stop, so what is there now was
+    // being written when the machine stopped.
+    let log = Path::new("p").join("00000000000000000000.log");
+    block_on(async {
+        let file = fs.open(&log, OpenMode::Existing).await.unwrap();
+        let end = 4096 + 10 * len as u64;
+        file.write_at(vec![7; 100], end).await.0.unwrap();
+        file.sync_data().await.unwrap();
+    });
+    let mut shard = Partitions::<_, u32>::new(fs, DataConfig::small()).unwrap();
+    let open = OpenPartition {
+        uid: P,
+        dir: "p".into(),
+        log: LogConfig::DEFAULT,
+        stream: stream(StreamSettings::default()),
+        offsets: Arc::new(Offsets::new()),
+    };
+    block_on(shard.open(open, WALL, at(0))).unwrap();
+    let notices: Vec<_> = shard.take_notices().collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(!notices[0].is_warning(), "nothing was lost");
+    let text = notices[0].to_string();
+    assert!(
+        text.contains("recovery cut an incomplete write of 100 bytes after offset 10"),
+        "{text}"
+    );
+    assert_eq!(shard.health().torn_bytes, 100);
+}
+
+/// Steps `shard` at each of its deadlines until `until`, in milliseconds.
+fn run_until(shard: &mut Partitions<MemFs, u32>, until: u64) {
+    while let Some(next) = shard.next_deadline().filter(|&next| next <= at(until)) {
+        block_on(shard.step(next, WALL));
+    }
+}
+
+#[test]
+fn the_scrubber_finds_damage_nobody_read_within_its_budget() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1000;
+    let (fs, mut shard, len) = ten_batches_on_disk(config);
+    // A second partition, so that a pass has more than one turn.
+    let q = PartitionUid::new(P.get() + 1);
+    let other = Arc::clone(&shard.served[&P].stream);
+    open_another(&mut shard, &fs, (q, "q"), other, LogConfig::DEFAULT);
+    damage_batch(&fs, 4, len);
+    // It starts a minute after the shard does.
+    run_until(&mut shard, 59_999);
+    assert_eq!(shard.health(), StorageHealth::default());
+    run_until(&mut shard, 60_000);
+    let total = 10 * len as u64;
+    assert_eq!(shard.health().scrubbed_bytes, total);
+    assert_eq!(shard.health().damaged_ranges, 1);
+    assert_eq!(shard.take_notices().count(), 1);
+    // What it read it pays for in time, before the other partition's turn.
+    assert_eq!(shard.health().scrub_passes, 0);
+    let paid = 60_000 + total;
+    assert_eq!(shard.next_deadline(), Some(at(paid)));
+    run_until(&mut shard, paid);
+    assert_eq!(shard.health().scrub_passes, 1);
+    // The next pass begins a day after this one, and says nothing new.
+    let day = 24 * 60 * 60 * 1000;
+    assert_eq!(shard.next_deadline(), Some(at(60_000 + day)));
+    run_until(&mut shard, 60_000 + day);
+    assert_eq!(shard.health().scrubbed_bytes, 2 * total);
+    assert_eq!(shard.take_notices().count(), 0);
+}
+
+#[test]
+fn the_scrubber_waits_for_requests_but_not_for_ever() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1000;
+    // Reads of blocks from the files, which `hold_direct_reads` keeps under
+    // way, make the disk busy.
+    config.tail_cache_bytes = 0;
+    let (fs, mut shard, _) = ten_batches_on_disk(config);
+    fs.faults().hold_direct_reads(true);
+    shard.submit(read(Position::Earliest), 1).unwrap();
+    assert_eq!(step(&mut shard, 1), []);
+    assert!(shard.reads_files());
+    run_until(&mut shard, 64_999);
+    assert_eq!(shard.health().scrubbed_bytes, 0);
+    run_until(&mut shard, 65_100);
+    assert!(shard.health().scrubbed_bytes > 0, "it is late enough");
+}
+
+#[test]
+fn the_scrubber_stops_while_the_disk_is_full_or_it_is_off() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1 << 20;
+    let (_, mut shard, _) = ten_batches_on_disk(config);
+    shard.space.no_space();
+    run_until(&mut shard, 90_000);
+    assert_eq!(shard.health().scrubbed_bytes, 0);
+
+    config.scrub_bytes_per_sec = 0;
+    let (_, shard, _) = ten_batches_on_disk(config);
+    assert_eq!(shard.next_deadline(), None, "it is off");
+}
+
+#[test]
+fn a_partition_the_scrubber_cannot_read_is_said_and_passed() {
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1 << 30;
+    let (fs, mut shard, _) = ten_batches_on_disk(config);
+    fs.faults().fail_next_read(std::io::ErrorKind::Other);
+    run_until(&mut shard, 61_000);
+    assert_eq!(shard.health().scrub_errors, 1);
+    assert_eq!(shard.health().scrub_passes, 1);
+    let notices: Vec<_> = shard.take_notices().collect();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0]
+            .to_string()
+            .contains("the scrubber cannot read it"),
+        "{}",
+        notices[0]
+    );
+}
+
+#[test]
+fn stopping_does_the_queued_work_and_ends_what_waits() {
+    let mut shard = default_shard();
+    shard.submit(watch(0, 60_000, 7), 1).unwrap();
+    step(&mut shard, 1);
+    shard.submit(watch(9, 60_000, 8), 2).unwrap();
+    shard.submit(produce(&[orders(1)]), 3).unwrap();
+    assert_eq!(block_on(shard.stop(&stopping(), at(2), WALL)), 0);
+    let done: Vec<_> = shard.take_done().collect();
+    let answered: Vec<_> = done.iter().map(|(reply, _)| *reply).collect();
+    assert_eq!(answered, [3, 1, 2], "{done:?}");
+    assert_eq!(code(&done[0].1), None, "{done:?}");
+    // What comes later finds no partition.
+    shard.submit(read(Position::Earliest), 4).unwrap();
+    let done = step(&mut shard, 3);
+    let failure = read_done(&done[0].1).failure.as_ref().unwrap();
+    assert_eq!(failure.code, ErrorCode::UNKNOWN_PARTITION);
+    assert_eq!(shard.next_deadline(), None);
+}
+
+#[test]
+fn a_partition_that_cannot_be_closed_is_counted() {
+    let fs = MemFs::new();
+    let settings = StreamSettings::default();
+    let mut shard = shard_on(&fs, DataConfig::small(), settings, LogConfig::DEFAULT);
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    shard.submit(produce(&[orders(1)]), 1).unwrap();
+    assert_eq!(block_on(shard.stop(&stopping(), at(1), WALL)), 1);
+}
+
+/// Whoever asked for something hears that nobody took it.
+#[test]
+fn what_is_refused_before_it_runs_is_answered() {
+    let failure = || Failure::new(ErrorCode::STORAGE_FULL, "the shard is busy");
+    let bury = DataOp::bury(P, orders(1), Claim::none());
+    let Some(Done::Produced(done)) = bury.refused(failure()) else {
+        panic!("no answer");
+    };
+    assert_eq!(done.failure, Some(failure()));
+}
+
+/// A partition is quiet once nobody wrote to it for an hour, or for as long
+/// as its stream keeps messages, if that is less.
+#[test]
+fn a_partition_gets_quiet_and_a_message_wakes_it() {
+    let mut seen = Seen::default();
+    let start = Instant::ZERO.saturating_add(Duration::from_secs(9));
+    let mut look = |end, keep_ms, after| {
+        let now = start.saturating_add(after);
+        seen.look(Offset::new(end), NonZeroU64::new(keep_ms), now);
+        seen.quiet.map(Offset::get)
+    };
+    let ms = Duration::from_millis;
+    assert_eq!(look(5, 0, ms(0)), None);
+    assert_eq!(look(5, 0, QUIET_AFTER.saturating_sub(ms(1))), None);
+    assert_eq!(look(5, 0, QUIET_AFTER), Some(5));
+    let day = 24 * 3_600_000;
+    assert_eq!(look(5, day, QUIET_AFTER), Some(5));
+    assert_eq!(look(6, 10, QUIET_AFTER), None);
+    assert_eq!(look(6, 10, QUIET_AFTER + ms(9)), None);
+    assert_eq!(look(6, 10, QUIET_AFTER + ms(10)), Some(6));
+    assert_eq!(look(6, day, QUIET_AFTER + ms(10)), None);
 }

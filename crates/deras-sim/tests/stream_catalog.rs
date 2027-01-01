@@ -67,7 +67,7 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_catalog() {
         recovered: 1052,
         quarantined: 1508,
     }
-    digest acd043981b1b12a4
+    digest c0dfaf89e41cc298
     ");
 }
 
@@ -122,9 +122,9 @@ fn scenario_outcomes_are_pinned() {
         })
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
-    seed 0: trace 9bb490c8725012af, 150 steps, Ok(())
-    seed 1: trace 50e052dc99b2ba9b, 140 steps, Ok(())
-    seed 2: trace 25306dab073b2c28, 197 steps, Ok(())
-    seed 3: trace 8a32e8d0cdef8779, 231 steps, Ok(())
+    seed 0: trace f14927a3ad6f270d, 150 steps, Ok(())
+    seed 1: trace ab2cb328ccec17e1, 140 steps, Ok(())
+    seed 2: trace 4fc23bc1a52ea178, 197 steps, Ok(())
+    seed 3: trace 8d8c583aec6a78e5, 231 steps, Ok(())
     ");
 }

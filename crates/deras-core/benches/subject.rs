@@ -216,7 +216,7 @@ fn filter_batch((filter, wire, mut scratch, mut buffers, mut out): FilterRun) ->
 library_benchmark_group!(name = subjects, benchmarks = [check_batch, capture_batch]);
 
 // Fetches apply filters to every stored batch they return, so filtering
-// must not allocate (CLAUDE.md, architecture rule 4): DHAT fails the run if
+// must not allocate (AGENTS.md, architecture rule 4): DHAT fails the run if
 // it does, whether the batch is sent whole, skipped or cut.
 library_benchmark_group!(
     name = filters;

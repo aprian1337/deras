@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 The Deras Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Checks that `bench/`, which measures Deras next to other brokers, still builds. It is outside
+# the workspace, so ci.yml does not see it, and its clients take minutes to build, so only pull
+# requests that change it pay for that. The weekly run finds what the SDK broke. It measures
+# nothing: a shared runner cannot.
+name: Comparison tool
+
+on:
+  pull_request:
+    paths:
+      - bench/**
+      - .github/workflows/compare.yml
+  schedule:
+    - cron: "23 5 * * 3" # weekly, Wednesday 05:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  check:
+    name: Lints and tests of bench/
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what the clients need to build
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends cmake protobuf-compiler
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bench
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Format
+        run: cargo fmt --manifest-path bench/Cargo.toml --all --check
+      - name: Lints
+        run: cargo clippy --manifest-path bench/Cargo.toml --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --manifest-path bench/Cargo.toml --workspace --locked

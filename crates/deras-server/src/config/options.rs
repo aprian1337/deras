@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use deras_io::compio::Driver;
 
-use super::{Config, Shards, Source};
+use super::{CacheSize, Config, Shards, Source};
 
 /// Most shards a node runs, whatever the machine or the configuration says.
 pub(crate) const MAX_SHARDS: usize = 1024;
@@ -28,9 +28,14 @@ pub(crate) const SHARED_CORES_UP_TO: usize = 4;
 pub(crate) const SHARDS: &str = "runtime.shards";
 /// The keys of the free-space settings, which the storage layer checks.
 pub(crate) const DISK_RESERVE_PERCENT: &str = "storage.disk_reserve_percent";
+pub(crate) const SCRUB_BYTES_PER_SEC: &str = "storage.scrub_bytes_per_sec";
+pub(crate) const CACHE_BYTES: &str = "storage.cache_bytes";
 pub(crate) const DISK_CHECK_INTERVAL: &str = "storage.disk_check_interval_ms";
 /// Longest time between two readings of free space.
 pub(crate) const MAX_DISK_CHECK_INTERVAL_MS: u64 = 3_600_000;
+/// The most `storage.scrub_bytes_per_sec` accepts: 10 GiB, more than a disk
+/// reads.
+pub(crate) const MAX_SCRUB_BYTES_PER_SEC: u64 = 10 << 30;
 
 /// The TOML type an option takes in the configuration file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +120,7 @@ impl Spec {
 
 /// Every option, top-level keys first, then each table's keys together, in the
 /// order the reference and `config show` list them.
-pub(crate) static OPTIONS: [Spec; 8] = [
+pub(crate) static OPTIONS: [Spec; 10] = [
     Spec {
         key: "data_dir",
         env: "DERAS_DATA_DIR",
@@ -352,6 +357,71 @@ pub(crate) static OPTIONS: [Spec; 8] = [
             (Value::Integer(ms), &interval.source)
         },
     },
+    Spec {
+        key: CACHE_BYTES,
+        env: "DERAS_STORAGE_CACHE_BYTES",
+        flag: None,
+        metavar: "BYTES",
+        help: "memory for caches, or auto",
+        kind: Kind::IntegerOrAuto,
+        default: "\"auto\"",
+        expected: "\"auto\" or a whole number of bytes, at least 16 MiB for each shard",
+        doc: "Memory that holds messages for consumers, for all shards together. \
+              Three quarters of it hold the newest messages, so consumers that are \
+              close to the end of a stream read nothing from the disk, and a \
+              quarter holds what was read of older ones. `\"auto\"` takes a \
+              quarter of the memory the process may use, which respects cgroup \
+              limits, or 128 MiB for each shard where the system does not say how \
+              much that is. Give a machine that runs nothing else more, such as \
+              half of its memory. It fills as messages arrive and is then kept. \
+              The node writes and reads past the page cache of the system, so this \
+              is all the memory its messages take once they are on the disk.",
+        set: |config, text, source| {
+            let size = if text == "auto" {
+                CacheSize::Auto
+            } else {
+                CacheSize::Bytes(text.parse().map_err(|_| Rejected)?)
+            };
+            config.cache.set(size, source);
+            Ok(())
+        },
+        get: |config| {
+            let value = match config.cache.value {
+                CacheSize::Auto => Value::String("auto".into()),
+                CacheSize::Bytes(bytes) => Value::Integer(bytes),
+            };
+            (value, &config.cache.source)
+        },
+    },
+    Spec {
+        key: SCRUB_BYTES_PER_SEC,
+        env: "DERAS_STORAGE_SCRUB_BYTES_PER_SEC",
+        flag: None,
+        metavar: "BYTES",
+        help: "disk reads a second to check stored data",
+        kind: Kind::Integer,
+        default: "8388608",
+        expected: "a whole number of bytes from 0 to 10737418240",
+        doc: "How much the node reads each second to check the data on its disk \
+              against its checksums, 8 MiB by default. A pass reads every segment \
+              once, 1 TiB in about 36 hours, and the next begins a day after the \
+              last one did at the earliest. The reads come after client requests \
+              and wait while the disk is busy or full. Damage found is logged, and \
+              reads of the damaged records fail with `data_damaged`. `0` turns the \
+              checks off; damage is then found when a client reads the records.",
+        set: |config, text, source| {
+            let bytes: u64 = text.parse().map_err(|_| Rejected)?;
+            if bytes > MAX_SCRUB_BYTES_PER_SEC {
+                return Err(Rejected);
+            }
+            config.scrub_bytes_per_sec.set(bytes, source);
+            Ok(())
+        },
+        get: |config| {
+            let bytes = &config.scrub_bytes_per_sec;
+            (Value::Integer(bytes.value), &bytes.source)
+        },
+    },
 ];
 
 /// The option with this key.
@@ -536,6 +606,12 @@ mod tests {
         );
         assert_eq!(accepts(DISK_CHECK_INTERVAL, "3600001"), Err(Rejected));
         assert_eq!(accepts(DISK_CHECK_INTERVAL, "1s"), Err(Rejected));
+
+        assert_eq!(accepts(SCRUB_BYTES_PER_SEC, "0"), Ok("0".into()));
+        let most = MAX_SCRUB_BYTES_PER_SEC.to_string();
+        assert_eq!(accepts(SCRUB_BYTES_PER_SEC, &most), Ok(most.clone()));
+        assert_eq!(accepts(SCRUB_BYTES_PER_SEC, "10737418241"), Err(Rejected));
+        assert_eq!(accepts(SCRUB_BYTES_PER_SEC, "8MiB"), Err(Rejected));
     }
 
     #[test]
