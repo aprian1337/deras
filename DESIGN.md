@@ -110,7 +110,7 @@ A page gets a diagram where a picture explains what a paragraph cannot: what mov
 - **Size.** 400 wide, text at 14 and 13, shown at most 480px wide in a panel of sand, so the same drawing reads on a phone and on a desk. A phone's panel runs from edge to edge. Only the architecture is wider, and has a second drawing for phones, `architecture-narrow.svg`.
 - **Colors.** The chart's: white boxes, shallow water for a place that holds things, `shallow-3` for what is read, done or on the disk, navy for a fixed part or the end of the way, a dashed outline for what is gone. Orange marks the one thing the picture is about, and a lost answer or a refusal.
 - **Words.** Names as the program prints them in JetBrains Mono, everything else in IBM Plex Sans, short enough to read at a glance. Every label is checked against the code, and a picture of something planned stands beside a sentence that says so.
-- **The README's.** `node scripts/readme-diagram.mjs` in `site/` writes `assets/architecture-light.svg` and `-dark.svg` from the one on the site.
+- **The README's.** `node scripts/readme-diagram.mjs` in `site/` writes `assets/architecture-light.svg` and `-dark.svg` from the one on the site. GitHub can choose the wrong one of two pictures, since it may go by the device and not by the theme of the page. So every picture in the README brings its own ground and reads on a light page and on a dark one, and the logo is one picture, `assets/logo.svg`, on a plate in the night colour.
 
 ## Type
 
