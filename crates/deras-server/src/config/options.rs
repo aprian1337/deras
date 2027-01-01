@@ -373,7 +373,8 @@ pub(crate) static OPTIONS: [Spec; 10] = [
               quarter of the memory the process may use, which respects cgroup \
               limits, or 128 MiB for each shard where the system does not say how \
               much that is. Give a machine that runs nothing else more, such as \
-              half of its memory. It fills as messages arrive and is then kept. \
+              half of its memory. It is the most they take: each shard keeps its newest \
+              64 MiB, and beyond that only what a consumer has yet to read. \
               The node writes and reads past the page cache of the system, so this \
               is all the memory its messages take once they are on the disk.",
         set: |config, text, source| {

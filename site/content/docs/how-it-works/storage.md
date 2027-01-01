@@ -34,7 +34,9 @@ A sync to the disk takes from tens of microseconds to milliseconds, and it costs
 
 The active segment is written with direct I/O, past the operating system's page cache. The node keeps its own cache of the newest messages, so readers that keep up are served from memory. Readers that are further behind read from the files, beside the writes and never in front of them.
 
-The cache takes a quarter of the memory the process may use, unless [`storage.cache_bytes`](@/docs/reference/configuration.md) says otherwise. Its size decides how far behind a reader may be before the disk has to help: with 4 GiB and 500 MB of messages a second, about six seconds. The memory a node takes does not depend on how much it stores.
+The cache takes as much memory as its readers need. Each shard keeps its newest 64 MiB. Beyond that, a message stays until the slowest reader of its partition has read it, and then its memory is free again. So a node whose consumers keep up needs little memory, however many messages pass through it. When a consumer falls behind, memory grows with what it has yet to read, and shrinks again as it catches up.
+
+It never takes more than a quarter of the memory the process may use, unless [`storage.cache_bytes`](@/docs/reference/configuration.md) says otherwise. That ceiling decides how far behind a reader may be before the disk has to help: with 4 GiB and 500 MB of messages a second, about six seconds.
 
 When a batch counts as written is a setting of the stream:
 

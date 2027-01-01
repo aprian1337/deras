@@ -53,10 +53,10 @@ fn fixed_seeds_hold_every_invariant_and_fill_the_disk() {
         discarded: 9342,
         times_full: 14993,
         resumes: 14993,
-        reads: 59694,
+        reads: 59700,
         crashes: 265,
     }
-    digest 583bc36f7653cbc0
+    digest c2a1985330833394
     ");
 }
 

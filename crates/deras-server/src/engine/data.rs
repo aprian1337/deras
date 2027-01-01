@@ -1622,13 +1622,14 @@ impl<S: Fs + Clone + 'static, R: Clone + 'static> Partitions<S, R> {
     /// Does the queued work and waits until what it wrote is committed and
     /// answered, for drivers with nothing to do beside it.
     pub async fn step(&mut self, now: Instant, wall_ms: i64) {
-        self.turn(now, wall_ms).await;
-        while self.landed > 0 || self.commits.under_way() {
-            if self.landed == 0 {
+        loop {
+            self.turn(now, wall_ms).await;
+            if self.commits.under_way() {
                 let landed = poll_fn(|cx| self.commits.poll_landed(cx, &mut self.held)).await;
                 self.take_back(landed);
+            } else if self.landed == 0 {
+                return;
             }
-            self.turn(now, wall_ms).await;
         }
     }
 
@@ -1782,11 +1783,9 @@ impl<S: Fs + Clone + 'static, R: Clone + 'static> Partitions<S, R> {
             return;
         };
         self.landed += 1;
-        // Something may have been sent while it was away.
+        // Something may have been sent while it was away. Its share groups
+        // look again after every commit.
         served.push |= core::mem::take(&mut served.held_back);
-        if let Some(shares) = &mut served.shares {
-            shares.deliver |= core::mem::take(&mut shares.held_back);
-        }
         self.served.insert(uid, served);
         if let Some(at) = self.missed.iter().position(|&missed| missed == uid) {
             self.missed.swap_remove(at);

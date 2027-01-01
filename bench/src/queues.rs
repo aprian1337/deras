@@ -12,8 +12,8 @@ use crate::figures::{Scene, picture, show};
 use crate::load::GENTLE_BYTES;
 use crate::plan::{GENTLY, Id, Mode, PARTITIONS, PRODUCERS, QUEUES, SETTLE, WORK, WORKERS};
 use crate::report::{
-    BUSY, Spread, costs, cpus, list, machine, mark, memory, middle, second_by_second, serve, shown,
-    trials,
+    BUSY, DERAS_MEMORY, Spread, costs, cpus, list, machine, mark, memory, middle, second_by_second,
+    serve, shown, trials,
 };
 use crate::results::{Results, Run};
 use crate::systems::PREFETCH;
@@ -332,6 +332,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          - **Nothing about clusters.** {SINGLE} That comparison comes with replication, in M4.\n\
          - **Clients differ,** and with {WORKERS} workers on two CPUs they weigh much. Kafka's share consumer in \
          librdkafka is a preview, and the client for RocketMQ was written for this.\n\
+         - {DERAS_MEMORY}\n\
          - **Nothing about failures.** Every worker finishes what it takes. What Deras does with messages that \
          are handed back is in its [own results](@/docs/how-it-works/benchmarks.md).\n\
          - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system \

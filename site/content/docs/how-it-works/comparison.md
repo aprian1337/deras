@@ -2353,6 +2353,7 @@ The newest stable version of each, from its official image. Whatever is not list
 
 Beyond that:
 
+- **Deras** writes past the page cache and keeps the newest messages itself. The builds measured here fill the room for them, 1.5 GiB of the 8 GiB a server gets, and then keep it. So their memory climbs until it is full, however close the consumers are. Newer builds [keep what consumers have yet to read](@/docs/how-it-works/storage.md): with 100,000 messages a second they stayed below 230 MiB for two minutes, where the builds before took 1.6 GiB.
 - **Redpanda** gets 4 GiB of memory, takes all of it when it starts, and shares it out by itself. So its memory in the tables is what it was given, not what it needed.
 - **Iggy** starts a thread for each CPU it finds and would not go by the CPUs it was given, so it is told to start two (`IGGY_SHARDING_CPU_ALLOCATION=2`).
 - **NATS** has streams and no partitions, so each partition is a stream. Its server takes at most 10,000 messages that wait for a stream, so its producers have 5,000 under way, the limit of its client.

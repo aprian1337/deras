@@ -327,7 +327,7 @@ impl World {
         done.lost
     }
 
-    fn try_settle(&mut self, offset: u64, count: u64, attempt: u32, how: How) -> SettleDone {
+    fn settlement(offset: u64, count: u64, attempt: u32, how: How) -> DataOp {
         let settlement = Settlement {
             range: Range {
                 base: offset,
@@ -343,7 +343,12 @@ impl World {
             capacity: None,
             answered: true,
         };
-        self.submit(DataOp::Settle(op), 77);
+        DataOp::Settle(op)
+    }
+
+    fn try_settle(&mut self, offset: u64, count: u64, attempt: u32, how: How) -> SettleDone {
+        let op = Self::settlement(offset, count, attempt, how);
+        self.submit(op, 77);
         let at = self
             .done
             .iter()
@@ -1378,25 +1383,39 @@ fn a_consumer_held_back_goes_on_if_its_push_is_sent_during_a_commit() {
         world.publish(&[value]);
     }
     world.consume(1, 10).unwrap();
-    let held: Vec<_> = world
-        .done
-        .extract_if(.., |(reply, _)| *reply == 1)
-        .collect();
-    assert_eq!(held.len(), 1, "the others wait until it is sent");
+    let reader = DataOp::Subscribe(SubscribeOp {
+        partition: P,
+        id: SubscriptionId(5),
+        position: Position::Earliest,
+        filter: None,
+        records: 100,
+        bytes: 1 << 20,
+        group: None,
+    });
+    world.submit(reader, 5);
+    let held = core::mem::take(&mut world.done);
+    let pushes = |to, done: &[(u32, Done)]| {
+        let is_push = |done: &Done| matches!(done, Done::Pushed(_) | Done::Handed(_));
+        done.iter()
+            .filter(|(reply, done)| *reply == to && is_push(done))
+            .count()
+    };
+    assert_eq!(
+        (pushes(1, &held), pushes(5, &held)),
+        (1, 1),
+        "the rest waits for these"
+    );
 
+    // Only the journal is written, and not the log that both read.
     world.fs.faults().slow_syncs(1000);
-    let subjects = [world.subject];
-    let batch = crate::engine::sample::batch(P, &subjects, b"e", world.wall(), None).unwrap();
-    world
-        .shard
-        .submit(DataOp::bury(P, batch, Claim::none()), 9)
-        .unwrap();
+    let settle = World::settlement(0, 1, 1, How::Ack);
+    world.shard.submit(settle, 9).unwrap();
     block_on(world.shard.turn(at(world.now), world.wall()));
     drop(held);
     block_on(world.shard.turn(at(world.now), world.wall()));
     assert_eq!(world.shard.take_done().count(), 0, "the partition is away");
     world.run();
-    assert_eq!(world.offsets(1), [1]);
+    assert_eq!((pushes(1, &world.done), pushes(5, &world.done)), (1, 1));
 }
 
 #[test]
@@ -1406,19 +1425,8 @@ fn nothing_leaves_while_it_waits_for_its_turn_to_be_written() {
     world.consume(1, 10).unwrap();
     assert_eq!(world.offsets(1), [0]);
     world.shard.limit_commits(0);
-    let settlement = Settlement {
-        range: Range::one(0),
-        attempt: 1,
-        how: How::Ack,
-    };
-    let settle = SettleOp {
-        partition: P,
-        subscription: SUB,
-        settlements: vec![settlement],
-        capacity: None,
-        answered: true,
-    };
-    world.shard.submit(DataOp::Settle(settle), 9).unwrap();
+    let settle = World::settlement(0, 1, 1, How::Ack);
+    world.shard.submit(settle, 9).unwrap();
     block_on(world.shard.turn(at(world.now), world.wall()));
     assert_eq!(world.shard.take_done().count(), 0);
     world.shard.limit_commits(1);

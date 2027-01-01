@@ -19,7 +19,7 @@ Deras is before 0.1.0, the first release that promises compatibility. Until then
 - [ ] **The data directory is on a local SSD** with XFS or ext4, and not on the system's own disk, so a full one cannot stop the other.
 - [ ] **`io_uring` is in use.** The node warns at start when it is not.
 - [ ] **Memory covers the ceiling.** The node logs `caches and buffers take up to ... MiB` at start. Give it that, 4 KiB for each partition, and some room for connections. In a container, set the memory limit above the sum.
-- [ ] **The caches have the size you want.** They take a quarter of the memory. On a machine that runs only Deras, half of it lets consumers fall further behind before they need the disk: set `storage.cache_bytes`.
+- [ ] **The caches have the size you want.** They take up to a quarter of the memory. On a machine that runs only Deras, half of it lets consumers fall further behind before they need the disk: set `storage.cache_bytes`.
 - [ ] **Open files are enough:** five for each partition, and one for each connection. The package's unit sets the limit; a container inherits its host's.
 - [ ] **The clock is synchronized.**
 
