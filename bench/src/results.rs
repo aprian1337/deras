@@ -38,6 +38,20 @@ pub struct Results {
     /// Servers that were killed.
     #[serde(default)]
     pub restarts: Vec<Restart>,
+    /// What was measured again later, by the same rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
+}
+
+/// Systems whose steady loads were measured again on the same machine, in
+/// turns, after Deras changed. Their older runs are not here any more.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Again {
+    pub day: String,
+    pub commit: String,
+    pub systems: Vec<Id>,
+    /// What the older runs said, in a sentence.
+    pub before: String,
 }
 
 /// Which run something is from.
