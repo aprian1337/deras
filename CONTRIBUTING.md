@@ -93,7 +93,7 @@ Stable outputs, such as simulator traces for fixed seeds, are pinned with [insta
 Hot paths have [Gungraun](https://github.com/gungraun/gungraun) benchmarks, which count instructions under Valgrind instead of timing. Counts barely move between runs, so CI compares every pull request with its base branch on the same runner: more than 2% more instructions is Must fix, a rise from 0.5% is a Suggestion, and the old and new counts are in the verdict. To run them locally you need Valgrind and the runner at the same version as the `gungraun` crate:
 
 ```sh
-cargo install gungraun-runner --version 0.20.1
+cargo install gungraun-runner --version 0.20.2
 GUNGRAUN_SAVE_BASELINE=main cargo bench   # on main
 GUNGRAUN_BASELINE=main cargo bench        # on your branch
 ```

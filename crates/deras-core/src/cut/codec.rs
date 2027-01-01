@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use deras_proto::subject::{Pattern, Subject};
 
-use super::tally::{Stretch, Tally};
+use super::tally::{MAX_BYTES, Stretch, Tally};
 use super::{Cut, Entry, Limits, MAX_PURGES, MAX_SUBJECTS, Overflow, Purge, Removed, Topic};
 
 const VERSION: u8 = 1;
@@ -243,8 +243,7 @@ fn tally(from: &mut Reader<'_>, next: u64) -> Result<Tally, CutError> {
             .checked_add(stretch.messages)
             .ok_or(DISORDER)?;
         let bytes = tally.bytes.checked_add(stretch.bytes);
-        // No disk holds more, and there is room to count on.
-        let bytes = bytes.filter(|&bytes| i64::try_from(bytes).is_ok());
+        let bytes = bytes.filter(|&bytes| bytes <= MAX_BYTES);
         tally.bytes = bytes.ok_or(DISORDER)?;
         tally.stretches.push_back(stretch);
     }

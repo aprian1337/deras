@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use deras_io::{Rng, SeededRng};
 
+use super::tally::MAX_BYTES;
 use super::*;
 
 fn subject(name: &str) -> Subject<'_> {
@@ -340,7 +341,7 @@ fn a_cut_that_makes_no_sense_is_refused() {
         &|cut| cut.whole_from = 6,
         &|cut| cut.tally.next = 4,
         &|cut| cut.tally.stretches[0].messages = 2,
-        &|cut| cut.tally.stretches[0].bytes = u64::MAX / 2,
+        &|cut| cut.tally.stretches[0].bytes = MAX_BYTES,
         &|cut| cut.tally.stretches[1].base = 0,
         &|cut| topic(cut, &|a| a.floor = 1),
         &|cut| topic(cut, &|a| a.last = 1),
@@ -375,6 +376,21 @@ fn a_cut_that_makes_no_sense_is_refused() {
         let mut wrong = bytes.clone();
         wrong[at] = 2;
         assert!(Cut::decode(&wrong).is_err(), "byte {at}");
+    }
+}
+
+/// The nightly fuzzing found a file that said there were almost `i64::MAX`
+/// bytes (#243): a batch more, and nobody could read it.
+#[test]
+fn what_is_written_after_an_absurd_count_can_be_read() {
+    let mut cut = Cut::new(limits(9, 0, Overflow::DropOldest, ""), 0);
+    cut.append(0, 1, MAX_BYTES - 50);
+    for next in 1..4 {
+        cut.append(next, 1, 100);
+        assert_eq!((cut.messages(), cut.bytes()), (next + 1, MAX_BYTES));
+        let mut bytes = Vec::new();
+        cut.encode(&mut bytes);
+        assert_eq!(Cut::decode(&bytes).unwrap(), cut);
     }
 }
 

@@ -283,6 +283,18 @@ impl Drop for Conn {
     }
 }
 
+/// The error when `address` does not answer in time.
+pub(crate) fn no_answer(address: &Address, within: Duration) -> Error {
+    let source = std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("no answer within {} ms", within.as_millis()),
+    );
+    Error::Connect {
+        address: address.to_string(),
+        source: Arc::new(source),
+    }
+}
+
 impl Conn {
     /// Connects to `address` and shakes hands.
     pub(crate) async fn open(
@@ -301,15 +313,7 @@ impl Conn {
             stream.set_nodelay(true)?;
             Ok(stream)
         };
-        let late = |_| {
-            refused(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!(
-                    "no answer within {} ms",
-                    settings.connect_timeout.as_millis()
-                ),
-            ))
-        };
+        let late = |_| no_answer(address, settings.connect_timeout);
         let stream = timeout_at(deadline, dial)
             .await
             .map_err(late)?

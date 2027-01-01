@@ -13,6 +13,10 @@ const GRAINS: u64 = 256;
 const MOST_MESSAGES: u64 = 1 << 16;
 const MOST_BYTES: u64 = 1 << 20;
 
+/// The most bytes it counts in all. No disk holds as many, but a damaged file
+/// can say so, and what is written after that must not make it unreadable.
+pub(super) const MAX_BYTES: u64 = i64::MAX as u64;
+
 /// A stretch of offsets, up to where the next one begins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Stretch {
@@ -59,6 +63,7 @@ impl Tally {
         (base, messages, bytes): (u64, u64, u64),
         limits: (Option<u64>, Option<u64>),
     ) {
+        let bytes = bytes.min(MAX_BYTES - self.bytes);
         let grains = (grain(limits.0, MOST_MESSAGES), grain(limits.1, MOST_BYTES));
         let fits = |last: &&mut Stretch| {
             base + messages - last.base <= grains.0 && last.bytes + bytes <= grains.1
