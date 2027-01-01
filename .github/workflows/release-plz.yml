@@ -30,7 +30,7 @@ concurrency:
 jobs:
   release:
     name: Publish release
-    if: github.repository == 'aprian1337/deras'
+    if: github.repository == 'deras-io/deras'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -92,7 +92,7 @@ jobs:
 
   release-pr:
     name: Update release pull request
-    if: github.repository == 'aprian1337/deras' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'deras-io/deras' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:

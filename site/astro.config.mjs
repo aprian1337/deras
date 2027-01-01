@@ -8,7 +8,7 @@ import { zolaLinks } from './src/plugins/zola-links.mjs';
 import { diagrams } from './src/plugins/diagrams.mjs';
 import { docsSidebar } from './src/lib/sidebar.mjs';
 
-const repository = 'https://github.com/aprian1337/deras';
+const repository = 'https://github.com/deras-io/deras';
 
 // Production is served at deras.aprian1337.dev. Workers Builds sets WORKERS_CI_BRANCH; any
 // other branch deploys as a preview on two hosts, so previews carry no absolute site URL and

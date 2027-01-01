@@ -37,4 +37,4 @@ Some bugs need far more runs than a pull request can wait for. Every night, `mai
 
 Nightly results do not block pull requests. Each distinct failure opens one issue with the seed or input that reproduces it; the issue is updated while the failure keeps coming back and closes itself once it passes.
 
-[CONTRIBUTING.md](https://github.com/aprian1337/deras/blob/main/CONTRIBUTING.md) has the commands for running each one locally.
+[CONTRIBUTING.md](https://github.com/deras-io/deras/blob/main/CONTRIBUTING.md) has the commands for running each one locally.

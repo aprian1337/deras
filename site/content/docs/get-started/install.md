@@ -21,7 +21,7 @@ In production a node runs on Linux 6.1 or newer, on x86_64 or aarch64. macOS and
 On Linux and macOS. The script downloads the archive for your machine, checks it against the SHA-256 checksum of the release, and installs to `~/.cargo/bin`:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releases/download/v0.0.2/deras-cli-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/deras-io/deras/releases/download/v0.0.2/deras-cli-installer.sh | sh
 ```
 
 ## Homebrew
@@ -29,7 +29,7 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aprian1337/deras/releas
 On macOS or Linux:
 
 ```sh
-brew install aprian1337/tap/deras
+brew install deras-io/tap/deras
 ```
 
 ## Debian and Ubuntu
@@ -57,7 +57,7 @@ sudo systemctl enable --now deras
 A node to try things on, reachable from this machine only:
 
 ```sh
-docker run --rm -p 127.0.0.1:7400:7400 ghcr.io/aprian1337/deras:0.0.2 dev --listen 0.0.0.0:7400
+docker run --rm -p 127.0.0.1:7400:7400 ghcr.io/deras-io/deras:0.0.2 dev --listen 0.0.0.0:7400
 ```
 
 For a node that keeps its data, use the compose file in [Deploy one node](@/docs/guides/single-node.md#in-a-container).
@@ -67,7 +67,7 @@ For a node that keeps its data, use the compose file in [Deploy one node](@/docs
 [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) reads from the repository where the release is, because the program is not on crates.io:
 
 ```sh
-cargo binstall --git https://github.com/aprian1337/deras --tag v0.0.2 deras-cli
+cargo binstall --git https://github.com/deras-io/deras --tag v0.0.2 deras-cli
 ```
 
 ## From source
@@ -75,7 +75,7 @@ cargo binstall --git https://github.com/aprian1337/deras --tag v0.0.2 deras-cli
 With Git and [rustup](https://rustup.rs). The repository names its own toolchain, and rustup installs it:
 
 ```sh
-git clone https://github.com/aprian1337/deras.git
+git clone https://github.com/deras-io/deras.git
 cd deras
 cargo install --locked --path crates/deras-cli
 ```

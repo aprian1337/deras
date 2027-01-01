@@ -305,7 +305,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          - **Nothing about failures.** Every worker finishes what it takes. What Deras does with messages that \
          are handed back is in its [own results](@/docs/how-it-works/benchmarks.md).\n\
          - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system \
-         is set up worse than it could be, [say so](https://github.com/aprian1337/deras/issues).\n\n\
+         is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).\n\n\
          ## Run it yourself\n\n\
          ```sh\n\
          cargo xtask compare run --queues --data-root /path/on/the/disk/to/measure\n\

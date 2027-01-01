@@ -31,7 +31,7 @@ Every shard of a node accepts connections on the port they share, and each also 
 
 A subscription is the exception. Its pushes go on for as long as it lives, so a shard does not forward them: it refuses the subscription with `wrong_shard` and names the shard to connect to.
 
-The queues between shards are bounded. A shard that has as much work queued as it takes refuses more with `server_busy` and a time to retry after, rather than letting work pile up without limit; the SDK waits and tries again. [ADR 0012](https://github.com/aprian1337/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) explains the design.
+The queues between shards are bounded. A shard that has as much work queued as it takes refuses more with `server_busy` and a time to retry after, rather than letting work pile up without limit; the SDK waits and tries again. [ADR 0012](https://github.com/deras-io/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) explains the design.
 
 ## Bigger and smaller nodes in one cluster
 
@@ -82,4 +82,4 @@ A stream can split and merge by itself between a minimum and maximum partition c
 
 With a fixed count, start with at least two partitions per core you expect the cluster to have within a year. For example, 3 nodes with 16 shards each have 48 shards, so 96 partitions or more. With automatic splits, start small and let the stream grow.
 
-The full design, with the research behind each choice, is in section 5.20 of the [project plan](https://github.com/aprian1337/deras/blob/main/PLAN.md).
+The full design, with the research behind each choice, is in section 5.20 of the [project plan](https://github.com/deras-io/deras/blob/main/PLAN.md).

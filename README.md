@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aprian1337/deras/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/aprian1337/deras/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/aprian1337/deras"><img src="https://api.securityscorecards.dev/projects/github.com/aprian1337/deras/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://github.com/deras-io/deras/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/deras-io/deras/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/deras-io/deras"><img src="https://api.securityscorecards.dev/projects/github.com/deras-io/deras/badge" alt="OpenSSF Scorecard"></a>
   <img src="https://img.shields.io/badge/native-Rust-E8590C?logo=rust&logoColor=white" alt="Native Rust">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0">
   <img src="https://img.shields.io/badge/release-none%20yet-lightgrey" alt="Release: none yet">
@@ -35,7 +35,7 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 Until 0.0.2 is out, build it with Git and [rustup](https://rustup.rs):
 
 ```sh
-git clone https://github.com/aprian1337/deras.git && cd deras
+git clone https://github.com/deras-io/deras.git && cd deras
 cargo install --locked --path crates/deras-cli
 deras dev                      # a node to try things on, until Ctrl-C
 ```
@@ -301,7 +301,7 @@ Each milestone from M2 ships as one release on the 0.0 line: M1 and M2 as 0.0.2,
 
 ## Contributing
 
-A first contribution takes a few minutes to set up: clone the repository, run `cargo xtask ci`, and pick an issue labeled [good first issue](https://github.com/aprian1337/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start. [CONTRIBUTING.md](CONTRIBUTING.md) covers commits and pull requests, and everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+A first contribution takes a few minutes to set up: clone the repository, run `cargo xtask ci`, and pick an issue labeled [good first issue](https://github.com/deras-io/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start. [CONTRIBUTING.md](CONTRIBUTING.md) covers commits and pull requests, and everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

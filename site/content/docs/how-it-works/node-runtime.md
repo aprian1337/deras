@@ -34,4 +34,4 @@ On Linux the node reads and writes files and sockets through `io_uring`: it hand
 
 Each shard reports from its own loop that it is making progress. Under systemd the node passes that on to the service watchdog, and only while every shard does. If one is stuck for 30 seconds, systemd stops the node and starts it again, and the log says which shard it was.
 
-[ADR 0012](https://github.com/aprian1337/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) has the reasoning, and [Scaling](@/docs/how-it-works/scaling.md) how the same idea carries on across nodes.
+[ADR 0012](https://github.com/deras-io/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) has the reasoning, and [Scaling](@/docs/how-it-works/scaling.md) how the same idea carries on across nodes.

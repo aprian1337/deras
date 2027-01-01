@@ -172,7 +172,7 @@ On Ctrl-C the program takes no new emails, finishes those it is sending, and giv
 `deras-embedded` runs a node inside the test. A test need not wait for a second try, because it can move the node's clock:
 
 ```sh
-cargo add --dev deras-embedded --git https://github.com/aprian1337/deras
+cargo add --dev deras-embedded --git https://github.com/deras-io/deras
 ```
 
 ```rust title="tests/mailer.rs"
@@ -218,4 +218,4 @@ async fn an_email_that_has_to_wait_is_sent_later() -> Result<(), Box<dyn std::er
 - [Handle dead letters](@/docs/guides/dead-letters.md): find out why, repair, and try again.
 - [SDK options](@/docs/reference/sdk-options.md#queue-consumer): what else a consumer of a queue can be told.
 
-The complete programs are in [`examples/mailer`](https://github.com/aprian1337/deras/tree/main/examples/mailer).
+The complete programs are in [`examples/mailer`](https://github.com/deras-io/deras/tree/main/examples/mailer).

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Deras Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# The image ghcr.io/aprian1337/deras (PLAN 5.16). It only packs the binaries of
+# The image ghcr.io/deras-io/deras (PLAN 5.16). It only packs the binaries of
 # a release, one for each platform, so nothing is compiled here:
 #
 #   docker buildx build -f packaging/container/Dockerfile DIRECTORY

@@ -67,11 +67,11 @@ deras stream list
 
 ## In a container
 
-The image `ghcr.io/aprian1337/deras` holds the program and nothing else, not even a shell. It runs as user 65532 and writes to `/var/lib/deras` only, so its own file system can be read-only. To run one node, get the [compose file](https://github.com/aprian1337/deras/blob/main/packaging/container/compose.yaml) and the [seccomp profile](https://github.com/aprian1337/deras/blob/main/packaging/container/seccomp.json) it names, and start it:
+The image `ghcr.io/deras-io/deras` holds the program and nothing else, not even a shell. It runs as user 65532 and writes to `/var/lib/deras` only, so its own file system can be read-only. To run one node, get the [compose file](https://github.com/deras-io/deras/blob/main/packaging/container/compose.yaml) and the [seccomp profile](https://github.com/deras-io/deras/blob/main/packaging/container/seccomp.json) it names, and start it:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/aprian1337/deras/v0.0.2/packaging/container/compose.yaml
-curl -fsSLO https://raw.githubusercontent.com/aprian1337/deras/v0.0.2/packaging/container/seccomp.json
+curl -fsSLO https://raw.githubusercontent.com/deras-io/deras/v0.0.2/packaging/container/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/deras-io/deras/v0.0.2/packaging/container/seccomp.json
 docker compose up --detach --wait
 docker compose exec deras deras stream create orders --partitions 6
 ```

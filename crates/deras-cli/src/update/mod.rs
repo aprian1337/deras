@@ -137,7 +137,7 @@ fn expired(manifest: &Manifest) -> Diagnostic {
              from it",
             manifest.expires.strftime("%Y-%m-%d")
         ),
-        "check https://github.com/aprian1337/deras/releases, or name another place with \
+        "check https://github.com/deras-io/deras/releases, or name another place with \
          DERAS_UPDATE_URL",
     )
 }

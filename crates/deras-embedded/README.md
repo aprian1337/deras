@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # deras-embedded
 
-A whole [Deras](https://github.com/aprian1337/deras) node inside your program: the same listeners,
+A whole [Deras](https://github.com/deras-io/deras) node inside your program: the same listeners,
 protocol and storage as `deras-server`, without a process to manage. It is made for tests.
 
 ```rust
@@ -61,7 +61,7 @@ The crate holds the node, which is not on crates.io, so depend on it by its repo
 
 ```toml
 [dev-dependencies]
-deras-embedded = { git = "https://github.com/aprian1337/deras" }
+deras-embedded = { git = "https://github.com/deras-io/deras" }
 ```
 
 License: Apache-2.0

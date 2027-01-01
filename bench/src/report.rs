@@ -718,7 +718,7 @@ fn fairness(out: &mut String, results: &Results) {
         "- **Clients differ.** Each has its own way to batch, and the one for RocketMQ was written for this. \
          Another client can give another result.\n\
          - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system \
-         is set up worse than it could be, [say so](https://github.com/aprian1337/deras/issues).\n\n\
+         is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).\n\n\
          ## Run it yourself\n\n\
          ```sh\n\
          cargo xtask compare run --data-root /path/on/the/disk/to/measure\n\

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # deras-testcontainers
 
-Runs the [Deras](https://github.com/aprian1337/deras) container image in a test, with
+Runs the [Deras](https://github.com/deras-io/deras) container image in a test, with
 [Testcontainers for Rust](https://rust.testcontainers.org). The container is gone when the test ends.
 
 ```rust,no_run

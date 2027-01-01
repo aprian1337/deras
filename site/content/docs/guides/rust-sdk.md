@@ -6,7 +6,7 @@ weight = 1
 
 The `deras` crate is the official client. It runs on [tokio](https://tokio.rs), finds the shard that owns each partition by itself, and retries what can be retried. What reaches your code as an error is something your code has to decide on.
 
-> The SDK is released with 0.0.2. Until then, depend on the repository: `deras = { git = "https://github.com/aprian1337/deras" }`.
+> The SDK is released with 0.0.2. Until then, depend on the repository: `deras = { git = "https://github.com/deras-io/deras" }`.
 
 ## Publish
 
