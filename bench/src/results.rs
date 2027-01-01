@@ -38,20 +38,46 @@ pub struct Results {
     /// Servers that were killed.
     #[serde(default)]
     pub restarts: Vec<Restart>,
-    /// What was measured again later, by the same rules.
+    /// Deras by itself, if it was measured later than the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub again: Option<Again>,
+    pub later: Option<Later>,
 }
 
-/// Systems whose steady loads were measured again on the same machine, in
-/// turns, after Deras changed. Their older runs are not here any more.
+/// A newer Deras than the one in `about`, measured on the same machine and by
+/// the same rules. All of its runs are of this one.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Again {
+pub struct Later {
     pub day: String,
     pub commit: String,
-    pub systems: Vec<Id>,
-    /// What the older runs said, in a sentence.
-    pub before: String,
+}
+
+impl Results {
+    /// Which version of a system was measured, and on which day.
+    pub fn measured(&self, id: Id) -> String {
+        let commit = self
+            .later
+            .as_ref()
+            .map_or(&self.about.commit, |later| &later.commit);
+        let version = match id {
+            Id::Deras => commit,
+            _ => id.image().rsplit(':').next().unwrap_or_default(),
+        };
+        let runs = self.runs.iter().filter(|run| run.which.system == id);
+        let day = runs
+            .map(|run| run.began.strftime("%Y-%m-%d").to_string())
+            .max();
+        format!("`{version}`, {}", day.unwrap_or_default())
+    }
+
+    /// Says that Deras was measured later, if it was.
+    pub fn said_later(&self) -> String {
+        self.later.as_ref().map_or_else(String::new, |later| {
+            format!(
+                " Deras was measured again later than the others, by itself on {} at commit `{}`, by the same rules.",
+                later.day, later.commit
+            )
+        })
+    }
 }
 
 /// Which run something is from.

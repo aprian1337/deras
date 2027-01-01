@@ -6,7 +6,7 @@ weight = 15
 
 <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->
 
-64 workers take messages of 1 KiB from one queue and acknowledge each by itself. The same load on the same machine, one system at a time, measured on 2027-01-01 with Deras at commit `8e38c85`. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers compare what these systems do on such a machine; runs on dedicated hardware will follow. Rows marked ‡ are from later runs; the ones with rising rates, a backlog and a killed server are not.
+64 workers take messages of 1 KiB from one queue and acknowledge each by itself. The same load on the same machine, one system at a time, measured on 2027-01-01. Deras was measured again later than the others, by itself on 2027-01-01 at commit `c5f60ab`, by the same rules. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers compare what these systems do on such a machine; runs on dedicated hardware will follow.
 
 **One node each.** Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there.
 
@@ -19,64 +19,62 @@ The first number is how many messages the workers finish in a second while produ
 <svg class="chart" viewBox="0 0 820 250" role="img" aria-label="Messages the workers finish in a second">
 <text x="0.0" y="16.0" class="title">Messages the workers finish in a second</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h460.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-460.0z"><title>Deras: 510 thousand/s (runs from 505 thousand/s to 531 thousand/s)</title></path>
-<path d="M606.7 47.0L630.0 47.0" class="range"/>
-<path d="M606.7 43.0L606.7 51.0" class="range"/>
-<path d="M630.0 43.0L630.0 51.0" class="range"/>
-<text x="640.0" y="52.0" class="value">510 thousand/s</text>
+<path class="bar own" d="M148 38.0h443.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-443.5z"><title>Deras: 468 thousand/s (runs from 446 thousand/s to 500 thousand/s)</title></path>
+<path d="M574.1 47.0L624.9 47.0" class="range"/>
+<path d="M574.1 43.0L574.1 51.0" class="range"/>
+<path d="M624.9 43.0L624.9 51.0" class="range"/>
+<text x="634.9" y="52.0" class="value">468 thousand/s</text>
 <text x="136.0" y="82.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 68.0h385.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-385.9z"><title>Apache Kafka: 428 thousand/s † (runs from 394 thousand/s to 505 thousand/s)</title></path>
-<path d="M506.1 77.0L606.6 77.0" class="range"/>
-<path d="M506.1 73.0L506.1 81.0" class="range"/>
-<path d="M606.6 73.0L606.6 81.0" class="range"/>
-<text x="616.6" y="82.0" class="value">428 thousand/s †</text>
+<path class="bar" d="M148 68.0h405.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-405.8z"><title>Apache Kafka: 428 thousand/s † (runs from 394 thousand/s to 505 thousand/s)</title></path>
+<path d="M524.4 77.0L630.0 77.0" class="range"/>
+<path d="M524.4 73.0L524.4 81.0" class="range"/>
+<path d="M630.0 73.0L630.0 81.0" class="range"/>
+<text x="640.0" y="82.0" class="value">428 thousand/s †</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h105.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-105.5z"><title>Apache Pulsar: 119 thousand/s (runs from 116 thousand/s to 131 thousand/s)</title></path>
-<path d="M252.9 107.0L266.7 107.0" class="range"/>
-<path d="M252.9 103.0L252.9 111.0" class="range"/>
-<path d="M266.7 103.0L266.7 111.0" class="range"/>
-<text x="276.7" y="112.0" class="value">119 thousand/s</text>
+<path class="bar" d="M148 98.0h111.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-111.1z"><title>Apache Pulsar: 119 thousand/s (runs from 116 thousand/s to 131 thousand/s)</title></path>
+<path d="M258.3 107.0L272.7 107.0" class="range"/>
+<path d="M258.3 103.0L258.3 111.0" class="range"/>
+<path d="M272.7 103.0L272.7 111.0" class="range"/>
+<text x="282.7" y="112.0" class="value">119 thousand/s</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h44.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-44.3z"><title>Redis Streams: 52 thousand/s (runs from 48 thousand/s to 56 thousand/s)</title></path>
-<path d="M191.9 137.0L198.9 137.0" class="range"/>
-<path d="M191.9 133.0L191.9 141.0" class="range"/>
-<path d="M198.9 133.0L198.9 141.0" class="range"/>
-<text x="208.9" y="142.0" class="value">52 thousand/s</text>
+<path class="bar" d="M148 128.0h46.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-46.7z"><title>Redis Streams: 52 thousand/s (runs from 48 thousand/s to 56 thousand/s)</title></path>
+<path d="M194.1 137.0L201.5 137.0" class="range"/>
+<path d="M194.1 133.0L194.1 141.0" class="range"/>
+<path d="M201.5 133.0L201.5 141.0" class="range"/>
+<text x="211.5" y="142.0" class="value">52 thousand/s</text>
 <text x="136.0" y="172.0" class="name">RabbitMQ</text>
-<path class="bar" d="M148 158.0h18.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-18.3z"><title>RabbitMQ: 23 thousand/s (runs from 23 thousand/s to 24 thousand/s)</title></path>
-<path d="M168.6 167.0L170.1 167.0" class="range"/>
-<path d="M168.6 163.0L168.6 171.0" class="range"/>
-<path d="M170.1 163.0L170.1 171.0" class="range"/>
-<text x="180.1" y="172.0" class="value">23 thousand/s</text>
+<path class="bar" d="M148 158.0h19.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-19.4z"><title>RabbitMQ: 23 thousand/s (runs from 23 thousand/s to 24 thousand/s)</title></path>
+<path d="M169.6 167.0L171.2 167.0" class="range"/>
+<path d="M169.6 163.0L169.6 171.0" class="range"/>
+<path d="M171.2 163.0L171.2 171.0" class="range"/>
+<text x="181.2" y="172.0" class="value">23 thousand/s</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
-<path class="bar" d="M148 188.0h7.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-7.5z"><title>Apache RocketMQ: 12 thousand/s (runs from 9.8 thousand/s to 13 thousand/s)</title></path>
-<path d="M156.9 197.0L160.2 197.0" class="range"/>
-<path d="M156.9 193.0L156.9 201.0" class="range"/>
-<path d="M160.2 193.0L160.2 201.0" class="range"/>
-<text x="170.2" y="202.0" class="value">12 thousand/s</text>
+<path class="bar" d="M148 188.0h8.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-8.0z"><title>Apache RocketMQ: 12 thousand/s (runs from 9.8 thousand/s to 13 thousand/s)</title></path>
+<path d="M157.3 197.0L160.8 197.0" class="range"/>
+<path d="M157.3 193.0L157.3 201.0" class="range"/>
+<path d="M160.8 193.0L160.8 201.0" class="range"/>
+<text x="170.8" y="202.0" class="value">12 thousand/s</text>
 <text x="136.0" y="232.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 218.0h0.0a2.6 2.6 0 0 1 2.6 2.6v12.7a2.6 2.6 0 0 1 -2.6 2.6h-0.0z"><title>NATS JetStream: 2.9 thousand/s (runs from 2.9 thousand/s to 3.3 thousand/s)</title></path>
-<text x="161.0" y="232.0" class="value">2.9 thousand/s</text>
+<path class="bar" d="M148 218.0h0.0a2.8 2.8 0 0 1 2.8 2.8v12.4a2.8 2.8 0 0 1 -2.8 2.8h-0.0z"><title>NATS JetStream: 2.9 thousand/s (runs from 2.9 thousand/s to 3.3 thousand/s)</title></path>
+<text x="161.2" y="232.0" class="value">2.9 thousand/s</text>
 <path d="M148.0 32.0L148.0 242.0" class="axis"/>
 </svg>
 </div>
 </figure>
 
-| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Deras ‡ | 510 thousand/s (505 to 531) | 0.52 ms | 4.4 ms | 0.73 ms | 7.0 ms | 1.07 | 1740 MiB |
-| Apache Kafka ‡ | 428 thousand/s (394 to 505) † | 6.9 ms | 42 ms | 8.6 ms | 63 ms | 1.86 | 1181 MiB |
-| Apache Pulsar | 119 thousand/s (116 to 131) | 4.4 ms | 9.2 ms | 13 ms | 23 ms | 0.82 | 3226 MiB |
-| Redis Streams | 52 thousand/s (48 to 56) | 1.0 ms | 6.2 ms | 1.0 ms | 6.3 ms | 0.63 | 620 MiB |
-| RabbitMQ | 23 thousand/s (23 to 24) | 1.5 ms | 5.2 ms | 1.5 ms | 5.4 ms | 1.54 | 223 MiB |
-| Apache RocketMQ | 12 thousand/s (9.8 to 13) | 6.3 ms | 98 ms | 25 ms | 107 ms | 1.97 | 2760 MiB |
-| NATS JetStream | 2.9 thousand/s (2.9 to 3.3) | fell behind | fell behind | fell behind | fell behind | 0.62 | 186 MiB |
+| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory | Measured |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Deras | 468 thousand/s (446 to 500) | 0.50 ms | 3.3 ms | 0.69 ms | 5.2 ms | 1.11 | 1088 MiB | `c5f60ab`, 2027-01-01 |
+| Apache Kafka | 428 thousand/s (394 to 505) † | 6.9 ms | 42 ms | 8.6 ms | 63 ms | 1.86 | 1181 MiB | `4.4.0`, 2027-01-01 |
+| Apache Pulsar | 119 thousand/s (116 to 131) | 4.4 ms | 9.2 ms | 13 ms | 23 ms | 0.82 | 3226 MiB | `4.2.6`, 2027-01-01 |
+| Redis Streams | 52 thousand/s (48 to 56) | 1.0 ms | 6.2 ms | 1.0 ms | 6.3 ms | 0.63 | 620 MiB | `8.12.2`, 2027-01-01 |
+| RabbitMQ | 23 thousand/s (23 to 24) | 1.5 ms | 5.2 ms | 1.5 ms | 5.4 ms | 1.54 | 223 MiB | `4.4.2`, 2027-01-01 |
+| Apache RocketMQ | 12 thousand/s (9.8 to 13) | 6.3 ms | 98 ms | 25 ms | 107 ms | 1.97 | 2760 MiB | `5.5.0`, 2027-01-01 |
+| NATS JetStream | 2.9 thousand/s (2.9 to 3.3) | fell behind | fell behind | fell behind | fell behind | 0.62 | 186 MiB | `2.15.4`, 2027-01-01 |
 
 † The producers and workers used all of their CPUs, so the server can do more than this.
 
 NATS JetStream did not keep up with 5,000 messages a second, and has no latency to speak of.
-
-‡ Deras and Apache Kafka were measured again later on 2027-01-01, by turns on the same machine and by the same rules, after queues in Deras got faster: this is Deras at commit `9a18e2c`. The runs before had Kafka at 485 thousand messages a second and Deras at 478 thousand, on the disk before the ack.
 
 <figure class="bench-figure">
 <div tabindex="0" role="region" aria-label="Chart">
@@ -91,9 +89,9 @@ NATS JetStream did not keep up with 5,000 messages a second, and has no latency 
 <path d="M156.0 80.7L254.0 80.7" class="grid"/>
 <path d="M156.0 66.0L254.0 66.0" class="grid"/>
 <text x="151.0" y="70.0" class="tick end">600</text>
-<polyline class="line own more" points="156.0,102.9 161.2,102.8 166.3,102.8 171.5,102.9 176.7,102.9 181.8,72.5 186.9,68.0 192.1,70.8 197.2,71.0 202.4,73.6 207.6,70.8 212.7,69.2 217.9,72.0 223.0,75.4 228.2,79.2 233.3,76.0 238.5,76.7 243.6,78.3 248.8,73.8 254.0,71.3"><title>Deras, round 2, from 17:49:10 UTC</title></polyline>
-<polyline class="line own more" points="156.0,102.9 161.2,102.9 166.3,102.7 171.5,102.9 176.6,102.8 181.8,71.9 186.9,71.7 192.1,73.8 197.3,69.2 202.4,70.5 207.6,68.4 212.7,72.4 217.9,68.3 223.0,78.6 228.2,69.0 233.3,71.6 238.5,67.2 243.6,70.9 248.8,72.0 254.0,75.5"><title>Deras, round 3, from 17:54:36 UTC</title></polyline>
-<polyline class="line own" points="156.0,102.9 161.2,102.8 166.3,102.8 171.5,102.8 176.6,102.9 181.8,72.6 186.9,68.9 192.1,68.4 197.2,69.8 202.4,70.1 207.6,76.1 212.7,74.4 217.9,74.4 223.0,76.6 228.2,72.0 233.3,68.4 238.5,73.2 243.7,75.0 248.8,76.0 254.0,78.0"><title>Deras, round 1, from 17:39:29 UTC</title></polyline>
+<polyline class="line own more" points="156.0,102.9 161.2,102.7 166.3,102.9 171.5,102.8 176.6,102.8 181.8,72.2 186.9,72.6 192.1,70.7 197.2,71.4 202.4,72.8 207.6,73.0 212.7,73.6 217.9,75.6 223.0,71.8 228.2,73.8 233.3,74.2 238.5,75.6 243.6,77.1 248.8,77.1 254.0,73.7"><title>Deras, round 1, from 20:21:19 UTC</title></polyline>
+<polyline class="line own more" points="156.0,102.8 161.2,102.9 166.3,102.8 171.5,102.9 176.6,102.9 181.8,76.9 186.9,71.0 192.1,74.3 197.2,76.2 202.4,73.7 207.6,70.2 212.7,72.0 217.9,78.9 223.0,92.2 228.2,79.6 233.3,79.6 238.5,78.9 243.6,77.1 248.8,82.6 254.0,80.4"><title>Deras, round 2, from 20:42:48 UTC</title></polyline>
+<polyline class="line own" points="156.0,102.9 161.2,102.9 166.3,102.8 171.5,102.8 176.6,102.8 181.8,74.8 186.9,74.4 192.1,73.1 197.3,73.7 202.4,74.9 207.6,73.2 212.7,74.5 217.9,71.2 223.0,76.3 228.2,80.3 233.3,75.9 238.5,76.0 243.6,76.6 248.8,80.9 254.0,84.3"><title>Deras, round 3, from 20:51:02 UTC</title></polyline>
 <path class="window" d="M176.6 126.0H254.0V170.0H176.6z"/>
 <path d="M156.0 170.0L254.0 170.0" class="axis"/>
 <text x="151.0" y="174.0" class="tick end">0</text>
@@ -164,9 +162,9 @@ NATS JetStream did not keep up with 5,000 messages a second, and has no latency 
 <path d="M296.0 88.0L394.0 88.0" class="grid"/>
 <path d="M296.0 66.0L394.0 66.0" class="grid"/>
 <text x="291.0" y="70.0" class="tick end">2</text>
-<polyline class="line own more" points="296.0,99.4 301.2,99.0 306.3,99.0 311.5,99.2 316.7,99.1 321.8,77.0 326.9,75.9 332.1,77.2 337.2,75.9 342.4,76.8 347.6,76.8 352.7,77.0 357.9,77.9 363.0,77.9 368.2,81.2 373.3,79.6 378.5,79.6 383.6,79.0 388.8,77.4 394.0,77.0"><title>Deras, round 2, from 17:49:10 UTC</title></polyline>
-<polyline class="line own more" points="296.0,99.0 301.2,98.8 306.3,99.4 311.5,99.9 316.6,98.8 321.8,77.0 326.9,75.7 332.1,76.6 337.3,75.9 342.4,75.9 347.6,76.1 352.7,77.9 357.9,75.7 363.0,81.0 368.2,78.3 373.3,78.1 378.5,77.9 383.6,77.4 388.8,79.2 394.0,81.8"><title>Deras, round 3, from 17:54:36 UTC</title></polyline>
-<polyline class="line own" points="296.0,99.2 301.2,99.2 306.3,98.8 311.5,98.8 316.6,98.3 321.8,74.6 326.9,76.1 332.1,76.8 337.2,77.2 342.4,77.0 347.6,78.1 352.7,75.2 357.9,75.9 363.0,76.6 368.2,75.9 373.3,75.2 378.5,77.6 383.7,77.2 388.8,79.0 394.0,78.3"><title>Deras, round 1, from 17:39:29 UTC</title></polyline>
+<polyline class="line own more" points="296.0,100.5 301.2,100.8 306.3,100.3 311.5,99.7 316.6,99.4 321.8,76.1 326.9,76.2 332.1,75.4 337.2,75.2 342.4,74.8 347.6,76.6 352.7,76.1 357.9,78.3 363.0,76.0 368.2,76.7 373.3,76.1 378.5,77.7 383.6,77.9 388.8,76.3 394.0,76.3"><title>Deras, round 1, from 20:21:19 UTC</title></polyline>
+<polyline class="line own more" points="296.0,99.4 301.2,99.2 306.3,99.0 311.5,99.4 316.6,98.8 321.8,75.9 326.9,74.6 332.1,76.4 337.2,76.1 342.4,76.4 347.6,75.6 352.7,76.6 357.9,79.4 363.0,85.6 368.2,77.0 373.3,76.3 378.5,77.0 383.6,75.7 388.8,80.5 394.0,79.2"><title>Deras, round 2, from 20:42:48 UTC</title></polyline>
+<polyline class="line own" points="296.0,99.2 301.2,99.4 306.3,98.8 311.5,99.2 316.6,99.4 321.8,75.2 326.9,74.8 332.1,75.9 337.3,77.2 342.4,75.5 347.6,74.8 352.7,75.7 357.9,74.8 363.0,77.7 368.2,78.7 373.3,75.0 378.5,77.6 383.6,78.1 388.8,77.2 394.0,80.5"><title>Deras, round 3, from 20:51:02 UTC</title></polyline>
 <path class="window" d="M316.6 126.0H394.0V170.0H316.6z"/>
 <path d="M296.0 170.0L394.0 170.0" class="axis"/>
 <text x="291.0" y="174.0" class="tick end">0</text>
@@ -233,9 +231,9 @@ NATS JetStream did not keep up with 5,000 messages a second, and has no latency 
 <path d="M436.0 77.0L534.0 77.0" class="grid"/>
 <path d="M436.0 66.0L534.0 66.0" class="grid"/>
 <text x="431.0" y="70.0" class="tick end">4,000</text>
-<polyline class="line own more" points="436.0,96.9 441.2,95.8 446.3,94.7 451.5,93.6 456.7,92.5 461.8,91.0 466.9,90.9 472.1,90.9 477.2,91.0 482.4,91.0 487.6,91.0 492.7,90.9 497.9,90.9 503.0,90.9 508.2,90.9 513.3,90.9 518.5,90.9 523.6,90.9 528.8,90.9 534.0,90.9"><title>Deras, round 2, from 17:49:10 UTC</title></polyline>
-<polyline class="line own more" points="436.0,96.9 441.2,95.8 446.3,94.7 451.5,93.6 456.6,92.5 461.8,91.1 466.9,91.1 472.1,91.1 477.3,90.9 482.4,90.9 487.6,90.9 492.7,90.9 497.9,90.9 503.0,90.9 508.2,90.9 513.3,90.9 518.5,90.9 523.6,90.8 528.8,90.9 534.0,90.9"><title>Deras, round 3, from 17:54:36 UTC</title></polyline>
-<polyline class="line own" points="436.0,96.8 441.2,95.8 446.3,94.7 451.5,93.6 456.6,92.5 461.8,90.9 466.9,90.9 472.1,90.8 477.2,90.9 482.4,90.9 487.6,90.9 492.7,90.9 497.9,90.9 503.0,90.9 508.2,90.9 513.3,90.8 518.5,90.8 523.7,90.8 528.8,90.8 534.0,90.8"><title>Deras, round 1, from 17:39:29 UTC</title></polyline>
+<polyline class="line own more" points="436.0,106.9 441.2,106.9 446.3,106.9 451.5,106.9 456.6,106.9 461.8,103.6 466.9,100.7 472.1,100.0 477.2,99.2 482.4,98.1 487.6,98.1 492.7,98.2 497.9,98.2 503.0,98.4 508.2,98.4 513.3,98.3 518.5,98.1 523.6,98.0 528.8,98.0 534.0,98.0"><title>Deras, round 1, from 20:21:19 UTC</title></polyline>
+<polyline class="line own more" points="436.0,106.9 441.2,106.9 446.3,106.9 451.5,106.9 456.6,106.9 461.8,103.0 466.9,99.1 472.1,98.3 477.2,98.2 482.4,98.2 487.6,98.2 492.7,98.2 497.9,98.3 503.0,98.3 508.2,98.6 513.3,98.1 518.5,98.1 523.6,97.9 528.8,97.9 534.0,97.8"><title>Deras, round 2, from 20:42:48 UTC</title></polyline>
+<polyline class="line own" points="436.0,106.9 441.2,106.9 446.3,106.9 451.5,106.9 456.6,106.9 461.8,102.2 466.9,99.0 472.1,98.8 477.3,98.6 482.4,98.6 487.6,98.5 492.7,98.4 497.9,98.5 503.0,98.5 508.2,98.8 513.3,98.4 518.5,98.1 523.6,98.1 528.8,98.1 534.0,98.1"><title>Deras, round 3, from 20:51:02 UTC</title></polyline>
 <path class="window" d="M456.6 126.0H534.0V170.0H456.6z"/>
 <path d="M436.0 170.0L534.0 170.0" class="axis"/>
 <text x="431.0" y="174.0" class="tick end">0</text>
@@ -314,9 +312,9 @@ NATS JetStream did not keep up with 5,000 messages a second, and has no latency 
 <path d="M576.0 77.0L674.0 77.0" class="grid"/>
 <path d="M576.0 66.0L674.0 66.0" class="grid"/>
 <text x="571.0" y="70.0" class="tick end">800</text>
-<polyline class="line own more" points="576.0,103.9 581.2,103.9 586.3,103.9 591.5,103.9 596.7,103.9 601.8,75.7 606.9,76.2 612.1,77.8 617.2,77.9 622.4,80.2 627.6,77.9 632.7,76.7 637.9,78.8 643.0,81.8 648.2,84.7 653.3,82.3 658.5,82.8 663.6,83.9 668.8,80.2 674.0,78.6"><title>Deras, round 2, from 17:49:10 UTC</title></polyline>
-<polyline class="line own more" points="576.0,103.8 581.2,103.9 586.3,103.9 591.5,103.9 596.6,103.7 601.8,75.3 606.9,78.7 612.1,80.4 617.3,76.6 622.4,77.6 627.6,75.9 632.7,79.2 637.9,75.9 643.0,84.1 648.2,76.6 653.3,78.4 658.5,75.1 663.6,77.9 668.8,78.9 674.0,81.7"><title>Deras, round 3, from 17:54:36 UTC</title></polyline>
-<polyline class="line own" points="576.0,103.8 581.2,103.9 586.3,103.8 591.5,103.8 596.6,103.8 601.8,76.0 606.9,76.4 612.1,76.2 617.2,77.5 622.4,77.4 627.6,82.1 632.7,80.8 637.9,80.6 643.0,82.6 648.2,79.1 653.3,76.0 658.5,80.0 663.7,81.2 668.8,82.1 674.0,83.8"><title>Deras, round 1, from 17:39:29 UTC</title></polyline>
+<polyline class="line own more" points="576.0,103.9 581.2,103.8 586.3,103.9 591.5,103.9 596.6,103.8 601.8,75.6 606.9,79.8 612.1,77.7 617.2,78.6 622.4,79.5 627.6,79.6 632.7,80.2 637.9,81.9 643.0,78.8 648.2,80.1 653.3,80.7 658.5,81.9 663.6,82.9 668.8,83.1 674.0,80.2"><title>Deras, round 1, from 20:21:19 UTC</title></polyline>
+<polyline class="line own more" points="576.0,103.8 581.2,103.8 586.3,103.9 591.5,103.9 596.6,103.9 601.8,79.6 606.9,78.0 612.1,80.9 617.2,82.2 622.4,80.3 627.6,77.6 632.7,79.4 637.9,84.3 643.0,95.5 648.2,85.1 653.3,85.0 658.5,84.4 663.6,82.8 668.8,87.9 674.0,85.6"><title>Deras, round 2, from 20:42:48 UTC</title></polyline>
+<polyline class="line own" points="576.0,103.8 581.2,103.8 586.3,103.9 591.5,103.9 596.6,103.9 601.8,77.6 606.9,80.8 612.1,79.9 617.3,80.2 622.4,81.2 627.6,79.6 632.7,80.9 637.9,78.0 643.0,82.5 648.2,85.7 653.3,82.0 658.5,82.1 663.6,82.7 668.8,86.1 674.0,89.0"><title>Deras, round 3, from 20:51:02 UTC</title></polyline>
 <path class="window" d="M596.6 126.0H674.0V170.0H596.6z"/>
 <path d="M576.0 170.0L674.0 170.0" class="axis"/>
 <text x="571.0" y="174.0" class="tick end">0</text>
@@ -393,9 +391,9 @@ NATS JetStream did not keep up with 5,000 messages a second, and has no latency 
 <path d="M716.0 88.0L814.0 88.0" class="grid"/>
 <path d="M716.0 66.0L814.0 66.0" class="grid"/>
 <text x="711.0" y="70.0" class="tick end">2</text>
-<polyline class="line own more" points="716.0,97.0 721.2,97.2 726.3,97.0 731.5,96.8 736.7,96.9 741.8,73.5 746.9,71.5 752.1,71.9 757.2,71.3 762.4,72.2 767.6,71.3 772.7,73.2 777.9,72.8 783.0,72.4 788.2,76.6 793.3,74.6 798.5,75.5 803.6,74.4 808.8,72.2 814.0,72.2"><title>Deras, round 2, from 17:49:10 UTC</title></polyline>
-<polyline class="line own more" points="716.0,97.2 721.2,97.2 726.3,97.5 731.5,98.6 736.6,96.4 741.8,73.3 746.9,71.3 752.1,72.2 757.3,71.1 762.4,71.3 767.6,71.7 772.7,72.6 777.9,71.3 783.0,77.9 788.2,74.3 793.3,72.8 798.5,72.2 803.6,74.1 808.8,75.0 814.0,77.0"><title>Deras, round 3, from 17:54:36 UTC</title></polyline>
-<polyline class="line own" points="716.0,97.2 721.2,97.7 726.3,97.0 731.5,97.2 736.6,97.5 741.8,72.4 746.9,72.2 752.1,73.7 757.2,74.1 762.4,73.3 767.6,74.4 772.7,71.5 777.9,71.1 783.0,73.5 788.2,73.2 793.3,71.1 798.5,73.9 803.7,73.5 808.8,75.7 814.0,74.6"><title>Deras, round 1, from 17:39:29 UTC</title></polyline>
+<polyline class="line own more" points="716.0,98.3 721.2,98.8 726.3,98.1 731.5,97.9 736.6,97.0 741.8,72.8 746.9,72.2 752.1,70.6 757.2,72.3 762.4,70.8 767.6,72.4 772.7,71.7 777.9,73.9 783.0,71.1 788.2,71.7 793.3,72.6 798.5,72.8 803.6,72.8 808.8,71.9 814.0,71.3"><title>Deras, round 1, from 20:21:19 UTC</title></polyline>
+<polyline class="line own more" points="716.0,97.0 721.2,97.2 726.3,96.8 731.5,96.8 736.6,96.6 741.8,73.9 746.9,71.3 752.1,72.8 757.2,72.2 762.4,72.0 767.6,72.1 772.7,72.2 777.9,75.5 783.0,82.1 788.2,71.9 793.3,72.2 798.5,72.8 803.6,71.9 808.8,76.6 814.0,76.1"><title>Deras, round 2, from 20:42:48 UTC</title></polyline>
+<polyline class="line own" points="716.0,96.8 721.2,96.8 726.3,96.4 731.5,97.0 736.6,96.6 741.8,72.0 746.9,71.5 752.1,70.9 757.3,71.5 762.4,71.3 767.6,69.7 772.7,71.7 777.9,69.3 783.0,73.7 788.2,73.9 793.3,70.6 798.5,73.7 803.6,72.8 808.8,72.4 814.0,76.6"><title>Deras, round 3, from 20:51:02 UTC</title></polyline>
 <path class="window" d="M736.6 126.0H814.0V170.0H736.6z"/>
 <path d="M716.0 170.0L814.0 170.0" class="axis"/>
 <text x="711.0" y="174.0" class="tick end">0</text>
@@ -453,7 +451,7 @@ NATS JetStream did not keep up with 5,000 messages a second, and has no latency 
 <text x="716.0" y="486.0" class="tick">0 s</text>
 <text x="814.0" y="486.0" class="tick end">19 s</text>
 <text x="0.0" y="80.0" class="strip">Deras</text>
-<text x="0.0" y="96.0" class="unit">17:39, 17:49, 17:54</text>
+<text x="0.0" y="96.0" class="unit">20:21, 20:42, 20:51</text>
 <text x="0.0" y="140.0" class="strip">Apache Kafka</text>
 <text x="0.0" y="156.0" class="unit">17:40, 17:46, 17:55</text>
 <text x="0.0" y="200.0" class="strip">Apache Pulsar</text>
@@ -477,11 +475,11 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <svg class="chart" viewBox="0 0 820 250" role="img" aria-label="Ack p99 at 5,000 messages a second">
 <text x="0.0" y="16.0" class="title">Ack p99 at 5,000 messages a second</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h9.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-9.0z"><title>Deras: 4.4 ms (runs from 1.6 ms to 4.4 ms)</title></path>
-<path d="M152.4 47.0L160.1 47.0" class="range"/>
-<path d="M152.4 43.0L152.4 51.0" class="range"/>
-<path d="M160.1 43.0L160.1 51.0" class="range"/>
-<text x="170.1" y="52.0" class="value">4.4 ms</text>
+<path class="bar own" d="M148 38.0h6.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-6.1z"><title>Deras: 3.3 ms (runs from 2.3 ms to 3.8 ms)</title></path>
+<path d="M154.4 47.0L158.4 47.0" class="range"/>
+<path d="M154.4 43.0L154.4 51.0" class="range"/>
+<path d="M158.4 43.0L158.4 51.0" class="range"/>
+<text x="168.4" y="52.0" class="value">3.3 ms</text>
 <text x="136.0" y="82.0" class="name">RabbitMQ</text>
 <path class="bar" d="M148 68.0h11.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-11.4z"><title>RabbitMQ: 5.2 ms (runs from 4.9 ms to 8.5 ms)</title></path>
 <path d="M161.5 77.0L171.5 77.0" class="range"/>
@@ -537,11 +535,11 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <path d="M356.1 73.0L356.1 81.0" class="range"/>
 <text x="366.1" y="82.0" class="value">0.82</text>
 <text x="136.0" y="112.0" class="name own">Deras</text>
-<path class="bar own" d="M148 98.0h257.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-257.4z"><title>Deras: 1.07 (runs from 0.92 to 1.07)</title></path>
-<path d="M371.3 107.0L409.6 107.0" class="range"/>
-<path d="M371.3 103.0L371.3 111.0" class="range"/>
-<path d="M409.6 103.0L409.6 111.0" class="range"/>
-<text x="419.6" y="112.0" class="value">1.07</text>
+<path class="bar own" d="M148 98.0h267.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-267.5z"><title>Deras: 1.11 (runs from 1.08 to 1.13)</title></path>
+<path d="M412.7 107.0L423.7 107.0" class="range"/>
+<path d="M412.7 103.0L412.7 111.0" class="range"/>
+<path d="M423.7 103.0L423.7 111.0" class="range"/>
+<text x="433.7" y="112.0" class="value">1.11</text>
 <text x="136.0" y="142.0" class="name">RabbitMQ</text>
 <path class="bar" d="M148 128.0h373.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-373.1z"><title>RabbitMQ: 1.54 (runs from 1.52 to 1.55)</title></path>
 <path d="M518.1 137.0L526.4 137.0" class="range"/>
@@ -573,44 +571,44 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <svg class="chart" viewBox="0 0 820 250" role="img" aria-label="Messages a second for each CPU the server used, at full speed">
 <text x="0.0" y="16.0" class="title">Messages a second for each CPU the server used, at full speed</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h457.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-457.4z"><title>Deras: 344 thousand (runs from 337 thousand to 361 thousand)</title></path>
-<path d="M598.3 47.0L630.0 47.0" class="range"/>
-<path d="M598.3 43.0L598.3 51.0" class="range"/>
+<path class="bar own" d="M148 38.0h451.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-451.1z"><title>Deras: 308 thousand (runs from 302 thousand to 327 thousand)</title></path>
+<path d="M593.2 47.0L630.0 47.0" class="range"/>
+<path d="M593.2 43.0L593.2 51.0" class="range"/>
 <path d="M630.0 43.0L630.0 51.0" class="range"/>
-<text x="640.0" y="52.0" class="value">344 thousand</text>
+<text x="640.0" y="52.0" class="value">308 thousand</text>
 <text x="136.0" y="82.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 68.0h300.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-300.0z"><title>Apache Kafka: 227 thousand (runs from 211 thousand to 265 thousand)</title></path>
-<path d="M429.6 77.0L502.0 77.0" class="range"/>
-<path d="M429.6 73.0L429.6 81.0" class="range"/>
-<path d="M502.0 73.0L502.0 81.0" class="range"/>
-<text x="512.0" y="82.0" class="value">227 thousand</text>
+<path class="bar" d="M148 68.0h331.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-331.3z"><title>Apache Kafka: 227 thousand (runs from 211 thousand to 265 thousand)</title></path>
+<path d="M458.7 77.0L538.5 77.0" class="range"/>
+<path d="M458.7 73.0L458.7 81.0" class="range"/>
+<path d="M538.5 73.0L538.5 81.0" class="range"/>
+<text x="548.5" y="82.0" class="value">227 thousand</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h109.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-109.2z"><title>Apache Pulsar: 84 thousand (runs from 80 thousand to 98 thousand)</title></path>
-<path d="M254.6 107.0L278.4 107.0" class="range"/>
-<path d="M254.6 103.0L254.6 111.0" class="range"/>
-<path d="M278.4 103.0L278.4 111.0" class="range"/>
-<text x="288.4" y="112.0" class="value">84 thousand</text>
+<path class="bar" d="M148 98.0h120.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-120.7z"><title>Apache Pulsar: 84 thousand (runs from 80 thousand to 98 thousand)</title></path>
+<path d="M265.6 107.0L291.8 107.0" class="range"/>
+<path d="M265.6 103.0L265.6 111.0" class="range"/>
+<path d="M291.8 103.0L291.8 111.0" class="range"/>
+<text x="301.8" y="112.0" class="value">84 thousand</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h88.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-88.5z"><title>Redis Streams: 68 thousand (runs from 62 thousand to 72 thousand)</title></path>
-<path d="M231.1 137.0L244.9 137.0" class="range"/>
-<path d="M231.1 133.0L231.1 141.0" class="range"/>
-<path d="M244.9 133.0L244.9 141.0" class="range"/>
-<text x="254.9" y="142.0" class="value">68 thousand</text>
+<path class="bar" d="M148 128.0h98.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-98.0z"><title>Redis Streams: 68 thousand (runs from 62 thousand to 72 thousand)</title></path>
+<path d="M239.7 137.0L254.9 137.0" class="range"/>
+<path d="M239.7 133.0L239.7 141.0" class="range"/>
+<path d="M254.9 133.0L254.9 141.0" class="range"/>
+<text x="264.9" y="142.0" class="value">68 thousand</text>
 <text x="136.0" y="172.0" class="name">RabbitMQ</text>
-<path class="bar" d="M148 158.0h14.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-14.2z"><title>RabbitMQ: 13 thousand (runs from 12 thousand to 13 thousand)</title></path>
-<path d="M164.7 167.0L165.8 167.0" class="range"/>
-<path d="M164.7 163.0L164.7 171.0" class="range"/>
-<path d="M165.8 163.0L165.8 171.0" class="range"/>
-<text x="175.8" y="172.0" class="value">13 thousand</text>
+<path class="bar" d="M148 158.0h16.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-16.0z"><title>RabbitMQ: 13 thousand (runs from 12 thousand to 13 thousand)</title></path>
+<path d="M166.4 167.0L167.6 167.0" class="range"/>
+<path d="M166.4 163.0L166.4 171.0" class="range"/>
+<path d="M167.6 163.0L167.6 171.0" class="range"/>
+<text x="177.6" y="172.0" class="value">13 thousand</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
-<path class="bar" d="M148 188.0h5.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-5.5z"><title>Apache RocketMQ: 6.3 thousand (runs from 5.3 thousand to 7.4 thousand)</title></path>
-<path d="M155.1 197.0L157.9 197.0" class="range"/>
-<path d="M155.1 193.0L155.1 201.0" class="range"/>
-<path d="M157.9 193.0L157.9 201.0" class="range"/>
-<text x="167.9" y="202.0" class="value">6.3 thousand</text>
+<path class="bar" d="M148 188.0h6.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-6.3z"><title>Apache RocketMQ: 6.3 thousand (runs from 5.3 thousand to 7.4 thousand)</title></path>
+<path d="M155.8 197.0L159.0 197.0" class="range"/>
+<path d="M155.8 193.0L155.8 201.0" class="range"/>
+<path d="M159.0 193.0L159.0 201.0" class="range"/>
+<text x="169.0" y="202.0" class="value">6.3 thousand</text>
 <text x="136.0" y="232.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 218.0h2.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-2.8z"><title>NATS JetStream: 4.4 thousand (runs from 4.1 thousand to 4.6 thousand)</title></path>
-<text x="164.2" y="232.0" class="value">4.4 thousand</text>
+<path class="bar" d="M148 218.0h3.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-3.4z"><title>NATS JetStream: 4.4 thousand (runs from 4.1 thousand to 4.6 thousand)</title></path>
+<text x="164.8" y="232.0" class="value">4.4 thousand</text>
 <path d="M148.0 32.0L148.0 242.0" class="axis"/>
 </svg>
 </div>
@@ -636,18 +634,18 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <text x="136.0" y="112.0" class="name">Redis Streams</text>
 <path class="bar" d="M148 98.0h89.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-89.4z"><title>Redis Streams: 620 MiB (runs from 619 MiB to 620 MiB)</title></path>
 <text x="250.4" y="112.0" class="value">620 MiB</text>
-<text x="136.0" y="142.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 128.0h173.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-173.1z"><title>Apache Kafka: 1,181 MiB (runs from 1,149 MiB to 1,185 MiB)</title></path>
-<path d="M319.3 137.0L324.7 137.0" class="range"/>
-<path d="M319.3 133.0L319.3 141.0" class="range"/>
-<path d="M324.7 133.0L324.7 141.0" class="range"/>
-<text x="334.7" y="142.0" class="value">1,181 MiB</text>
-<text x="136.0" y="172.0" class="name own">Deras</text>
-<path class="bar own" d="M148 158.0h256.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-256.4z"><title>Deras: 1,740 MiB (runs from 1,736 MiB to 1,749 MiB)</title></path>
-<path d="M406.8 167.0L408.8 167.0" class="range"/>
-<path d="M406.8 163.0L406.8 171.0" class="range"/>
-<path d="M408.8 163.0L408.8 171.0" class="range"/>
-<text x="418.8" y="172.0" class="value">1,740 MiB</text>
+<text x="136.0" y="142.0" class="name own">Deras</text>
+<path class="bar own" d="M148 128.0h159.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-159.2z"><title>Deras: 1,088 MiB (runs from 1,081 MiB to 1,106 MiB)</title></path>
+<path d="M309.2 137.0L312.9 137.0" class="range"/>
+<path d="M309.2 133.0L309.2 141.0" class="range"/>
+<path d="M312.9 133.0L312.9 141.0" class="range"/>
+<text x="322.9" y="142.0" class="value">1,088 MiB</text>
+<text x="136.0" y="172.0" class="name">Apache Kafka</text>
+<path class="bar" d="M148 158.0h173.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-173.1z"><title>Apache Kafka: 1,181 MiB (runs from 1,149 MiB to 1,185 MiB)</title></path>
+<path d="M319.3 167.0L324.7 167.0" class="range"/>
+<path d="M319.3 163.0L319.3 171.0" class="range"/>
+<path d="M324.7 163.0L324.7 171.0" class="range"/>
+<text x="334.7" y="172.0" class="value">1,181 MiB</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
 <path class="bar" d="M148 188.0h408.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-408.5z"><title>Apache RocketMQ: 2,760 MiB (runs from 2,751 MiB to 2,760 MiB)</title></path>
 <path d="M558.1 197.0L559.5 197.0" class="range"/>
@@ -698,15 +696,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="227.9" cy="174.6" r="3"/>
 <circle class="line rival" cx="252.5" cy="164.1" r="3"/>
 <circle class="line rival" cx="270.0" cy="151.3" r="3"/>
-<polyline class="line own" points="46.0,194.7 101.6,188.9 143.7,188.5 185.8,158.4 210.4,182.7 227.9,182.7 252.5,143.1 270.0,132.3"><title>Deras</title></polyline>
-<circle class="line own" cx="46.0" cy="194.7" r="3"/>
-<circle class="line own" cx="101.6" cy="188.9" r="3"/>
-<circle class="line own" cx="143.7" cy="188.5" r="3"/>
-<circle class="line own" cx="185.8" cy="158.4" r="3"/>
-<circle class="line own" cx="210.4" cy="182.7" r="3"/>
-<circle class="line own" cx="227.9" cy="182.7" r="3"/>
-<circle class="line own" cx="252.5" cy="143.1" r="3"/>
-<circle class="line own" cx="270.0" cy="132.3" r="3"/>
+<polyline class="line own" points="46.0,198.8 101.6,182.1 143.7,191.8 185.8,187.1 210.4,151.8 227.9,174.1 252.5,151.3 270.0,130.7"><title>Deras</title></polyline>
+<circle class="line own" cx="46.0" cy="198.8" r="3"/>
+<circle class="line own" cx="101.6" cy="182.1" r="3"/>
+<circle class="line own" cx="143.7" cy="191.8" r="3"/>
+<circle class="line own" cx="185.8" cy="187.1" r="3"/>
+<circle class="line own" cx="210.4" cy="151.8" r="3"/>
+<circle class="line own" cx="227.9" cy="174.1" r="3"/>
+<circle class="line own" cx="252.5" cy="151.3" r="3"/>
+<circle class="line own" cx="270.0" cy="130.7" r="3"/>
 <text x="318.0" y="62.0" class="strip">RabbitMQ</text>
 <path d="M318.0 220.0L542.0 220.0" class="axis"/>
 <text x="313.0" y="224.0" class="tick end">1</text>
@@ -725,15 +723,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <polyline class="line rival" points="318.0,161.1 373.6,107.0"><title>RabbitMQ</title></polyline>
 <circle class="line rival" cx="318.0" cy="161.1" r="3"/>
 <circle class="line rival" cx="373.6" cy="107.0" r="3"/>
-<polyline class="line own" points="318.0,194.7 373.6,188.9 415.7,188.5 457.8,158.4 482.4,182.7 499.9,182.7 524.5,143.1 542.0,132.3"><title>Deras</title></polyline>
-<circle class="line own" cx="318.0" cy="194.7" r="3"/>
-<circle class="line own" cx="373.6" cy="188.9" r="3"/>
-<circle class="line own" cx="415.7" cy="188.5" r="3"/>
-<circle class="line own" cx="457.8" cy="158.4" r="3"/>
-<circle class="line own" cx="482.4" cy="182.7" r="3"/>
-<circle class="line own" cx="499.9" cy="182.7" r="3"/>
-<circle class="line own" cx="524.5" cy="143.1" r="3"/>
-<circle class="line own" cx="542.0" cy="132.3" r="3"/>
+<polyline class="line own" points="318.0,198.8 373.6,182.1 415.7,191.8 457.8,187.1 482.4,151.8 499.9,174.1 524.5,151.3 542.0,130.7"><title>Deras</title></polyline>
+<circle class="line own" cx="318.0" cy="198.8" r="3"/>
+<circle class="line own" cx="373.6" cy="182.1" r="3"/>
+<circle class="line own" cx="415.7" cy="191.8" r="3"/>
+<circle class="line own" cx="457.8" cy="187.1" r="3"/>
+<circle class="line own" cx="482.4" cy="151.8" r="3"/>
+<circle class="line own" cx="499.9" cy="174.1" r="3"/>
+<circle class="line own" cx="524.5" cy="151.3" r="3"/>
+<circle class="line own" cx="542.0" cy="130.7" r="3"/>
 <text x="590.0" y="62.0" class="strip">NATS JetStream</text>
 <path d="M590.0 220.0L814.0 220.0" class="axis"/>
 <text x="585.0" y="224.0" class="tick end">1</text>
@@ -750,15 +748,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <text x="796.5" y="236.0" class="tick center">300k</text>
 <path d="M590.0 70.0L590.0 220.0" class="limit"/>
 <polyline class="line rival" points=""><title>NATS JetStream</title></polyline>
-<polyline class="line own" points="590.0,194.7 645.6,188.9 687.7,188.5 729.8,158.4 754.4,182.7 771.9,182.7 796.5,143.1 814.0,132.3"><title>Deras</title></polyline>
-<circle class="line own" cx="590.0" cy="194.7" r="3"/>
-<circle class="line own" cx="645.6" cy="188.9" r="3"/>
-<circle class="line own" cx="687.7" cy="188.5" r="3"/>
-<circle class="line own" cx="729.8" cy="158.4" r="3"/>
-<circle class="line own" cx="754.4" cy="182.7" r="3"/>
-<circle class="line own" cx="771.9" cy="182.7" r="3"/>
-<circle class="line own" cx="796.5" cy="143.1" r="3"/>
-<circle class="line own" cx="814.0" cy="132.3" r="3"/>
+<polyline class="line own" points="590.0,198.8 645.6,182.1 687.7,191.8 729.8,187.1 754.4,151.8 771.9,174.1 796.5,151.3 814.0,130.7"><title>Deras</title></polyline>
+<circle class="line own" cx="590.0" cy="198.8" r="3"/>
+<circle class="line own" cx="645.6" cy="182.1" r="3"/>
+<circle class="line own" cx="687.7" cy="191.8" r="3"/>
+<circle class="line own" cx="729.8" cy="187.1" r="3"/>
+<circle class="line own" cx="754.4" cy="151.8" r="3"/>
+<circle class="line own" cx="771.9" cy="174.1" r="3"/>
+<circle class="line own" cx="796.5" cy="151.3" r="3"/>
+<circle class="line own" cx="814.0" cy="130.7" r="3"/>
 <text x="46.0" y="270.0" class="strip">Apache Pulsar</text>
 <path d="M46.0 428.0L270.0 428.0" class="axis"/>
 <text x="41.0" y="432.0" class="tick end">1</text>
@@ -780,15 +778,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="143.7" cy="346.0" r="3"/>
 <circle class="line rival" cx="185.8" cy="339.0" r="3"/>
 <circle class="line rival" cx="210.4" cy="307.3" r="3"/>
-<polyline class="line own" points="46.0,402.7 101.6,396.9 143.7,396.5 185.8,366.4 210.4,390.7 227.9,390.7 252.5,351.1 270.0,340.3"><title>Deras</title></polyline>
-<circle class="line own" cx="46.0" cy="402.7" r="3"/>
-<circle class="line own" cx="101.6" cy="396.9" r="3"/>
-<circle class="line own" cx="143.7" cy="396.5" r="3"/>
-<circle class="line own" cx="185.8" cy="366.4" r="3"/>
-<circle class="line own" cx="210.4" cy="390.7" r="3"/>
-<circle class="line own" cx="227.9" cy="390.7" r="3"/>
-<circle class="line own" cx="252.5" cy="351.1" r="3"/>
-<circle class="line own" cx="270.0" cy="340.3" r="3"/>
+<polyline class="line own" points="46.0,406.8 101.6,390.1 143.7,399.8 185.8,395.1 210.4,359.8 227.9,382.1 252.5,359.3 270.0,338.7"><title>Deras</title></polyline>
+<circle class="line own" cx="46.0" cy="406.8" r="3"/>
+<circle class="line own" cx="101.6" cy="390.1" r="3"/>
+<circle class="line own" cx="143.7" cy="399.8" r="3"/>
+<circle class="line own" cx="185.8" cy="395.1" r="3"/>
+<circle class="line own" cx="210.4" cy="359.8" r="3"/>
+<circle class="line own" cx="227.9" cy="382.1" r="3"/>
+<circle class="line own" cx="252.5" cy="359.3" r="3"/>
+<circle class="line own" cx="270.0" cy="338.7" r="3"/>
 <text x="318.0" y="270.0" class="strip">Apache RocketMQ</text>
 <path d="M318.0 428.0L542.0 428.0" class="axis"/>
 <text x="313.0" y="432.0" class="tick end">1</text>
@@ -805,15 +803,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <text x="524.5" y="444.0" class="tick center">300k</text>
 <path d="M318.0 278.0L318.0 428.0" class="limit"/>
 <polyline class="line rival" points=""><title>Apache RocketMQ</title></polyline>
-<polyline class="line own" points="318.0,402.7 373.6,396.9 415.7,396.5 457.8,366.4 482.4,390.7 499.9,390.7 524.5,351.1 542.0,340.3"><title>Deras</title></polyline>
-<circle class="line own" cx="318.0" cy="402.7" r="3"/>
-<circle class="line own" cx="373.6" cy="396.9" r="3"/>
-<circle class="line own" cx="415.7" cy="396.5" r="3"/>
-<circle class="line own" cx="457.8" cy="366.4" r="3"/>
-<circle class="line own" cx="482.4" cy="390.7" r="3"/>
-<circle class="line own" cx="499.9" cy="390.7" r="3"/>
-<circle class="line own" cx="524.5" cy="351.1" r="3"/>
-<circle class="line own" cx="542.0" cy="340.3" r="3"/>
+<polyline class="line own" points="318.0,406.8 373.6,390.1 415.7,399.8 457.8,395.1 482.4,359.8 499.9,382.1 524.5,359.3 542.0,338.7"><title>Deras</title></polyline>
+<circle class="line own" cx="318.0" cy="406.8" r="3"/>
+<circle class="line own" cx="373.6" cy="390.1" r="3"/>
+<circle class="line own" cx="415.7" cy="399.8" r="3"/>
+<circle class="line own" cx="457.8" cy="395.1" r="3"/>
+<circle class="line own" cx="482.4" cy="359.8" r="3"/>
+<circle class="line own" cx="499.9" cy="382.1" r="3"/>
+<circle class="line own" cx="524.5" cy="359.3" r="3"/>
+<circle class="line own" cx="542.0" cy="338.7" r="3"/>
 <text x="590.0" y="270.0" class="strip">Redis Streams</text>
 <path d="M590.0 428.0L814.0 428.0" class="axis"/>
 <text x="585.0" y="432.0" class="tick end">1</text>
@@ -833,15 +831,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="590.0" cy="380.4" r="3"/>
 <circle class="line rival" cx="645.6" cy="357.8" r="3"/>
 <circle class="line rival" cx="687.7" cy="358.1" r="3"/>
-<polyline class="line own" points="590.0,402.7 645.6,396.9 687.7,396.5 729.8,366.4 754.4,390.7 771.9,390.7 796.5,351.1 814.0,340.3"><title>Deras</title></polyline>
-<circle class="line own" cx="590.0" cy="402.7" r="3"/>
-<circle class="line own" cx="645.6" cy="396.9" r="3"/>
-<circle class="line own" cx="687.7" cy="396.5" r="3"/>
-<circle class="line own" cx="729.8" cy="366.4" r="3"/>
-<circle class="line own" cx="754.4" cy="390.7" r="3"/>
-<circle class="line own" cx="771.9" cy="390.7" r="3"/>
-<circle class="line own" cx="796.5" cy="351.1" r="3"/>
-<circle class="line own" cx="814.0" cy="340.3" r="3"/>
+<polyline class="line own" points="590.0,406.8 645.6,390.1 687.7,399.8 729.8,395.1 754.4,359.8 771.9,382.1 796.5,359.3 814.0,338.7"><title>Deras</title></polyline>
+<circle class="line own" cx="590.0" cy="406.8" r="3"/>
+<circle class="line own" cx="645.6" cy="390.1" r="3"/>
+<circle class="line own" cx="687.7" cy="399.8" r="3"/>
+<circle class="line own" cx="729.8" cy="395.1" r="3"/>
+<circle class="line own" cx="754.4" cy="359.8" r="3"/>
+<circle class="line own" cx="771.9" cy="382.1" r="3"/>
+<circle class="line own" cx="796.5" cy="359.3" r="3"/>
+<circle class="line own" cx="814.0" cy="338.7" r="3"/>
 </svg>
 </div>
 </figure>
@@ -856,20 +854,20 @@ Producers send up to 2 million messages of 1 KiB, or as many as they can in a mi
 <svg class="chart" viewBox="0 0 820 250" role="img" aria-label="Messages of a backlog read in a second">
 <text x="0.0" y="16.0" class="title">Messages of a backlog read in a second</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h479.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-479.0z"><title>Deras: 731 thousand/s (runs from 731 thousand/s to 731 thousand/s)</title></path>
-<text x="640.0" y="52.0" class="value">731 thousand/s</text>
+<path class="bar own" d="M148 38.0h479.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-479.0z"><title>Deras: 681 thousand/s (runs from 681 thousand/s to 681 thousand/s)</title></path>
+<text x="640.0" y="52.0" class="value">681 thousand/s</text>
 <text x="136.0" y="82.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 68.0h125.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-125.2z"><title>Apache Kafka: 195 thousand/s (runs from 195 thousand/s to 195 thousand/s)</title></path>
-<text x="286.2" y="82.0" class="value">195 thousand/s</text>
+<path class="bar" d="M148 68.0h134.6a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-134.6z"><title>Apache Kafka: 195 thousand/s (runs from 195 thousand/s to 195 thousand/s)</title></path>
+<text x="295.6" y="82.0" class="value">195 thousand/s</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h73.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-73.4z"><title>Apache Pulsar: 116 thousand/s (runs from 116 thousand/s to 116 thousand/s)</title></path>
-<text x="234.4" y="112.0" class="value">116 thousand/s</text>
+<path class="bar" d="M148 98.0h79.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-79.0z"><title>Apache Pulsar: 116 thousand/s (runs from 116 thousand/s to 116 thousand/s)</title></path>
+<text x="240.0" y="112.0" class="value">116 thousand/s</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h55.6a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-55.6z"><title>Redis Streams: 89 thousand/s (runs from 89 thousand/s to 89 thousand/s)</title></path>
-<text x="216.6" y="142.0" class="value">89 thousand/s</text>
+<path class="bar" d="M148 128.0h59.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-59.9z"><title>Redis Streams: 89 thousand/s (runs from 89 thousand/s to 89 thousand/s)</title></path>
+<text x="220.9" y="142.0" class="value">89 thousand/s</text>
 <text x="136.0" y="172.0" class="name">RabbitMQ</text>
-<path class="bar" d="M148 158.0h23.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-23.3z"><title>RabbitMQ: 40 thousand/s (runs from 40 thousand/s to 40 thousand/s)</title></path>
-<text x="184.3" y="172.0" class="value">40 thousand/s</text>
+<path class="bar" d="M148 158.0h25.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-25.2z"><title>RabbitMQ: 40 thousand/s (runs from 40 thousand/s to 40 thousand/s)</title></path>
+<text x="186.2" y="172.0" class="value">40 thousand/s</text>
 <text x="136.0" y="202.0" class="name">NATS JetStream</text>
 <text x="150.0" y="202.0" class="none">did not catch up in 2 minutes</text>
 <text x="136.0" y="232.0" class="name">Apache RocketMQ</text>
@@ -881,7 +879,7 @@ Producers send up to 2 million messages of 1 KiB, or as many as they can in a mi
 
 | System | Waiting | Caught up after | Ack p99 before | Ack p99 meanwhile |
 | --- | --- | --- | --- | --- |
-| Deras | 2.03 million | 2.8 s | 23 ms | 31 ms |
+| Deras | 2.03 million | 3.0 s | 26 ms | 32 ms |
 | Apache Kafka | 2.03 million | 10.7 s | 14 ms | 61 ms |
 | RabbitMQ | 2.03 million | 58.0 s | 344 ms | 41473 ms |
 | NATS JetStream | 389 thousand | never | 301 ms | 29360 ms |
@@ -903,8 +901,8 @@ Most of the time of Kafka is a lease. After a kill, its controller takes the bro
 <path class="bar" d="M148 38.0h7.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-7.5z"><title>NATS JetStream: 0.3 s (runs from 0.3 s to 0.3 s)</title></path>
 <text x="168.5" y="52.0" class="value">0.3 s</text>
 <text x="136.0" y="82.0" class="name own">Deras</text>
-<path class="bar own" d="M148 68.0h7.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-7.8z"><title>Deras: 0.3 s (runs from 0.3 s to 0.3 s)</title></path>
-<text x="168.8" y="82.0" class="value">0.3 s</text>
+<path class="bar own" d="M148 68.0h7.6a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-7.6z"><title>Deras: 0.3 s (runs from 0.3 s to 0.3 s)</title></path>
+<text x="168.6" y="82.0" class="value">0.3 s</text>
 <text x="136.0" y="112.0" class="name">Redis Streams</text>
 <path class="bar" d="M148 98.0h38.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-38.4z"><title>Redis Streams: 1.2 s (runs from 1.2 s to 1.2 s)</title></path>
 <text x="199.4" y="112.0" class="value">1.2 s</text>
@@ -927,7 +925,7 @@ Most of the time of Kafka is a lease. After a kill, its controller takes the bro
 
 | System | Acknowledges again after | Consumers read again after | Acknowledged | Lost | Came twice |
 | --- | --- | --- | --- | --- | --- |
-| Deras | 0.3 s | 0.3 s | 100752 | 0 | 14 |
+| Deras | 0.3 s | 0.3 s | 100793 | 0 | 4 |
 | Apache Kafka | 14.4 s | 13.8 s | 100217 | 0 | 231 |
 | RabbitMQ | 3.9 s | 3.9 s | 100193 | 0 | 26 |
 | NATS JetStream | 0.3 s | 0.3 s | 98277 | 0 | 15996 |
@@ -945,55 +943,53 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <svg class="chart" viewBox="0 0 820 220" role="img" aria-label="Messages the workers finish in a second">
 <text x="0.0" y="16.0" class="title">Messages the workers finish in a second</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h468.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-468.4z"><title>Deras: 541 thousand/s (runs from 517 thousand/s to 553 thousand/s)</title></path>
-<path d="M598.6 47.0L630.0 47.0" class="range"/>
-<path d="M598.6 43.0L598.6 51.0" class="range"/>
-<path d="M630.0 43.0L630.0 51.0" class="range"/>
-<text x="640.0" y="52.0" class="value">541 thousand/s</text>
+<path class="bar own" d="M148 38.0h468.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-468.7z"><title>Deras: 511 thousand/s (runs from 506 thousand/s to 520 thousand/s)</title></path>
+<path d="M614.2 47.0L627.5 47.0" class="range"/>
+<path d="M614.2 43.0L614.2 51.0" class="range"/>
+<path d="M627.5 43.0L627.5 51.0" class="range"/>
+<text x="637.5" y="52.0" class="value">511 thousand/s</text>
 <text x="136.0" y="82.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 68.0h432.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-432.5z"><title>Apache Kafka: 500 thousand/s † (runs from 454 thousand/s to 523 thousand/s)</title></path>
-<path d="M543.4 77.0L603.4 77.0" class="range"/>
-<path d="M543.4 73.0L543.4 81.0" class="range"/>
-<path d="M603.4 73.0L603.4 81.0" class="range"/>
-<text x="613.4" y="82.0" class="value">500 thousand/s †</text>
+<path class="bar" d="M148 68.0h458.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-458.0z"><title>Apache Kafka: 500 thousand/s † (runs from 454 thousand/s to 523 thousand/s)</title></path>
+<path d="M566.5 77.0L630.0 77.0" class="range"/>
+<path d="M566.5 73.0L566.5 81.0" class="range"/>
+<path d="M630.0 73.0L630.0 81.0" class="range"/>
+<text x="640.0" y="82.0" class="value">500 thousand/s †</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h118.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-118.3z"><title>Apache Pulsar: 139 thousand/s † (runs from 138 thousand/s to 142 thousand/s)</title></path>
-<path d="M268.5 107.0L271.7 107.0" class="range"/>
-<path d="M268.5 103.0L268.5 111.0" class="range"/>
-<path d="M271.7 103.0L271.7 111.0" class="range"/>
-<text x="281.7" y="112.0" class="value">139 thousand/s †</text>
+<path class="bar" d="M148 98.0h125.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-125.4z"><title>Apache Pulsar: 139 thousand/s † (runs from 138 thousand/s to 142 thousand/s)</title></path>
+<path d="M275.5 107.0L278.9 107.0" class="range"/>
+<path d="M275.5 103.0L275.5 111.0" class="range"/>
+<path d="M278.9 103.0L278.9 111.0" class="range"/>
+<text x="288.9" y="112.0" class="value">139 thousand/s †</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h77.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-77.1z"><title>Redis Streams: 92 thousand/s (runs from 85 thousand/s to 102 thousand/s)</title></path>
-<path d="M221.8 137.0L236.9 137.0" class="range"/>
-<path d="M221.8 133.0L221.8 141.0" class="range"/>
-<path d="M236.9 133.0L236.9 141.0" class="range"/>
-<text x="246.9" y="142.0" class="value">92 thousand/s</text>
+<path class="bar" d="M148 128.0h81.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-81.8z"><title>Redis Streams: 92 thousand/s (runs from 85 thousand/s to 102 thousand/s)</title></path>
+<path d="M226.1 137.0L242.1 137.0" class="range"/>
+<path d="M226.1 133.0L226.1 141.0" class="range"/>
+<path d="M242.1 133.0L242.1 141.0" class="range"/>
+<text x="252.1" y="142.0" class="value">92 thousand/s</text>
 <text x="136.0" y="172.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 158.0h47.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-47.8z"><title>NATS JetStream: 58 thousand/s (runs from 58 thousand/s to 58 thousand/s)</title></path>
-<text x="208.9" y="172.0" class="value">58 thousand/s</text>
+<path class="bar" d="M148 158.0h50.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-50.7z"><title>NATS JetStream: 58 thousand/s (runs from 58 thousand/s to 58 thousand/s)</title></path>
+<text x="211.9" y="172.0" class="value">58 thousand/s</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
-<path class="bar" d="M148 188.0h20.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-20.5z"><title>Apache RocketMQ: 27 thousand/s (runs from 26 thousand/s to 28 thousand/s)</title></path>
-<path d="M170.7 197.0L172.0 197.0" class="range"/>
-<path d="M170.7 193.0L170.7 201.0" class="range"/>
+<path class="bar" d="M148 188.0h21.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-21.9z"><title>Apache RocketMQ: 27 thousand/s (runs from 26 thousand/s to 28 thousand/s)</title></path>
+<path d="M172.0 197.0L173.4 197.0" class="range"/>
 <path d="M172.0 193.0L172.0 201.0" class="range"/>
-<text x="182.0" y="202.0" class="value">27 thousand/s</text>
+<path d="M173.4 193.0L173.4 201.0" class="range"/>
+<text x="183.4" y="202.0" class="value">27 thousand/s</text>
 <path d="M148.0 32.0L148.0 212.0" class="axis"/>
 </svg>
 </div>
 </figure>
 
-| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Deras ‡ | 541 thousand/s (517 to 553) | 0.36 ms | 3.0 ms | 0.47 ms | 4.6 ms | 0.90 | 1726 MiB |
-| Apache Kafka ‡ | 500 thousand/s (454 to 523) † | 2.8 ms | 34 ms | 7.1 ms | 53 ms | 1.88 | 1153 MiB |
-| Apache Pulsar | 139 thousand/s (138 to 142) † | 3.1 ms | 6.6 ms | 12 ms | 21 ms | 0.76 | 3257 MiB |
-| Redis Streams | 92 thousand/s (85 to 102) | 0.28 ms | 1.5 ms | 0.28 ms | 1.5 ms | 0.64 | 625 MiB |
-| NATS JetStream | 58 thousand/s | 0.19 ms | 1.2 ms | 0.23 ms | 1.7 ms | 0.86 | 107 MiB |
-| Apache RocketMQ | 27 thousand/s (26 to 28) | 8.5 ms | 145 ms | 28 ms | 156 ms | 1.99 | 2791 MiB |
+| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory | Measured |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Deras | 511 thousand/s (506 to 520) | 0.44 ms | 2.0 ms | 0.60 ms | 2.9 ms | 0.92 | 1054 MiB | `c5f60ab`, 2027-01-01 |
+| Apache Kafka | 500 thousand/s (454 to 523) † | 2.8 ms | 34 ms | 7.1 ms | 53 ms | 1.88 | 1153 MiB | `4.4.0`, 2027-01-01 |
+| Apache Pulsar | 139 thousand/s (138 to 142) † | 3.1 ms | 6.6 ms | 12 ms | 21 ms | 0.76 | 3257 MiB | `4.2.6`, 2027-01-01 |
+| Redis Streams | 92 thousand/s (85 to 102) | 0.28 ms | 1.5 ms | 0.28 ms | 1.5 ms | 0.64 | 625 MiB | `8.12.2`, 2027-01-01 |
+| NATS JetStream | 58 thousand/s | 0.19 ms | 1.2 ms | 0.23 ms | 1.7 ms | 0.86 | 107 MiB | `2.15.4`, 2027-01-01 |
+| Apache RocketMQ | 27 thousand/s (26 to 28) | 8.5 ms | 145 ms | 28 ms | 156 ms | 1.99 | 2791 MiB | `5.5.0`, 2027-01-01 |
 
 † The producers and workers used all of their CPUs, so the server can do more than this.
-
-‡ Deras and Apache Kafka were measured again later on 2027-01-01, by turns on the same machine and by the same rules, after queues in Deras got faster: this is Deras at commit `9a18e2c`. The runs before had Kafka at 485 thousand messages a second and Deras at 478 thousand, on the disk before the ack.
 
 <figure class="bench-figure">
 <div tabindex="0" role="region" aria-label="Chart">
@@ -1009,9 +1005,9 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <path d="M156.0 77.0L254.0 77.0" class="grid"/>
 <path d="M156.0 66.0L254.0 66.0" class="grid"/>
 <text x="151.0" y="70.0" class="tick end">800</text>
-<polyline class="line own more" points="156.0,104.7 161.2,104.6 166.3,104.6 171.5,104.6 176.6,104.7 181.8,81.7 186.9,80.9 192.1,79.3 197.2,83.2 202.4,82.3 207.6,83.0 212.7,81.3 217.9,77.7 223.0,83.1 228.2,84.3 233.3,82.6 238.5,83.5 243.6,80.2 248.8,80.9 253.9,82.6"><title>Deras, round 1, from 17:41:30 UTC</title></polyline>
-<polyline class="line own more" points="156.0,104.6 161.2,104.6 166.3,104.6 171.5,104.6 176.7,104.8 181.8,79.8 186.9,78.0 192.1,74.2 197.2,78.5 202.4,77.5 207.6,79.3 212.7,80.3 217.9,78.2 223.0,83.0 228.2,82.1 233.3,85.0 238.5,79.3 243.6,80.6 248.8,83.0 253.9,78.1"><title>Deras, round 2, from 17:47:08 UTC</title></polyline>
-<polyline class="line own" points="156.0,104.6 161.2,104.6 166.3,104.6 171.5,104.7 176.6,104.6 181.8,78.6 186.9,79.8 192.1,79.7 197.3,77.2 202.4,77.7 207.6,78.3 212.7,79.1 217.9,79.8 223.0,79.2 228.2,81.2 233.3,83.6 238.5,86.2 243.6,81.6 248.8,83.8 253.9,81.1"><title>Deras, round 3, from 17:52:34 UTC</title></polyline>
+<polyline class="line own more" points="156.0,104.6 161.2,104.6 166.3,104.6 171.5,104.6 176.6,104.6 181.8,78.3 186.9,80.4 192.1,83.1 197.2,88.9 202.4,82.6 207.6,82.7 212.7,83.3 217.9,83.4 223.0,81.1 228.2,79.8 233.3,81.3 238.5,79.9 243.6,81.2 248.8,86.6 253.9,83.8"><title>Deras, round 2, from 20:41:49 UTC</title></polyline>
+<polyline class="line own more" points="156.0,104.6 161.2,104.6 166.3,104.6 171.5,104.7 176.7,104.6 181.8,79.7 186.9,80.3 192.1,80.5 197.2,77.1 202.4,80.3 207.6,78.5 212.7,83.3 217.9,82.5 223.0,82.6 228.2,82.5 233.3,83.0 238.5,83.3 243.6,85.6 248.8,83.4 253.9,81.4"><title>Deras, round 3, from 20:50:03 UTC</title></polyline>
+<polyline class="line own" points="156.0,104.6 161.2,104.6 166.3,104.6 171.5,104.6 176.6,104.6 181.8,75.9 186.9,77.5 192.1,78.4 197.2,80.7 202.4,81.8 207.6,81.6 212.7,81.3 217.9,82.3 223.0,81.8 228.2,84.3 233.3,85.2 238.5,83.9 243.6,84.5 248.8,86.3 253.9,86.1"><title>Deras, round 1, from 20:22:18 UTC</title></polyline>
 <path class="window" d="M176.6 126.0H253.9V170.0H176.6z"/>
 <path d="M156.0 170.0L254.0 170.0" class="axis"/>
 <text x="151.0" y="174.0" class="tick end">0</text>
@@ -1077,9 +1073,9 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <path d="M296.0 88.0L394.0 88.0" class="grid"/>
 <path d="M296.0 66.0L394.0 66.0" class="grid"/>
 <text x="291.0" y="70.0" class="tick end">2</text>
-<polyline class="line own more" points="296.0,101.4 301.2,100.8 306.3,101.0 311.5,99.4 316.6,99.4 321.8,77.7 326.9,77.2 332.1,77.4 337.2,78.1 342.4,79.0 347.6,78.8 352.7,78.1 357.9,76.6 363.0,79.0 368.2,80.3 373.3,79.2 378.5,79.2 383.6,77.2 388.8,77.4 393.9,78.8"><title>Deras, round 1, from 17:41:30 UTC</title></polyline>
-<polyline class="line own more" points="296.0,100.5 301.2,100.5 306.3,101.0 311.5,101.2 316.7,101.1 321.8,77.1 326.9,77.0 332.1,77.0 337.2,78.1 342.4,76.6 347.6,78.1 352.7,78.4 357.9,77.2 363.0,80.5 368.2,79.4 373.3,82.3 378.5,77.7 383.6,78.1 388.8,79.8 393.9,78.1"><title>Deras, round 2, from 17:47:08 UTC</title></polyline>
-<polyline class="line own" points="296.0,101.0 301.2,100.5 306.3,101.0 311.5,101.0 316.6,100.4 321.8,78.4 326.9,79.9 332.1,78.3 337.3,77.5 342.4,77.2 347.6,78.1 352.7,78.1 357.9,77.7 363.0,77.7 368.2,80.0 373.3,80.5 378.5,82.5 383.6,79.0 388.8,81.6 393.9,80.9"><title>Deras, round 3, from 17:52:34 UTC</title></polyline>
+<polyline class="line own more" points="296.0,101.4 301.2,101.4 306.3,101.0 311.5,101.0 316.6,100.5 321.8,74.6 326.9,77.0 332.1,79.0 337.2,84.3 342.4,78.5 347.6,78.3 352.7,78.5 357.9,78.5 363.0,76.8 368.2,76.8 373.3,77.9 378.5,78.1 383.6,78.1 388.8,81.8 393.9,79.2"><title>Deras, round 2, from 20:41:49 UTC</title></polyline>
+<polyline class="line own more" points="296.0,101.6 301.2,101.4 306.3,100.5 311.5,101.2 316.7,100.6 321.8,76.1 326.9,76.1 332.1,76.8 337.2,76.5 342.4,77.2 347.6,77.2 352.7,80.7 357.9,78.1 363.0,78.5 368.2,79.9 373.3,79.6 378.5,79.6 383.6,81.2 388.8,80.5 393.9,79.4"><title>Deras, round 3, from 20:50:03 UTC</title></polyline>
+<polyline class="line own" points="296.0,101.6 301.2,102.5 306.3,101.9 311.5,102.1 316.6,101.9 321.8,75.7 326.9,77.0 332.1,76.5 337.2,76.8 342.4,78.1 347.6,77.2 352.7,74.8 357.9,78.6 363.0,77.0 368.2,79.7 373.3,80.5 378.5,77.3 383.6,80.5 388.8,82.3 393.9,80.3"><title>Deras, round 1, from 20:22:18 UTC</title></polyline>
 <path class="window" d="M316.6 126.0H393.9V170.0H316.6z"/>
 <path d="M296.0 170.0L394.0 170.0" class="axis"/>
 <text x="291.0" y="174.0" class="tick end">0</text>
@@ -1137,9 +1133,9 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <path d="M436.0 77.0L534.0 77.0" class="grid"/>
 <path d="M436.0 66.0L534.0 66.0" class="grid"/>
 <text x="431.0" y="70.0" class="tick end">4,000</text>
-<polyline class="line own more" points="436.0,96.9 441.2,95.8 446.3,94.7 451.5,93.6 456.6,92.4 461.8,91.2 466.9,91.2 472.1,91.1 477.2,91.1 482.4,91.1 487.6,91.0 492.7,91.0 497.9,91.0 503.0,91.0 508.2,91.0 513.3,91.0 518.5,91.0 523.6,91.0 528.8,91.0 533.9,91.0"><title>Deras, round 1, from 17:41:30 UTC</title></polyline>
-<polyline class="line own more" points="436.0,96.9 441.2,95.8 446.3,94.7 451.5,93.6 456.7,92.5 461.8,91.1 466.9,91.1 472.1,91.1 477.2,91.0 482.4,91.0 487.6,91.0 492.7,91.0 497.9,91.0 503.0,91.0 508.2,91.0 513.3,91.0 518.5,91.0 523.6,91.0 528.8,91.0 533.9,91.0"><title>Deras, round 2, from 17:47:08 UTC</title></polyline>
-<polyline class="line own" points="436.0,96.9 441.2,95.8 446.3,94.7 451.5,93.6 456.6,92.3 461.8,91.1 466.9,91.1 472.1,91.1 477.3,91.0 482.4,91.0 487.6,91.0 492.7,91.0 497.9,91.0 503.0,91.0 508.2,91.0 513.3,90.9 518.5,90.9 523.6,90.9 528.8,90.9 533.9,90.9"><title>Deras, round 3, from 17:52:34 UTC</title></polyline>
+<polyline class="line own more" points="436.0,106.9 441.2,106.9 446.3,106.9 451.5,106.9 456.6,106.9 461.8,103.2 466.9,100.7 472.1,100.5 477.2,100.4 482.4,98.5 487.6,98.1 492.7,98.1 497.9,98.2 503.0,98.2 508.2,98.4 513.3,98.5 518.5,98.5 523.6,98.6 528.8,98.6 533.9,98.4"><title>Deras, round 2, from 20:41:49 UTC</title></polyline>
+<polyline class="line own more" points="436.0,107.0 441.2,107.0 446.3,107.0 451.5,107.0 456.7,106.9 461.8,104.8 466.9,100.8 472.1,99.7 477.2,100.0 482.4,100.1 487.6,100.1 492.7,99.9 497.9,99.7 503.0,99.1 508.2,99.1 513.3,98.9 518.5,98.9 523.6,98.9 528.8,98.2 533.9,98.3"><title>Deras, round 3, from 20:50:03 UTC</title></polyline>
+<polyline class="line own" points="436.0,106.9 441.2,106.9 446.3,106.9 451.5,106.9 456.6,106.9 461.8,103.8 466.9,102.9 472.1,102.7 477.2,102.0 482.4,102.4 487.6,101.6 492.7,98.6 497.9,98.5 503.0,98.6 508.2,98.6 513.3,98.6 518.5,98.7 523.6,98.7 528.8,98.6 533.9,98.6"><title>Deras, round 1, from 20:22:18 UTC</title></polyline>
 <path class="window" d="M456.6 126.0H533.9V170.0H456.6z"/>
 <path d="M436.0 170.0L534.0 170.0" class="axis"/>
 <text x="431.0" y="174.0" class="tick end">0</text>
@@ -1207,9 +1203,9 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <path d="M576.0 77.0L674.0 77.0" class="grid"/>
 <path d="M576.0 66.0L674.0 66.0" class="grid"/>
 <text x="571.0" y="70.0" class="tick end">800</text>
-<polyline class="line own more" points="576.0,104.0 581.2,103.9 586.3,104.0 591.5,103.9 596.6,103.8 601.8,76.0 606.9,78.3 612.1,76.5 617.2,80.6 622.4,80.2 627.6,80.8 632.7,78.5 637.9,75.3 643.0,80.4 648.2,82.2 653.3,80.2 658.5,81.1 663.6,77.6 668.8,78.1 673.9,80.4"><title>Deras, round 1, from 17:41:30 UTC</title></polyline>
-<polyline class="line own more" points="576.0,104.1 581.2,103.9 586.3,104.0 591.5,104.0 596.7,104.0 601.8,74.0 606.9,75.0 612.1,71.1 617.2,75.9 622.4,74.7 627.6,76.5 632.7,77.6 637.9,75.6 643.0,80.5 648.2,79.9 653.3,82.6 658.5,76.6 663.6,77.8 668.8,80.5 673.9,75.6"><title>Deras, round 2, from 17:47:08 UTC</title></polyline>
-<polyline class="line own" points="576.0,104.1 581.2,103.9 586.3,104.0 591.5,104.0 596.6,103.6 601.8,72.8 606.9,77.2 612.1,76.9 617.3,74.4 622.4,74.9 627.6,75.5 632.7,76.3 637.9,77.4 643.0,76.5 648.2,78.7 653.3,81.4 658.5,83.9 663.6,79.0 668.8,81.2 673.9,79.0"><title>Deras, round 3, from 17:52:34 UTC</title></polyline>
+<polyline class="line own more" points="576.0,104.0 581.2,104.0 586.3,103.9 591.5,104.0 596.6,104.0 601.8,72.1 606.9,78.0 612.1,80.7 617.2,86.8 622.4,80.3 627.6,80.4 632.7,80.8 637.9,81.1 643.0,78.6 648.2,77.3 653.3,78.6 658.5,77.2 663.6,78.8 668.8,84.4 673.9,81.7"><title>Deras, round 2, from 20:41:49 UTC</title></polyline>
+<polyline class="line own more" points="576.0,103.9 581.2,104.0 586.3,103.9 591.5,104.0 596.7,103.7 601.8,73.8 606.9,77.9 612.1,77.9 617.2,74.3 622.4,77.8 627.6,75.9 632.7,81.0 637.9,80.0 643.0,80.0 648.2,80.1 653.3,80.7 658.5,81.1 663.6,83.2 668.8,81.1 673.9,79.1"><title>Deras, round 3, from 20:50:03 UTC</title></polyline>
+<polyline class="line own" points="576.0,104.0 581.2,104.0 586.3,104.0 591.5,104.0 596.6,104.0 601.8,69.8 606.9,74.4 612.1,75.6 617.2,78.1 622.4,79.1 627.6,79.1 632.7,78.8 637.9,80.0 643.0,79.1 648.2,81.9 653.3,83.1 658.5,81.6 663.6,81.9 668.8,84.6 673.9,84.0"><title>Deras, round 1, from 20:22:18 UTC</title></polyline>
 <path class="window" d="M596.6 126.0H673.9V170.0H596.6z"/>
 <path d="M576.0 170.0L674.0 170.0" class="axis"/>
 <text x="571.0" y="174.0" class="tick end">0</text>
@@ -1275,9 +1271,9 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <path d="M716.0 88.0L814.0 88.0" class="grid"/>
 <path d="M716.0 66.0L814.0 66.0" class="grid"/>
 <text x="711.0" y="70.0" class="tick end">2</text>
-<polyline class="line own more" points="716.0,99.0 721.2,97.9 726.3,98.3 731.5,96.1 736.6,95.5 741.8,71.7 746.9,70.2 752.1,70.4 757.2,71.3 762.4,71.1 767.6,70.0 772.7,70.2 777.9,71.3 783.0,72.2 788.2,73.3 793.3,73.2 798.5,72.8 803.6,70.9 808.8,71.3 813.9,71.3"><title>Deras, round 1, from 17:41:30 UTC</title></polyline>
-<polyline class="line own more" points="716.0,97.9 721.2,97.5 726.3,97.9 731.5,98.1 736.7,97.6 741.8,72.0 746.9,70.0 752.1,69.5 757.2,70.6 762.4,69.8 767.6,71.0 772.7,71.1 777.9,70.1 783.0,73.7 788.2,72.4 793.3,76.1 798.5,69.7 803.6,70.4 808.8,73.5 813.9,71.3"><title>Deras, round 2, from 17:47:08 UTC</title></polyline>
-<polyline class="line own" points="716.0,97.7 721.2,97.5 726.3,97.7 731.5,97.9 736.6,97.3 741.8,71.3 746.9,72.4 752.1,69.5 757.3,70.2 762.4,69.3 767.6,70.2 772.7,70.8 777.9,70.4 783.0,70.4 788.2,71.9 793.3,73.3 798.5,75.3 803.6,71.5 808.8,74.6 813.9,73.2"><title>Deras, round 3, from 17:52:34 UTC</title></polyline>
+<polyline class="line own more" points="716.0,97.9 721.2,97.7 726.3,97.5 731.5,97.0 736.6,97.0 741.8,69.5 746.9,70.6 752.1,71.7 757.2,78.8 762.4,73.9 767.6,73.0 772.7,70.8 777.9,71.1 783.0,70.4 788.2,70.6 793.3,70.2 798.5,71.3 803.6,71.7 808.8,75.5 813.9,73.3"><title>Deras, round 2, from 20:41:49 UTC</title></polyline>
+<polyline class="line own more" points="716.0,98.6 721.2,97.7 726.3,97.2 731.5,97.5 736.7,96.2 741.8,70.4 746.9,71.3 752.1,70.0 757.2,70.2 762.4,70.4 767.6,70.4 772.7,74.6 777.9,71.9 783.0,71.3 788.2,72.4 793.3,72.4 798.5,73.3 803.6,75.7 808.8,74.4 813.9,74.3"><title>Deras, round 3, from 20:50:03 UTC</title></polyline>
+<polyline class="line own" points="716.0,98.1 721.2,99.9 726.3,99.0 731.5,99.2 736.6,99.0 741.8,70.2 746.9,69.8 752.1,69.5 757.2,70.0 762.4,71.2 767.6,71.3 772.7,69.9 777.9,71.3 783.0,69.9 788.2,73.9 793.3,73.7 798.5,69.6 803.6,73.2 808.8,76.3 813.9,72.8"><title>Deras, round 1, from 20:22:18 UTC</title></polyline>
 <path class="window" d="M736.6 126.0H813.9V170.0H736.6z"/>
 <path d="M716.0 170.0L814.0 170.0" class="axis"/>
 <text x="711.0" y="174.0" class="tick end">0</text>
@@ -1326,7 +1322,7 @@ A quorum queue of RabbitMQ always syncs first, so it is not in this table.
 <text x="716.0" y="426.0" class="tick">0 s</text>
 <text x="814.0" y="426.0" class="tick end">19 s</text>
 <text x="0.0" y="80.0" class="strip">Deras</text>
-<text x="0.0" y="96.0" class="unit">17:41, 17:47, 17:52</text>
+<text x="0.0" y="96.0" class="unit">20:22, 20:41, 20:50</text>
 <text x="0.0" y="140.0" class="strip">Apache Kafka</text>
 <text x="0.0" y="156.0" class="unit">17:42, 17:48, 17:53</text>
 <text x="0.0" y="200.0" class="strip">Apache Pulsar</text>
@@ -1357,11 +1353,11 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <path d="M169.2 73.0L169.2 81.0" class="range"/>
 <text x="179.2" y="82.0" class="value">1.5 ms</text>
 <text x="136.0" y="112.0" class="name own">Deras</text>
-<path class="bar own" d="M148 98.0h5.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-5.3z"><title>Deras: 3.0 ms (runs from 2.0 ms to 3.9 ms)</title></path>
-<path d="M153.5 107.0L158.9 107.0" class="range"/>
-<path d="M153.5 103.0L153.5 111.0" class="range"/>
-<path d="M158.9 103.0L158.9 111.0" class="range"/>
-<text x="168.9" y="112.0" class="value">3.0 ms</text>
+<path class="bar own" d="M148 98.0h2.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-2.5z"><title>Deras: 2.0 ms (runs from 1.7 ms to 5.1 ms)</title></path>
+<path d="M152.7 107.0L161.9 107.0" class="range"/>
+<path d="M152.7 103.0L152.7 111.0" class="range"/>
+<path d="M161.9 103.0L161.9 111.0" class="range"/>
+<text x="171.9" y="112.0" class="value">2.0 ms</text>
 <text x="136.0" y="142.0" class="name">Apache Pulsar</text>
 <path class="bar" d="M148 128.0h15.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-15.2z"><title>Apache Pulsar: 6.6 ms (runs from 6.0 ms to 7.9 ms)</title></path>
 <path d="M164.5 137.0L169.8 137.0" class="range"/>
@@ -1409,11 +1405,11 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <path d="M362.4 103.0L362.4 111.0" class="range"/>
 <text x="372.4" y="112.0" class="value">0.86</text>
 <text x="136.0" y="142.0" class="name own">Deras</text>
-<path class="bar own" d="M148 128.0h214.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-214.2z"><title>Deras: 0.90 (runs from 0.88 to 0.93)</title></path>
-<path d="M361.0 137.0L372.9 137.0" class="range"/>
-<path d="M361.0 133.0L361.0 141.0" class="range"/>
-<path d="M372.9 133.0L372.9 141.0" class="range"/>
-<text x="382.9" y="142.0" class="value">0.90</text>
+<path class="bar own" d="M148 128.0h219.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-219.7z"><title>Deras: 0.92 (runs from 0.89 to 0.98)</title></path>
+<path d="M363.4 137.0L385.5 137.0" class="range"/>
+<path d="M363.4 133.0L363.4 141.0" class="range"/>
+<path d="M385.5 133.0L385.5 141.0" class="range"/>
+<text x="395.5" y="142.0" class="value">0.92</text>
 <text x="136.0" y="172.0" class="name">Apache Kafka</text>
 <path class="bar" d="M148 158.0h453.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-453.2z"><title>Apache Kafka: 1.88 (runs from 1.86 to 1.93)</title></path>
 <path d="M598.8 167.0L616.1 167.0" class="range"/>
@@ -1437,38 +1433,41 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <svg class="chart" viewBox="0 0 820 220" role="img" aria-label="Messages a second for each CPU the server used, at full speed">
 <text x="0.0" y="16.0" class="title">Messages a second for each CPU the server used, at full speed</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h477.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-477.3z"><title>Deras: 385 thousand (runs from 358 thousand to 386 thousand)</title></path>
-<path d="M595.7 47.0L630.0 47.0" class="range"/>
-<path d="M595.7 43.0L595.7 51.0" class="range"/>
+<path class="bar own" d="M148 38.0h465.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-465.7z"><title>Deras: 353 thousand (runs from 353 thousand to 363 thousand)</title></path>
+<path d="M616.4 47.0L630.0 47.0" class="range"/>
+<path d="M616.4 43.0L616.4 51.0" class="range"/>
 <path d="M630.0 43.0L630.0 51.0" class="range"/>
-<text x="640.0" y="52.0" class="value">385 thousand</text>
+<text x="640.0" y="52.0" class="value">353 thousand</text>
 <text x="136.0" y="82.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 68.0h333.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-333.4z"><title>Apache Kafka: 269 thousand (runs from 240 thousand to 281 thousand)</title></path>
-<path d="M448.0 77.0L499.5 77.0" class="range"/>
-<path d="M448.0 73.0L448.0 81.0" class="range"/>
-<path d="M499.5 73.0L499.5 81.0" class="range"/>
-<text x="509.5" y="82.0" class="value">269 thousand</text>
+<path class="bar" d="M148 68.0h354.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-354.4z"><title>Apache Kafka: 269 thousand (runs from 240 thousand to 281 thousand)</title></path>
+<path d="M466.7 77.0L521.4 77.0" class="range"/>
+<path d="M466.7 73.0L466.7 81.0" class="range"/>
+<path d="M521.4 73.0L521.4 81.0" class="range"/>
+<text x="531.4" y="82.0" class="value">269 thousand</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h117.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-117.5z"><title>Apache Pulsar: 97 thousand (runs from 94 thousand to 102 thousand)</title></path>
-<path d="M265.0 107.0L275.1 107.0" class="range"/>
-<path d="M265.0 103.0L265.0 111.0" class="range"/>
-<path d="M275.1 103.0L275.1 111.0" class="range"/>
-<text x="285.1" y="112.0" class="value">97 thousand</text>
+<path class="bar" d="M148 98.0h125.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-125.1z"><title>Apache Pulsar: 97 thousand (runs from 94 thousand to 102 thousand)</title></path>
+<path d="M272.3 107.0L283.0 107.0" class="range"/>
+<path d="M272.3 103.0L272.3 111.0" class="range"/>
+<path d="M283.0 103.0L283.0 111.0" class="range"/>
+<text x="293.0" y="112.0" class="value">97 thousand</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h116.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-116.0z"><title>Redis Streams: 95 thousand (runs from 89 thousand to 103 thousand)</title></path>
-<path d="M258.8 137.0L276.2 137.0" class="range"/>
-<path d="M258.8 133.0L258.8 141.0" class="range"/>
-<path d="M276.2 133.0L276.2 141.0" class="range"/>
-<text x="286.2" y="142.0" class="value">95 thousand</text>
+<path class="bar" d="M148 128.0h123.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-123.4z"><title>Redis Streams: 95 thousand (runs from 89 thousand to 103 thousand)</title></path>
+<path d="M265.7 137.0L284.2 137.0" class="range"/>
+<path d="M265.7 133.0L265.7 141.0" class="range"/>
+<path d="M284.2 133.0L284.2 141.0" class="range"/>
+<text x="294.2" y="142.0" class="value">95 thousand</text>
 <text x="136.0" y="172.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 158.0h44.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-44.9z"><title>NATS JetStream: 38 thousand (runs from 38 thousand to 39 thousand)</title></path>
-<path d="M194.9 167.0L196.7 167.0" class="range"/>
-<path d="M194.9 163.0L194.9 171.0" class="range"/>
-<path d="M196.7 163.0L196.7 171.0" class="range"/>
-<text x="206.7" y="172.0" class="value">38 thousand</text>
+<path class="bar" d="M148 158.0h47.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-47.9z"><title>NATS JetStream: 38 thousand (runs from 38 thousand to 39 thousand)</title></path>
+<path d="M197.8 167.0L199.7 167.0" class="range"/>
+<path d="M197.8 163.0L197.8 171.0" class="range"/>
+<path d="M199.7 163.0L199.7 171.0" class="range"/>
+<text x="209.7" y="172.0" class="value">38 thousand</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
-<path class="bar" d="M148 188.0h13.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-13.9z"><title>Apache RocketMQ: 14 thousand (runs from 13 thousand to 14 thousand)</title></path>
-<text x="175.3" y="202.0" class="value">14 thousand</text>
+<path class="bar" d="M148 188.0h14.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-14.9z"><title>Apache RocketMQ: 14 thousand (runs from 13 thousand to 14 thousand)</title></path>
+<path d="M165.4 197.0L166.4 197.0" class="range"/>
+<path d="M165.4 193.0L165.4 201.0" class="range"/>
+<path d="M166.4 193.0L166.4 201.0" class="range"/>
+<text x="176.4" y="202.0" class="value">14 thousand</text>
 <path d="M148.0 32.0L148.0 212.0" class="axis"/>
 </svg>
 </div>
@@ -1491,18 +1490,18 @@ Each line is a round, the middle one drawn strongly, and below each name is when
 <path d="M239.4 73.0L239.4 81.0" class="range"/>
 <path d="M331.2 73.0L331.2 81.0" class="range"/>
 <text x="341.2" y="82.0" class="value">625 MiB</text>
-<text x="136.0" y="112.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 98.0h166.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-166.4z"><title>Apache Kafka: 1,153 MiB (runs from 1,151 MiB to 1,159 MiB)</title></path>
-<path d="M317.1 107.0L318.3 107.0" class="range"/>
-<path d="M317.1 103.0L317.1 111.0" class="range"/>
-<path d="M318.3 103.0L318.3 111.0" class="range"/>
-<text x="328.3" y="112.0" class="value">1,153 MiB</text>
-<text x="136.0" y="142.0" class="name own">Deras</text>
-<path class="bar own" d="M148 128.0h250.6a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-250.6z"><title>Deras: 1,726 MiB (runs from 1,723 MiB to 1,735 MiB)</title></path>
-<path d="M401.1 137.0L402.9 137.0" class="range"/>
-<path d="M401.1 133.0L401.1 141.0" class="range"/>
-<path d="M402.9 133.0L402.9 141.0" class="range"/>
-<text x="412.9" y="142.0" class="value">1,726 MiB</text>
+<text x="136.0" y="112.0" class="name own">Deras</text>
+<path class="bar own" d="M148 98.0h151.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-151.8z"><title>Deras: 1,054 MiB (runs from 1,037 MiB to 1,065 MiB)</title></path>
+<path d="M300.3 107.0L304.5 107.0" class="range"/>
+<path d="M300.3 103.0L300.3 111.0" class="range"/>
+<path d="M304.5 103.0L304.5 111.0" class="range"/>
+<text x="314.5" y="112.0" class="value">1,054 MiB</text>
+<text x="136.0" y="142.0" class="name">Apache Kafka</text>
+<path class="bar" d="M148 128.0h166.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-166.4z"><title>Apache Kafka: 1,153 MiB (runs from 1,151 MiB to 1,159 MiB)</title></path>
+<path d="M317.1 137.0L318.3 137.0" class="range"/>
+<path d="M317.1 133.0L317.1 141.0" class="range"/>
+<path d="M318.3 133.0L318.3 141.0" class="range"/>
+<text x="328.3" y="142.0" class="value">1,153 MiB</text>
 <text x="136.0" y="172.0" class="name">Apache RocketMQ</text>
 <path class="bar" d="M148 158.0h407.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-407.0z"><title>Apache RocketMQ: 2,791 MiB (runs from 2,756 MiB to 2,803 MiB)</title></path>
 <path d="M552.9 167.0L559.8 167.0" class="range"/>
@@ -1553,15 +1552,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="227.9" cy="151.2" r="3"/>
 <circle class="line rival" cx="252.5" cy="135.5" r="3"/>
 <circle class="line rival" cx="270.0" cy="115.1" r="3"/>
-<polyline class="line own" points="46.0,214.3 101.6,206.7 143.7,202.8 185.8,195.9 210.4,158.4 227.9,193.6 252.5,156.9 270.0,145.7"><title>Deras</title></polyline>
-<circle class="line own" cx="46.0" cy="214.3" r="3"/>
-<circle class="line own" cx="101.6" cy="206.7" r="3"/>
-<circle class="line own" cx="143.7" cy="202.8" r="3"/>
-<circle class="line own" cx="185.8" cy="195.9" r="3"/>
-<circle class="line own" cx="210.4" cy="158.4" r="3"/>
-<circle class="line own" cx="227.9" cy="193.6" r="3"/>
-<circle class="line own" cx="252.5" cy="156.9" r="3"/>
-<circle class="line own" cx="270.0" cy="145.7" r="3"/>
+<polyline class="line own" points="46.0,202.6 101.6,186.6 143.7,194.4 185.8,196.7 210.4,194.9 227.9,156.8 252.5,164.4 270.0,143.3"><title>Deras</title></polyline>
+<circle class="line own" cx="46.0" cy="202.6" r="3"/>
+<circle class="line own" cx="101.6" cy="186.6" r="3"/>
+<circle class="line own" cx="143.7" cy="194.4" r="3"/>
+<circle class="line own" cx="185.8" cy="196.7" r="3"/>
+<circle class="line own" cx="210.4" cy="194.9" r="3"/>
+<circle class="line own" cx="227.9" cy="156.8" r="3"/>
+<circle class="line own" cx="252.5" cy="164.4" r="3"/>
+<circle class="line own" cx="270.0" cy="143.3" r="3"/>
 <text x="318.0" y="62.0" class="strip">NATS JetStream</text>
 <path d="M318.0 220.0L542.0 220.0" class="axis"/>
 <text x="313.0" y="224.0" class="tick end">1</text>
@@ -1581,15 +1580,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="318.0" cy="204.5" r="3"/>
 <circle class="line rival" cx="373.6" cy="183.5" r="3"/>
 <circle class="line rival" cx="415.7" cy="161.9" r="3"/>
-<polyline class="line own" points="318.0,214.3 373.6,206.7 415.7,202.8 457.8,195.9 482.4,158.4 499.9,193.6 524.5,156.9 542.0,145.7"><title>Deras</title></polyline>
-<circle class="line own" cx="318.0" cy="214.3" r="3"/>
-<circle class="line own" cx="373.6" cy="206.7" r="3"/>
-<circle class="line own" cx="415.7" cy="202.8" r="3"/>
-<circle class="line own" cx="457.8" cy="195.9" r="3"/>
-<circle class="line own" cx="482.4" cy="158.4" r="3"/>
-<circle class="line own" cx="499.9" cy="193.6" r="3"/>
-<circle class="line own" cx="524.5" cy="156.9" r="3"/>
-<circle class="line own" cx="542.0" cy="145.7" r="3"/>
+<polyline class="line own" points="318.0,202.6 373.6,186.6 415.7,194.4 457.8,196.7 482.4,194.9 499.9,156.8 524.5,164.4 542.0,143.3"><title>Deras</title></polyline>
+<circle class="line own" cx="318.0" cy="202.6" r="3"/>
+<circle class="line own" cx="373.6" cy="186.6" r="3"/>
+<circle class="line own" cx="415.7" cy="194.4" r="3"/>
+<circle class="line own" cx="457.8" cy="196.7" r="3"/>
+<circle class="line own" cx="482.4" cy="194.9" r="3"/>
+<circle class="line own" cx="499.9" cy="156.8" r="3"/>
+<circle class="line own" cx="524.5" cy="164.4" r="3"/>
+<circle class="line own" cx="542.0" cy="143.3" r="3"/>
 <text x="590.0" y="62.0" class="strip">Apache Pulsar</text>
 <path d="M590.0 220.0L814.0 220.0" class="axis"/>
 <text x="585.0" y="224.0" class="tick end">1</text>
@@ -1610,15 +1609,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="645.6" cy="158.5" r="3"/>
 <circle class="line rival" cx="687.7" cy="157.4" r="3"/>
 <circle class="line rival" cx="729.8" cy="142.6" r="3"/>
-<polyline class="line own" points="590.0,214.3 645.6,206.7 687.7,202.8 729.8,195.9 754.4,158.4 771.9,193.6 796.5,156.9 814.0,145.7"><title>Deras</title></polyline>
-<circle class="line own" cx="590.0" cy="214.3" r="3"/>
-<circle class="line own" cx="645.6" cy="206.7" r="3"/>
-<circle class="line own" cx="687.7" cy="202.8" r="3"/>
-<circle class="line own" cx="729.8" cy="195.9" r="3"/>
-<circle class="line own" cx="754.4" cy="158.4" r="3"/>
-<circle class="line own" cx="771.9" cy="193.6" r="3"/>
-<circle class="line own" cx="796.5" cy="156.9" r="3"/>
-<circle class="line own" cx="814.0" cy="145.7" r="3"/>
+<polyline class="line own" points="590.0,202.6 645.6,186.6 687.7,194.4 729.8,196.7 754.4,194.9 771.9,156.8 796.5,164.4 814.0,143.3"><title>Deras</title></polyline>
+<circle class="line own" cx="590.0" cy="202.6" r="3"/>
+<circle class="line own" cx="645.6" cy="186.6" r="3"/>
+<circle class="line own" cx="687.7" cy="194.4" r="3"/>
+<circle class="line own" cx="729.8" cy="196.7" r="3"/>
+<circle class="line own" cx="754.4" cy="194.9" r="3"/>
+<circle class="line own" cx="771.9" cy="156.8" r="3"/>
+<circle class="line own" cx="796.5" cy="164.4" r="3"/>
+<circle class="line own" cx="814.0" cy="143.3" r="3"/>
 <text x="46.0" y="270.0" class="strip">Apache RocketMQ</text>
 <path d="M46.0 428.0L270.0 428.0" class="axis"/>
 <text x="41.0" y="432.0" class="tick end">1</text>
@@ -1635,15 +1634,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <text x="252.5" y="444.0" class="tick center">300k</text>
 <path d="M46.0 278.0L46.0 428.0" class="limit"/>
 <polyline class="line rival" points=""><title>Apache RocketMQ</title></polyline>
-<polyline class="line own" points="46.0,422.3 101.6,414.7 143.7,410.8 185.8,403.9 210.4,366.4 227.9,401.6 252.5,364.9 270.0,353.7"><title>Deras</title></polyline>
-<circle class="line own" cx="46.0" cy="422.3" r="3"/>
-<circle class="line own" cx="101.6" cy="414.7" r="3"/>
-<circle class="line own" cx="143.7" cy="410.8" r="3"/>
-<circle class="line own" cx="185.8" cy="403.9" r="3"/>
-<circle class="line own" cx="210.4" cy="366.4" r="3"/>
-<circle class="line own" cx="227.9" cy="401.6" r="3"/>
-<circle class="line own" cx="252.5" cy="364.9" r="3"/>
-<circle class="line own" cx="270.0" cy="353.7" r="3"/>
+<polyline class="line own" points="46.0,410.6 101.6,394.6 143.7,402.4 185.8,404.7 210.4,402.9 227.9,364.8 252.5,372.4 270.0,351.3"><title>Deras</title></polyline>
+<circle class="line own" cx="46.0" cy="410.6" r="3"/>
+<circle class="line own" cx="101.6" cy="394.6" r="3"/>
+<circle class="line own" cx="143.7" cy="402.4" r="3"/>
+<circle class="line own" cx="185.8" cy="404.7" r="3"/>
+<circle class="line own" cx="210.4" cy="402.9" r="3"/>
+<circle class="line own" cx="227.9" cy="364.8" r="3"/>
+<circle class="line own" cx="252.5" cy="372.4" r="3"/>
+<circle class="line own" cx="270.0" cy="351.3" r="3"/>
 <text x="318.0" y="270.0" class="strip">Redis Streams</text>
 <path d="M318.0 428.0L542.0 428.0" class="axis"/>
 <text x="313.0" y="432.0" class="tick end">1</text>
@@ -1664,15 +1663,15 @@ One server after the other gets 10,000 messages a second, then more every 10 sec
 <circle class="line rival" cx="373.6" cy="402.6" r="3"/>
 <circle class="line rival" cx="415.7" cy="389.2" r="3"/>
 <circle class="line rival" cx="457.8" cy="302.7" r="3"/>
-<polyline class="line own" points="318.0,422.3 373.6,414.7 415.7,410.8 457.8,403.9 482.4,366.4 499.9,401.6 524.5,364.9 542.0,353.7"><title>Deras</title></polyline>
-<circle class="line own" cx="318.0" cy="422.3" r="3"/>
-<circle class="line own" cx="373.6" cy="414.7" r="3"/>
-<circle class="line own" cx="415.7" cy="410.8" r="3"/>
-<circle class="line own" cx="457.8" cy="403.9" r="3"/>
-<circle class="line own" cx="482.4" cy="366.4" r="3"/>
-<circle class="line own" cx="499.9" cy="401.6" r="3"/>
-<circle class="line own" cx="524.5" cy="364.9" r="3"/>
-<circle class="line own" cx="542.0" cy="353.7" r="3"/>
+<polyline class="line own" points="318.0,410.6 373.6,394.6 415.7,402.4 457.8,404.7 482.4,402.9 499.9,364.8 524.5,372.4 542.0,351.3"><title>Deras</title></polyline>
+<circle class="line own" cx="318.0" cy="410.6" r="3"/>
+<circle class="line own" cx="373.6" cy="394.6" r="3"/>
+<circle class="line own" cx="415.7" cy="402.4" r="3"/>
+<circle class="line own" cx="457.8" cy="404.7" r="3"/>
+<circle class="line own" cx="482.4" cy="402.9" r="3"/>
+<circle class="line own" cx="499.9" cy="364.8" r="3"/>
+<circle class="line own" cx="524.5" cy="372.4" r="3"/>
+<circle class="line own" cx="542.0" cy="351.3" r="3"/>
 </svg>
 </div>
 </figure>
@@ -1687,20 +1686,20 @@ Producers send up to 2 million messages of 1 KiB, or as many as they can in a mi
 <svg class="chart" viewBox="0 0 820 220" role="img" aria-label="Messages of a backlog read in a second">
 <text x="0.0" y="16.0" class="title">Messages of a backlog read in a second</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h479.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-479.0z"><title>Deras: 829 thousand/s (runs from 829 thousand/s to 829 thousand/s)</title></path>
-<text x="640.0" y="52.0" class="value">829 thousand/s</text>
+<path class="bar own" d="M148 38.0h479.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-479.0z"><title>Deras: 637 thousand/s (runs from 637 thousand/s to 637 thousand/s)</title></path>
+<text x="640.0" y="52.0" class="value">637 thousand/s</text>
 <text x="136.0" y="82.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 68.0h120.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-120.1z"><title>Apache Kafka: 212 thousand/s (runs from 212 thousand/s to 212 thousand/s)</title></path>
-<text x="281.1" y="82.0" class="value">212 thousand/s</text>
+<path class="bar" d="M148 68.0h157.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-157.1z"><title>Apache Kafka: 212 thousand/s (runs from 212 thousand/s to 212 thousand/s)</title></path>
+<text x="318.1" y="82.0" class="value">212 thousand/s</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h71.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-71.4z"><title>Apache Pulsar: 128 thousand/s (runs from 128 thousand/s to 128 thousand/s)</title></path>
-<text x="232.4" y="112.0" class="value">128 thousand/s</text>
+<path class="bar" d="M148 98.0h93.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-93.8z"><title>Apache Pulsar: 128 thousand/s (runs from 128 thousand/s to 128 thousand/s)</title></path>
+<text x="254.8" y="112.0" class="value">128 thousand/s</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h54.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-54.2z"><title>Redis Streams: 98 thousand/s (runs from 98 thousand/s to 98 thousand/s)</title></path>
-<text x="215.2" y="142.0" class="value">98 thousand/s</text>
+<path class="bar" d="M148 128.0h71.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-71.4z"><title>Redis Streams: 98 thousand/s (runs from 98 thousand/s to 98 thousand/s)</title></path>
+<text x="232.4" y="142.0" class="value">98 thousand/s</text>
 <text x="136.0" y="172.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 158.0h37.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-37.2z"><title>NATS JetStream: 69 thousand/s (runs from 69 thousand/s to 69 thousand/s)</title></path>
-<text x="198.2" y="172.0" class="value">69 thousand/s</text>
+<path class="bar" d="M148 158.0h49.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-49.3z"><title>NATS JetStream: 69 thousand/s (runs from 69 thousand/s to 69 thousand/s)</title></path>
+<text x="210.3" y="172.0" class="value">69 thousand/s</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
 <text x="150.0" y="202.0" class="none">did not catch up in 2 minutes</text>
 <path d="M148.0 32.0L148.0 212.0" class="axis"/>
@@ -1710,7 +1709,7 @@ Producers send up to 2 million messages of 1 KiB, or as many as they can in a mi
 
 | System | Waiting | Caught up after | Ack p99 before | Ack p99 meanwhile |
 | --- | --- | --- | --- | --- |
-| Deras | 2.03 million | 2.5 s | 22 ms | 28 ms |
+| Deras | 2.03 million | 3.2 s | 22 ms | 51 ms |
 | Apache Kafka | 2.03 million | 9.8 s | 12 ms | 39 ms |
 | NATS JetStream | 2.03 million | 31.6 s | 0.65 ms | 52 ms |
 | Apache Pulsar | 2.03 million | 16.5 s | 33 ms | 2179 ms |
@@ -1752,7 +1751,7 @@ Most of the time of Kafka is a lease. After a kill, its controller takes the bro
 
 | System | Acknowledges again after | Consumers read again after | Acknowledged | Lost | Came twice |
 | --- | --- | --- | --- | --- | --- |
-| Deras | 0.3 s | 0.3 s | 100854 | 0 | 5 |
+| Deras | 0.3 s | 0.3 s | 100751 | 0 | 5 |
 | Apache Kafka | 14.5 s | 13.9 s | 100049 | 0 | 169 |
 | NATS JetStream | 0.2 s | 0.2 s | 100141 | 0 | 10 |
 | Apache Pulsar | 12.5 s | 11.4 s | 100149 | 0 | 4403 |
@@ -1763,9 +1762,8 @@ Most of the time of Kafka is a lease. After a kill, its controller takes the bro
 
 On the disk before the ack:
 
-- **At a worker p99:** Redis Streams and RabbitMQ.
 - **CPUs:** Apache Pulsar, Redis Streams and NATS JetStream.
-- **Memory:** Apache Kafka, Redis Streams, RabbitMQ and NATS JetStream.
+- **Memory:** Redis Streams, RabbitMQ and NATS JetStream.
 
 Acknowledged before it is on the disk:
 
@@ -1774,7 +1772,7 @@ Acknowledged before it is on the disk:
 - **At a worker p50:** Redis Streams and NATS JetStream.
 - **At a worker p99:** Redis Streams and NATS JetStream.
 - **CPUs:** Apache Pulsar, Redis Streams and NATS JetStream.
-- **Memory:** Apache Kafka, Redis Streams and NATS JetStream.
+- **Memory:** Redis Streams and NATS JetStream.
 
 ## Messages that came twice, or not at all
 
@@ -1827,7 +1825,7 @@ Three systems of that comparison are missing here. Redpanda has no queues in the
 
 - **Nothing about clusters.** Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. That comparison comes with replication, in M4.
 - **Clients differ,** and with 64 workers on two CPUs they weigh much. Kafka's share consumer in librdkafka is a preview, and the client for RocketMQ was written for this.
-- **Deras** writes past the page cache and keeps the newest messages itself. The builds measured here fill the room for them, 1.5 GiB of the 8 GiB a server gets, and then keep it. So their memory climbs until it is full, however close the consumers are. Newer builds [keep what consumers have yet to read](@/docs/how-it-works/storage.md): with 100,000 messages a second they stayed below 230 MiB for two minutes, where the builds before took 1.6 GiB.
+- **Deras** writes past the page cache and holds the newest messages itself: what its consumers [have yet to read](@/docs/how-it-works/storage.md), and 64 MiB for each shard in any case. So its memory climbs while consumers fall behind, as they do when producers send all they can, and is flat while they keep up. It is at most a quarter of what the server gets (`storage.cache_bytes`).
 - **Nothing about failures.** Every worker finishes what it takes. What Deras does with messages that are handed back is in its [own results](@/docs/how-it-works/benchmarks.md).
 - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).
 

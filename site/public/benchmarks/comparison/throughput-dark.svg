@@ -33,49 +33,49 @@
 <rect x="-20" y="-20" width="860" height="320" rx="16" fill="#0b2036"/>
 <text x="0.0" y="16.0" class="title">Throughput with 1 KiB messages, on the disk before the ack</text>
 <text x="136.0" y="52.0" class="name own">Deras</text>
-<path class="bar own" d="M148 38.0h448.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-448.3z"><title>Deras: 851 MB/s (runs from 851 MB/s to 909 MB/s)</title></path>
-<path d="M599.1 47.0L630.0 47.0" class="range"/>
-<path d="M599.1 43.0L599.1 51.0" class="range"/>
+<path class="bar own" d="M148 38.0h478.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-478.8z"><title>Deras: 828 MB/s (runs from 772 MB/s to 829 MB/s)</title></path>
+<path d="M596.9 47.0L630.0 47.0" class="range"/>
+<path d="M596.9 43.0L596.9 51.0" class="range"/>
 <path d="M630.0 43.0L630.0 51.0" class="range"/>
-<text x="640.0" y="52.0" class="value">851 MB/s</text>
+<text x="640.0" y="52.0" class="value">828 MB/s</text>
 <text x="136.0" y="82.0" class="name">Apache Iggy</text>
-<path class="bar" d="M148 68.0h376.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-376.1z"><title>Apache Iggy: 715 MB/s (runs from 683 MB/s to 800 MB/s)</title></path>
-<path d="M510.2 77.0L572.5 77.0" class="range"/>
-<path d="M510.2 73.0L510.2 81.0" class="range"/>
-<path d="M572.5 73.0L572.5 81.0" class="range"/>
-<text x="582.5" y="82.0" class="value">715 MB/s</text>
+<path class="bar" d="M148 68.0h412.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-412.8z"><title>Apache Iggy: 715 MB/s (runs from 683 MB/s to 800 MB/s)</title></path>
+<path d="M545.2 77.0L613.6 77.0" class="range"/>
+<path d="M545.2 73.0L545.2 81.0" class="range"/>
+<path d="M613.6 73.0L613.6 81.0" class="range"/>
+<text x="623.6" y="82.0" class="value">715 MB/s</text>
 <text x="136.0" y="112.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 98.0h354.7a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-354.7z"><title>Apache Kafka: 675 MB/s † (runs from 595 MB/s to 687 MB/s)</title></path>
-<path d="M463.6 107.0L512.1 107.0" class="range"/>
-<path d="M463.6 103.0L463.6 111.0" class="range"/>
-<path d="M512.1 103.0L512.1 111.0" class="range"/>
-<text x="522.1" y="112.0" class="value">675 MB/s †</text>
+<path class="bar" d="M148 98.0h389.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-389.4z"><title>Apache Kafka: 675 MB/s † (runs from 595 MB/s to 687 MB/s)</title></path>
+<path d="M494.1 107.0L547.4 107.0" class="range"/>
+<path d="M494.1 103.0L494.1 111.0" class="range"/>
+<path d="M547.4 103.0L547.4 111.0" class="range"/>
+<text x="557.4" y="112.0" class="value">675 MB/s †</text>
 <text x="136.0" y="142.0" class="name">Redpanda</text>
-<path class="bar" d="M148 128.0h343.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-343.4z"><title>Redpanda: 653 MB/s † (runs from 579 MB/s to 664 MB/s)</title></path>
-<path d="M454.9 137.0L500.1 137.0" class="range"/>
-<path d="M454.9 133.0L454.9 141.0" class="range"/>
-<path d="M500.1 133.0L500.1 141.0" class="range"/>
-<text x="510.1" y="142.0" class="value">653 MB/s †</text>
+<path class="bar" d="M148 128.0h376.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-376.9z"><title>Redpanda: 653 MB/s † (runs from 579 MB/s to 664 MB/s)</title></path>
+<path d="M484.6 137.0L534.2 137.0" class="range"/>
+<path d="M484.6 133.0L484.6 141.0" class="range"/>
+<path d="M534.2 133.0L534.2 141.0" class="range"/>
+<text x="544.2" y="142.0" class="value">653 MB/s †</text>
 <text x="136.0" y="172.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 158.0h71.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-71.4z"><title>Apache Pulsar: 140 MB/s † (runs from 139 MB/s to 147 MB/s)</title></path>
-<path d="M221.5 167.0L226.1 167.0" class="range"/>
-<path d="M221.5 163.0L221.5 171.0" class="range"/>
-<path d="M226.1 163.0L226.1 171.0" class="range"/>
-<text x="236.1" y="172.0" class="value">140 MB/s †</text>
+<path class="bar" d="M148 158.0h78.6a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-78.6z"><title>Apache Pulsar: 140 MB/s † (runs from 139 MB/s to 147 MB/s)</title></path>
+<path d="M228.6 167.0L233.6 167.0" class="range"/>
+<path d="M228.6 163.0L228.6 171.0" class="range"/>
+<path d="M233.6 163.0L233.6 171.0" class="range"/>
+<text x="243.6" y="172.0" class="value">140 MB/s †</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
-<path class="bar" d="M148 188.0h56.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-56.3z"><title>Apache RocketMQ: 112 MB/s (runs from 106 MB/s to 123 MB/s)</title></path>
-<path d="M204.5 197.0L213.2 197.0" class="range"/>
-<path d="M204.5 193.0L204.5 201.0" class="range"/>
-<path d="M213.2 193.0L213.2 201.0" class="range"/>
-<text x="223.2" y="202.0" class="value">112 MB/s</text>
+<path class="bar" d="M148 188.0h62.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-62.0z"><title>Apache RocketMQ: 112 MB/s (runs from 106 MB/s to 123 MB/s)</title></path>
+<path d="M209.9 197.0L219.6 197.0" class="range"/>
+<path d="M209.9 193.0L209.9 201.0" class="range"/>
+<path d="M219.6 193.0L219.6 201.0" class="range"/>
+<text x="229.6" y="202.0" class="value">112 MB/s</text>
 <text x="136.0" y="232.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 218.0h49.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-49.9z"><title>Redis Streams: 100 MB/s (runs from 88 MB/s to 111 MB/s)</title></path>
-<path d="M194.7 227.0L206.9 227.0" class="range"/>
-<path d="M194.7 223.0L194.7 231.0" class="range"/>
-<path d="M206.9 223.0L206.9 231.0" class="range"/>
-<text x="216.9" y="232.0" class="value">100 MB/s</text>
+<path class="bar" d="M148 218.0h55.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-55.0z"><title>Redis Streams: 100 MB/s (runs from 88 MB/s to 111 MB/s)</title></path>
+<path d="M199.2 227.0L212.6 227.0" class="range"/>
+<path d="M199.2 223.0L199.2 231.0" class="range"/>
+<path d="M212.6 223.0L212.6 231.0" class="range"/>
+<text x="222.6" y="232.0" class="value">100 MB/s</text>
 <text x="136.0" y="262.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 248.0h6.1a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-6.1z"><title>NATS JetStream: 17 MB/s (runs from 17 MB/s to 18 MB/s)</title></path>
-<text x="167.6" y="262.0" class="value">17 MB/s</text>
+<path class="bar" d="M148 248.0h7.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-7.0z"><title>NATS JetStream: 17 MB/s (runs from 17 MB/s to 18 MB/s)</title></path>
+<text x="168.5" y="262.0" class="value">17 MB/s</text>
 <path d="M148.0 32.0L148.0 272.0" class="axis"/>
 </svg>

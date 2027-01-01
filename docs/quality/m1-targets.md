@@ -10,19 +10,19 @@ One node with default settings: `fsync=per-batch`, `acks=leader` (on one node th
 
 | Metric | M1 bar | Stability target (PLAN 8.1) | On `main` today | Measured by |
 |---|---|---|---|---|
-| Write throughput, W1 (1 KiB, 100 partitions, 16 producers, 16 consumers) | At least 80% of the disk's sequential write bandwidth (fio baseline below), with at most 8 shards, consumers keeping up | Saturates the disk with at most 8 cores | 643 MB/s, a quarter of what the disk writes by itself (2,575 MB/s), with 2 shards at 1.2 of their 2 CPUs and the load on the other 2; consumers keep up | `cargo xtask bench` (#187) |
+| Write throughput, W1 (1 KiB, 100 partitions, 16 producers, 16 consumers) | At least 80% of the disk's sequential write bandwidth (fio baseline below), with at most 8 shards, consumers keeping up | Saturates the disk with at most 8 cores | 570 MB/s, a quarter of what the disk writes by itself (2,575 MB/s), with 2 shards at 1.0 of their 2 CPUs and the load on the other 2; consumers keep up | `cargo xtask bench` (#187) |
 | Small messages, W3 (100 B) | At least 2.5 million messages/s ingested | At least 5 million | 2.1 million messages/s with 2 shards at 0.6 CPUs; the load generator's 2 CPUs are the limit | `cargo xtask bench` (#187) |
-| Produce-to-ack latency, W2, at every rate up to 50% of W1 peak | p50 at most the disk's fio sync p50 plus 0.3 ms; p99 at most 3 ms; p99.9 at most 6 ms; p99.99 at most 20 ms | Three nodes: p99 at most 5 ms, p99.9 at most 10 ms | At 50 MB/s p50 3.3 ms, p99 16 ms, p99.9 59 ms; at 200 MB/s 8.3, 32 and 75 ms | `cargo xtask bench` (#187); #197 for the gap |
-| End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | p99 16 ms at 50 MB/s and 35 ms at 200 MB/s | `cargo xtask bench` (#187); #197 for the gap |
+| Produce-to-ack latency, W2, at every rate up to 50% of W1 peak | p50 at most the disk's fio sync p50 plus 0.3 ms; p99 at most 3 ms; p99.9 at most 6 ms; p99.99 at most 20 ms | Three nodes: p99 at most 5 ms, p99.9 at most 10 ms | At 50 MB/s p50 0.98 ms, p99 3.7 ms, p99.9 20 ms; at 200 MB/s 2.3, 19 and 44 ms | `cargo xtask bench` (#187); #197 for the gap |
+| End-to-end latency (produce to consume), same conditions | p99 at most 5 ms | Three nodes: p99 at most 8 ms | p99 3.7 ms at 50 MB/s and 19 ms at 200 MB/s | `cargo xtask bench` (#187); #197 for the gap |
 | Restart after `SIGKILL` under load, 1 TiB in 1,000 partitions | Serving within 10 s; recovery reads at most 1 MiB per partition plus its index files | Serving within 10 s | Recovery reads only the active segment past its last recovery point: at most 670 KiB measured, bound 704 KiB, plus index files (ADR 0010, ADR 0017) | #80, #160, #161 |
 | Restart after a clean stop, same data | Serving within 2 s | | No batch read: 7.4 KiB to 27.7 KiB of headers and trailers (ADR 0010), checked through the server (#160) | #80, #160 |
 | Acknowledged writes lost in crash and power-loss runs | None | None | None in the simulator (torn writes and failed fsync; a lost or misdirected write is reported as damage unless it was the last one before the crash, ADR 0017) in kill and LazyFS power-loss runs of the partition log on ext4 and XFS, both drivers (`deras-crash`, #183), nor in those of a whole node with clients of the SDK, which now also take back directory changes that were not synced (#184) | #79, #80, #121, #161, #183, #184 |
 | Idle memory, defaults | At most 100 MiB RSS | At most 100 MiB RSS | 3.0 to 3.3 MiB with 4 shards, no storage loaded; checked on every pull request by Resource budgets | #123 |
-| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | 384 MiB at the highest rate consumers keep up with, against limits of 590 MiB; checked after each merge | `cargo xtask bench run --check-memory`, after each merge (#187) |
+| Memory under W1 | Peak RSS within the configured cache and buffer limits plus 10% | | 452 MiB at the highest rate consumers keep up with, against limits of 3,840 MiB, which it nears only while consumers are far behind; checked after each merge | `cargo xtask bench run --check-memory`, after each merge (#187) |
 | Time to ready, empty data directory | At most 200 ms from exec | | About 3 ms; checked on every pull request by Resource budgets | #123 |
-| Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | 1.05; at W2 3.5, 1.4 and 1.1 for 50, 200 and 500 MB/s | `cargo xtask bench` (#187) |
+| Write amplification at W1 (bytes written to disk / logical bytes) | At most 1.2; reported for every W2 rate | | 1.05; at W2 3.3, 1.5 and 1.1 for 50, 200 and 500 MB/s | `cargo xtask bench` (#187) |
 | Allocations per produce or fetch, steady state | Zero | Zero (architecture rule 4) | Zero on every pull request, by DHAT in the Instruction counts check: a connection's round (`deras-server` `connection`), a shard's produce, commit and fetch with filters (`engine`), the partition log's append, commit and tail read (`deras-storage` `hot_path`), checking a batch with each codec (`deras-proto` `batch`), and applying a subject filter (`deras-core` `subject`) | #183 |
-| Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | As fast as io_uring at W1 (645 MB/s) with the same CPU; p99 7.6 ms at 50 MB/s with a fifth more CPU | `cargo xtask bench` (#187) |
+| Polling driver, W1 | At least 60% of the io_uring throughput; same p99 bar at 50 MB/s | | 651 MB/s at W1, no slower than io_uring, with the same CPU; p99 4.1 ms at 50 MB/s with 8% more CPU | `cargo xtask bench` (#187) |
 | Instruction counts of hot paths | No pull request raises one by more than 2% | Same | Enforced in CI | Instruction counts check |
 
 ### Why these numbers
@@ -173,7 +173,7 @@ Taken on 2026-12-25, with the numbers of the [published run](../../site/content/
 | Polling driver at W1 and at 50 MB/s | Throughput met; p99 missed like the bar for `io_uring` |
 | W1 throughput against the disk | Open: two shards take a quarter of this disk. It needs the reference machine with 8 shards |
 | W3, 2.5 million messages/s | Open: 2.1 million, where the load generator's two CPUs were full and the node's were not |
-| W2 latency, p99 at most 3 ms | Missed: 16 ms at 50 MB/s. #197 has what the profile showed |
+| W2 latency, p99 at most 3 ms | Missed: 3.7 ms at 50 MB/s and 19 ms at 200 MB/s. #197 has what the profile showed |
 
 The roadmap asks M1 to record W1, W2 and W3, not to meet these bars, so 0.0.2 ships with the last three open. The numbers and what they do not say are on the site for anyone who decides by them. #197 closes the latency gap before the performance pass of M5.
 
