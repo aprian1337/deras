@@ -376,7 +376,7 @@ The header carries everything recovery needs to check a batch before trusting it
 
 **Read path**
 
-- Hot reads (consumers near the tail) are served from a per-shard **in-memory tail cache** of recent batches, no disk I/O. Both caches together take a quarter of the memory the process may use by default (`storage.cache_bytes`), three quarters of that for the tail (ADR 0025).
+- Hot reads (consumers near the tail) are served from a per-shard **in-memory tail cache** of recent batches, no disk I/O. Both caches together take a quarter of the memory the process may use by default (`storage.cache_bytes`), three quarters of that for the tail (ADR 0025). The tail keeps only what the slowest reader of a partition has yet to read (ADR 0028).
 - Cold reads go through the sparse index and io_uring reads into a **per-shard segment cache** with scan resistance (S3-FIFO eviction), so a consumer replaying old data cannot evict the hot tail.
 - Batches are sent to clients without decoding, using zero-copy send (`IORING_OP_SEND_ZC`) where the kernel supports it.
 

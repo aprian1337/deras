@@ -66,16 +66,16 @@ fn fixed_seeds_hold_every_invariant_and_cover_the_log() {
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     LogTally {
         appends: 58375,
-        rounds: 40741,
-        round_fsyncs: 28362,
+        rounds: 40740,
+        round_fsyncs: 28361,
         largest_group: 64,
-        crashes: 639,
-        tail_reads: 36936,
-        cold_reads: 15986,
-        segment_hits: 44157,
-        segment_evictions: 39852,
+        crashes: 642,
+        tail_reads: 36935,
+        cold_reads: 16090,
+        segment_hits: 44349,
+        segment_evictions: 39984,
     }
-    digest df33a4ad605ff254
+    digest 23a8e1a8a50fc884
     ");
 }
 
@@ -148,9 +148,9 @@ fn scenario_outcomes_are_pinned() {
         .collect();
     insta::assert_snapshot!(lines.join("\n"), @"
     seed 0: trace f3226dc32f5b9dc3, 432 steps, Ok(())
-    seed 1: trace 709adf5387dacb12, 173 steps, Ok(())
-    seed 2: trace a314c4dde861ae7c, 223 steps, Ok(())
-    seed 3: trace f3ef8d049dc8e254, 209 steps, Ok(())
+    seed 1: trace 86dc6948b133a3dd, 173 steps, Ok(())
+    seed 2: trace 53ec2eff987459a1, 223 steps, Ok(())
+    seed 3: trace 846d21aa2726935d, 209 steps, Ok(())
     ");
 }
 

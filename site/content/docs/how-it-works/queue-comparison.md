@@ -1827,6 +1827,7 @@ Three systems of that comparison are missing here. Redpanda has no queues in the
 
 - **Nothing about clusters.** Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. That comparison comes with replication, in M4.
 - **Clients differ,** and with 64 workers on two CPUs they weigh much. Kafka's share consumer in librdkafka is a preview, and the client for RocketMQ was written for this.
+- **Deras** writes past the page cache and keeps the newest messages itself. The builds measured here fill the room for them, 1.5 GiB of the 8 GiB a server gets, and then keep it. So their memory climbs until it is full, however close the consumers are. Newer builds [keep what consumers have yet to read](@/docs/how-it-works/storage.md): with 100,000 messages a second they stayed below 230 MiB for two minutes, where the builds before took 1.6 GiB.
 - **Nothing about failures.** Every worker finishes what it takes. What Deras does with messages that are handed back is in its [own results](@/docs/how-it-works/benchmarks.md).
 - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).
 

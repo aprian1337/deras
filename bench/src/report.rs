@@ -213,6 +213,13 @@ pub fn middle(spread: Option<Spread>, number: impl Fn(f64) -> String) -> String 
 const SINGLE: &str = "Every system ran as a single node without replicas. Most of them are made to run as a \
     cluster that keeps three copies, and these numbers do not show how they do there.";
 
+/// Goes, and the memory in the tables with it, once a newer build is measured.
+pub const DERAS_MEMORY: &str = "**Deras** writes past the page cache and keeps the newest messages itself. The \
+    builds measured here fill the room for them, 1.5 GiB of the 8 GiB a server gets, and then keep it. So their \
+    memory climbs until it is full, however close the consumers are. Newer builds [keep what consumers have yet to \
+    read](@/docs/how-it-works/storage.md): with 100,000 messages a second they stayed below 230 MiB for two \
+    minutes, where the builds before took 1.6 GiB.";
+
 const LIMITED: &str =
     "† The producers and consumers used all of their CPUs, so the server can do more than this.";
 
@@ -654,8 +661,10 @@ fn setups(out: &mut String) {
         };
         let _ = writeln!(out, "| {} | {image} | {} |", id.name(), id.client());
     }
-    out.push_str(
+    let _ = write!(
+        out,
         "\nBeyond that:\n\n\
+         - {DERAS_MEMORY}\n\
          - **Redpanda** gets 4 GiB of memory, takes all of it when it starts, and shares it out by itself. So \
          its memory in the tables is what it was given, not what it needed.\n\
          - **Iggy** starts a thread for each CPU it finds and would not go by the CPUs it was given, so it is told \
