@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="chart" width="860" height="334" viewBox="-20 -20 860 334" role="img" aria-label="The same runs second by second, Deras and Kafka">
+<!-- SPDX-FileCopyrightText: 2026 The Deras Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<style>svg{--c-own:#4a86d8;--c-other:#7f93a8;--c-rival:#e0692c;--c-ink:#f1f5f9;--c-soft:#a3b4c6;--c-line:#2b3d50;--c-window:#14273a;font-family:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',sans-serif}
+/* SPDX-FileCopyrightText: 2026 The Deras Authors
+   SPDX-License-Identifier: Apache-2.0 */
+
+/* The charts of the comparison pages, which `cargo xtask compare publish` writes. The files for the README
+   carry these rules along, so they name no colour of the site: docs.css gives the variables. */
+.chart text { font-size: 13px; fill: var(--c-ink); font-variant-numeric: tabular-nums; }
+.chart .title { font-size: 15px; font-weight: 600; }
+.chart .measure, .chart .strip { font-weight: 600; }
+.chart .name { text-anchor: end; }
+.chart .name.own { font-weight: 600; }
+.chart .unit, .chart .tick, .chart .none { font-size: 12px; fill: var(--c-soft); }
+.chart .end { text-anchor: end; }
+.chart .center { text-anchor: middle; }
+.chart .axis { stroke: var(--c-soft); stroke-width: 1; }
+.chart .grid { stroke: var(--c-line); stroke-width: 1; }
+.chart .window { fill: var(--c-window); }
+.chart .bar { fill: var(--c-other); }
+.chart .bar.own { fill: var(--c-own); }
+.chart .range { stroke: var(--c-ink); stroke-width: 1.5; }
+.chart .limit { stroke: var(--c-soft); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart .line { fill: none; stroke: var(--c-other); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .line.own { stroke: var(--c-own); }
+.chart .line.rival { stroke: var(--c-rival); }
+.chart .line.more { stroke-width: 1; opacity: 0.55; }
+.chart circle.line { fill: var(--c-other); stroke: none; }
+.chart circle.line.own { fill: var(--c-own); }
+.chart circle.line.rival { fill: var(--c-rival); }
+</style>
+<rect x="-20" y="-20" width="860" height="334" rx="16" fill="#0b2036"/>
+<text x="0.0" y="16.0" class="title">The same runs second by second, Deras and Kafka</text>
+<text x="156.0" y="38.0" class="measure">Messages read</text>
+<text x="156.0" y="53.0" class="unit">thousand/s</text>
+<path class="window" d="M200.3 66.0H288.9V158.0H200.3z"/>
+<path d="M156.0 158.0L289.0 158.0" class="axis"/>
+<text x="151.0" y="162.0" class="tick end">0</text>
+<path d="M156.0 112.0L289.0 112.0" class="grid"/>
+<text x="151.0" y="116.0" class="tick end">500</text>
+<path d="M156.0 66.0L289.0 66.0" class="grid"/>
+<text x="151.0" y="70.0" class="tick end">1,000</text>
+<polyline class="line own more" points="156.0,149.1 167.1,149.0 178.2,148.9 189.2,149.0 200.3,149.0 211.4,87.8 222.5,73.7 233.5,74.9 244.6,75.6 255.7,73.1 266.8,70.7 277.8,82.7 288.9,83.9"><title>Deras, round 1, from 07:32:15 UTC</title></polyline>
+<polyline class="line own more" points="156.0,149.0 167.1,149.0 178.2,149.0 189.2,149.0 200.4,149.1 211.4,88.9 222.5,71.0 233.5,66.8 244.6,76.7 255.8,88.6 266.8,86.6 277.9,89.4 288.9,96.0"><title>Deras, round 2, from 12:11:19 UTC</title></polyline>
+<polyline class="line own" points="156.0,149.0 167.1,149.0 178.2,149.0 189.2,148.9 200.3,149.1 211.4,93.4 222.5,86.3 233.5,74.1 244.6,74.8 255.7,72.4 266.8,79.8 277.9,90.2 288.9,93.0"><title>Deras, round 3, from 13:37:24 UTC</title></polyline>
+<path class="window" d="M200.3 174.0H288.9V266.0H200.3z"/>
+<path d="M156.0 266.0L289.0 266.0" class="axis"/>
+<text x="151.0" y="270.0" class="tick end">0</text>
+<path d="M156.0 220.0L289.0 220.0" class="grid"/>
+<text x="151.0" y="224.0" class="tick end">500</text>
+<path d="M156.0 174.0L289.0 174.0" class="grid"/>
+<text x="151.0" y="178.0" class="tick end">1,000</text>
+<polyline class="line more" points="156.0,257.0 167.1,257.0 178.2,257.0 189.2,257.0 200.3,257.0 211.4,221.1 222.5,217.4 233.5,215.8 244.6,215.8 255.8,211.5 266.8,208.5 277.9,213.3 288.9,207.6"><title>Apache Kafka, round 2, from 11:57:51 UTC</title></polyline>
+<polyline class="line more" points="156.0,257.0 167.1,257.1 178.2,256.9 189.2,257.0 200.3,257.0 211.4,208.4 222.5,202.1 233.6,205.6 244.6,203.8 255.7,204.0 266.8,203.3 277.9,202.7 289.0,211.3"><title>Apache Kafka, round 3, from 13:38:18 UTC</title></polyline>
+<polyline class="line" points="156.0,257.0 167.1,257.0 178.2,257.0 189.2,257.0 200.3,257.0 211.5,218.9 222.7,203.5 233.6,204.3 244.7,206.0 255.8,200.3 266.9,205.3 277.9,206.1 289.0,205.0"><title>Apache Kafka, round 1, from 07:33:10 UTC</title></polyline>
+<text x="156.0" y="282.0" class="tick">0 s</text>
+<text x="289.0" y="282.0" class="tick end">12 s</text>
+<text x="331.0" y="38.0" class="measure">Server CPU</text>
+<text x="331.0" y="53.0" class="unit">CPUs of 2</text>
+<path class="window" d="M375.3 66.0H463.9V158.0H375.3z"/>
+<path d="M331.0 158.0L464.0 158.0" class="axis"/>
+<text x="326.0" y="162.0" class="tick end">0</text>
+<path d="M331.0 112.0L464.0 112.0" class="grid"/>
+<text x="326.0" y="116.0" class="tick end">1</text>
+<path d="M331.0 66.0L464.0 66.0" class="grid"/>
+<text x="326.0" y="70.0" class="tick end">2</text>
+<polyline class="line own more" points="331.0,145.1 342.1,144.7 353.2,146.0 364.2,145.6 375.3,146.5 386.4,94.1 397.5,89.4 408.5,88.1 419.6,89.4 430.7,87.7 441.8,87.5 452.8,94.6 463.9,97.7"><title>Deras, round 1, from 07:32:15 UTC</title></polyline>
+<polyline class="line own more" points="331.0,143.7 342.1,143.7 353.2,143.7 364.2,144.7 375.4,144.3 386.4,91.7 397.5,86.7 408.5,82.6 419.6,89.1 430.8,97.2 441.8,94.4 452.9,98.2 463.9,99.9"><title>Deras, round 2, from 12:11:19 UTC</title></polyline>
+<polyline class="line own" points="331.0,143.7 342.1,143.3 353.2,144.2 364.2,144.2 375.3,144.7 386.4,88.6 397.5,96.2 408.5,85.7 419.6,88.1 430.7,85.7 441.8,88.2 452.9,93.1 463.9,96.3"><title>Deras, round 3, from 13:37:24 UTC</title></polyline>
+<path class="window" d="M375.3 174.0H463.9V266.0H375.3z"/>
+<path d="M331.0 266.0L464.0 266.0" class="axis"/>
+<text x="326.0" y="270.0" class="tick end">0</text>
+<path d="M331.0 220.0L464.0 220.0" class="grid"/>
+<text x="326.0" y="224.0" class="tick end">1</text>
+<path d="M331.0 174.0L464.0 174.0" class="grid"/>
+<text x="326.0" y="178.0" class="tick end">2</text>
+<polyline class="line more" points="331.0,208.5 342.1,216.3 353.2,215.9 364.2,222.8 375.3,200.7 386.4,196.9 397.5,193.4 408.5,200.6 419.6,193.1 430.8,188.4 441.8,194.4 452.9,184.1 463.9,185.2"><title>Apache Kafka, round 2, from 11:57:51 UTC</title></polyline>
+<polyline class="line more" points="331.0,209.4 342.1,216.8 353.2,214.0 364.2,209.0 375.3,229.3 386.4,188.3 397.5,186.4 408.6,191.9 419.6,189.2 430.7,195.7 441.8,195.8 452.9,195.4 464.0,204.6"><title>Apache Kafka, round 3, from 13:38:18 UTC</title></polyline>
+<polyline class="line" points="331.0,209.4 342.1,224.6 353.2,223.7 364.2,222.8 375.3,221.8 386.5,188.9 397.7,195.6 408.6,187.9 419.7,193.8 430.8,203.0 441.9,203.0 452.9,193.0 464.0,205.1"><title>Apache Kafka, round 1, from 07:33:10 UTC</title></polyline>
+<text x="331.0" y="282.0" class="tick">0 s</text>
+<text x="464.0" y="282.0" class="tick end">12 s</text>
+<text x="506.0" y="38.0" class="measure">Memory</text>
+<text x="506.0" y="53.0" class="unit">MiB of its own</text>
+<path class="window" d="M550.3 66.0H638.9V158.0H550.3z"/>
+<path d="M506.0 158.0L639.0 158.0" class="axis"/>
+<text x="501.0" y="162.0" class="tick end">0</text>
+<path d="M506.0 112.0L639.0 112.0" class="grid"/>
+<text x="501.0" y="116.0" class="tick end">1,000</text>
+<path d="M506.0 66.0L639.0 66.0" class="grid"/>
+<text x="501.0" y="70.0" class="tick end">2,000</text>
+<polyline class="line own more" points="506.0,106.6 517.1,102.0 528.2,97.4 539.2,92.9 550.3,88.2 561.4,80.3 572.5,79.2 583.5,79.1 594.6,79.3 605.7,79.2 616.8,79.1 627.8,79.0 638.9,78.5"><title>Deras, round 1, from 07:32:15 UTC</title></polyline>
+<polyline class="line own more" points="506.0,106.1 517.1,101.5 528.2,96.9 539.2,92.3 550.4,87.7 561.4,80.6 572.5,79.3 583.5,79.0 594.6,78.5 605.8,78.4 616.8,78.5 627.9,78.6 638.9,78.4"><title>Deras, round 2, from 12:11:19 UTC</title></polyline>
+<polyline class="line own" points="506.0,106.0 517.1,101.3 528.2,96.6 539.2,92.1 550.3,87.6 561.4,80.0 572.5,79.3 583.5,79.4 594.6,78.4 605.7,78.2 616.8,78.5 627.9,78.4 638.9,78.0"><title>Deras, round 3, from 13:37:24 UTC</title></polyline>
+<path class="window" d="M550.3 174.0H638.9V266.0H550.3z"/>
+<path d="M506.0 266.0L639.0 266.0" class="axis"/>
+<text x="501.0" y="270.0" class="tick end">0</text>
+<path d="M506.0 220.0L639.0 220.0" class="grid"/>
+<text x="501.0" y="224.0" class="tick end">1,000</text>
+<path d="M506.0 174.0L639.0 174.0" class="grid"/>
+<text x="501.0" y="178.0" class="tick end">2,000</text>
+<polyline class="line more" points="506.0,219.6 517.1,219.6 528.2,219.6 539.2,219.7 550.3,219.4 561.4,213.5 572.5,213.4 583.5,213.4 594.6,213.8 605.8,213.2 616.8,213.5 627.9,213.4 638.9,213.4"><title>Apache Kafka, round 2, from 11:57:51 UTC</title></polyline>
+<polyline class="line more" points="506.0,219.5 517.1,219.4 528.2,219.4 539.2,219.4 550.3,219.4 561.4,213.3 572.5,213.3 583.6,213.3 594.6,213.9 605.7,213.9 616.8,213.9 627.9,213.9 639.0,213.9"><title>Apache Kafka, round 3, from 13:38:18 UTC</title></polyline>
+<polyline class="line" points="506.0,222.0 517.1,220.4 528.2,220.4 539.2,220.6 550.3,220.2 561.5,212.5 572.7,212.5 583.6,212.5 594.7,212.6 605.8,212.5 616.9,212.6 627.9,212.3 639.0,212.5"><title>Apache Kafka, round 1, from 07:33:10 UTC</title></polyline>
+<text x="506.0" y="282.0" class="tick">0 s</text>
+<text x="639.0" y="282.0" class="tick end">12 s</text>
+<text x="681.0" y="38.0" class="measure">Disk writes</text>
+<text x="681.0" y="53.0" class="unit">MB/s</text>
+<path class="window" d="M725.3 66.0H813.9V158.0H725.3z"/>
+<path d="M681.0 158.0L814.0 158.0" class="axis"/>
+<text x="676.0" y="162.0" class="tick end">0</text>
+<path d="M681.0 127.3L814.0 127.3" class="grid"/>
+<text x="676.0" y="131.3" class="tick end">500</text>
+<path d="M681.0 96.7L814.0 96.7" class="grid"/>
+<text x="676.0" y="100.7" class="tick end">1,000</text>
+<path d="M681.0 66.0L814.0 66.0" class="grid"/>
+<text x="676.0" y="70.0" class="tick end">1,500</text>
+<polyline class="line own more" points="681.0,151.5 692.1,151.4 703.2,151.4 714.2,151.5 725.3,151.5 736.4,101.5 747.5,97.5 758.5,100.0 769.6,99.4 780.7,97.9 791.8,95.5 802.8,104.1 813.9,106.5"><title>Deras, round 1, from 07:32:15 UTC</title></polyline>
+<polyline class="line own more" points="681.0,151.4 692.1,151.5 703.2,151.4 714.2,151.5 725.4,151.5 736.4,101.6 747.5,97.0 758.5,93.3 769.6,101.0 780.8,108.2 791.8,108.9 802.9,108.3 813.9,113.3"><title>Deras, round 2, from 12:11:19 UTC</title></polyline>
+<polyline class="line own" points="681.0,151.5 692.1,151.4 703.2,151.4 714.2,151.4 725.3,151.5 736.4,105.2 747.5,106.8 758.5,98.6 769.6,100.2 780.7,96.2 791.8,102.8 802.9,109.5 813.9,111.9"><title>Deras, round 3, from 13:37:24 UTC</title></polyline>
+<path class="window" d="M725.3 174.0H813.9V266.0H725.3z"/>
+<path d="M681.0 266.0L814.0 266.0" class="axis"/>
+<text x="676.0" y="270.0" class="tick end">0</text>
+<path d="M681.0 235.3L814.0 235.3" class="grid"/>
+<text x="676.0" y="239.3" class="tick end">500</text>
+<path d="M681.0 204.7L814.0 204.7" class="grid"/>
+<text x="676.0" y="208.7" class="tick end">1,000</text>
+<path d="M681.0 174.0L814.0 174.0" class="grid"/>
+<text x="676.0" y="178.0" class="tick end">1,500</text>
+<polyline class="line more" points="681.0,259.2 692.1,259.2 703.2,259.2 714.2,259.2 725.3,259.2 736.4,232.6 747.5,231.8 758.5,232.5 769.6,229.7 780.8,226.7 791.8,227.3 802.9,225.8 813.9,226.5"><title>Apache Kafka, round 2, from 11:57:51 UTC</title></polyline>
+<polyline class="line more" points="681.0,259.2 692.1,259.3 703.2,259.2 714.2,259.2 725.3,259.2 736.4,223.5 747.5,221.4 758.6,224.1 769.6,222.9 780.7,222.5 791.8,222.3 802.9,222.5 814.0,227.8"><title>Apache Kafka, round 3, from 13:38:18 UTC</title></polyline>
+<polyline class="line" points="681.0,259.2 692.1,259.2 703.2,259.2 714.2,259.2 725.3,259.2 736.5,228.0 747.7,224.5 758.6,224.2 769.7,223.1 780.8,221.3 791.9,223.7 802.9,222.7 814.0,225.2"><title>Apache Kafka, round 1, from 07:33:10 UTC</title></polyline>
+<text x="681.0" y="282.0" class="tick">0 s</text>
+<text x="814.0" y="282.0" class="tick end">12 s</text>
+<text x="0.0" y="80.0" class="strip">Deras</text>
+<text x="0.0" y="96.0" class="unit">07:32, 12:11, 13:37</text>
+<text x="0.0" y="188.0" class="strip">Apache Kafka</text>
+<text x="0.0" y="204.0" class="unit">07:33, 11:57, 13:38</text>
+</svg>

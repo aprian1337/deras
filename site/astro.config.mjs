@@ -32,7 +32,7 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'Source code on GitHub', href: repository }],
       editLink: { baseUrl: `${repository}/edit/main/site/` },
       sidebar: docsSidebar(new URL('./content/docs/', import.meta.url)),
-      customCss: ['./src/styles/fonts.css', './src/styles/tokens.css', './src/styles/docs.css', './src/styles/diagrams.css'],
+      customCss: ['./src/styles/fonts.css', './src/styles/tokens.css', './src/styles/chart.css', './src/styles/docs.css', './src/styles/diagrams.css'],
       components: {
         Header: './src/components/starlight/Header.astro',
         MarkdownContent: './src/components/starlight/MarkdownContent.astro',

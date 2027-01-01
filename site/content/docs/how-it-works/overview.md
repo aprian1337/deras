@@ -4,7 +4,7 @@ description = "One log, many ways to read it."
 weight = 1
 +++
 
-Every message in Deras lands in one durable, replicated, partitioned log. Everything else is a way of reading that log: as an ordered stream, as a work queue, or as a live feed.
+Every message in Deras lands in the **Deras Log**, one durable, replicated, partitioned log. Everything else is a way of reading it: as an ordered stream, as a work queue, or as a live feed.
 
 This is the design that Deras is built towards:
 
@@ -12,7 +12,7 @@ This is the design that Deras is built towards:
 
 > One node of this works today, with the log, streams, partitions, subjects, live tail, queues and consumer groups, from the command line and the Rust SDK. The [roadmap](https://github.com/aprian1337/deras/blob/main/PLAN.md#11-roadmap) says when the rest arrives.
 
-## The log
+## The Deras Log
 
 A **stream** is a partitioned log. Each **partition** is ordered and append-only, and each one is replicated with Raft. A write is acknowledged once it is on disk on a majority of the partition's replicas, so an acknowledged message survives the loss of any minority of them.
 

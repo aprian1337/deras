@@ -326,6 +326,8 @@ The production runtime and the deterministic simulator (`deras-sim`) are two dri
 
 ### 5.4 Storage engine
 
+The README and the documentation call it the **Deras Log**. Code, files and settings have no name for it but "log".
+
 **On-disk format** ([ADR 0006](docs/adr/0006-on-disk-format-v1.md) has the byte-level layout)
 
 ```
@@ -1026,10 +1028,10 @@ Benchmarks are a product feature. They live in `bench/`, run from one command, a
 | **NATS JetStream** | File storage, R3 for replicated runs |
 | **Apache RocketMQ** | Vendor defaults, with `SYNC_FLUSH` and `ASYNC_FLUSH` |
 | **Redis** | Streams with the append-only file; Pub/Sub apart, because it keeps nothing |
-| **Apache Iggy** | Latest release, recommended settings (thread-per-core on compio since 0.6, the closest architectural peer) |
+| **Apache Iggy** | Latest release, recommended settings (thread-per-core on compio since 0.6, the closest architectural peer). Streams only: it has no acknowledgement for a single message |
 | **Kafka share groups** | For queue workloads, compared against Deras share groups, using the first release where share groups are production-ready (early access in 4.0, preview in 4.1) |
 
-The comparison grows with the product. Streaming on one node comes first, in M2, with `cargo xtask compare` on one machine: it shows how the engines compare without replicas, and says so. Work queues follow at the end of M2, with `cargo xtask compare run --queues`, and three nodes with three copies, on the reference hardware of 9.5, in M4.
+The comparison grows with the product. Streaming on one node comes first, in M2, with `cargo xtask compare` on one machine: it shows how the engines compare without replicas, and says so. Work queues follow at the end of M2, with `cargo xtask compare run --queues`, and three nodes with three copies, on the reference hardware of 9.5, in M4. Before 0.0.2, both gain what every second of a run looked like, and small versions of W2, W8 and W11 on one node: rising rates, a backlog that fits into memory, and a server that is killed under load. A run that goes on until retention deletes, so that writing, reading and deleting meet, comes in M5 with W8 at full size.
 
 Exact versions are pinned in `bench/src/` per run and always use the latest stable release at the time of the run. Vendors are invited to review configs before publication, and results are re-run when they propose fixes.
 
