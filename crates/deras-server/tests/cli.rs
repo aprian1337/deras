@@ -1,47 +1,64 @@
 // SPDX-FileCopyrightText: 2026 The Deras Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! CLI behaviour of the server binary.
+//! What the server binary says about itself. Unlike the tests in `config.rs`,
+//! these need nothing from Unix, so they also run where a contributor builds
+//! on Windows.
 
-use std::process::Command;
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions; a failure should stop the test"
+)]
 
-const SERVER: &str = env!("CARGO_BIN_EXE_deras-server");
+use std::process::{Command, Output};
+
+/// Runs the binary with `args`. The data directory is one it cannot create,
+/// so a node that starts by mistake fails instead of running on.
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_deras-server"))
+        .env(
+            "DERAS_DATA_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml/data"),
+        )
+        .args(args)
+        .output()
+        .unwrap()
+}
 
 #[test]
 fn help_prints_usage_on_stdout_and_exits_zero() {
     for flag in ["--help", "-h"] {
-        let output = Command::new(SERVER).arg(flag).output().unwrap();
+        let output = run(&[flag]);
         assert!(output.status.success(), "{flag}: {output:?}");
-        assert!(output.stderr.is_empty(), "{flag}: unexpected error line");
+        assert!(output.stderr.is_empty(), "{flag}: {output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.starts_with("usage: deras-server"));
-        assert!(!stdout.contains("needs a value"));
+        assert!(
+            stdout.starts_with("Runs a Deras node, "),
+            "{flag}: {stdout}"
+        );
+        for listed in ["-h, --help", "-V, --version"] {
+            assert!(stdout.contains(listed), "{flag} lists {listed}: {stdout}");
+        }
     }
 }
 
 #[test]
 fn version_prints_the_package_version_on_stdout_and_exits_zero() {
     for flag in ["--version", "-V"] {
-        let output = Command::new(SERVER).arg(flag).output().unwrap();
+        let output = run(&[flag]);
         assert!(output.status.success(), "{flag}: {output:?}");
-        assert!(output.stderr.is_empty(), "{flag}: unexpected error line");
+        assert!(output.stderr.is_empty(), "{flag}: {output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(
-            stdout,
-            format!("deras-server {}\n", env!("CARGO_PKG_VERSION"))
-        );
+        assert_eq!(stdout, format!("deras {}\n", env!("CARGO_PKG_VERSION")));
     }
 }
 
 #[test]
-fn unknown_flags_still_fail_with_error_and_usage() {
-    let output = Command::new(SERVER)
-        .args(["--bogus", "1"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
+fn an_unknown_flag_fails_and_points_at_the_help() {
+    let output = run(&["--bogus", "1"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("unknown option `--bogus`"));
-    assert!(stderr.contains("usage: deras-server"));
-    assert_eq!(output.stdout, Vec::<u8>::new());
+    assert!(stderr.contains("unknown option `--bogus`"), "{stderr}");
+    assert!(stderr.contains("--help"), "{stderr}");
 }
