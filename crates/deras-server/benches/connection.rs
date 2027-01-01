@@ -3,7 +3,7 @@
 
 //! What a connection costs the node per request once it is open: the
 //! instructions to answer, under Callgrind, and the heap allocations, under
-//! DHAT, which must stay at zero (CLAUDE.md, "no allocations on the hot
+//! DHAT, which must stay at zero (AGENTS.md, "no allocations on the hot
 //! path"). Each benchmark answers a read of 64 requests, the way a busy
 //! client pipelines them, on a session that has already answered a few, so
 //! its buffers have grown as they do on a live connection. The produce and

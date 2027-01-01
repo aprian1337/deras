@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 220">
+  <rect class="done" x="0" y="20" width="166" height="56" rx="8"/>
+  <text class="b" x="83" y="44.2" text-anchor="middle">Hands out</text>
+  <text class="s ink" x="83" y="61.7" text-anchor="middle">as usual</text>
+  <rect class="mark" x="234" y="20" width="166" height="56" rx="8"/>
+  <text class="b on" x="317" y="44.2" text-anchor="middle">Paused</text>
+  <text class="s on" x="317" y="61.7" text-anchor="middle">for a minute</text>
+  <rect class="box" x="117" y="160" width="166" height="56" rx="8"/>
+  <text class="b" x="200" y="192.8" text-anchor="middle">Tries 10 messages</text>
+  <path class="flow" d="M166 48L225 48"/>
+  <path class="tip" d="M232 48L225 52L225 44Z"/>
+  <text class="s" x="199" y="14" text-anchor="middle">50 of the last 100 failed</text>
+  <path class="flow" d="M268 76L268 151"/>
+  <path class="tip" d="M268 158L264 151L272 151Z"/>
+  <path class="flow" d="M283 188L352 188Q360 188 360 180L360 85"/>
+  <path class="tip" d="M360 78L364 85L356 85Z"/>
+  <text class="s" x="352" y="120" text-anchor="end">half or more</text>
+  <text class="s" x="352" y="136" text-anchor="end">fail</text>
+  <path class="flow" d="M117 188L68 188Q60 188 60 180L60 85"/>
+  <path class="tip" d="M60 78L64 85L56 85Z"/>
+  <text class="s" x="68" y="120">fewer than</text>
+  <text class="s" x="68" y="136">half fail</text>
+</svg>

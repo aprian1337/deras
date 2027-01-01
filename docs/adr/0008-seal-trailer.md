@@ -11,7 +11,7 @@ ADR 0006 cuts a sealed log right after its last batch, and nothing on disk recor
 
 The `segment` fuzz target found what follows (#112). Cut a sealed log back to the start of one of its batches, as a file system that loses the end of a file after a crash can, or a person can by hand. Every batch left is whole and chained, so the log looks like a shorter segment. The index entries now point past the end, so the indexes are rebuilt from the shortened log, and the segment opens without an error. Lookups for the lost batches answer "not here" instead of reporting corruption. This holds even with both index files intact.
 
-That breaks a rule of PLAN 5.18 and `CLAUDE.md`: committed entries must never be dropped without a reported reason. The partition log notices one level up, because the next segment's header records the offset and link it follows. But that names the wrong segment, and anything that opens a sealed segment alone (tiering in M8, `deras debug`, a scrubber) would read a short segment as whole.
+That breaks a rule of PLAN 5.18 and `AGENTS.md`: committed entries must never be dropped without a reported reason. The partition log notices one level up, because the next segment's header records the offset and link it follows. But that names the wrong segment, and anything that opens a sealed segment alone (tiering in M8, `deras debug`, a scrubber) would read a short segment as whole.
 
 Facts this decision relies on:
 

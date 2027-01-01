@@ -134,7 +134,7 @@ const TAIL: &str = "
 
 Each partition owns an even share of the 64-bit hash space, and a message with a key goes to the partition whose share holds the key's xxh3 hash. Every message with the same key lands in the same partition, in order, and stays there across restarts. The hash function is recorded in each stream's metadata, so a later version of Deras can add another without moving the keys of streams that exist.
 
-Messages without a key are spread over the partitions in turn, one batch at a time.
+Messages without a key are spread over the partitions in turn. Each partition gets at least 16 KiB of them before the next one does, so that messages which come one by one still share writes.
 
 ## Adding partitions
 
@@ -217,6 +217,15 @@ A dead letter has the key, value, subject and headers of the message it copies, 
 | `x-deras-origin-deliveries` | How often it was delivered |
 | `x-deras-origin-reason` | `rejected`, `max_deliveries` or `expired` |
 | `x-deras-origin-reason-text` | What the consumer said when it rejected it, if it said anything |
+
+One of nearly 65 MiB has no room for them in a batch. Its dead letter has these headers alone, and the message itself stays in the stream for as long as the stream keeps it.
+
+If the dead-letter stream does not take a message, the message is kept and tried again, and it never holds back another one:
+
+- If the stream refuses a message by itself, such as one larger than its `max_bytes`, that message waits by itself and is tried again every minute. The others are copied meanwhile.
+- If the stream takes nothing for now, because it is full, or missing, or its disk has a problem, all of them are tried again after 1 second, and then after twice as long each time, up to a minute.
+
+`deras subscription describe` shows the error under `Problems`, and the node logs it once. Dead letters that wait take about 100 bytes of memory each, and the messages stay in the stream. Only when all that waits on a shard, for a time or for its copy, takes 64 MiB do its subscriptions stop reading on.
 
 A crash at the wrong moment can write a dead letter twice, never zero times. The stream, partition, offset and subscription together say whether two are the same.
 ";

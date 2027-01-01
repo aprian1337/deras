@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A shard's pool of byte buffers, so that produced and fetched batches
-//! move through the shard without an allocation per request (CLAUDE.md
+//! move through the shard without an allocation per request (AGENTS.md
 //! rule 4).
 
 use std::cell::RefCell;

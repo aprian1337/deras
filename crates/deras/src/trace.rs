@@ -85,6 +85,15 @@ pub(crate) fn context_of(record: &Record) -> Carried {
 #[cfg(not(feature = "opentelemetry"))]
 pub(crate) const fn context_of(_: &Record) -> Carried {}
 
+/// No trace context: work on several messages is part of no single trace.
+#[cfg(feature = "opentelemetry")]
+pub(crate) const fn nothing() -> Carried {
+    None
+}
+
+#[cfg(not(feature = "opentelemetry"))]
+pub(crate) const fn nothing() -> Carried {}
+
 /// Runs `work` within a message's trace context, so that spans made in it
 /// belong to the same trace.
 #[cfg(feature = "opentelemetry")]

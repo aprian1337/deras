@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 404">
+  <path class="dash" d="M56 34L56 398"/>
+  <path class="dash" d="M200 34L200 398"/>
+  <path class="dash" d="M344 34L344 398"/>
+  <rect class="night" x="6" y="0" width="100" height="34" rx="8"/>
+  <text class="b inv" x="56" y="21.8" text-anchor="middle">Member a</text>
+  <rect class="night" x="144" y="0" width="112" height="34" rx="8"/>
+  <text class="b inv" x="200" y="21.8" text-anchor="middle">Partition 3</text>
+  <rect class="night" x="294" y="0" width="100" height="34" rx="8"/>
+  <text class="b inv" x="344" y="21.8" text-anchor="middle">Member b</text>
+  <path class="flow" d="M198 72L67 72"/>
+  <path class="tip" d="M60 72L67 68L67 76Z"/>
+  <text class="s" x="128" y="65" text-anchor="middle">epoch 4</text>
+  <rect class="box" x="0" y="88" width="112" height="150" rx="8"/>
+  <text class="b" x="56" y="159.2" text-anchor="middle">frozen</text>
+  <text class="s" x="56" y="176.7" text-anchor="middle">for a minute</text>
+  <rect class="water" x="130" y="100" width="140" height="40" rx="8"/>
+  <text class="s" x="200" y="115.9" text-anchor="middle">a has been silent</text>
+  <text class="s" x="200" y="133" text-anchor="middle">for too long</text>
+  <path class="flow" d="M202 168L333 168"/>
+  <path class="tip" d="M340 168L333 172L333 164Z"/>
+  <text class="s" x="272" y="161" text-anchor="middle">epoch 5</text>
+  <rect class="done" x="288" y="182" width="112" height="40" rx="8"/>
+  <text x="344" y="198.9" text-anchor="middle">reads on from</text>
+  <text class="n ink" x="344" y="215.4" text-anchor="middle">offset 90</text>
+  <path class="flow" d="M58 272L189 272"/>
+  <path class="tip" d="M196 272L189 276L189 268Z"/>
+  <text class="s" x="128" y="265" text-anchor="middle">commit, epoch 4</text>
+  <rect class="mark" x="130" y="284" width="140" height="40" rx="8"/>
+  <text class="b on" x="200" y="308.8" text-anchor="middle">4 is below 5</text>
+  <path class="flow hot" d="M198 352L67 352"/>
+  <path class="tip hot" d="M60 352L67 348L67 356Z"/>
+  <text class="n hot" x="128" y="345" text-anchor="middle">member_fenced</text>
+  <path class="flow" d="M342 386L211 386"/>
+  <path class="tip" d="M204 386L211 382L211 390Z"/>
+  <text class="s" x="272" y="379" text-anchor="middle">commit, epoch 5</text>
+</svg>

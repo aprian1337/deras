@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 222">
+  <rect class="mark" x="0" y="0" width="90" height="34" rx="4"/>
+  <text class="m on" x="45" y="21.5" text-anchor="middle">header</text>
+  <rect class="done" x="92" y="0" width="110" height="34" rx="4"/>
+  <text class="m ink" x="147" y="21.5" text-anchor="middle">meta</text>
+  <rect class="water" x="204" y="0" width="196" height="34" rx="4"/>
+  <text class="s" x="302" y="21.5" text-anchor="middle">data: record batches</text>
+  <path class="dash" d="M0 34L0 66"/>
+  <path class="dash" d="M90 34L400 66"/>
+  <rect class="box" x="0" y="66" width="198" height="30" rx="3"/>
+  <text class="n" x="99" y="85.1" text-anchor="middle">frame_len</text>
+  <text class="n off" x="2" y="112">0</text>
+  <rect class="box" x="200" y="66" width="48" height="30" rx="3"/>
+  <text class="n" x="224" y="85.1" text-anchor="middle">kind</text>
+  <text class="n off" x="202" y="112">4</text>
+  <rect class="box" x="250" y="66" width="48" height="30" rx="3"/>
+  <text class="n" x="274" y="85.1" text-anchor="middle">flags</text>
+  <text class="n off" x="252" y="112">5</text>
+  <rect class="box" x="300" y="66" width="100" height="30" rx="3"/>
+  <text class="n" x="350" y="85.1" text-anchor="middle">header_len</text>
+  <text class="n off" x="302" y="112">6</text>
+  <rect class="box" x="0" y="118" width="98" height="30" rx="3"/>
+  <text class="n" x="49" y="137.1" text-anchor="middle">api_key</text>
+  <text class="n off" x="2" y="164">8</text>
+  <rect class="box" x="100" y="118" width="98" height="30" rx="3"/>
+  <text class="n" x="149" y="137.1" text-anchor="middle">api_version</text>
+  <text class="n off" x="102" y="164">10</text>
+  <rect class="box" x="200" y="118" width="200" height="30" rx="3"/>
+  <text class="n" x="300" y="137.1" text-anchor="middle">request_id</text>
+  <text class="n off" x="202" y="164">12</text>
+  <rect class="box" x="0" y="170" width="198" height="30" rx="3"/>
+  <text class="n" x="99" y="189.1" text-anchor="middle">meta_len</text>
+  <text class="n off" x="2" y="216">16</text>
+  <rect class="box" x="200" y="170" width="200" height="30" rx="3"/>
+  <text class="n" x="300" y="189.1" text-anchor="middle">deadline_ms</text>
+  <text class="n off" x="202" y="216">20</text>
+</svg>

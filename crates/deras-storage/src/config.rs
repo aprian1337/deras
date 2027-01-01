@@ -40,11 +40,11 @@ pub struct SegmentConfig {
 
 impl SegmentConfig {
     /// The defaults of ADR 0006: 4 KiB index interval, 4 KiB blocks, a
-    /// 1 MiB write buffer, 32 MiB preallocation, and segments up to 4 GiB.
+    /// 4 MiB write buffer, 32 MiB preallocation, and segments up to 4 GiB.
     pub const DEFAULT: Self = Self {
         index_interval_bytes: 4096,
         block_bytes: 4096,
-        write_buffer_bytes: 1024 * 1024,
+        write_buffer_bytes: 4 * 1024 * 1024,
         preallocate_bytes: 32 * 1024 * 1024,
         max_segment_bytes: MAX_SEGMENT_END,
         limits: Limits::DEFAULT,

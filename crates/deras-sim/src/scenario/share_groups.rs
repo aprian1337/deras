@@ -78,6 +78,8 @@ pub struct ShareTally {
     pub squeezes: u64,
     /// Settlements refused because the disk was full.
     pub no_room: u64,
+    /// Times a subscription still rested once everything else was done.
+    pub rests: u64,
 }
 
 /// The result of one run.
@@ -308,7 +310,14 @@ impl State {
                 dead_letter: self.plant != SharePlant::Nothing || self.rng.chance(3, 4),
             };
             let deliveries = rules.max_deliveries.to_string();
-            let in_flight = (4 + self.rng.below(60)).to_string();
+            let in_flight = 4 + self.rng.below(60);
+            // Not drawn, so that the seeds the tests know stay what they are.
+            let failures = if in_flight.is_multiple_of(2) {
+                "10"
+            } else {
+                "-1"
+            };
+            let in_flight = in_flight.to_string();
             let configs = [
                 ConfigEntry::new(
                     "dead_letter",
@@ -317,6 +326,7 @@ impl State {
                 ConfigEntry::new("lock_min_ms", "20"),
                 ConfigEntry::new("max_deliveries", &deliveries),
                 ConfigEntry::new("max_in_flight", &in_flight),
+                ConfigEntry::new("pause_at_failures", failures),
                 ConfigEntry::new("retry", "schedule:15,40"),
             ];
             let filter = rules.filtered.then_some("jobs.wanted.>");
@@ -472,6 +482,12 @@ impl State {
             else {
                 return Err(self.fail(format!("{name} was not described: {code}")));
             };
+            let mut troubles = described.troubles.iter().flat_map(List::iter);
+            if troubles.any(|trouble| trouble.rests_until_ms != 0) {
+                self.tally.rests += 1;
+                self.now = self.now.saturating_add(Duration::from_mins(1));
+                return Ok(false);
+            }
             let left = described.subscription.is_none_or(|subscription| {
                 subscription
                     .partitions

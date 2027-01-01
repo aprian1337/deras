@@ -182,6 +182,8 @@ exclude_re = [
   'replace Broker::stop -> Result<\(\), BrokerError> with Ok\(\(\)\)',
   # The stub for systems without CPU sets, which CI does not test; the real one has a test.
   'deras-server/src/cpus\.rs:3\d:\d+: replace allowed -> Vec<usize> with vec!\[[01]?\]',
+  # The stub for systems that do not say how much memory there is; the one for Linux has a test.
+  'deras-server/src/memory\.rs:2\d:\d+: replace available -> Option<u64> with Some\([01]\)',
   # A file system that opens a file for direct I/O and then says it has none takes a device with
   # blocks over 4 KiB. `alignment_fits`, which reads the answer, has a test.
   'replace match guard linux::takes_direct_io\(&file\) with true in <impl Fs for CompioFs>::open_direct',
@@ -235,10 +237,10 @@ exclude_re = [
   # Nothing is in the range that ends before it begins.
   'replace < with <= in Member<R>::gather',
   # Which partition comes first where there is less room than partitions: another one each time.
-  'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::note',
-  # Whether room is spread a millisecond later, and looking at rooms that stay as they are.
-  'queue/station\.rs:\d+:\d+: replace (< with <=|match guard room\.part\.waiting > 0 with true) in Shared::note',
-  'queue/station\.rs:\d+:\d+: replace == with != in Shared::note',
+  'queue/station\.rs:\d+:\d+: replace (/ with [%*]|\+ with [*-]) in Shared::everywhere',
+  # Whether room is spread or messages are given up a moment later, and telling a task that its room stays as it is.
+  'queue/station\.rs:\d+:\d+: replace < with <= in Shared::(everywhere|note)',
+  'queue/station\.rs:\d+:\d+: replace (== with !=|!= with ==) in Shared::note',
   # A partition that has its share gets nothing, whether it is asked or not.
   'queue/balance\.rs:\d+:\d+: replace < with <= in plan',
   # Where a message is looked for first. It is found all the same.
@@ -247,6 +249,11 @@ exclude_re = [
   # come, and how the kernel hands over what is done: matters of speed.
   "queue/station\\.rs:\\d+:\\d+: replace (< with ==|\\+ with -) in Reporter<'_>::next",
   'replace > with == in take_input',
+  # Which trace the span of a single message belongs to, and a line in the log.
+  'queue/batch\.rs:\d+:\d+: delete match arm \[\(_, one\)\]',
+  'queue/batch\.rs:\d+:\d+: replace == with != in QueueConsumer::consume_batch',
+  # That is what it does.
+  'replace <impl IntoOutcomes for \(\)>::into_outcomes -> .* with Ok\(Default::default\(\)\)',
   # A look too many for somebody who waits.
   'replace && with \|\| in Fates::note',
   'compio\.rs:\d+:\d+: replace (== with !=|!= with ==) in tuned',
@@ -254,4 +261,6 @@ exclude_re = [
   'replace - with \+ in Stretch::sift',
   # A reader who gets every record gets the same ones when each is looked at, later.
   'replace Keep<.a>::has_all_from -> bool with false',
+  # One message more in a batch of copies that has exactly 1 MiB.
+  'replace < with <= in Copy::has_room',
 ]

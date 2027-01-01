@@ -14,6 +14,6 @@ Add "!" after the type for a breaking change. Pull requests are merged with a me
 ## Checklist
 
 - [ ] `cargo xtask ci` passes locally
-- [ ] Tests at the layer `CLAUDE.md` requires (unit, property, model, simulation, fuzz)
+- [ ] Tests at the layer `AGENTS.md` requires (unit, property, model, simulation, fuzz)
 - [ ] Docs updated for user-facing changes (`site/`, config, CLI, errors, metrics)
 - [ ] No change to on-disk format, wire protocol, or public API, or it is versioned, gated, and has an ADR

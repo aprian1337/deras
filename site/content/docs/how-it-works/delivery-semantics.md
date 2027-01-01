@@ -20,6 +20,8 @@ The partition remembers, for each producer, the last 5 batches it wrote, which i
 | Comes from an older epoch | Refuses it with `producer_fenced` |
 | Comes from a producer it has forgotten | Refuses it with `unknown_producer`, unless it starts at sequence 0 |
 
+![A producer sends a batch with sequence 200 and the partition writes it at offsets 1,500 to 1,599, but the answer is lost. The producer sends the same batch again. The partition has seen it, writes nothing, and answers with the same offsets, so the batch is written once.](@/diagrams/delivery-batch.svg)
+
 The duplicate's answer waits until the first write is as durable as the acknowledgement asked for, so a producer never hears "written" for data that could still be lost.
 
 ## Restarts and fencing
@@ -68,6 +70,8 @@ Writing a message once is one half. The other is how often it is handled, and th
 | The consumer's process dies | Again, when the lock runs out. What it had finished and not yet acked is handled twice |
 | The handler takes longer than `auto_touch_max_ms` | Again, by another consumer, while the first may still be at work |
 | The node dies | What was acked, once. What was out, again |
+
+![A consumer does the work of message 7 and sends the ack. The queue writes down that 7 is done, but the connection breaks before the answer arrives. The consumer sends the ack again on a new connection, and the queue answers that it is done.](@/diagrams/delivery-ack.svg)
 
 An ack that returned without an error holds, also through a power cut. An ack that comes too late fails with `lock_lost`, and that is how a handler learns that someone else has the message.
 

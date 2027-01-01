@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 372">
+  <text class="mb" x="0" y="14">shared</text>
+  <text class="s" x="400" y="14" text-anchor="end">whoever has room</text>
+  <rect class="mark" x="126" y="28" width="28" height="26" rx="3"/>
+  <text class="n on" x="140" y="45.1" text-anchor="middle">a1</text>
+  <rect class="box" x="156" y="28" width="28" height="26" rx="3"/>
+  <text class="n" x="170" y="45.1" text-anchor="middle">b1</text>
+  <rect class="mark" x="186" y="28" width="28" height="26" rx="3"/>
+  <text class="n on" x="200" y="45.1" text-anchor="middle">a2</text>
+  <rect class="box" x="216" y="28" width="28" height="26" rx="3"/>
+  <text class="n" x="230" y="45.1" text-anchor="middle">c1</text>
+  <rect class="box" x="246" y="28" width="28" height="26" rx="3"/>
+  <text class="n" x="260" y="45.1" text-anchor="middle">b2</text>
+  <path class="flow" d="M200 54L200 63Q200 71 192 71L68 71Q63 71 63 76L63 81"/>
+  <path class="tip" d="M63 88L59 81L67 81Z"/>
+  <rect class="water" x="0" y="90" width="126" height="56" rx="8"/>
+  <text class="s" x="10" y="108">consumer 1</text>
+  <rect class="mark" x="10" y="116" width="28" height="24" rx="3"/>
+  <text class="n on" x="24" y="132.1" text-anchor="middle">a1</text>
+  <rect class="box" x="40" y="116" width="28" height="24" rx="3"/>
+  <text class="n" x="54" y="132.1" text-anchor="middle">c1</text>
+  <path class="flow" d="M200 54L200 81"/>
+  <path class="tip" d="M200 88L196 81L204 81Z"/>
+  <rect class="water" x="137" y="90" width="126" height="56" rx="8"/>
+  <text class="s" x="147" y="108">consumer 2</text>
+  <rect class="box" x="147" y="116" width="28" height="24" rx="3"/>
+  <text class="n" x="161" y="132.1" text-anchor="middle">b1</text>
+  <path class="flow" d="M200 54L200 63Q200 71 208 71L332 71Q337 71 337 76L337 81"/>
+  <path class="tip" d="M337 88L333 81L341 81Z"/>
+  <rect class="water" x="274" y="90" width="126" height="56" rx="8"/>
+  <text class="s" x="284" y="108">consumer 3</text>
+  <rect class="mark" x="284" y="116" width="28" height="24" rx="3"/>
+  <text class="n on" x="298" y="132.1" text-anchor="middle">a2</text>
+  <rect class="box" x="314" y="116" width="28" height="24" rx="3"/>
+  <text class="n" x="328" y="132.1" text-anchor="middle">b2</text>
+  <text class="s" x="0" y="168">a1 and a2 are with two consumers, and either can finish first.</text>
+  <text class="mb" x="0" y="212">key-shared</text>
+  <text class="s" x="400" y="212" text-anchor="end">one consumer at a time for a key</text>
+  <rect class="mark" x="126" y="226" width="28" height="26" rx="3"/>
+  <text class="n on" x="140" y="243.1" text-anchor="middle">a1</text>
+  <rect class="box" x="156" y="226" width="28" height="26" rx="3"/>
+  <text class="n" x="170" y="243.1" text-anchor="middle">b1</text>
+  <rect class="mark" x="186" y="226" width="28" height="26" rx="3"/>
+  <text class="n on" x="200" y="243.1" text-anchor="middle">a2</text>
+  <rect class="box" x="216" y="226" width="28" height="26" rx="3"/>
+  <text class="n" x="230" y="243.1" text-anchor="middle">c1</text>
+  <rect class="box" x="246" y="226" width="28" height="26" rx="3"/>
+  <text class="n" x="260" y="243.1" text-anchor="middle">b2</text>
+  <path class="flow" d="M200 252L200 261Q200 269 192 269L68 269Q63 269 63 274L63 279"/>
+  <path class="tip" d="M63 286L59 279L67 279Z"/>
+  <rect class="water" x="0" y="288" width="126" height="56" rx="8"/>
+  <text class="s" x="10" y="306">consumer 1</text>
+  <rect class="mark" x="10" y="314" width="28" height="24" rx="3"/>
+  <text class="n on" x="24" y="330.1" text-anchor="middle">a1</text>
+  <rect class="mark" x="40" y="314" width="28" height="24" rx="3"/>
+  <text class="n on" x="54" y="330.1" text-anchor="middle">a2</text>
+  <path class="flow" d="M200 252L200 279"/>
+  <path class="tip" d="M200 286L196 279L204 279Z"/>
+  <rect class="water" x="137" y="288" width="126" height="56" rx="8"/>
+  <text class="s" x="147" y="306">consumer 2</text>
+  <rect class="box" x="147" y="314" width="28" height="24" rx="3"/>
+  <text class="n" x="161" y="330.1" text-anchor="middle">b1</text>
+  <rect class="box" x="177" y="314" width="28" height="24" rx="3"/>
+  <text class="n" x="191" y="330.1" text-anchor="middle">b2</text>
+  <path class="flow" d="M200 252L200 261Q200 269 208 269L332 269Q337 269 337 274L337 279"/>
+  <path class="tip" d="M337 286L333 279L341 279Z"/>
+  <rect class="water" x="274" y="288" width="126" height="56" rx="8"/>
+  <text class="s" x="284" y="306">consumer 3</text>
+  <rect class="box" x="284" y="314" width="28" height="24" rx="3"/>
+  <text class="n" x="298" y="330.1" text-anchor="middle">c1</text>
+  <text class="s" x="0" y="366">a2 is with the consumer that has a1, and comes after it.</text>
+</svg>

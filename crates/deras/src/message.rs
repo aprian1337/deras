@@ -419,6 +419,12 @@ impl Record {
         self.value.clone().map(|range| self.data.slice(range))
     }
 
+    /// The bytes of its key, value and headers.
+    pub(crate) fn size(&self) -> usize {
+        let of = |range: &Option<Range<usize>>| range.as_ref().map_or(0, Range::len);
+        of(&self.key) + of(&self.value) + self.headers.len()
+    }
+
     /// Its value read as JSON.
     ///
     /// # Errors
@@ -559,6 +565,11 @@ mod tests {
         assert_eq!(record.value(), b"");
         assert_eq!(record.value_bytes(), None);
         assert_eq!(record.headers().count(), 0);
+        let bare = record.size();
+        assert!(bare > 0, "its subject is a header");
+        let full = Message::new("value").key("key").header("name", "text");
+        let more = round_trip(&full, &[]).size() - bare;
+        assert!((15..25).contains(&more), "{more}");
         let error = record.json::<u8>().unwrap_err();
         assert!(
             error

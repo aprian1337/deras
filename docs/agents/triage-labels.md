@@ -1,15 +1,11 @@
-# Triage Labels
+# Triage labels
 
-The skills speak in terms of five canonical triage roles. This file maps those roles to the actual label strings used in this repo's issue tracker.
+The issue templates set `needs-triage`; a maintainer replaces it with one of the others.
 
-| Label in mattpocock/skills | Label in our tracker | Meaning                                  |
-| -------------------------- | -------------------- | ---------------------------------------- |
-| `needs-triage`             | `needs-triage`       | Maintainer needs to evaluate this issue  |
-| `needs-info`               | `needs-info`         | Waiting on reporter for more information |
-| `ready-for-agent`          | `ready-for-agent`    | Fully specified, ready for an AFK agent  |
-| `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
-| `wontfix`                  | `wontfix`            | Will not be actioned                     |
-
-When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
-
-Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
+| Label             | Meaning                                              |
+| ----------------- | ---------------------------------------------------- |
+| `needs-triage`    | A maintainer has to look at this issue               |
+| `needs-info`      | Waits for more information from whoever reported it  |
+| `ready-for-agent` | Says all that an agent needs to do it on its own     |
+| `ready-for-human` | A person has to do it                                |
+| `wontfix`         | Will not be done                                     |

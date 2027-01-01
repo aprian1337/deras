@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 246">
+  <text class="s" x="0" y="14">Batches arrive</text>
+  <rect class="box" x="4" y="24" width="14" height="20" rx="2"/>
+  <rect class="mark" x="34" y="24" width="14" height="20" rx="2"/>
+  <rect class="mark" x="62" y="24" width="14" height="20" rx="2"/>
+  <rect class="mark" x="78" y="24" width="14" height="20" rx="2"/>
+  <rect class="mark" x="104" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="130" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="148" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="160" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="182" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="198" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="214" y="24" width="14" height="20" rx="2"/>
+  <rect class="box" x="240" y="24" width="14" height="20" rx="2"/>
+  <rect class="gone" x="280" y="24" width="14" height="20" rx="2"/>
+  <rect class="gone" x="306" y="24" width="14" height="20" rx="2"/>
+  <path class="flow" d="M32 50L32 56L118 56L118 50"/>
+  <path class="flow" d="M75 56L75 64Q75 72 83 72L136 72Q144 72 144 80L144 93"/>
+  <path class="tip" d="M144 100L140 93L148 93Z"/>
+  <path class="flow" d="M128 50L128 56L254 56L254 50"/>
+  <path class="flow" d="M191 56L191 64Q191 72 199 72L280 72Q288 72 288 80L288 93"/>
+  <path class="tip" d="M288 100L284 93L292 93Z"/>
+  <text class="s" x="0" y="96">On the disk</text>
+  <rect class="done" x="0" y="102" width="42" height="36" rx="4"/>
+  <text class="s ink" x="21" y="124.5" text-anchor="middle">write</text>
+  <rect class="done" x="44" y="102" width="74" height="36" rx="4"/>
+  <text x="81" y="124.8" text-anchor="middle">sync</text>
+  <rect class="mark" x="122" y="102" width="42" height="36" rx="4"/>
+  <text class="s on" x="143" y="124.5" text-anchor="middle">write</text>
+  <rect class="mark" x="166" y="102" width="96" height="36" rx="4"/>
+  <text class="on" x="214" y="124.8" text-anchor="middle">sync</text>
+  <rect class="done" x="266" y="102" width="42" height="36" rx="4"/>
+  <text class="s ink" x="287" y="124.5" text-anchor="middle">write</text>
+  <rect class="done" x="310" y="102" width="90" height="36" rx="4"/>
+  <text x="355" y="124.8" text-anchor="middle">sync</text>
+  <text class="s" x="0" y="172">Answered</text>
+  <path class="flow" d="M117 138L117 177"/>
+  <path class="tip" d="M117 184L113 177L121 177Z"/>
+  <text class="s" x="118" y="200" text-anchor="end">1 batch</text>
+  <path class="flow" d="M261 138L261 177"/>
+  <path class="tip" d="M261 184L257 177L265 177Z"/>
+  <text class="b" x="262" y="200" text-anchor="end">4 batches</text>
+  <path class="flow" d="M396 138L396 177"/>
+  <path class="tip" d="M396 184L392 177L400 177Z"/>
+  <text class="s" x="400" y="200" text-anchor="end">7 batches</text>
+  <text class="s" x="0" y="236">What arrives during one sync goes out together in the next.</text>
+</svg>

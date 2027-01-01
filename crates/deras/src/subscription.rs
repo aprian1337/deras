@@ -5,7 +5,7 @@
 //! a queue.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use deras_proto::api::{
     self, AlterSubscriptionRequest, AlterSubscriptionResponse, ConfigChange, ConfigEntry,
@@ -13,7 +13,7 @@ use deras_proto::api::{
     DeleteSubscriptionResponse, DescribeSubscriptionRequest, DescribeSubscriptionResponse, List,
     ListSubscriptionsRequest, ListSubscriptionsResponse, PurgeSubscriptionRequest,
     PurgeSubscriptionResponse, SeekSubscriptionRequest, SeekSubscriptionResponse, Status,
-    StreamRef, SubscriptionDescription, SubscriptionStart,
+    StreamRef, SubscriptionDescription, SubscriptionStart, SubscriptionTrouble,
 };
 use deras_proto::error::ErrorCode;
 use deras_proto::{Offset, StreamUid, SubscriptionUid};
@@ -23,7 +23,7 @@ use crate::admin::{Admin, Setting, number, token};
 use crate::cluster::Cluster;
 use crate::config::{ConfigError, millis};
 use crate::consumer::Start;
-use crate::message::to_ms;
+use crate::message::{from_ms, to_ms};
 use crate::wire::{self, Refusal};
 use crate::{Error, consumer};
 
@@ -147,6 +147,32 @@ pub struct SubscriptionPartition {
     pub dying: u64,
     /// Consumers attached.
     pub consumers: u32,
+    /// Why the dead-letter stream does not take all dead letters, as in
+    /// [the list of errors](https://deras.aprian1337.dev/docs/reference/errors/).
+    #[serde(serialize_with = "error_name")]
+    pub dead_letter_error: Option<ErrorCode>,
+    /// Dead letters that it refused by themselves. Each is tried again every
+    /// minute, and holds back no other.
+    pub refused: u64,
+    /// When messages are handed out again, after as many deliveries failed
+    /// as the setting `pause_at_failures` says.
+    #[serde(serialize_with = "ms")]
+    pub rests_until: Option<SystemTime>,
+}
+
+#[expect(
+    clippy::ref_option,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn error_name<S: serde::Serializer>(code: &Option<ErrorCode>, out: S) -> Result<S::Ok, S::Error> {
+    code.map(|code| code.name().map_or_else(|| code.to_string(), str::to_owned))
+        .serialize(out)
+}
+
+#[expect(clippy::ref_option, reason = "serde passes the field by reference")]
+fn ms<S: serde::Serializer>(at: &Option<SystemTime>, out: S) -> Result<S::Ok, S::Error> {
+    at.map(to_ms).serialize(out)
 }
 
 impl SubscriptionPartition {
@@ -252,6 +278,16 @@ impl SubscriptionInfo {
             .sum()
     }
 
+    fn note_trouble(&mut self, trouble: &SubscriptionTrouble) {
+        let mut partitions = self.partitions.iter_mut();
+        if let Some(partition) = partitions.find(|p| p.index == trouble.index) {
+            partition.dead_letter_error = trouble.dead_letter_error;
+            partition.refused = trouble.refused;
+            partition.rests_until =
+                (trouble.rests_until_ms != 0).then(|| from_ms(trouble.rests_until_ms));
+        }
+    }
+
     /// Warns the operator of settings that were asked for and that the
     /// subscription, which was there already, does not have.
     pub(crate) fn warn_of_others(&self, spec: &Spec, stream: &str) {
@@ -291,6 +327,7 @@ impl SubscriptionInfo {
                     waiting: p.waiting,
                     dying: p.dying,
                     consumers: p.consumers,
+                    ..SubscriptionPartition::default()
                 })
                 .collect(),
             members: description
@@ -370,7 +407,15 @@ pub(crate) fn read_list(meta: &[u8]) -> Result<Result<Vec<SubscriptionSummary>, 
 /// Reads the answer to a `DescribeSubscription`.
 pub(crate) fn read_described(meta: &[u8]) -> Result<Result<SubscriptionInfo, Refusal>, String> {
     match wire::response::<DescribeSubscriptionResponse<'_>>(meta)? {
-        Ok(response) => read_subscription(&response.status, response.subscription.as_ref()),
+        Ok(response) => {
+            let mut read = read_subscription(&response.status, response.subscription.as_ref())?;
+            if let Ok(found) = &mut read {
+                for trouble in response.troubles.iter().flat_map(List::iter) {
+                    found.note_trouble(&trouble);
+                }
+            }
+            Ok(read)
+        }
         Err(refusal) => Ok(Err(refusal)),
     }
 }

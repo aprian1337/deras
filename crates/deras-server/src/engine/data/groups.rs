@@ -50,6 +50,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             max_push: self.config.max_push_bytes as usize,
             done: &mut self.done,
             burials: &mut self.burials,
+            under_way: &mut self.under_way,
+            findings: &mut self.findings,
             expired: &mut self.expired,
             now,
             wall_ms,
@@ -383,6 +385,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 notices.push(served.notice(super::Finding::Unshared(failure.message.clone())));
                 served.unshared = Some(failure);
                 served.shares = None;
+            }
+            for finding in shard.findings.drain(..) {
+                notices.push(served.notice(finding));
             }
             if damaged {
                 served.report_damage(notices);

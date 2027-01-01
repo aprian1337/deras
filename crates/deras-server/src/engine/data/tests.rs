@@ -884,33 +884,27 @@ fn a_push_stops_at_the_byte_credit_and_a_subscriber_out_of_credit_gets_none() {
 }
 
 #[test]
-fn a_backlog_is_pushed_a_step_at_a_time() {
-    let one = orders(1);
+fn a_backlog_is_pushed_two_pushes_at_a_time() {
+    let one = sample::batch(P, &["orders.eu"], &[b'v'; 15_000], WALL, None).unwrap();
     let config = DataConfig {
         max_push_bytes: u32::try_from(one.len()).unwrap(),
+        tail_cache_bytes: 1 << 20,
         ..DataConfig::small()
     };
     let mut shard = shard(config, StreamSettings::default());
-    shard
-        .submit(produce(&[one.clone(), one.clone(), one]), 1)
-        .unwrap();
+    shard.submit(produce(&vec![one; 5]), 1).unwrap();
     step(&mut shard, 1);
     shard
         .submit(subscribe(1, Position::Earliest, 100, 1 << 20), 7)
         .unwrap();
-    let mut pushes = 0;
-    for ms in 2..10 {
+    // Two wait to be sent at most, so that no reader keeps the shard busy;
+    // they are sent before the next step.
+    for (ms, expected) in [(2, 2), (3, 2), (4, 1)] {
         let done = step(&mut shard, ms);
-        pushes += done
-            .iter()
-            .filter(|(_, d)| matches!(d, Done::Pushed(_)))
-            .count();
-        if pushes < 3 {
-            assert!(shard.has_work(at(ms)), "more to push after step {ms}");
-        }
+        assert_eq!(push_sizes(&done).len(), expected, "in step {ms}");
+        drop(done);
+        assert_eq!(shard.has_work(at(ms)), ms < 4, "after step {ms}");
     }
-    assert_eq!(pushes, 3, "one batch per push");
-    assert!(!shard.has_work(at(10)));
 }
 
 #[test]

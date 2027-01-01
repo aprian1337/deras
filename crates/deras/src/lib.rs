@@ -106,8 +106,8 @@ pub use message::{IntoMessage, Message, Record};
 pub use producer::{Delivery, LostRecords, Producer, ProducerBuilder, ProducerMetrics, Receipt};
 pub use purge::{PurgeStream, PurgedPartition};
 pub use queue::{
-    DeadLetter, DeadLetters, FromMessage, IntoOutcome, Outcome, Queue, QueueConsumer,
-    QueueConsumerBuilder, QueueMessage, QueueMetrics, Settling, StopHandle,
+    DeadLetter, DeadLetters, FromMessage, IntoOutcome, IntoOutcomes, Outcome, Outcomes, Queue,
+    QueueConsumer, QueueConsumerBuilder, QueueMessage, QueueMetrics, Settling, StopHandle,
 };
 pub use subscription::{
     AlterSubscription, CreateSubscription, GroupMember, Moved, Retry, SeekSubscription,

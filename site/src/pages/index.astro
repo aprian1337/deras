@@ -169,7 +169,7 @@ const contribute = [
             <a class="button button--quiet" href="/docs/">Read the docs</a>
           </div>
           <div class="cmd">
-            <p class="cmd__title" id="cmd-title">Replay a simulated cluster under faults, with Git and <a href="https://rustup.rs">rustup</a></p>
+            <p class="cmd__title" id="cmd-title">Replay a simulated node under faults, with Git and <a href="https://rustup.rs">rustup</a></p>
             <div class="cmd__box">
               <pre aria-labelledby="cmd-title"><code data-copy-source>git clone https://github.com/aprian1337/deras.git
 cd deras && cargo xtask sim --seed 7</code></pre>
@@ -283,7 +283,7 @@ cd deras && cargo xtask sim --seed 7</code></pre>
         <div class="proof__text">
           <h2 class="section-title" id="proof-title">Every failure replays from its seed</h2>
           <p>
-            Raft, storage and metadata never touch a clock, a socket or a disk. A simulator drives the real code through dropped,
+            Storage, queues and metadata never touch a clock, a socket or a disk. A simulator drives the real code through dropped,
             delayed and reordered messages and a failing disk, and checks every invariant after each step. A failure found in CI
             prints its seed and replays exactly on your laptop.
           </p>

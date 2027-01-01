@@ -78,12 +78,13 @@ pub use producer::{
 };
 pub use share::{
     AlterSubscriptionRequest, AlterSubscriptionResponse, ConsumePush, ConsumeRequest,
-    ConsumeResponse, ConsumerCapacity, CreateSubscriptionRequest, CreateSubscriptionResponse,
-    DeleteSubscriptionRequest, DeleteSubscriptionResponse, Delivery, DescribeSubscriptionRequest,
-    DescribeSubscriptionResponse, GroupMember, ListSubscriptionsRequest, ListSubscriptionsResponse,
-    OffsetRange, PurgeSubscriptionRequest, PurgeSubscriptionResponse, SettleRequest,
-    SettleResponse, Settlement, SubscriptionDescription, SubscriptionMode, SubscriptionPartition,
-    SubscriptionStart, SubscriptionSummary, Verdict,
+    ConsumeResponse, ConsumerCapacity, ConsumerPlace, CreateSubscriptionRequest,
+    CreateSubscriptionResponse, DeleteSubscriptionRequest, DeleteSubscriptionResponse, Delivery,
+    DescribeSubscriptionRequest, DescribeSubscriptionResponse, GroupMember,
+    ListSubscriptionsRequest, ListSubscriptionsResponse, OffsetRange, PurgeSubscriptionRequest,
+    PurgeSubscriptionResponse, SettleRequest, SettleResponse, Settlement, SubscriptionDescription,
+    SubscriptionMode, SubscriptionPartition, SubscriptionStart, SubscriptionSummary,
+    SubscriptionTrouble, Verdict,
 };
 pub use stream::{
     AlterStreamRequest, AlterStreamResponse, ConfigChange, ConfigEntry, ConfigSource, ConfigValue,
@@ -713,14 +714,28 @@ macro_rules! message {
         request $api:ident pub struct $name:ident<$lt:lifetime> { $($fixed:tt)* }
         tagged { $($tagged:tt)* }
     ) => {
-        $crate::api::message!(@tagged Request, $api, [$($doc)*], $name, $lt, { $($fixed)* }, { $($tagged)* }, []);
+        $crate::api::message!(@tagged Request, $api, [$($doc)*], $name, [<$lt>], $lt, { $($fixed)* }, { $($tagged)* }, []);
+    };
+    (
+        $(#[doc = $doc:literal])*
+        request $api:ident pub struct $name:ident { $($fixed:tt)* }
+        tagged { $($tagged:tt)* }
+    ) => {
+        $crate::api::message!(@tagged Request, $api, [$($doc)*], $name, [], 'de, { $($fixed)* }, { $($tagged)* }, []);
+    };
+    (
+        $(#[doc = $doc:literal])*
+        push $api:ident pub struct $name:ident<$lt:lifetime> { $($fixed:tt)* }
+        tagged { $($tagged:tt)* }
+    ) => {
+        $crate::api::message!(@tagged Push, $api, [$($doc)*], $name, [<$lt>], $lt, { $($fixed)* }, { $($tagged)* }, []);
     };
     (
         $(#[doc = $doc:literal])*
         response $api:ident pub struct $name:ident<$lt:lifetime> { $($fixed:tt)* }
         tagged { $($tagged:tt)* }
     ) => {
-        $crate::api::message!(@tagged Response, $api, [$($doc)*], $name, $lt, {
+        $crate::api::message!(@tagged Response, $api, [$($doc)*], $name, [<$lt>], $lt, {
             /// Success, or the error and its hints.
             pub status: $crate::api::Status<$lt>,
             $($fixed)*
@@ -728,7 +743,7 @@ macro_rules! message {
     };
     // A message with tagged fields of its own, which take no byte unless they
     // are there.
-    (@tagged $kind:ident, $api:ident, [$($doc:literal)*], $name:ident, $lt:lifetime,
+    (@tagged $kind:ident, $api:ident, [$($doc:literal)*], $name:ident, [$($of:tt)*], $lt:lifetime,
         { $( $(#[doc = $fdoc:literal])* pub $field:ident: $ty:ty, )* },
         { $( $tag:literal => $(#[doc = $tdoc:literal])* pub $tagged:ident: $tty:ty, )* },
         [$($status:ident)?]
@@ -736,12 +751,12 @@ macro_rules! message {
         $(#[doc = $doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[non_exhaustive]
-        pub struct $name<$lt> {
+        pub struct $name $($of)* {
             $( $(#[doc = $fdoc])* pub $field: $ty, )*
             $( $(#[doc = $tdoc])* pub $tagged: Option<$tty>, )*
         }
 
-        impl<$lt> $name<$lt> {
+        impl $($of)* $name $($of)* {
             /// A value with every field that is always there, in the order they
             /// are encoded.
             #[must_use]
@@ -750,7 +765,7 @@ macro_rules! message {
             }
         }
 
-        impl<$lt> $crate::wire::Field<$lt> for $name<$lt> {
+        impl<$lt> $crate::wire::Field<$lt> for $name $($of)* {
             const WIRE: $crate::wire::Wire = $crate::wire::Wire::Struct(&$crate::wire::Shape {
                 name: stringify!($name),
                 doc: concat!($($doc, "\n",)*),
@@ -787,7 +802,7 @@ macro_rules! message {
             }
         }
 
-        impl<$lt> $crate::api::Message<$lt> for $name<$lt> {
+        impl<$lt> $crate::api::Message<$lt> for $name $($of)* {
             const API_KEY: $crate::api::ApiKey = $crate::api::ApiKey::$api;
             const API_VERSION: u16 = 0;
             const KIND: $crate::frame::Kind = $crate::frame::Kind::$kind;

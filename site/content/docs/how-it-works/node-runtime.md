@@ -6,16 +6,7 @@ weight = 6
 
 A node runs one **shard** on each core it may use. A shard is one thread that owns some of the partitions, some of the connections, and its own memory. Shards share nothing and take no locks; they send each other messages. So a busy partition slows down its own core and not the node, and a node with more cores does more.
 
-```text
-             shard 0            shard 1            shard 2
-           ┌──────────┐       ┌──────────┐       ┌──────────┐
-port 7400 ─┤ clients  ├───────┤ clients  ├───────┤ clients  │  any shard answers
-           │ requests │◀─────▶│ requests │◀─────▶│ requests │  bounded queues
-           │ logs     │       │ logs     │       │ logs     │  each partition has one owner
-           │ caches   │       │ caches   │       │ caches   │
-           └────┬─────┘       └────┬─────┘       └────┬─────┘
-              7401               7402               7403       a port of its own
-```
+![A node with three shards, each with its own connections, partitions and caches. A client asks for the partition orders-3 on the port that all shards share and lands on shard 0, which passes the request on once to shard 2, the owner. From then on the client uses the port of shard 2.](@/diagrams/runtime-shards.svg)
 
 ## How many shards
 
@@ -29,7 +20,7 @@ Every shard listens on the node's port, so a client may land on one that does no
 
 ## Memory has a ceiling
 
-Everything a shard keeps has a fixed size: the caches of new and old messages, what queues read last, the buffers for requests under way, the room for messages not written yet and for answers not sent yet. Together that is 303 MiB per shard when all of it is full, and the node logs the total at start. On top come about 4 KiB per partition and a few dozen per connection.
+Everything a shard keeps has a fixed size: the caches of new and old messages, what queues read last, the buffers for requests under way, the room for messages not written yet and for answers not sent yet. The caches take a quarter of the memory the process may use, [unless you set another size](@/docs/reference/configuration.md), and the shards divide it. The rest comes to about 170 MiB per shard when all of it is full. The node logs the total at start. On top come about 4 KiB per partition and a few dozen per connection.
 
 What happens at a limit is always the same: the node takes in less. A producer that sends faster than the disk writes finds its connection read more slowly. A reader that does not keep up is sent less. Neither grows the node's memory, and neither is disconnected for it.
 

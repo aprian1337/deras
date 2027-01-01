@@ -8,6 +8,8 @@
 //! that others lack. The server says how many messages wait where a consumer
 //! has no room left, and the room moves there.
 
+use super::focus::Homes;
+
 /// Room that is worth a trip: less of it for each partition brings messages
 /// one by one, and they cost much more than many at once.
 const WORTH: u32 = 128;
@@ -18,6 +20,10 @@ const WITH_LITTLE: u32 = 4;
 const FEW: u32 = 8;
 /// The same if it has to be taken from another partition.
 const MUCH: u32 = 2;
+
+/// How many times what a consumer may hold waits on a partition with a
+/// backlog, and on one that still has it once room moved there.
+const BACKLOG: (u32, u32) = (8, 2);
 
 /// One partition as the division sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,6 +118,44 @@ fn whose_turn(total: u32, parts: &[Part], turn: usize) -> (usize, usize) {
     (first, last.map_or(parts.len(), |(n, _)| n + 1))
 }
 
+/// Whether room is best left as it is, the same for all: most of it is in use,
+/// so that others would lack what one gets. A backlog is worth it, because
+/// larger pieces of it take less work, and `moved` says that they are taken
+/// already.
+pub(super) fn is_level(total: u32, parts: &[Part], moved: bool) -> bool {
+    let backlog = total.saturating_mul(if moved { BACKLOG.1 } else { BACKLOG.0 });
+    let held: u32 = parts.iter().map(|part| part.held).sum();
+    held >= total / 2 && parts.iter().all(|part| part.waiting < backlog)
+}
+
+/// The room to change for a consumer that looks after some partitions: they
+/// have all of it, or half while the consumer helps with the messages of
+/// others that `need` it. `None` once it is that way.
+pub(super) fn go_home(
+    total: u32,
+    parts: &[Part],
+    homes: Homes,
+    need: &[usize],
+) -> Option<Vec<(usize, u32)>> {
+    let need = &need[..need.len().min(homes.count())];
+    let lent = if need.is_empty() { 0 } else { total / 2 };
+    let part_of = |total: u32, all: usize, turn: usize| {
+        let all = count(all).max(1);
+        total / all + u32::from(count(turn) < total % all)
+    };
+    let share = |at: usize| match homes.position(at) {
+        Some(turn) => part_of(total - lent, homes.count(), turn),
+        None => need
+            .iter()
+            .position(|&other| other == at)
+            .map_or(0, |turn| part_of(lent, need.len(), turn)),
+    };
+    if (0..parts.len()).all(|at| parts[at].room == share(at)) {
+        return None;
+    }
+    Some(move_room(total, parts, |at| Some(share(at))))
+}
+
 /// The room to change: which partitions get how much now. Room is taken away
 /// only where another partition needs much more, and given only once it is
 /// free.
@@ -190,6 +234,17 @@ mod tests {
     }
 
     #[test]
+    fn room_stays_unless_some_is_spare_or_a_backlog_is_there() {
+        let busy = [part(16, 16, 60), part(16, 0, 0)];
+        assert!(is_level(32, &busy, false));
+        assert!(!is_level(34, &busy, false), "most of it is spare");
+        assert!(is_level(31, &busy, true));
+        assert!(!is_level(30, &busy, true), "it is still worked off");
+        assert!(!is_level(7, &busy, false), "a backlog");
+        assert!(is_level(8, &busy, false));
+    }
+
+    #[test]
     fn room_goes_where_messages_wait() {
         let idle = part(0, 0, 0);
         assert_eq!(share_out(10, &[idle; 4], 0), [3, 3, 2, 2]);
@@ -242,6 +297,41 @@ mod tests {
         // One still has messages from before.
         let parts = [part(2, 7, 0), part(0, 0, 0), part(0, 0, 0)];
         assert_eq!(spread(8, &parts, 1), Some(vec![(1, 1)]));
+    }
+
+    #[test]
+    fn a_consumer_that_looks_after_some_partitions_has_its_room_there() {
+        // It is the third of 64, and has the partitions 4 and 5 of 16.
+        let homes = Homes::of(2, 64, 16).unwrap();
+        let mut parts = vec![part(2, 0, 0); 16];
+        let apply = |parts: &mut [Part], need: &[usize]| {
+            for _ in 0..3 {
+                for (at, room) in go_home(33, parts, homes, need).unwrap_or_default() {
+                    parts[at].room = room;
+                }
+            }
+            assert_eq!(go_home(33, parts, homes, need), None);
+            parts.iter().map(|part| part.room).collect::<Vec<_>>()
+        };
+        let rooms = |some: &[(usize, u32)]| {
+            let mut rooms = vec![0; 16];
+            for &(at, room) in some {
+                rooms[at] = room;
+            }
+            rooms
+        };
+        assert_eq!(apply(&mut parts, &[]), rooms(&[(4, 17), (5, 16)]));
+        let lent = rooms(&[(1, 16), (4, 9), (5, 8)]);
+        assert_eq!(apply(&mut parts, &[1]), lent);
+        // No more than it has homes, the first of them first.
+        let lent = rooms(&[(1, 8), (4, 9), (5, 8), (7, 8)]);
+        assert_eq!(apply(&mut parts, &[1, 7, 9]), lent);
+        assert_eq!(apply(&mut parts, &[]), rooms(&[(4, 17), (5, 16)]));
+        // What is held elsewhere is not free yet.
+        parts[1].held = 10;
+        parts[4].room = 0;
+        let changes = go_home(33, &parts, homes, &[]);
+        assert_eq!(changes, Some(vec![(4, 7)]));
     }
 
     /// A server hears of a change only if it is worth it.

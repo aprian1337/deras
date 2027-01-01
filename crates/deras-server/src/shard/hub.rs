@@ -639,13 +639,18 @@ impl Hub {
         };
         let claim = self.unwritten.claim(batch.capacity());
         let op = DataOp::bury(to, batch, claim);
-        let refused = match route.map(|shard| usize::from(shard.get())) {
-            Some(to) if to == self.index => self.queue_data(op, reply).is_err(),
-            Some(to) => self.forward_data(to, op, reply).is_err(),
-            None => true,
+        let sent = match route.map(|shard| usize::from(shard.get())) {
+            Some(to) if to == self.index => self.queue_data(op, reply),
+            Some(to) => self.forward_data(to, op, reply),
+            None => {
+                self.buried(conn, Some(Failure::unknown(to)));
+                return;
+            }
         };
-        if refused {
-            self.buried(conn, false);
+        if sent.is_err() {
+            let busy =
+                Failure::busy("the shard of the dead-letter stream has as much to do as it takes");
+            self.buried(conn, Some(busy));
         }
     }
 
@@ -668,7 +673,7 @@ impl Hub {
     }
 
     /// Tells the partition a dead letter is of whether it is written.
-    fn buried(&self, conn: ConnId, written: bool) {
+    fn buried(&self, conn: ConnId, refused: Option<Failure>) {
         let burial = self.burials.borrow_mut().take(conn);
         if let Some(burial) = burial {
             let reply = Reply {
@@ -677,17 +682,15 @@ impl Hub {
                 call: CallRef::NONE,
             };
             // Never refused.
-            let _ = self.queue_data(burial.done(written), reply);
+            let _ = self.queue_data(burial.done(refused), reply);
         }
     }
 
     fn deliver_local(&self, conn: ConnId, call: CallRef, completion: Completion) {
         if conn.index == ConnId::BURIALS {
-            let written = matches!(
-                &completion,
-                Completion::Data(Done::Produced(done)) if done.failure.is_none()
-            );
-            self.buried(conn, written);
+            if let Completion::Data(Done::Produced(done)) = &completion {
+                self.buried(conn, done.failure.clone());
+            }
             self.recycle(completion);
             return;
         }

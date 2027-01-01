@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 232">
+  <rect class="box" x="0" y="20" width="140" height="56" rx="8"/>
+  <text class="mb" x="70" y="44.2" text-anchor="middle">invoices</text>
+  <text class="s" x="70" y="61.7" text-anchor="middle">the queue</text>
+  <rect class="box" x="260" y="20" width="140" height="56" rx="8"/>
+  <text class="b" x="330" y="52.8" text-anchor="middle">Consumer</text>
+  <rect class="night" x="260" y="172" width="140" height="56" rx="8"/>
+  <text class="mb inv" x="330" y="196.2" text-anchor="middle">invoices.dlq</text>
+  <text class="s inv" x="330" y="213.7" text-anchor="middle">message and reason</text>
+  <rect class="mark" x="0" y="172" width="140" height="56" rx="8"/>
+  <text class="b on" x="70" y="196.2" text-anchor="middle">You</text>
+  <text class="s on" x="70" y="213.7" text-anchor="middle">repair the program</text>
+  <path class="flow" d="M140 48L251 48"/>
+  <path class="tip" d="M258 48L251 52L251 44Z"/>
+  <text class="s" x="199" y="40" text-anchor="middle">message</text>
+  <path class="flow" d="M330 76L330 163"/>
+  <path class="tip" d="M330 170L326 163L334 163Z"/>
+  <text class="s" x="322" y="118" text-anchor="end">rejected, or</text>
+  <text class="s" x="322" y="134" text-anchor="end">out of tries</text>
+  <path class="flow" d="M260 200L149 200"/>
+  <path class="tip" d="M142 200L149 196L149 204Z"/>
+  <text class="n" x="200" y="192" text-anchor="middle">dead-letters</text>
+  <path class="flow" d="M70 172L70 85"/>
+  <path class="tip" d="M70 78L74 85L66 85Z"/>
+  <text class="n" x="78" y="118">redrive</text>
+  <text class="s" x="78" y="134">all tries back</text>
+</svg>

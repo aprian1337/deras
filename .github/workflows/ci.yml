@@ -320,6 +320,12 @@ jobs:
           python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
           --fix "Keep runtime and simulator crates out of the sans-I/O crates' dependencies (ADR 0002)." --
           cargo xtask sans-io
+      - name: AGENTS.md names every agent skill
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 .github/scripts/collect.py --check "${CHECK}" --parser generic
+          --fix "Add or remove the skill with npx skills, and its row in the skills table of AGENTS.md." --
+          cargo xtask skills
       - name: Report findings
         if: ${{ !cancelled() }}
         uses: $/.github/actions/findings

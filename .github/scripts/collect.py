@@ -573,7 +573,7 @@ def parse_bench(check, text, code, opts):
             continue
         allocates = BENCH_ALLOCATES.match(raw)
         if allocates and name:
-            # The hot path must not allocate (CLAUDE.md), so no description accepts this.
+            # The hot path must not allocate (AGENTS.md), so no description accepts this.
             blocks = int(allocates["blocks"])
             found.append(
                 F.make(check, "must-fix", f"{name}: allocates on a path that must not",

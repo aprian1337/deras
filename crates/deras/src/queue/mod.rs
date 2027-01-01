@@ -4,12 +4,15 @@
 //! Queues: messages that are handed out one by one and settled.
 
 mod balance;
+mod batch;
 mod consumer;
 mod dead;
 mod desk;
 mod fates;
+mod focus;
 mod message;
 mod run;
+mod search;
 mod shelf;
 mod station;
 
@@ -17,7 +20,9 @@ use deras_proto::error::ErrorCode;
 
 pub use consumer::{QueueConsumer, QueueConsumerBuilder, QueueMetrics, StopHandle};
 pub use dead::{DeadLetter, DeadLetters};
-pub use message::{FromMessage, IntoOutcome, Outcome, QueueMessage, Settling};
+pub use message::{
+    FromMessage, IntoOutcome, IntoOutcomes, Outcome, Outcomes, QueueMessage, Settling,
+};
 pub(crate) use station::Shared;
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) use station::unpack;

@@ -58,7 +58,8 @@ pub struct Local<S: Fs + Clone> {
     view: Arc<View>,
     pool: Pool,
     /// Dead letters on their way, each at its number.
-    burials: Vec<Option<Burial>>,
+    /// Each with the shard it came from.
+    burials: Vec<Option<(usize, Burial)>>,
 }
 
 impl<S: Fs + Clone> core::fmt::Debug for Local<S> {
@@ -185,7 +186,7 @@ impl<S: Fs + Clone> Local<S> {
             let mut buried = Vec::new();
             let mut expired = Vec::new();
             let mut answered = Vec::new();
-            for shard in &mut self.shards {
+            for (number, shard) in self.shards.iter_mut().enumerate() {
                 if shard.has_work(now) {
                     busy = true;
                     shard.step(now, wall_ms).await;
@@ -195,7 +196,7 @@ impl<S: Fs + Clone> Local<S> {
                 busy |= !done.is_empty();
                 for burial in shard.take_burials() {
                     busy = true;
-                    buried.push(burial);
+                    buried.push((number, burial));
                 }
                 expired.extend(shard.take_expired());
                 for ((session, call), done) in done {
@@ -206,8 +207,8 @@ impl<S: Fs + Clone> Local<S> {
                     }
                 }
             }
-            for burial in buried {
-                self.bury(burial);
+            for (from, burial) in buried {
+                self.bury(from, burial);
             }
             for (number, done) in answered {
                 self.buried(number, &done);
@@ -270,7 +271,7 @@ impl<S: Fs + Clone> Local<S> {
     }
 
     /// Brings a dead letter to its stream.
-    fn bury(&mut self, mut burial: Burial) {
+    fn bury(&mut self, from: usize, mut burial: Burial) {
         let batch = core::mem::take(&mut burial.batch);
         let to = burial.to;
         let free = self.burials.iter().position(Option::is_none);
@@ -278,36 +279,34 @@ impl<S: Fs + Clone> Local<S> {
             self.burials.push(None);
             self.burials.len() - 1
         });
-        self.burials[number] = Some(burial);
-        let refused = match self.view.route(to).map(|route| route.shard) {
+        self.burials[number] = Some((from, burial));
+        let failure = match self.view.route(to).map(|route| route.shard) {
             Some(shard) => {
                 let op = DataOp::bury(to, batch, Claim::none());
                 let reply = (BURIALS + number, CallRef::NONE);
                 let queued = shard_of(&mut self.shards, shard).submit(op, reply);
-                queued.is_err()
+                queued.err().map(|_| Failure::busy("the shard is busy"))
             }
-            None => true,
+            None => Some(Failure::unknown(to)),
         };
-        if refused {
-            self.tell_buried(number, false);
+        if failure.is_some() {
+            self.tell_buried(number, failure);
         }
     }
 
     fn buried(&mut self, number: usize, done: &Done) {
-        let written = matches!(done, Done::Produced(done) if done.failure.is_none());
-        self.tell_buried(number, written);
+        if let Done::Produced(done) = done {
+            self.tell_buried(number, done.failure.clone());
+        }
     }
 
     /// Tells the partition the dead letter is of what became of it.
-    fn tell_buried(&mut self, number: usize, written: bool) {
-        let Some(burial) = self.burials.get_mut(number).and_then(Option::take) else {
+    fn tell_buried(&mut self, number: usize, refused: Option<Failure>) {
+        let Some((from, burial)) = self.burials.get_mut(number).and_then(Option::take) else {
             return;
         };
-        if let Some(shard) = self.view.route(burial.from).map(|route| route.shard) {
-            let op = burial.done(written);
-            // Never refused.
-            let _ = shard_of(&mut self.shards, shard).submit(op, (usize::MAX, CallRef::NONE));
-        }
+        // Never refused.
+        let _ = self.shards[from].submit(burial.done(refused), (usize::MAX, CallRef::NONE));
     }
 
     fn publish(&mut self, view: Arc<View>, sessions: &mut [Session], now: Instant) {

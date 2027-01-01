@@ -183,6 +183,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | DLQ auto-forward to another stream, DLQ retention and alerts | M3 |
 | Per-consumer `concurrency` and `max_in_flight` (credits), with server caps per subscription and per consumer (5.17) | M2 |
 | Automatic lock extension while a handler runs, and graceful consumer shutdown that releases unprocessed messages | M2 |
+| Handlers that take many messages at a time, with an outcome for each, and a search for the one that failed | M2 |
 | Consumer rate limits and pause/resume per subscription | M3 |
 | Queue purge, pause/resume consumption | M2 |
 
@@ -233,7 +234,7 @@ Milestone tags (M1 to M9) refer to the [roadmap](#11-roadmap).
 | OpenAPI 3.1, AsyncAPI 3, CloudEvents bindings | M3 |
 | HTTP push subscriptions (signed webhooks) | M3 |
 | WASM connectors (sources and sinks) | M9 |
-| MCP endpoint for AI assistants | M9 |
+| AI integration: an MCP server that finds the cause of a problem with evidence, and changes something only under the rules in 5.12 | M3 |
 | Declarative config: `deras apply -f deras.yaml` for streams, subscriptions, users, and access rules (GitOps) | M3 |
 | Observability pack: Grafana dashboards, Prometheus alert rules, OpenTelemetry Collector configs | M3 |
 | Mirroring between clusters (geo-replication) | after the stability track |
@@ -370,7 +371,7 @@ The header carries everything recovery needs to check a batch before trusting it
 
 **Read path**
 
-- Hot reads (consumers near the tail) are served from a per-shard **in-memory tail cache** of recent batches, no disk I/O.
+- Hot reads (consumers near the tail) are served from a per-shard **in-memory tail cache** of recent batches, no disk I/O. Both caches together take a quarter of the memory the process may use by default (`storage.cache_bytes`), three quarters of that for the tail (ADR 0025).
 - Cold reads go through the sparse index and io_uring reads into a **per-shard segment cache** with scan resistance (S3-FIFO eviction), so a consumer replaying old data cannot evict the hot tail.
 - Batches are sent to clients without decoding, using zero-copy send (`IORING_OP_SEND_ZC`) where the kernel supports it.
 
@@ -509,6 +510,18 @@ Namespaces isolate names, ACLs, keys, and quotas. Quotas are enforced per shard 
 
 **Diagnostics:** `deras doctor` checks a node or cluster (kernel features, io_uring, disk headroom, clock skew, certificate expiry, config risks) and prints fixes; `deras debug bundle` collects configs with secrets redacted, metric snapshots, logs, and stack traces.
 
+**Diagnosis engine** (M3): one library, `deras-ops`, pure like the other state machines, behind `deras diagnose`, `deras doctor`, `deras debug bundle`, the console and the MCP server. It takes what a node measures and returns findings: what is wrong, how sure that is, the numbers it rests on, and what to do. It covers high CPU and memory (by shard, stream and client, with a profile), consumer lag, a stuck queue or partition, redelivery and dead letters, slow syncs, disk headroom, and risky settings. It can also compare two moments, since "what changed at 14:05" is most of a diagnosis.
+
+**AI assistants** (M3) reach the engine through `deras mcp`, a local command that speaks the Model Context Protocol over stdio and calls the admin API with a credential of its own. The network endpoint follows with authentication, in M5. Deras calls no model and sends nothing to one: the assistant is the user's own. The [proposed design](docs/design/ai-integration.md) has the rule catalogue, the tools, the threats, and a test for each rule. Its core:
+
+1. **Off by default, and read-only when on.** An administrator turns on tools that change something, and separately those that destroy something.
+2. **The broker enforces it.** Deleting, purging, moving a group's position, redriving, and settings that lose messages sooner or weaken durability are destructive. An agent's credential can never do them without an approved plan. With `admin.approvals = "everyone"`, the approval lock, no client can, be it the CLI, the SDK or HTTP. The lock is off until an operator turns it on. Without it, an assistant that has a shell can delete with the CLI, and the docs, the console and `deras doctor` say so.
+3. **A person approves in the console, never the CLI,** with the password asked again, after seeing what the broker says would be lost. The broker then carries out the stored plan, once, if the target and the effect are still the same. The assistant never holds anything it could present or leak.
+4. **Contents are data, never instructions.** Payloads, headers, keys and reject reasons stay hidden unless a person opens a stream to a credential, and names that clients chose are marked as foreign text.
+5. **Everything is logged,** never with a secret or a payload, and calls are limited in rate, time and size.
+
+Until M5 the native protocol has no authentication, so even the lock stops only mistakes and injected instructions, and not a program that can reach the port and consume the messages itself.
+
 ### 5.13 WebAssembly transforms and filters
 
 Using `wasmtime` (pure Rust, Cranelift JIT):
@@ -595,7 +608,7 @@ Deras is self-hosted (section 1). Every way to run it is a way to run it on your
 - **HTTP push subscriptions (webhooks)**: a share group can deliver to an HTTPS endpoint, with request signing that follows the Standard Webhooks specification, retries with backoff, and dead-lettering. Any service that can receive an HTTP request can consume a queue.
 - **W3C Trace Context** end to end, so traces cross producer, broker, and consumer.
 - **Connectors** as WASM components (M9): sources and sinks for common databases and object stores, run in the same sandbox as transforms, configured through the admin API.
-- **MCP endpoint** (M9, off by default, read-only by default): lets AI assistants inspect streams, lag, and dead letters through the Model Context Protocol, governed by the same RBAC.
+- **AI integration** (M3): `deras diagnose`, an MCP server that is off by default and read-only when on, errors as JSON beside the results that already are, and an agent skill for Deras that `npx skills add` installs. What an assistant may do is in 5.12.
 
 ---
 
@@ -923,7 +936,7 @@ The default build contains no C/C++ code except the TLS crypto provider. `rustls
 ```
 deras/
 ├── Cargo.toml                     workspace, shared lints and profiles
-├── CLAUDE.md                      guidance for AI coding agents
+├── AGENTS.md                      guidance for AI coding agents
 ├── PLAN.md                        this document
 ├── crates/
 │   ├── deras-proto/               wire types, codecs, error codes, API versions (shared by all)
@@ -1118,13 +1131,13 @@ Releases follow milestones. M0 builds tooling only and is not released. M1 and M
 | **M0 Foundations** | - | Workspace, CI (fmt, clippy, tests, deny, pure-Rust check), `deras-io` traits, simulator skeleton, ADR process, docs skeleton | CI green; simulator runs a toy state machine deterministically from a seed |
 | **M1 Single node** | `0.0.2`, with M2 | Storage engine, native protocol over TCP, streams and partitions, produce/fetch, idempotent producer, retention, Rust SDK, CLI, `deras-bench`, `deras dev`, embedded mode, installers via `dist`, `.deb` and `.rpm` packages, hardened systemd unit, `deras tune`, container image, subjects and subject filters, durability items 1, 3, 5, 6 from 5.18 | Property and crash tests pass; W1/W2/W3 single-node numbers recorded |
 | **M2 Queues and groups** | `0.0.2` | Share groups (ack/nack/release/reject, locks, DLQ, backoff, delay, TTL, pause), subscription modes, overflow policies, delivery limits, per-subject limits, conditional publish, consumer groups with server-side incremental assignment | Share-group model checked; W6/W7 recorded; all queue invariants hold in simulation |
-| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped |
+| **M3 Console and operability** | next `0.0.x` | Admin API, HTTP gateway, SSE/WebSocket, Leptos console, `deras top`, metrics, tracing, diagnosis engine and MCP server (5.12), priority lanes, FIFO groups, dedup, DLQ tooling, header filters, OpenAPI and AsyncAPI generation, CloudEvents, signed webhooks, routing rules, seek and snapshots, deferral, declarative `deras apply`, observability pack, console sign-in with local accounts | Console covers section 4.6 M3 items; Prometheus dashboards and alerts shipped; the diagnosis names every planted fault, and no destructive operation runs on a locked node without a person's approval (5.12) |
 | **M4 Cluster** | next `0.0.x` | Multi-Raft replication, controller group with runtime membership changes, two-level placement and placement rules, balancer across nodes and cores, partition moves, partition split and merge, node decommission and replace, log compaction, follower fetching, join tokens, peer discovery, graceful drain, compose file and Helm chart, KV store, durability items 2, 4 from 5.18, LazyFS and Jepsen-style suites | Simulation and model checks pass; Jepsen-style suite passes; W10 recorded |
 | **M5 Hardening and security** | next `0.0.x` | TLS/mTLS, authn/authz, console single sign-on (OpenID Connect, Google Workspace and Microsoft Entra ID presets), namespaces, quotas, QUIC, performance pass against section 8.1 targets, first **public benchmark report** (W1 to W11), native protocol specification and `deras-conformance` suite, end-to-end encryption, threat model, OpenSSF Scorecard, SLSA Level 3 releases | Targets met or gaps documented; security review done |
 | **M6 Compatibility** | next `0.0.x` | Kafka gateway (produce, fetch, groups, admin, share groups) | Kafka client matrix passes; W12 recorded |
 | **M7 Enterprise-grade** | next `0.0.x` | Transactions, encryption at rest, audit log, rolling upgrades with feature levels and finalization (section 18), passkeys, SAML, SCIM | Transaction model checked; N-1 upgrade test passes |
 | **M8 Cloud-native storage** | next `0.0.x` | Tiered storage, diskless streams, read replicas, MQTT 5 | W13 recorded; object-store fault tests pass |
-| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator, MCP endpoint | Operator manages create/scale/upgrade in CI on kind |
+| **M9 Platform** | next `0.0.x` | WASM transforms, filters, and connectors, schema registry, Kubernetes operator | Operator manages create/scale/upgrade in CI on kind |
 | **Stability track** | release candidates, then `0.1.0` | Stability guarantees (section 12), frozen native protocol v1, a stable Rust SDK API, full docs, second public benchmark report | External Jepsen-style review and external security audit, both published; no open critical bugs |
 
 After the stability track: the `deras-sdk` repository with SDKs for other languages (see 5.17), then geo-replication, AMQP 1.0, serverless/scale-to-zero mode, SQL over streams.
@@ -1223,7 +1236,7 @@ Until then, releases continue on the `0.0` line. If a criterion slips, the proje
 
 ## 16. Engineering practices
 
-How Deras is built matters as much as what it does. The practices below apply from M0 and are enforced by CI where a tool can check them. `CLAUDE.md` carries the subset every change must follow.
+How Deras is built matters as much as what it does. The practices below apply from M0 and are enforced by CI where a tool can check them. `AGENTS.md` carries the subset every change must follow.
 
 ### 16.1 Code style for a system that stores data
 
@@ -1458,7 +1471,7 @@ Visual design for the site and the console is one design system, specified in [D
 - **Every command in a tutorial runs in CI.** Code blocks marked as testable are extracted by `xtask` and run against `deras dev`; their output is checked against what the page shows.
 - **Rust samples compile.** SDK examples live in `examples/` or are doc tests, and the site includes them from there instead of copying them.
 - **Reference pages are generated** from the config schema, the `clap` CLI definitions, the OpenAPI document, the protocol specification, the error code table, and the metrics registry. A PR that changes any of these regenerates the pages, and CI fails if the committed output is stale.
-- **Docs are part of done.** A user-facing change is not complete without its docs update in the same PR (CLAUDE.md).
+- **Docs are part of done.** A user-facing change is not complete without its docs update in the same PR (AGENTS.md).
 - **Style.** Short sentences, active voice, second person, one idea per paragraph, real examples instead of `foo` and `bar`. Terms come from a glossary page and are used the same way everywhere.
 
 ### 17.6 Delivery by milestone
@@ -1585,6 +1598,11 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | io_uring in containers | Docker's documented default seccomp profile blocks `io_uring_*` syscalls; containerd's default profile does the same | Automatic polling fallback and a shipped seccomp profile | [Docker seccomp docs](https://docs.docker.com/engine/security/seccomp/), [moby#47532](https://github.com/moby/moby/issues/47532) |
 | compio driver selection | compio's fusion driver selects io_uring or polling at runtime when both features are enabled | Use the fusion driver | [compio-driver](https://lib.rs/crates/compio-driver) |
 | Queues on a log | Kafka share groups (KIP-932): early access in 4.0, preview in 4.1 | Share-group model validated; benchmark against the first production-ready release | [KIP-932](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/255070434/KIP-932+Queues+for+Kafka), [4.1 preview notes](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/364349960/Queues+for+Kafka+KIP-932+-+Preview+Release+Notes) |
+| Latency under load | Producers and coordinators elsewhere gather behind work that is under way and not behind a timer (KIP-794, KIP-1224); shared subscriptions hand out several messages in a turn (Pulsar up to 20 entries, share groups whole batches) | ADR 0021 | [KIP-1224](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/390761014/KIP-1224+Adaptive+append.linger.ms+for+the+group+coordinator+and+share+coordinator), [KIP-794](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/191336857/KIP-794+Strictly+Uniform+Sticky+Partitioner), [KIP-1206](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/379685287/KIP-1206+Strict+max+fetch+records+in+share+fetch), [Pulsar](https://apache.googlesource.com/pulsar/+/refs/tags/v2.11.3/site2/docs/reference-configuration-standalone.md) |
+| Dead letters that are refused | Kafka tries again what may pass and otherwise gives the message up (KIP-1191); quorum queues keep it until the copy is confirmed, 32 in memory; a pause for groups that dead-letter too much is proposed (KIP-1316) | Kept, and refused ones wait by themselves (ADR 0022) | [KIP-1191](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/373885564/KIP-1191+Dead-letter+queues+for+share+groups), [KIP-1316](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/406622499/KIP-1316+Circuit+Breaker+for+Share+Group+DLQ+Overflow), [RabbitMQ](https://www.rabbitmq.com/blog/2022/03/29/at-least-once-dead-lettering), [Resilience4j](https://resilience4j.readme.io/docs/circuitbreaker) |
+| Consumers that are quick | Pulsar lets the receiver queue grow while it limits the throughput (PIP-74) and asks for more at half of it; RabbitMQ leaves the prefetch to a setting; Kafka assigns partitions to share consumers (KIP-932) | The server sizes pieces by how soon acks come; busy consumers pick a few partitions by their place among the others (ADR 0023) | [PIP-74](https://apache.googlesource.com/pulsar/+/HEAD/pip/pip-74.md), [Prefetch](https://cloudamqp.com/blog/how-to-optimize-the-rabbitmq-prefetch-count.html), [KIP-932](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/255070434/KIP-932+Queues+for+Kafka) |
+| Handlers of batches | Limits by count, bytes and time everywhere; partial failures by name (Lambda, Spring, Broadway); Lambda can halve a failed batch of a stream | Batches grow with the load and never wait on an idle queue; a failure without a name is searched for in halves (ADR 0024) | [Lambda](https://docs.aws.amazon.com/lambda/latest/dg/kafka-retry-configurations.html), [Pulsar](https://pulsar.apache.org/api/client/3.0.x/org/apache/pulsar/client/api/BatchReceivePolicy.html), [Spring](https://docs.spring.io/spring-kafka/reference/kafka/annotation-error-handling.html) |
+| Cache sizes | Kafka leaves it to the page cache and advises 30 seconds of writes; Redpanda takes all memory but a reserve; Pulsar gives its caches a third and two quarters of the direct memory | A quarter of what the process may use, and a setting (ADR 0025) | [Kafka](https://docs.confluent.io/platform/current/kafka/deployment.md), [Redpanda](https://redpanda.com/blog/solve-out-of-memory-killer-events), [PIP-24](https://github.com/apache/pulsar/wiki/PIP-24:-Simplify-memory-settings) |
 | Diskless streaming | KIP-1150 (Diskless Topics) accepted in March 2026; implementation KIPs still in discussion | Diskless streams remain in M8 | [Aiven](https://aiven.io/blog/kip-1150-accepted-and-the-road-ahead), [KIP-1150](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1150:+Diskless+Topics) |
 | Raft library | openraft 0.10 is still alpha with an unstable API | Own sans-I/O Multi-Raft | [openraft](https://docs.rs/crate/openraft/0.10.0-alpha.32) |
 | Deterministic simulation | turmoil (now with simulated fs and io_uring) and madsim both target tokio | Own simulator for the compio data plane; turmoil for control plane | [S2 on DST](https://s2.dev/blog/dst), [turmoil](https://docs.rs/crate/turmoil/0.7.2/source/README.md), [FOSDEM 2026](https://fosdem.org/2026/schedule/event/rust-deterministic-simulation-testing) |
@@ -1646,6 +1664,7 @@ Decisions above were checked against the state of the ecosystem in December 2026
 | Docs site generator, revisited | Astro 7.5 and Starlight 0.43 (December 2026): static output, TOML front matter, Pagefind built in; Zola has no bundler or test runner for an interactive landing page | Astro with Starlight for the site (17.1, [ADR 0013](docs/adr/0013-website-on-astro-and-starlight.md)) | [Astro](https://astro.build), [Starlight](https://starlight.astro.build), [Starlight 0.39](https://astro.build/blog/starlight-039/) |
 | Docs search | Pagefind 1.5 (Rust): static, chunked index, per-language indexing from the `lang` attribute, new Component UI | Pagefind for search (17.1) | [Pagefind](https://pagefind.app), [multilingual](https://pagefind.app/docs/multilingual), [crate](https://docs.rs/crate/pagefind/1.5.1/source/src/output/mod.rs) |
 | Docs for AI tools | `llms.txt` (index) and `llms-full.txt` (content); spec v2 in August 2026; versioned files per docs version as done by Open MPI; adoption uneven but cheap | Publish both per version, with Markdown copies of pages (17.4) | [llmstxt.org](https://llmstxt.org/), [Open MPI](https://docs.open-mpi.org/en/main/_sources/developers/llm-friendly-docs.rst.txt), [Context7 guide](https://context7.com/guides/llms-txt-documentation-platforms) |
+| AI integration | MCP specification 2026-07-28: stateless Streamable HTTP, no session handshake, input from the user through repeated requests; tool annotations are hints that clients must not trust from unknown servers. KIP-1318 (under discussion) plans a Kafka MCP server with read, mutate and destructive tools, prefix scopes, dry runs, and signed approvals given out of band | MCP server and diagnosis engine in M3, with its rules enforced by the broker (5.12) | [MCP 2026-07-28](https://blog.modelcontextprotocol.io/posts/2026-07-28/), [tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/), [KIP-1318](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1318%3A+Model+Context+Protocol+%28MCP%29+Server+for+Apache+Kafka) |
 | Docs hosting | Cloudflare recommends Workers static assets for new projects (Pages is still supported); static asset requests are free; `_headers` and `_redirects` work with static assets (up to 2,100 redirects); preview URLs are `<version>-<worker>.<subdomain>.workers.dev` and get `noindex` automatically; since September 2026 they can be served on a custom domain instead, without the automatic `noindex` | Cloudflare Workers static assets on the free plan (17.1) | [Workers vs Pages matrix](https://developers.cloudflare.com/workers/static-assets/compatibility-matrix), [headers](https://developers.cloudflare.com/workers/static-assets/headers/), [redirects](https://developers.cloudflare.com/workers/static-assets/redirects/), [preview URLs](https://developers.cloudflare.com/workers/configuration/previews/), [previews on custom domains](https://developers.cloudflare.com/workers/previews/custom-domains/) |
 | Self-update | dist's installers can include a standalone updater backed by the `axoupdater` library, which reads install receipts written by dist; still marked experimental | `deras upgrade` only for installer-based installs; package-manager installs get the right command instead (18.3) | [dist updater](https://axodotdev.github.io/cargo-dist/book/installers/updater.html), [axoupdater](https://docs.rs/crate/axoupdater/latest) |
 | Update metadata security | The Update Framework defines rollback and indefinite-freeze attacks; real clients have shipped bugs in exactly these checks (go-tuf CVE-2022-29173, Rust `tough` GHSA-76g3-38jv-wxh4) | Signed manifest with serial and expiry, tested against these cases (18.2, 18.5) | [TUF security](https://theupdateframework.io/security/), [TUF spec](https://theupdateframework.io/specification), [CVE-2022-29173](https://nvd.nist.gov/vuln/detail/CVE-2022-29173), [GHSA-76g3-38jv-wxh4](https://cve.circl.lu/vuln/ghsa-76g3-38jv-wxh4) |

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 214">
+  <text class="b" x="0" y="14">Retention removes whole segment files</text>
+  <rect class="gone" x="0" y="28" width="48.2" height="34" rx="4"/>
+  <rect class="gone" x="50.2" y="28" width="48.2" height="34" rx="4"/>
+  <rect class="mark" x="100.4" y="28" width="48.2" height="34" rx="4"/>
+  <text class="n on" x="124.5" y="49.1" text-anchor="middle">next</text>
+  <rect class="done" x="150.6" y="28" width="48.2" height="34" rx="4"/>
+  <rect class="done" x="200.8" y="28" width="48.2" height="34" rx="4"/>
+  <rect class="done" x="251" y="28" width="48.2" height="34" rx="4"/>
+  <rect class="done" x="301.2" y="28" width="48.2" height="34" rx="4"/>
+  <rect class="box" x="351.4" y="28" width="48.2" height="34" rx="4"/>
+  <text class="s" x="0" y="82">gone</text>
+  <text class="s" x="100.4" y="82">all of it is too old, or the limit</text>
+  <text class="s" x="100.4" y="98">is reached without it</text>
+  <text class="s" x="400" y="82" text-anchor="end">written to</text>
+  <text class="b" x="0" y="140">An exact limit counts messages</text>
+  <rect class="gone" x="0" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="16.7" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="33.4" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="50.1" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="66.8" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="83.5" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="100.2" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="116.9" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="133.6" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="150.3" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="gone" x="167" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="mark" x="183.7" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="200.4" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="217.1" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="233.8" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="250.5" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="267.2" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="283.9" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="300.6" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="317.3" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="334" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="350.7" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="367.4" y="154" width="14.7" height="24" rx="2"/>
+  <rect class="box" x="384.1" y="154" width="14.7" height="24" rx="2"/>
+  <path class="flow" d="M200 186L200 192L400 192L400 186"/>
+  <text class="n" x="300" y="208" text-anchor="middle">max_messages=12</text>
+  <text class="s" x="193" y="208" text-anchor="end">over by one, so it goes</text>
+</svg>

@@ -20,6 +20,7 @@ mod edges;
 
 const GROUP: SubscriptionUid = SubscriptionUid::new(3);
 const SECOND: Duration = Duration::from_secs(1);
+const MS: Duration = Duration::from_millis(1);
 /// The wall clock at [`Instant::ZERO`].
 const WALL: i64 = 1_700_000_000_000;
 
@@ -214,7 +215,8 @@ impl World {
     }
 
     fn bury(&mut self) {
-        while let Some((offset, _, reason, _)) = self.group.next_burial() {
+        while let Some(offset) = self.group.next_burial() {
+            let (_, reason, _) = self.group.burial(offset).unwrap();
             self.dead.insert(offset, reason);
             self.copying.insert(offset);
         }
@@ -369,7 +371,10 @@ fn a_message_dies_at_its_limit_and_is_kept_until_it_is_copied() {
     assert_eq!(world.group.stats().dying, 1);
     world.restart();
     let burial = world.group.next_burial();
-    assert_eq!(burial, Some((0, 2, Reason::MaxDeliveries, None)));
+    assert_eq!(burial, Some(0));
+    let why = world.group.burial(0);
+    assert_eq!(why, Some((2, Reason::MaxDeliveries, None)));
+    assert_eq!(world.group.burial(1), None, "it is well");
     assert!(!world.group.has_burials());
     world.group.bury_again(0);
     assert!(world.group.has_burials());
@@ -391,11 +396,9 @@ fn a_reject_says_why() {
     world.commit();
     world.restart();
     for offset in 0..2 {
-        let burial = world.group.next_burial();
-        assert_eq!(
-            burial,
-            Some((offset, 1, Reason::Rejected, Some("not JSON")))
-        );
+        assert_eq!(world.group.next_burial(), Some(offset));
+        let burial = world.group.burial(offset);
+        assert_eq!(burial, Some((1, Reason::Rejected, Some("not JSON"))));
     }
 }
 
@@ -606,6 +609,67 @@ fn a_paused_group_hands_out_nothing_and_goes_on_where_it_was() {
     world.config.paused = false;
     world.group.set_config(world.config.clone());
     assert_eq!(runs(&world.fill()), [(1, 2, 3, 1)]);
+}
+
+#[test]
+fn a_group_rests_when_too_many_deliveries_fail() {
+    let config = GroupConfig {
+        pause_at_failures: 50,
+        max_deliveries: 0,
+        ..GroupConfig::DEFAULT
+    };
+    let mut world = World::new(config, vec![Some(Meta::default()); 400]);
+    world.attach(1, 200);
+    world.fill();
+    // Giving messages back says nothing of how they fared.
+    world.settle(150, 199, 1, How::Release);
+    world.settle(0, 49, 1, How::Ack);
+    world.settle(50, 98, 1, How::Nack(None));
+    assert!(!world.group.is_paused(), "49 of 99");
+    world.settle(99, 99, 1, How::Reject(None));
+    let end = world.now.saturating_add(60 * SECOND);
+    assert_eq!(world.group.rests_until(), Some(end));
+    assert!(world.group.is_paused());
+    assert_eq!(world.group.wants(), None);
+    assert_eq!(world.fill(), []);
+    world.config.max_deliveries = 9;
+    world.group.set_config(world.config.clone());
+    assert_eq!(world.group.rests_until(), Some(end), "that changes nothing");
+
+    // What is out can still be settled, and does not count.
+    world.settle(100, 119, 1, How::Ack);
+    world.pass(59 * SECOND);
+    assert_eq!(world.fill(), []);
+    assert_eq!(world.group.rests_until(), Some(end));
+    world.pass(SECOND);
+    assert!(!world.group.is_paused());
+    let given = runs(&world.fill());
+    let count = |given: &[(u64, u64, u64, u32)]| -> u64 {
+        given.iter().map(|(_, base, last, _)| last - base + 1).sum()
+    };
+    assert_eq!(count(&given), 10, "a few show how it goes");
+    for &(_, base, last, attempt) in &given {
+        world.settle(base, last, attempt, How::Ack);
+    }
+    assert!(count(&runs(&world.fill())) > 10);
+
+    // Locks that run out are failures too.
+    world.pass(60 * SECOND);
+    world.group.tick(world.now);
+    assert!(world.group.is_paused());
+    world.config.pause_at_failures = 0;
+    world.group.set_config(world.config.clone());
+    assert!(!world.group.is_paused(), "somebody looked at it");
+
+    // So does whoever pauses it and has it go on.
+    world.config.pause_at_failures = 1;
+    world.group.set_config(world.config.clone());
+    world.fill();
+    world.pass(60 * SECOND);
+    assert!(world.group.rests_until().is_some());
+    world.config.paused = true;
+    world.group.set_config(world.config.clone());
+    assert_eq!(world.group.rests_until(), None);
 }
 
 #[test]

@@ -12,6 +12,7 @@
 #[cfg(target_os = "linux")]
 mod budgets;
 mod checks;
+mod skills;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,7 @@ fn main() -> ExitCode {
         Some("lints") => report(checks::lints()),
         Some("pure-rust") => report(checks::pure_rust()),
         Some("sans-io") => report(checks::sans_io()),
+        Some("skills") => report(skills::check()),
         Some("site") => site(&args[1..]),
         Some("budgets") => budgets(&args[1..]),
         Some("bench") => bench(&args[1..]),
@@ -76,7 +78,7 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] [W6] [W7] | bench show DIR | bench publish DIR\n  compare    measure a release node and other brokers under the same load (needs Docker): compare run [--queues] [SYSTEM] | compare show DIR | compare publish DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
+        "usage: cargo xtask <task>\n\ntasks:\n  ci    format check, clippy, tests, and doc tests, as CI runs them\n  sim   run simulation seeds: sim [--seeds N] [--from S] | sim --seed S\n  lints      check that every crate inherits the workspace lints\n  pure-rust  check that no C or C++ is built, except the crypto provider\n  sans-io    check that state machine crates reach no runtime or simulator\n  skills     check that AGENTS.md, .claude/skills and skills-lock.json name the same skills\n  budgets    check the release node's time to ready and memory (Linux)\n  bench      measure a release node under load: bench run [W1] [W2] [W3] [W6] [W7] | bench show DIR | bench publish DIR\n  compare    measure a release node and other brokers under the same load (needs Docker): compare run [--queues] [SYSTEM] | compare show DIR | compare publish DIR\n  site       build the documentation site into site/dist (needs Node.js)\n  site serve run the site locally with live reload (search needs a full build)\n  site check test the landing page's model, build the site, and check its links\n  help  show this message"
     );
 }
 
@@ -266,6 +268,7 @@ fn run_steps(steps: &[Step]) -> ExitCode {
         ("lints", checks::lints as fn() -> Result<(), String>),
         ("pure Rust", checks::pure_rust),
         ("sans-I/O", checks::sans_io),
+        ("agent skills", skills::check),
     ] {
         eprintln!("==> {name}");
         if let Err(message) = check() {

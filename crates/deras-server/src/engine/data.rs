@@ -19,7 +19,7 @@
 //! time their driver gave, which [`next_deadline`](Partitions::next_deadline)
 //! reports so that the driver can wake.
 //!
-//! Every queue here is bounded (CLAUDE.md rule 5): operations past
+//! Every queue here is bounded (AGENTS.md rule 5): operations past
 //! [`DataConfig::max_jobs`], produces past [`DataConfig::max_pending`] per
 //! partition, and watches or subscriptions past their limits are refused
 //! with a throttled error, before any work is done.
@@ -80,6 +80,9 @@ const RETENTION_INTERVAL: core::time::Duration = core::time::Duration::from_secs
 /// How often it looks at partitions that have a single segment, which only
 /// goes once nobody writes to them any more.
 const IDLE_INTERVAL: core::time::Duration = core::time::Duration::from_mins(1);
+
+/// The most pushes that one step makes to a subscription.
+const PUSHES: usize = 4;
 
 /// What a read brings at most while more than
 /// [`DataConfig::max_unsent_bytes`] is on its way to readers.
@@ -183,6 +186,15 @@ impl DataConfig {
             + KEPT_BYTES
     }
 
+    /// The same with caches of `bytes` in all. Most of it holds the newest
+    /// batches, which every consumer that keeps up reads.
+    #[must_use]
+    pub const fn with_cache(mut self, bytes: usize) -> Self {
+        self.segment_cache.capacity_bytes = bytes / 4;
+        self.tail_cache_bytes = bytes - bytes / 4;
+        self
+    }
+
     /// Small caches, for tests and the simulator, where a node lives for
     /// a moment and many run at once.
     #[must_use]
@@ -236,7 +248,7 @@ impl Failure {
         self
     }
 
-    fn unknown(partition: PartitionUid) -> Self {
+    pub(crate) fn unknown(partition: PartitionUid) -> Self {
         Self::new(
             ErrorCode::UNKNOWN_PARTITION,
             format!("no partition {partition} on this node; refresh the metadata and retry"),
@@ -410,8 +422,8 @@ pub enum DataOp {
         subscription: SubscriptionUid,
         /// Their offsets.
         offsets: Vec<u64>,
-        /// Whether the copy is written.
-        written: bool,
+        /// Why the copy is not written, if it is not.
+        refused: Option<Failure>,
     },
 }
 
@@ -1091,6 +1103,10 @@ pub struct Partitions<S: Fs + Clone, R> {
     no_tail: TailCache,
     /// Dead letters for the driver to bring to their streams.
     burials: Vec<Burial>,
+    /// Burials that nobody said the end of yet.
+    under_way: usize,
+    /// What the groups of a partition found in a step, for its notices.
+    findings: Vec<Finding>,
     /// Consumer groups for the driver to delete.
     expired: Vec<Expired>,
     /// Partitions that just failed, and nobody was told yet.
@@ -1158,6 +1174,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             stretches: Stretches::default(),
             no_tail: TailCache::new(0),
             burials: Vec::new(),
+            under_way: 0,
+            findings: Vec::new(),
             expired: Vec::new(),
             failures: Vec::new(),
             space,
@@ -1621,10 +1639,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                     partition,
                     subscription,
                     offsets,
-                    written,
+                    refused,
                 } => {
+                    self.under_way = self.under_way.saturating_sub(1);
                     if let Some(shares) = self.shares(partition) {
-                        shares.buried(subscription, &offsets, written, now);
+                        shares.buried(subscription, &offsets, refused, now);
                     }
                 }
                 DataOp::Read(op) => self.read(op, reply, 0).await,
@@ -1669,7 +1688,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
         self.tell_failures();
         self.let_go();
-        self.push(now).await;
+        // What a commit made ready can be more than one push takes, and the
+        // next step may have to wait for another commit first.
+        for _ in 0..PUSHES {
+            let done = self.done.len();
+            self.push(now).await;
+            if self.done.len() == done {
+                break;
+            }
+        }
         self.finish(now, wall_ms).await;
         // Reads started above reach the file system when first polled.
         self.land().await;
@@ -2264,7 +2291,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     }
 
     /// Pushes to each subscription with credits and batches to send, one
-    /// push each per step so that no subscription keeps the shard busy.
+    /// push each, so that no subscription keeps the shard busy.
     async fn push(&mut self, now: Instant) {
         let max_push = self.config.max_push_bytes as usize;
         for (&uid, served) in &mut self.served {
