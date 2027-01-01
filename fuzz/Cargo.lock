@@ -283,6 +283,7 @@ dependencies = [
  "deras-proto",
  "fastrand",
  "futures-core",
+ "futures-util",
  "opentelemetry",
  "serde",
  "serde_json",

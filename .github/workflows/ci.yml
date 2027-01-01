@@ -489,10 +489,15 @@ jobs:
           save-if: "false"
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
-      # The runner version must match the gungraun crate in Cargo.lock.
+      # The runner only works with a crate of its own version, which Dependabot raises.
+      - name: Find the version of Gungraun
+        id: gungraun
+        run: |
+          version="$(grep -A1 '^name = "gungraun"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
+          echo "version=${version:?Cargo.lock has no gungraun}" >> "${GITHUB_OUTPUT}"
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: gungraun-runner@0.20.1
+          tool: gungraun-runner@${{ steps.gungraun.outputs.version }}
       # Instruction counts are stable on shared runners, unlike wall-clock time, so a 2% limit
       # holds. Both sides run on the same runner. Options go through GUNGRAUN_* variables so
       # bench targets that are not Gungraun's ignore them.

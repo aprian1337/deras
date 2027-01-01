@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::address::Address;
 use crate::config::ClientSettings;
-use crate::conn::{CallError, Conn};
+use crate::conn::{CallError, Conn, no_answer};
 use crate::retry::{Backoff, Budget};
 use crate::wire::{self, Refusal};
 use crate::{Error, lock};
@@ -36,8 +36,9 @@ use crate::{Error, lock};
 /// reached.
 const RETRY_DIRECT_AFTER: Duration = Duration::from_mins(1);
 /// Tries at the shared port per shard of the node, looking for one shard.
-/// With 8, one search in 3000 comes back empty and is started again.
-const HUNTS_PER_SHARD: usize = 8;
+/// The system picks the shard at random, and nobody starts again for a search
+/// that comes back empty: with 32, that is less than one in 10^13.
+const HUNTS_PER_SHARD: usize = 32;
 
 /// One partition of a stream and where it is served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -486,7 +487,9 @@ impl Cluster {
         for _ in 0..shards.saturating_mul(HUNTS_PER_SHARD) {
             let conn = match timeout_at(deadline, Conn::open(&any, &self.settings)).await {
                 Ok(conn) => conn?,
-                Err(_) => break,
+                // One shard may be slow to answer, for which there is time
+                // to try again.
+                Err(_) => return Err(no_answer(&any, self.settings.connect_timeout)),
             };
             if at_shard(&conn, key) {
                 return Ok(conn);
@@ -768,6 +771,8 @@ pub(crate) fn read_metadata(meta: &[u8]) -> Result<Result<Metadata, Refusal>, St
 #[cfg(test)]
 mod tests {
     use deras_embedded::Broker;
+
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
     use crate::{Client, Message};
@@ -1063,6 +1068,58 @@ mod tests {
             .reverse();
         cluster.refresh("orders", route.generation).await.unwrap();
         assert!(!cluster.is_indirect(node));
+        client.close().await.unwrap();
+    }
+
+    /// However often the shared port leads to the other shard, the search
+    /// goes on.
+    #[tokio::test]
+    async fn a_search_outlasts_a_run_of_bad_luck() {
+        let broker = Broker::builder()
+            .temp_dir()
+            .shards(2)
+            .start()
+            .await
+            .unwrap();
+        // Stands for the shared port, and leads to the second shard late.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("deras://{}", listener.local_addr().unwrap());
+        let ports = Arc::new(Mutex::new(vec![broker.address().port()]));
+        let led = Arc::clone(&ports);
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let port = {
+                    let mut ports = lock(&led);
+                    let last = ports.len() == 1;
+                    if last { ports[0] } else { ports.remove(0) }
+                };
+                let mut node = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut node).await;
+                });
+            }
+        });
+        let client = Client::builder(&url)
+            .environment(false)
+            .connect()
+            .await
+            .unwrap();
+        let create = client.admin().create_stream("orders").partitions(8);
+        create.create().await.unwrap();
+        let cluster = client.cluster();
+        let route = cluster.stream("orders").await.unwrap();
+        let wanted = route.partitions.iter().find(|p| p.shard == ShardId::new(1));
+        let wanted = wanted.unwrap();
+        let own = lock(&cluster.state).nodes[&wanted.leader]
+            .shard_ports
+            .clone();
+        *lock(&ports) = [vec![own[0]; 40], vec![own[1]]].concat();
+        lock(&cluster.state)
+            .indirect
+            .insert(wanted.leader, Instant::now() + RETRY_DIRECT_AFTER);
+        lock(&cluster.state).slots.clear();
+        let conn = cluster.to_shard_of(wanted).await.unwrap();
+        assert!(at_shard(&conn, (wanted.leader, wanted.shard)));
         client.close().await.unwrap();
     }
 
