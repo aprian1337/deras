@@ -265,7 +265,9 @@ mod tests {
         assert_eq!(pace.at_once(16, 5), 11);
         assert!(pace.waits_for_room(7, 16, 9));
         assert!(!pace.waits_for_room(8, 16, 8));
-        assert!(!pace.waits_for_room(1, 3, 0), "it has nothing to do");
+        assert!(!pace.waits_for_room(1, 16, 0), "it has nothing to do");
+        assert_eq!(pace.review_at(), Instant::ZERO.saturating_add(SOON));
+        pace.gave(0, 16, Instant::ZERO.saturating_add(MS));
         assert_eq!(pace.review_at(), Instant::ZERO.saturating_add(SOON));
     }
 }

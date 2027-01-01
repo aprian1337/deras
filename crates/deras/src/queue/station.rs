@@ -205,6 +205,7 @@ struct Room {
 }
 
 /// What to do about the room.
+#[derive(Debug, PartialEq, Eq)]
 enum Changes {
     /// Nothing for now.
     None,
@@ -1451,6 +1452,7 @@ mod tests {
         let now = Instant::now();
         let ends = shared.patience_ends(one, now).unwrap();
         assert!(now < ends && ends <= now + TURN);
+        assert_eq!(shared.patience_ends(one, ends), None, "it is over");
         assert_eq!(shared.patience_ends(&stations[1], now), None);
         // They went to others meanwhile, so it begins again.
         shared.none_waits(one);
@@ -1533,6 +1535,106 @@ mod tests {
         shared.note(&stations[5], 0, None, None);
         confirm();
         assert_eq!(rooms(), [1; 16]);
+    }
+
+    #[tokio::test]
+    async fn a_room_is_doubted_only_where_messages_may_still_come() {
+        let broker = Broker::start().await.unwrap();
+        let (shared, _stations) = two_partitions(&broker, 16).await;
+        let mut guard = lock(&shared.rooms);
+        let room = &mut guard.each[0];
+        let now = Instant::now();
+        room.note(0, Some(0), None, now);
+        assert_eq!((room.doubted, room.short_since), (None, None));
+        room.note(8, None, Some(8), now);
+        assert_eq!(room.doubted, None, "it is full");
+        room.note(7, None, Some(8), now);
+        assert_eq!(room.doubted, Some(now));
+        room.note(7, Some(5), None, now);
+        assert_eq!((room.doubted, room.short_since), (None, Some(now)));
+        room.note(7, Some(0), None, now);
+        assert_eq!((room.doubted, room.short_since), (Some(now), Some(now)));
+        assert!(room.is_short_for(TURN, now + TURN));
+        assert!(!room.is_short_for(TURN, now + TURN - Duration::from_nanos(1)));
+    }
+
+    #[tokio::test]
+    async fn room_stays_or_moves_on_time() {
+        let broker = Broker::start().await.unwrap();
+        let (shared, _stations) = two_partitions(&broker, 16).await;
+        let mut guard = lock(&shared.rooms);
+        let rooms = &mut guard.each;
+        let now = Instant::now();
+        // A backlog that has just come.
+        rooms[0].note(8, Some(1000), None, now);
+        let plan = Changes::Begin(vec![(1, 0)]);
+        for (at, changes) in [(now, Changes::None), (now + TURN, plan)] {
+            assert_eq!(shared.everywhere(rooms, (0, 1), false, at), changes);
+        }
+        // Nothing waits, and room is elsewhere since a while.
+        rooms[0].note(0, Some(1), None, now);
+        rooms[0].part.waiting = 0;
+        rooms[0].short_since = None;
+        rooms[1].part.room = 0;
+        let back = || Changes::GoOn(vec![(1, 8)]);
+        for (times, home, changes) in [
+            ((0, 1000), false, Changes::None),
+            ((0, 1000), true, back()),
+            ((901, 1000), false, Changes::None),
+            ((901, 1000), true, back()),
+            ((500, 1000), false, back()),
+        ] {
+            let found = shared.everywhere(rooms, times, home, now);
+            assert_eq!(found, changes, "{times:?} {home}");
+        }
+        rooms[1].part.room = 8;
+        let found = shared.everywhere(rooms, (500, 1000), false, now);
+        assert_eq!(found, Changes::Over);
+    }
+
+    #[tokio::test]
+    async fn a_consumer_helps_until_a_second_after_the_last_message() {
+        let broker = Broker::start().await.unwrap();
+        let (shared, _stations) = partitions(&broker, 16, 16).await;
+        let mut guard = lock(&shared.rooms);
+        let rooms = &mut guard.each;
+        // Of 16, it has the four from the fifth on.
+        let homes = Homes::of(1, 40, 16).unwrap();
+        let now = Instant::now();
+        let moment = Duration::from_nanos(1);
+        for (at, room) in rooms.iter_mut().enumerate() {
+            room.part.room = if homes.has(at) { 4 } else { 0 };
+        }
+        assert_eq!(shared.at_home(rooms, homes, now), Changes::Over);
+        rooms[0].note(0, Some(3), None, now);
+        let found = shared.at_home(rooms, homes, now + LONG - moment);
+        assert_eq!(found, Changes::Over);
+        let went = |at: Instant, rooms: &mut [Room]| {
+            shared.at_home(rooms, homes, at);
+            rooms[0].helps_until
+        };
+        assert_eq!(went(now + LONG, rooms), Some(now + LONG * 2));
+        // Messages wait again for a moment, and it still helps.
+        rooms[0].short_since = Some(now + LONG);
+        let until = now + LONG * 3 - moment;
+        assert_eq!(went(now + LONG * 2 - moment, rooms), Some(until));
+        // None wait any more, so it does not go on for longer.
+        rooms[0].part.waiting = 0;
+        assert_eq!(went(until - moment, rooms), Some(until));
+        // Room is on its way.
+        for room in &mut *rooms {
+            room.part.room = 0;
+        }
+        (rooms[0].part.room, rooms[4].part.room) = (8, 2);
+        (rooms[5].part.room, rooms[6].part.room, rooms[7].part.room) = (2, 2, 2);
+        let found = shared.at_home(rooms, homes, until - moment);
+        assert_eq!(found, Changes::None);
+        let found = shared.at_home(rooms, homes, until);
+        assert!(matches!(found, Changes::GoOn(_)), "it is over: {found:?}");
+        // As it was over for a moment, the next message starts it again.
+        rooms[0].part.waiting = 1;
+        rooms[0].short_since = Some(until);
+        assert_eq!(went(until, rooms), Some(until));
     }
 
     #[tokio::test]
