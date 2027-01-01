@@ -227,8 +227,8 @@ As a work queue, with 64 workers that acknowledge each message by itself:
 
 | System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |
 |---|---|---|---|
-| Apache Kafka | 485.3 thousand/s † | 8.4 ms | 61 ms |
-| Deras | 477.6 thousand/s | 0.68 ms | 3.4 ms |
+| Deras ‡ | 509.7 thousand/s | 0.73 ms | 7.0 ms |
+| Apache Kafka ‡ | 428.2 thousand/s † | 8.6 ms | 63 ms |
 | Apache Pulsar | 119.5 thousand/s | 13 ms | 23 ms |
 | Redis Streams | 52.1 thousand/s | 1.0 ms | 6.3 ms |
 | RabbitMQ | 23.4 thousand/s | 1.5 ms | 5.4 ms |
@@ -238,6 +238,8 @@ As a work queue, with 64 workers that acknowledge each message by itself:
 † The producers and workers used all of their CPUs, so the server can do more than this.
 
 NATS JetStream did not keep up with 5,000 messages a second, and has no latency to speak of.
+
+‡ Deras and Apache Kafka were measured again later on 2027-01-01, by turns on the same machine and by the same rules, after queues in Deras got faster: this is Deras at commit `9a18e2c`. The runs before had Kafka at 485 thousand messages a second and Deras at 478 thousand, on the disk before the ack.
 
 Measured on 2027-01-01 on the same machine, every message on the disk before it is acknowledged. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
 

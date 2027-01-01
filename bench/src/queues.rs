@@ -60,6 +60,28 @@ struct Row {
     cpus: Option<Spread>,
     memory: Option<Spread>,
     limited: bool,
+    again: bool,
+}
+
+impl Row {
+    fn name(&self) -> String {
+        let again = if self.again { " ‡" } else { "" };
+        format!("{}{again}", self.id.name())
+    }
+}
+
+/// Which rows were measured later than the others.
+fn again(results: &Results) -> Option<String> {
+    let again = results.again.as_ref()?;
+    let systems: Vec<_> = again.systems.iter().map(|id| id.name()).collect();
+    Some(format!(
+        "\n‡ {} were measured again later on {}, by turns on the same machine and by the same rules, after \
+         queues in Deras got faster: this is Deras at commit `{}`. {}\n",
+        list(&systems),
+        again.day,
+        again.commit,
+        again.before,
+    ))
 }
 
 fn rows(results: &Results, mode: Mode) -> Vec<Row> {
@@ -89,6 +111,7 @@ fn rows(results: &Results, mode: Mode) -> Vec<Row> {
             read_p99: Spread::of(timed, |run| run.end_to_end.p99),
             cpus: Spread::of(&paced, |run| run.server_cpus),
             memory: Spread::of(&free, |run| run.memory_mib as f64),
+            again: (results.again.as_ref()).is_some_and(|again| again.systems.contains(&setup.id)),
             limited: busy.is_some_and(|busy| busy.middle > cpus(&results.load_cpus) * BUSY),
         });
     }
@@ -118,7 +141,7 @@ fn table(out: &mut String, rows: &[Row]) {
         let _ = writeln!(
             out,
             "| {} | {} | {} | {} | {} | {} | {} | {} MiB |",
-            row.id.name(),
+            row.name(),
             shown(row.speed, "thousand/s") + mark(row.limited),
             middle(row.ack_p50, ms),
             middle(row.ack_p99, ms),
@@ -237,6 +260,11 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
     if let Some(note) = &results.note {
         let _ = write!(out, " {note}");
     }
+    if results.again.is_some() {
+        out.push_str(
+            " Rows marked ‡ are from later runs; the ones with rising rates, a backlog and a killed server are not.",
+        );
+    }
     let _ = write!(
         out,
         "\n\n**One node each.** {SINGLE}\n\n\
@@ -260,6 +288,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         speeds(scene, "Messages the workers finish in a second"),
     );
     table(&mut out, &synced);
+    out.extend(again(results));
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "5,000");
     trials(&mut out, scene);
@@ -277,6 +306,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         speeds(scene, "Messages the workers finish in a second"),
     );
     table(&mut out, &relaxed);
+    out.extend(again(results));
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "5,000");
     trials(&mut out, scene);
@@ -439,13 +469,14 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
         let _ = writeln!(
             out,
             "| {} | {} | {} | {} |",
-            row.id.name(),
+            row.name(),
             middle(row.speed, |speed| format!("{speed:.1} thousand/s")) + mark(row.limited),
             middle(row.read_p50, ms),
             middle(row.read_p99, ms),
         );
     }
     out.push_str(&notes(&rows));
+    out.extend(again(results));
     let _ = write!(
         out,
         "\nMeasured on {} on the same machine, every message on the disk before it is acknowledged. \
@@ -459,7 +490,7 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::results::{Percentiles, Which};
+    use crate::results::{Again, Percentiles, Which};
     use crate::series::{Second, csv};
 
     fn run(system: Id, workload: &str, rate: f64) -> Run {
@@ -558,6 +589,30 @@ mod tests {
         assert_eq!(every.matches("class=\"line own\"").count(), 5);
         // What came after the load ended is not shown.
         assert!(!every.contains("30 s"));
+    }
+
+    #[test]
+    fn what_was_measured_again_is_marked() {
+        let mut results = results();
+        assert_eq!(again(&results), None);
+        results.again = Some(Again {
+            day: "2027-01-02".to_owned(),
+            commit: "abc1234".to_owned(),
+            systems: vec![Id::Deras, Id::Kafka],
+            before: "Before, it was less.".to_owned(),
+        });
+        let readme = readme(&format!("{BEGIN}{END}"), &results, "").unwrap();
+        for shown in ["| Apache Kafka ‡ |", "| Deras ‡ |", "| NATS JetStream |"] {
+            assert!(readme.contains(shown), "{shown}: {readme}");
+        }
+        assert!(
+            readme.contains("measured again later on 2027-01-02"),
+            "{readme}"
+        );
+        assert!(
+            readme.contains("`abc1234`. Before, it was less."),
+            "{readme}"
+        );
     }
 
     #[test]

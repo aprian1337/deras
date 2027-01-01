@@ -32,44 +32,44 @@
 </style>
 <rect x="-20" y="-20" width="860" height="290" rx="16" fill="#ffffff"/>
 <text x="0.0" y="16.0" class="title">Messages 64 workers finish in a second, on the disk before the ack</text>
-<text x="136.0" y="52.0" class="name">Apache Kafka</text>
-<path class="bar" d="M148 38.0h460.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-460.9z"><title>Apache Kafka: 485 thousand/s † (runs from 424 thousand/s to 486 thousand/s)</title></path>
-<path d="M552.8 47.0L612.5 47.0" class="range"/>
-<path d="M552.8 43.0L552.8 51.0" class="range"/>
-<path d="M612.5 43.0L612.5 51.0" class="range"/>
-<text x="622.5" y="52.0" class="value">485 thousand/s †</text>
-<text x="136.0" y="82.0" class="name own">Deras</text>
-<path class="bar own" d="M148 68.0h453.6a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-453.6z"><title>Deras: 478 thousand/s (runs from 447 thousand/s to 504 thousand/s)</title></path>
-<path d="M574.8 77.0L630.0 77.0" class="range"/>
-<path d="M574.8 73.0L574.8 81.0" class="range"/>
-<path d="M630.0 73.0L630.0 81.0" class="range"/>
-<text x="640.0" y="82.0" class="value">478 thousand/s</text>
+<text x="136.0" y="52.0" class="name own">Deras</text>
+<path class="bar own" d="M148 38.0h460.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-460.0z"><title>Deras: 510 thousand/s (runs from 505 thousand/s to 531 thousand/s)</title></path>
+<path d="M606.7 47.0L630.0 47.0" class="range"/>
+<path d="M606.7 43.0L606.7 51.0" class="range"/>
+<path d="M630.0 43.0L630.0 51.0" class="range"/>
+<text x="640.0" y="52.0" class="value">510 thousand/s</text>
+<text x="136.0" y="82.0" class="name">Apache Kafka</text>
+<path class="bar" d="M148 68.0h385.9a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-385.9z"><title>Apache Kafka: 428 thousand/s † (runs from 394 thousand/s to 505 thousand/s)</title></path>
+<path d="M506.1 77.0L606.6 77.0" class="range"/>
+<path d="M506.1 73.0L506.1 81.0" class="range"/>
+<path d="M606.6 73.0L606.6 81.0" class="range"/>
+<text x="616.6" y="82.0" class="value">428 thousand/s †</text>
 <text x="136.0" y="112.0" class="name">Apache Pulsar</text>
-<path class="bar" d="M148 98.0h111.2a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-111.2z"><title>Apache Pulsar: 119 thousand/s (runs from 116 thousand/s to 131 thousand/s)</title></path>
-<path d="M258.4 107.0L272.9 107.0" class="range"/>
-<path d="M258.4 103.0L258.4 111.0" class="range"/>
-<path d="M272.9 103.0L272.9 111.0" class="range"/>
-<text x="282.9" y="112.0" class="value">119 thousand/s</text>
+<path class="bar" d="M148 98.0h105.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-105.5z"><title>Apache Pulsar: 119 thousand/s (runs from 116 thousand/s to 131 thousand/s)</title></path>
+<path d="M252.9 107.0L266.7 107.0" class="range"/>
+<path d="M252.9 103.0L252.9 111.0" class="range"/>
+<path d="M266.7 103.0L266.7 111.0" class="range"/>
+<text x="276.7" y="112.0" class="value">119 thousand/s</text>
 <text x="136.0" y="142.0" class="name">Redis Streams</text>
-<path class="bar" d="M148 128.0h46.8a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-46.8z"><title>Redis Streams: 52 thousand/s (runs from 48 thousand/s to 56 thousand/s)</title></path>
-<path d="M194.2 137.0L201.6 137.0" class="range"/>
-<path d="M194.2 133.0L194.2 141.0" class="range"/>
-<path d="M201.6 133.0L201.6 141.0" class="range"/>
-<text x="211.6" y="142.0" class="value">52 thousand/s</text>
+<path class="bar" d="M148 128.0h44.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-44.3z"><title>Redis Streams: 52 thousand/s (runs from 48 thousand/s to 56 thousand/s)</title></path>
+<path d="M191.9 137.0L198.9 137.0" class="range"/>
+<path d="M191.9 133.0L191.9 141.0" class="range"/>
+<path d="M198.9 133.0L198.9 141.0" class="range"/>
+<text x="208.9" y="142.0" class="value">52 thousand/s</text>
 <text x="136.0" y="172.0" class="name">RabbitMQ</text>
-<path class="bar" d="M148 158.0h19.4a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-19.4z"><title>RabbitMQ: 23 thousand/s (runs from 23 thousand/s to 24 thousand/s)</title></path>
-<path d="M169.7 167.0L171.3 167.0" class="range"/>
-<path d="M169.7 163.0L169.7 171.0" class="range"/>
-<path d="M171.3 163.0L171.3 171.0" class="range"/>
-<text x="181.3" y="172.0" class="value">23 thousand/s</text>
+<path class="bar" d="M148 158.0h18.3a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-18.3z"><title>RabbitMQ: 23 thousand/s (runs from 23 thousand/s to 24 thousand/s)</title></path>
+<path d="M168.6 167.0L170.1 167.0" class="range"/>
+<path d="M168.6 163.0L168.6 171.0" class="range"/>
+<path d="M170.1 163.0L170.1 171.0" class="range"/>
+<text x="180.1" y="172.0" class="value">23 thousand/s</text>
 <text x="136.0" y="202.0" class="name">Apache RocketMQ</text>
-<path class="bar" d="M148 188.0h8.0a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-8.0z"><title>Apache RocketMQ: 12 thousand/s (runs from 9.8 thousand/s to 13 thousand/s)</title></path>
-<path d="M157.3 197.0L160.8 197.0" class="range"/>
-<path d="M157.3 193.0L157.3 201.0" class="range"/>
-<path d="M160.8 193.0L160.8 201.0" class="range"/>
-<text x="170.8" y="202.0" class="value">12 thousand/s</text>
+<path class="bar" d="M148 188.0h7.5a3.0 3.0 0 0 1 3.0 3.0v12.0a3.0 3.0 0 0 1 -3.0 3.0h-7.5z"><title>Apache RocketMQ: 12 thousand/s (runs from 9.8 thousand/s to 13 thousand/s)</title></path>
+<path d="M156.9 197.0L160.2 197.0" class="range"/>
+<path d="M156.9 193.0L156.9 201.0" class="range"/>
+<path d="M160.2 193.0L160.2 201.0" class="range"/>
+<text x="170.2" y="202.0" class="value">12 thousand/s</text>
 <text x="136.0" y="232.0" class="name">NATS JetStream</text>
-<path class="bar" d="M148 218.0h0.0a2.8 2.8 0 0 1 2.8 2.8v12.4a2.8 2.8 0 0 1 -2.8 2.8h-0.0z"><title>NATS JetStream: 2.9 thousand/s (runs from 2.9 thousand/s to 3.3 thousand/s)</title></path>
-<text x="161.2" y="232.0" class="value">2.9 thousand/s</text>
+<path class="bar" d="M148 218.0h0.0a2.6 2.6 0 0 1 2.6 2.6v12.7a2.6 2.6 0 0 1 -2.6 2.6h-0.0z"><title>NATS JetStream: 2.9 thousand/s (runs from 2.9 thousand/s to 3.3 thousand/s)</title></path>
+<text x="161.0" y="232.0" class="value">2.9 thousand/s</text>
 <path d="M148.0 32.0L148.0 242.0" class="axis"/>
 </svg>
