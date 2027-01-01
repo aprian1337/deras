@@ -348,6 +348,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 log: served.partition.log_mut(),
                 stream: &served.stream,
                 cut: served.keeper.as_deref().map(Keeper::cut),
+                fielded: served.fielded,
             };
             // Boxed, so that every step is not as large as this one.
             Box::pin(shares.advance(home, &mut shard)).await;
@@ -355,6 +356,15 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 served.report_damage(notices);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::engine) fn looked_at_for_tests(&self, partition: PartitionUid) -> Option<u64> {
+        self.served
+            .get(&partition)?
+            .shares
+            .as_ref()?
+            .looked_at_for_tests()
     }
 
     /// Lets out what the share groups did, after the step's commit.
@@ -373,6 +383,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 log: served.partition.log_mut(),
                 stream: &served.stream,
                 cut: served.keeper.as_deref().map(Keeper::cut),
+                fielded: served.fielded,
             };
             Box::pin(shares.finish(home, &mut shard)).await;
             served.start_readers(shard.done);
@@ -424,6 +435,7 @@ impl<S: Fs + Clone, R: Clone> Served<S, R> {
             log,
             stream: &self.stream,
             cut: self.keeper.as_deref().map(Keeper::cut),
+            fielded: self.fielded,
         };
         let result = match &mut self.shares {
             Some(shares) => shares.sync(home, shard).await,

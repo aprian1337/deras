@@ -379,7 +379,7 @@ impl World {
 
     fn pass(&mut self, ms: u64) {
         self.now += ms;
-        self.group.tick(self.server_now());
+        self.group.tick(self.server_now(), 0);
     }
 
     fn other_takes(&mut self, records: u32) {

@@ -897,6 +897,130 @@ fn delayed_and_expiring_messages_keep_their_times_through_a_restart() {
     assert_eq!(offsets, [0, 2], "one is due and one expired");
 }
 
+/// Publishes one batch whose messages live until `at`.
+fn publish_until(world: &mut World, values: &[&str], at: i64) {
+    let ends = batch::reserved::timestamp_value(at);
+    let header = Header {
+        key: batch::reserved::EXPIRES_AT,
+        value: Some(&ends),
+    };
+    world.publish_as(values, None, &[header]);
+}
+
+#[test]
+fn a_time_to_live_ends_though_nobody_takes_messages() {
+    let mut world = World::new(vec![shared()]);
+    publish_until(&mut world, &["a", "b"], WALL + 5000);
+    world.publish(&["stays"]);
+    publish_until(&mut world, &["c"], WALL + 3000);
+    world.wait(2999);
+    assert_eq!(world.standing().backlog, 4);
+    world.wait(1);
+    assert_eq!(
+        world.standing().backlog,
+        3,
+        "behind others that live longer"
+    );
+    // It holds through a restart, for those that were looked at and those
+    // that were not.
+    world.crash();
+    world.wait(1999);
+    assert_eq!(world.standing().backlog, 3);
+    world.wait(1);
+    let standing = world.standing();
+    assert_eq!((standing.backlog, standing.oldest), (1, 2));
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [2]);
+}
+
+#[test]
+fn a_time_to_live_ends_while_the_subscription_is_paused() {
+    let mut world = World::new(vec![with(|config| config.paused = true)]);
+    publish_until(&mut world, &["a"], WALL + 1000);
+    world.consume(1, 10).unwrap();
+    world.wait(1000);
+    assert_eq!(world.standing().backlog, 0);
+}
+
+#[test]
+fn messages_that_nobody_takes_go_to_the_dead_letters_when_they_expire() {
+    let mut world = World::new(vec![with(|config| config.dead_letter_expired = true)]);
+    publish_until(&mut world, &["a", "b"], WALL + 1000);
+    world.wait(999);
+    assert_eq!(world.shard.take_burials().count(), 0);
+    world.wait(1);
+    let mut burials: Vec<_> = world.shard.take_burials().collect();
+    assert_eq!(burials.len(), 1);
+    let burial = burials.remove(0);
+    assert_eq!(burial.offsets, [0, 1]);
+    world.submit(burial.done(None), 0);
+    let standing = world.standing();
+    assert_eq!((standing.dying, standing.backlog), (0, 0));
+}
+
+#[test]
+fn many_messages_that_expire_together_all_go() {
+    // Far more than the group looks ahead, and more than go in one step.
+    let mut world = World::new(vec![with(|config| config.max_in_flight = 500)]);
+    for _ in 0..50 {
+        publish_until(&mut world, &["x"; 200], WALL + 1000);
+    }
+    world.crash();
+    world.wait(1000);
+    let standing = world.standing();
+    assert_eq!((standing.backlog, standing.oldest), (0, 10_000));
+}
+
+#[test]
+fn a_queue_without_times_to_live_is_not_read_before_somebody_takes_messages() {
+    let looked = |world: &World| world.shard.looked_at_for_tests(P).unwrap();
+    let mut world = World::new(vec![shared()]);
+    for _ in 0..10 {
+        world.publish(&["plain"; 100]);
+    }
+    world.wait(1000);
+    assert_eq!(looked(&world), 0);
+    world.crash();
+    world.wait(1000);
+    assert_eq!(looked(&world), 0);
+    // With one in reach it is, as far as the group looks ahead.
+    publish_until(&mut world, &["short"], WALL + 60_000);
+    assert_eq!(looked(&world), 1001);
+}
+
+#[test]
+fn a_group_looks_ahead_only_as_far_as_it_has_room() {
+    let few = || with(|config| config.max_in_flight = 10);
+    // Both where it has to read each message and where it does not.
+    for first in [WALL + 60_000, 0] {
+        let mut world = World::new(vec![few()]);
+        if first == 0 {
+            world.publish(&["x"; 400]);
+        } else {
+            publish_until(&mut world, &["x"; 400], first);
+        }
+        publish_until(&mut world, &["last"], WALL + 60_000);
+        world.wait(1);
+        assert_eq!(world.shard.looked_at_for_tests(P), Some(84), "{first}");
+    }
+}
+
+#[test]
+fn a_filter_hides_no_time_to_live_behind_what_it_leaves_out() {
+    let mut view = with(|config| config.max_in_flight = 10);
+    view.filter = Some(Arc::new(SubjectFilter::parse("orders.us").unwrap()));
+    let mut world = World::new(Vec::new());
+    for _ in 0..10 {
+        world.publish(&["x"; 100]);
+    }
+    world.subject = "orders.us";
+    publish_until(&mut world, &["short"], WALL + 1000);
+    world.crash();
+    world.follow(vec![view]).unwrap();
+    world.wait(1000);
+    assert_eq!(world.standing().backlog, 0);
+}
+
 #[test]
 fn messages_that_wait_take_no_more_memory_than_the_shard_has_for_them() {
     let world = |max_waiting_bytes| {

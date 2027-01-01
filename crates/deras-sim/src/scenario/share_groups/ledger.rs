@@ -191,6 +191,31 @@ impl Ledger {
         !self.rules[sub].filtered || message.wanted
     }
 
+    /// How many messages a partition has.
+    pub(super) fn written(&self, partition: PartitionUid) -> u64 {
+        self.messages
+            .range((partition, 0)..=(partition, u64::MAX))
+            .count() as u64
+    }
+
+    /// How many messages of a partition `sub` takes that have time left, and
+    /// how many whose time to live is over.
+    pub(super) fn lives(&self, sub: usize, partition: PartitionUid, wall_ms: i64) -> (u64, u64) {
+        let (mut alive, mut over) = (0, 0);
+        for (_, message) in self
+            .messages
+            .range((partition, 0)..=(partition, u64::MAX))
+            .filter(|(_, message)| self.takes(sub, message))
+        {
+            if message.expired(wall_ms) {
+                over += 1;
+            } else {
+                alive += 1;
+            }
+        }
+        (alive, over)
+    }
+
     /// Whether the messages of `sub` go to anybody, each on its own.
     pub(super) fn free(&self, sub: usize) -> bool {
         self.rules[sub].mode == SubscriptionMode::Shared

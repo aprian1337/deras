@@ -50,7 +50,14 @@ After a nack a message waits: one second at first, then twice as long each time,
 
 Once a message was delivered `max_deliveries` times without an ack, ten by default, it is copied to the stream `<stream>.dlq` with headers that say where it came from and why, and then dropped from the subscription. The copy is on disk before the message is dropped. If the dead-letter stream refuses one message, that message is kept and tried again every minute, and [the others go on](@/docs/guides/dead-letters.md#when-they-do-not-arrive).
 
-A producer can hold a message back until a time, up to 90 days ahead, or let it expire. Messages that wait do not hold up the ones behind them, and neither does one that takes an hour to handle.
+A producer can hold a message back until a time, up to 90 days ahead. The message is in the stream from the start, so a consumer that reads the stream itself, or a consumer group, sees it at once. Messages that wait do not hold up the ones behind them, and neither does one that takes an hour to handle.
+
+## A time to live
+
+A producer can also say how long a message is of use. When that time ends and nobody handled the message, the subscription is done with it: it is dropped and counted, or copied to the dead-letter stream first if `dead_letter_expired` is `true`. That happens on time, also if the subscription has no consumer or is paused.
+
+- A message that is out with a consumer does not expire. If it comes back, it expires then.
+- A partition watches as many messages as twice `max_in_flight`, about 4,000 by default. Behind that many that stay, a message expires when its turn comes. If all of a queue's messages have the same time to live, each expires on time however many there are.
 
 ## Order
 

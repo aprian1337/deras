@@ -237,7 +237,10 @@ fn a_quick_consumer_waits_until_it_has_room_for_a_piece_but_not_for_long() {
     assert_eq!(fill(&mut world), [], "7 of 16 are little");
     assert!(!world.group.is_full(1));
     let review = world.now.saturating_add(50 * MS);
-    assert_eq!(world.group.next_deadline(), Some(review));
+    assert_eq!(
+        world.group.next_deadline(world.now, world.wall()),
+        Some(review)
+    );
     world.settle(39, 39, 1, How::Ack);
     assert_eq!(fill(&mut world), [(1, 48, 55, 1)]);
     // The others take long: it gets what it has room for, as all do.
@@ -292,10 +295,10 @@ fn one_that_takes_long_does_not_end_the_wait_of_another() {
     assert_eq!(fill(&mut world), []);
     // The node looks a moment late.
     world.now = began.saturating_add(50 * MS + MS / 2);
-    world.group.tick(world.now);
+    world.group.tick(world.now, world.wall());
     assert_eq!(fill(&mut world), [(1, 96, 102, 1)]);
     world.now = began.saturating_add(54 * MS);
-    world.group.tick(world.now);
+    world.group.tick(world.now, world.wall());
     assert_eq!(fill(&mut world), [(2, 103, 109, 1)]);
 }
 

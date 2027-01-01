@@ -205,6 +205,13 @@ pub fn set_position(
     Link::of_header(header)
 }
 
+/// Whether the header of `batch` says that some record carries a queue field.
+/// Anything shorter than a header has none.
+#[must_use]
+pub fn has_queue_fields(batch: &[u8]) -> bool {
+    batch.len() >= HEADER_LEN && batch[at::FLAGS] & FLAG_QUEUE_FIELDS != 0
+}
+
 /// Says in a batch's header whether every batch before it is durable (ADR
 /// 0017). [`set_position`] has to follow, which computes the checksum.
 pub const fn set_synced_before(header: &mut [u8; HEADER_LEN], synced: bool) {

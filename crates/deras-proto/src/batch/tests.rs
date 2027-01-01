@@ -239,6 +239,18 @@ fn set_position_rewrites_only_the_header() {
 }
 
 #[test]
+fn a_header_says_whether_records_have_queue_fields() {
+    let mut wire = encoded(&info(Compression::None), &RECORDS);
+    for flags in 0..=u8::MAX {
+        wire[5] = flags;
+        let fields = flags & FLAG_QUEUE_FIELDS != 0;
+        assert_eq!(has_queue_fields(&wire), fields);
+        assert_eq!(has_queue_fields(&wire[..64]), fields);
+        assert!(!has_queue_fields(&wire[..63]));
+    }
+}
+
+#[test]
 fn a_header_says_whether_the_batches_before_it_were_durable() {
     for sent in [0, FLAG_QUEUE_FIELDS] {
         let mut wire = encoded(&info(Compression::None), &RECORDS);

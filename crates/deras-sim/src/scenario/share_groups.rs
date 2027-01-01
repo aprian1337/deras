@@ -37,6 +37,9 @@ use crate::TraceHash;
 
 /// Virtual time between two rounds.
 const TICK: Duration = Duration::from_millis(5);
+/// How long the consumers stay away at once, which is longer than any lock,
+/// wait or time to live.
+const SILENCE: Duration = Duration::from_secs(1);
 /// Rounds in one run.
 const ROUNDS: u64 = 300;
 /// Rounds after them in which everything has to come to an end.
@@ -80,6 +83,9 @@ pub struct ShareTally {
     pub no_room: u64,
     /// Times a subscription still rested once everything else was done.
     pub rests: u64,
+    /// Messages whose time to live ended by the time every consumer had been
+    /// away for a while.
+    pub expired: u64,
 }
 
 /// The result of one run.
@@ -118,7 +124,8 @@ pub enum SharePlant {
 /// - Nobody gets a message while another has it, and no attempt comes twice.
 /// - A message is delivered at most `max_deliveries` times, across crashes.
 /// - Messages of a lane go to one consumer, in order.
-/// - None goes out before its time or past its time to live.
+/// - None goes out before its time or past its time to live, and those whose
+///   time is over go though nobody takes messages.
 /// - An ack counts until the message goes to somebody else.
 /// - At the end, every message was acked, or is gone for a reason that was
 ///   counted, with a copy in the dead-letter stream where one is due.
@@ -217,6 +224,8 @@ struct State {
     now: Instant,
     serial: u64,
     connections: u64,
+    /// Consumers stay away.
+    silent: bool,
     /// Rounds for which something else on the disk takes nearly all of it.
     squeezed: u64,
     /// Until then the node may refuse settlements, and says so only if it
@@ -249,6 +258,7 @@ impl State {
             now: Instant::ZERO,
             serial: 0,
             connections: 0,
+            silent: false,
             squeezed: 0,
             refuses_until: Instant::ZERO,
             trace: TraceHash::new(),
@@ -448,6 +458,10 @@ impl State {
         for _ in 0..ROUNDS {
             Box::pin(self.round(true)).await?;
         }
+        // Not drawn, so that the seeds the tests know stay what they are.
+        if self.clients.len().is_multiple_of(2) {
+            Box::pin(self.silence()).await?;
+        }
         // No more faults or new messages, and consumers that ack what they
         // get: everything comes to an end.
         for round in 0..LAST_ROUNDS {
@@ -457,6 +471,55 @@ impl State {
             }
         }
         Err(self.fail(format!("messages were left at the end: {:?}", self.tally)))
+    }
+
+    /// Every consumer is away until each time to live is over: those
+    /// messages go anyway.
+    async fn silence(&mut self) -> Result<(), Violation> {
+        self.silent = true;
+        for i in 0..self.clients.len() {
+            if matches!(self.clients[i].role, Role::Consumer { .. }) {
+                Box::pin(self.cut(i)).await?;
+            }
+        }
+        let until = self.now.saturating_add(SILENCE);
+        while self.now < until {
+            Box::pin(self.round(false)).await?;
+        }
+        for sub in 0..self.subscriptions.len() {
+            let name = self.ledger.rules[sub].name;
+            let describe = DescribeSubscriptionRequest::new(StreamRef::Name("jobs"), name);
+            let (code, meta, _) = Box::pin(self.ask(&describe)).await?;
+            let Ok(Response::DescribeSubscription(described)) =
+                Response::decode(ApiKey::DESCRIBE_SUBSCRIPTION, 0, &meta)
+            else {
+                return Err(self.fail(format!("{name} was not described: {code}")));
+            };
+            let partitions = described
+                .subscription
+                .iter()
+                .flat_map(|s| s.partitions.iter());
+            for (standing, (partition, _)) in partitions.zip(self.partitions.clone()) {
+                let (alive, over) = self.ledger.lives(sub, partition, self.wall_ms());
+                // A journal that could not be opened on a full disk is opened
+                // for the next consumer. Until then the node knows nothing.
+                let unread = standing.backlog == self.ledger.written(partition);
+                if unread && self.tally.squeezes > 0 {
+                    continue;
+                }
+                self.tally.expired += over;
+                // The group does not look past a full window.
+                if alive <= 64 && standing.backlog > alive {
+                    return Err(self.fail(format!(
+                        "{name} on {partition}: {} messages are left, and {alive} of them have \
+                         time left",
+                        standing.backlog
+                    )));
+                }
+            }
+        }
+        self.silent = false;
+        Ok(())
     }
 
     /// Whether no client waits for anything.
@@ -556,6 +619,7 @@ impl State {
     fn act(&mut self, i: usize, chaos: bool) -> Result<(), Violation> {
         match &self.clients[i].role {
             Role::Operator => Ok(()),
+            Role::Consumer { .. } if self.silent => Ok(()),
             Role::Publisher { partition, batch } => {
                 let partition = *partition;
                 if batch.is_none() && chaos && self.rng.chance(1, 4) {

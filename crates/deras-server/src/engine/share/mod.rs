@@ -217,6 +217,8 @@ struct Member<R> {
     waiting: Option<Box<(usize, Claim)>>,
     /// Reads for the group that waited for the disk.
     tries: u8,
+    /// Below, the group knows every message, or no batch has queue fields.
+    scouted: u64,
     burials: Burials,
     /// Whether it was said that it rests.
     said_rest: bool,
@@ -293,9 +295,49 @@ pub(super) struct Home<'a, S: Fs + Clone> {
     pub(super) stream: &'a StreamView,
     /// What is there of the log, if not all of it.
     pub(super) cut: Option<&'a Cut>,
+    /// Which of its messages may have a time to live.
+    pub(super) fielded: Fielded,
+}
+
+/// Where a partition has batches with queue fields, such as a time to live.
+/// A group that nobody takes messages from looks ahead only for those, so a
+/// queue that uses none reads nothing for it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Fielded {
+    /// Of the batches below, which were there when the partition was opened,
+    /// nobody knows before they are read.
+    unknown_below: u64,
+    /// The last message of the newest such batch since.
+    newest: Option<u64>,
+}
+
+impl Fielded {
+    /// Of a partition that ends at `end`.
+    pub(super) const fn new(end: u64) -> Self {
+        Self {
+            unknown_below: end,
+            newest: None,
+        }
+    }
+
+    /// A batch with queue fields was written, up to `last`.
+    pub(super) const fn note(&mut self, last: u64) {
+        self.newest = Some(last);
+    }
+
+    /// Whether there is one at `offset` or later, as far as is known.
+    fn is_from(&self, offset: u64) -> bool {
+        self.newest.is_some_and(|newest| newest >= offset)
+    }
 }
 
 impl<S: Fs + Clone, R> Shares<S, R> {
+    /// How far the first share group looked at the log.
+    #[cfg(test)]
+    pub(super) fn looked_at_for_tests(&self) -> Option<u64> {
+        self.groups.values().next().map(|member| member.group.end())
+    }
+
     /// When there is something to do though nobody asks.
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         if self.failed.is_some() {
@@ -879,7 +921,7 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
         self.rests_until = None;
         let mut changed = self.needs_snapshot;
         for member in self.groups.values_mut() {
-            member.group.tick(shard.now);
+            member.group.tick(shard.now, shard.wall_ms);
             member.group.remove_below(home.log.start_offset().get());
             let looked = member.look(&mut home, shard).await;
             self.active |= looked.more;
@@ -995,7 +1037,8 @@ impl<S: Fs + Clone, R: Clone> Shares<S, R> {
             .values()
             .flat_map(|member| {
                 let burial = member.burials.next_at(&member.group);
-                [member.group.next_deadline(), burial]
+                let deadline = member.group.next_deadline(shard.now, shard.wall_ms);
+                [deadline, burial]
             })
             .chain(self.teams.values().map(|team| team.next_deadline()))
             .flatten()
@@ -1158,6 +1201,7 @@ impl<R: Clone> Member<R> {
             seats: Vec::new(),
             waiting: None,
             tries: 0,
+            scouted: 0,
             burials: Burials::new(),
             said_rest: false,
             counted: Counts::default(),
@@ -1199,15 +1243,20 @@ impl<R: Clone> Member<R> {
         shard: &mut Shard<'_, R>,
     ) -> Looked {
         let mut looked = Looked::default();
-        if self.group.wants().is_none() {
+        let wanted = self.group.wants().is_some();
+        // Messages end in time though nobody takes any.
+        let watches = self.watches(home, shard, &mut looked).await;
+        if !wanted && !watches {
             return looked;
         }
         // One batch may be a part of what its consumers have room for. If the
         // step went on with that, a partition that fell behind would get one
         // small batch further with each step, however many wait.
         let appetite = self.group.appetite();
+        let takes =
+            |group: &Group| group.takes_more(appetite) && wanted || watches && group.watches() > 0;
         let mut left = LOOK_BYTES;
-        while self.group.takes_more(appetite) {
+        while takes(&self.group) {
             let from = self.group.end();
             // The locks and waits of its own strays bring the group back.
             if self.group.strays() >= OWN_STRAYS && shard.waiting.is_spent() {
@@ -1230,7 +1279,7 @@ impl<R: Clone> Member<R> {
             match found.await {
                 Found::Here(at) => {
                     left = left.saturating_sub(shard.stretches.batch(at).2.len());
-                    self.load(at, shard);
+                    self.load(at, &takes, shard);
                     self.claim(shard.waiting);
                 }
                 // They are gone, and count for nobody.
@@ -1254,6 +1303,67 @@ impl<R: Clone> Member<R> {
         looked
     }
 
+    /// Whether the group is to know the messages ahead of those that its
+    /// consumers have room for, because the time to live of one may end.
+    async fn watches<S: Fs + Clone>(
+        &mut self,
+        home: &mut Home<'_, S>,
+        shard: &mut Shard<'_, R>,
+        looked: &mut Looked,
+    ) -> bool {
+        let (end, room) = (self.group.end(), self.group.watches() as u64);
+        if room == 0 {
+            return false;
+        }
+        if home.fielded.is_from(end) {
+            return true;
+        }
+        if end >= home.fielded.unknown_below {
+            return false;
+        }
+        // What was there before the partition was opened is looked at once,
+        // about as far as the group would know it.
+        let reach = self.group.settled_ahead() + room * self.view.filter.as_ref().map_or(1, |_| 16);
+        let until = home.fielded.unknown_below.min(end.saturating_add(reach));
+        let mut left = LOOK_BYTES;
+        loop {
+            let from = end.max(self.scouted);
+            if from >= until {
+                return false;
+            }
+            if left == 0 {
+                looked.more = true;
+                return false;
+            }
+            let found = shard.stretches.find(
+                home,
+                from,
+                &mut shard.reads,
+                (&mut *shard.scratch, &mut *shard.buffers),
+                &mut self.tries,
+            );
+            self.scouted = match found.await {
+                Found::Here(at) => {
+                    let (_, last, bytes) = shard.stretches.batch(at);
+                    left = left.saturating_sub(bytes.len());
+                    let fields = shard
+                        .stretches
+                        .view(at)
+                        .is_some_and(|v| v.has_queue_fields());
+                    if fields {
+                        return true;
+                    }
+                    last.saturating_add(1)
+                }
+                Found::Nothing(next) => next,
+                Found::Damaged(damage) => past(from, damage.resume),
+                // The blocks that come wake the partition, and who takes
+                // messages hears of a failure.
+                Found::Later | Found::Gone | Found::Unfit(_) | Found::Failed(_) => return false,
+            };
+        }
+    }
+
     /// Counts what the group keeps in memory now.
     fn claim(&mut self, budget: &Budget) {
         let strays = self.group.strays();
@@ -1273,8 +1383,9 @@ impl<R: Clone> Member<R> {
         self.group.remove(Range { base: from, last });
     }
 
-    /// Tells the group of the messages of a batch, until it knows enough.
-    fn load(&mut self, at: usize, shard: &mut Shard<'_, R>) {
+    /// Tells the group of the messages of a batch, for as long as it `takes`
+    /// more.
+    fn load(&mut self, at: usize, takes: &impl Fn(&Group) -> bool, shard: &mut Shard<'_, R>) {
         let (base, last, bytes) = shard.stretches.batch(at);
         let group = &mut self.group;
         let from = group.end().max(base);
@@ -1288,7 +1399,6 @@ impl<R: Clone> Member<R> {
             return;
         }
         let (now, wall_ms) = (shard.now, shard.wall_ms);
-        let appetite = group.appetite();
         let count = u64::from(view.record_count().unsigned_abs());
         let size = u32::try_from(bytes.len() as u64 / count.max(1)).unwrap_or(u32::MAX);
         let filter = self.view.filter.as_deref();
@@ -1302,7 +1412,7 @@ impl<R: Clone> Member<R> {
             };
             for offset in from..=last {
                 group.load(offset, Some(&meta), now, wall_ms);
-                if !group.takes_more(appetite) {
+                if !takes(group) {
                     return;
                 }
             }
@@ -1326,7 +1436,7 @@ impl<R: Clone> Member<R> {
             }
             let meta = meta_of(&record, size, keyed, filter);
             group.load(offset, meta.as_ref(), now, wall_ms);
-            if !group.takes_more(appetite) {
+            if !takes(group) {
                 return;
             }
         }
