@@ -1763,7 +1763,6 @@ fn a_reader_far_behind_holds_up_neither_writes_nor_other_readers() {
 /// turn once that one ends.
 #[test]
 fn partitions_take_turns_at_reading_their_files() {
-    const Q: PartitionUid = PartitionUid::new(0x99);
     let fs = MemFs::new();
     let mut shard = cold_shard(&fs, one_cold_read());
     let settings = StreamSettings::default();
@@ -2316,4 +2315,216 @@ fn a_partition_gets_quiet_and_a_message_wakes_it() {
     assert_eq!(look(6, 10, QUIET_AFTER + ms(9)), None);
     assert_eq!(look(6, 10, QUIET_AFTER + ms(10)), Some(6));
     assert_eq!(look(6, day, QUIET_AFTER + ms(10)), None);
+}
+
+const NONE: [u32; 0] = [];
+
+/// One turn, whose commits may still be under way after it.
+fn turn(shard: &mut Partitions<MemFs, u32>, ms: u64) -> Vec<u32> {
+    block_on(shard.turn(at(ms), WALL));
+    shard.take_done().map(|(reply, _)| reply).collect()
+}
+
+fn write_to(partition: PartitionUid) -> DataOp {
+    let batch = sample::batch(partition, &["orders.eu.created"], b"value", WALL, None);
+    DataOp::Produce(ProduceOp {
+        claim: Claim::none(),
+        partition,
+        acks: Acks::Quorum,
+        batches: batch.unwrap(),
+        count: 1,
+        expect: None,
+    })
+}
+
+const Q: PartitionUid = PartitionUid::new(0x99);
+
+/// A shard with partitions `P` and `Q`, on a disk whose syncs take `polls`.
+fn slow_shard(polls: u32) -> (MemFs, Partitions<MemFs, u32>) {
+    let fs = MemFs::new();
+    let settings = StreamSettings::default();
+    let log = LogConfig::DEFAULT;
+    let mut shard = shard_on(&fs, DataConfig::small(), settings, log);
+    open_another(&mut shard, &fs, (Q, "q"), stream(settings), log);
+    fs.faults().slow_syncs(polls);
+    (fs, shard)
+}
+
+#[test]
+fn a_partition_that_commits_holds_up_no_other() {
+    let (fs, mut shard) = slow_shard(1000);
+    shard.submit(write_to(P), 1).unwrap();
+    assert_eq!(turn(&mut shard, 0), NONE, "the commit is under way");
+    assert!(shard.reads_files());
+    assert!(!shard.has_work(at(0)), "nothing to do until it ends");
+    assert_eq!((shard.len(), shard.serves(P)), (2, true));
+    assert_eq!(shard.offsets(P), Some((Offset::ZERO, Offset::ZERO)));
+
+    // The other partition goes on, and what comes for the first waits.
+    fs.faults().slow_syncs(0);
+    shard.submit(read(Position::Earliest), 2).unwrap();
+    shard.submit(write_to(P), 3).unwrap();
+    shard.submit(write_to(Q), 4).unwrap();
+    turn(&mut shard, 0);
+    assert_eq!(turn(&mut shard, 0), [4]);
+    assert_eq!(shard.waits(), 2);
+
+    // Then the first is back: its answer, and what waited, in order.
+    block_on(shard.step(at(0), WALL));
+    let done: Vec<_> = shard.take_done().collect();
+    let replies: Vec<_> = done.iter().map(|&(reply, _)| reply).collect();
+    assert_eq!(replies, [1, 2, 3]);
+    assert_eq!(
+        read_done(&done[1].1).batch_count,
+        1,
+        "the first write is there"
+    );
+    assert_eq!(shard.committed(P), Some(Offset::new(2)));
+    assert!(!shard.reads_files());
+}
+
+#[test]
+fn work_that_waits_for_a_commit_counts_against_the_queue() {
+    let (_, mut shard) = slow_shard(1000);
+    let most = DataConfig::small().max_jobs;
+    shard.submit(write_to(P), 0).unwrap();
+    turn(&mut shard, 0);
+    for _ in 0..most {
+        shard.submit(write_to(P), 1).unwrap();
+    }
+    turn(&mut shard, 0);
+    assert!(shard.submit(write_to(P), 2).is_err(), "all wait");
+    block_on(shard.resumable());
+    assert!(shard.has_work(at(0)), "it is back");
+    assert!(
+        shard.submit(write_to(P), 2).is_err(),
+        "they are not done yet"
+    );
+    block_on(shard.step(at(0), WALL));
+    assert_eq!(shard.take_done().count(), most + 1);
+    shard.submit(write_to(P), 3).unwrap();
+}
+
+#[test]
+fn a_partition_closes_once_its_commit_is_over() {
+    let (_, mut shard) = slow_shard(3);
+    shard.submit(write_to(P), 1).unwrap();
+    assert_eq!(turn(&mut shard, 0), NONE);
+    let gone = Failure::unknown(P);
+    assert!(block_on(shard.close(P, &gone, at(0))));
+    let done: Vec<_> = shard.take_done().collect();
+    assert_eq!(code(&done[0].1), None, "what was written is answered so");
+    assert!(!shard.serves(P));
+    assert!(shard.serves(Q));
+}
+
+#[test]
+fn a_watch_that_ends_during_a_commit_is_answered_after_it() {
+    let (_, mut shard) = slow_shard(1000);
+    shard.submit(watch(5, 3, 1), 1).unwrap();
+    shard.submit(write_to(P), 2).unwrap();
+    assert_eq!(turn(&mut shard, 0), NONE);
+    assert_eq!(turn(&mut shard, 4), NONE, "the partition is away");
+    assert!(!shard.has_work(at(4)));
+    block_on(shard.step(at(4), WALL));
+    let mut replies: Vec<_> = shard.take_done().map(|(reply, _)| reply).collect();
+    replies.sort_unstable();
+    assert_eq!(replies, [1, 2]);
+}
+
+#[test]
+fn a_failed_sync_fails_only_the_partition_that_was_away() {
+    let (fs, mut shard) = slow_shard(2);
+    fs.faults().fail_next_sync(std::io::ErrorKind::Other);
+    shard.submit(write_to(P), 1).unwrap();
+    assert_eq!(turn(&mut shard, 0), NONE);
+    shard.submit(write_to(P), 2).unwrap();
+    shard.submit(write_to(Q), 3).unwrap();
+    block_on(shard.step(at(0), WALL));
+    let failed: Vec<_> = shard
+        .take_done()
+        .map(|(reply, done)| (reply, code(&done).is_some()))
+        .collect();
+    let of = |reply| failed.iter().find(|&&(r, _)| r == reply).unwrap().1;
+    assert_eq!((of(1), of(2), of(3)), (true, true, false));
+}
+
+#[test]
+fn the_scrubber_waits_for_a_partition_that_is_away() {
+    let fs = MemFs::new();
+    let mut config = DataConfig::small();
+    config.scrub_bytes_per_sec = 1;
+    let mut shard = shard_on(&fs, config, StreamSettings::default(), LogConfig::DEFAULT);
+    let other = stream(StreamSettings::default());
+    open_another(&mut shard, &fs, (Q, "q"), other, LogConfig::DEFAULT);
+    step(&mut shard, 0);
+    assert!(shard.next_deadline().is_some(), "the scrubber has a turn");
+    fs.faults().slow_syncs(1000);
+    shard.submit(write_to(P), 1).unwrap();
+    assert_eq!(turn(&mut shard, 0), NONE);
+    assert_eq!(shard.next_deadline(), None);
+    block_on(shard.step(at(0), WALL));
+    assert!(shard.next_deadline().is_some());
+}
+
+#[test]
+fn a_reader_held_back_goes_on_if_its_pushes_are_sent_during_a_commit() {
+    let one = sample::batch(P, &["orders.eu"], &[b'v'; 15_000], WALL, None).unwrap();
+    let config = DataConfig {
+        max_push_bytes: u32::try_from(one.len()).unwrap(),
+        ..DataConfig::small()
+    };
+    let fs = MemFs::new();
+    let mut shard = shard_on(&fs, config, StreamSettings::default(), LogConfig::DEFAULT);
+    shard.submit(produce(&vec![one; 5]), 1).unwrap();
+    step(&mut shard, 1);
+    shard
+        .submit(subscribe(1, Position::Earliest, 1000, 1 << 30), 7)
+        .unwrap();
+    let held = settle(&mut shard, 2);
+    assert_eq!(push_sizes(&held).len(), 2);
+
+    fs.faults().slow_syncs(1000);
+    shard.submit(write_to(P), 2).unwrap();
+    assert_eq!(turn(&mut shard, 2), NONE);
+    drop(held);
+    assert!(shard.has_work(at(2)), "something was sent");
+    assert_eq!(turn(&mut shard, 2), NONE);
+    assert!(!shard.held_back);
+    block_on(shard.resumable());
+    let done = settle_sending(&mut shard, 2);
+    assert_eq!(push_sizes(&done).len(), 4, "three more, and the new one");
+}
+
+#[test]
+fn a_read_whose_blocks_come_during_a_commit_is_made_after_it() {
+    let fs = MemFs::new();
+    let mut shard = cold_shard(&fs, one_cold_read());
+    backlog(&mut shard, 40);
+    fs.faults().hold_direct_reads(true);
+    shard.submit(read(Position::Earliest), 8).unwrap();
+    assert!(step(&mut shard, 2).is_empty(), "it waits for its blocks");
+
+    fs.faults().slow_syncs(1000);
+    shard.submit(write_to(P), 9).unwrap();
+    assert_eq!(turn(&mut shard, 2), NONE);
+    fs.faults().hold_direct_reads(false);
+    assert_eq!(turn(&mut shard, 2), NONE, "the partition is away");
+    assert_eq!(shard.missed, [P]);
+    block_on(shard.resumable());
+    let done = settle_sending(&mut shard, 2);
+    let read = done.iter().find(|(reply, _)| *reply == 8).unwrap();
+    assert!(read_done(&read.1).batch_count >= 1);
+    assert_eq!(shard.missed, []);
+}
+
+#[test]
+fn a_look_at_what_is_under_way_does_not_wait_for_it() {
+    let (_, mut shard) = slow_shard(3);
+    shard.submit(write_to(P), 1).unwrap();
+    assert_eq!(turn(&mut shard, 0), NONE);
+    assert!(!block_on(shard.try_resume()));
+    assert!(!block_on(shard.try_resume()));
+    assert!(block_on(shard.try_resume()));
+    assert_eq!(turn(&mut shard, 0), [1]);
 }

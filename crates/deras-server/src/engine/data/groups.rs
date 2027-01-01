@@ -13,7 +13,7 @@ use super::{
 /// The served partitions, what of the shard their groups work with, and
 /// what the operator is told.
 type Parts<'a, S, R> = (
-    &'a mut BTreeMap<PartitionUid, Served<S, R>>,
+    &'a mut BTreeMap<PartitionUid, Box<Served<S, R>>>,
     Shard<'a, R>,
     &'a mut Vec<Notice>,
 );
@@ -32,7 +32,7 @@ pub struct Shared {
     pub counts: Counts,
 }
 
-impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
+impl<S: Fs + Clone + 'static, R: Clone + 'static> Partitions<S, R> {
     pub(super) fn parts(&mut self, now: Instant, wall_ms: i64) -> Parts<'_, S, R> {
         let shard = Shard {
             reads: Reads {
@@ -79,6 +79,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         now: Instant,
         wall_ms: i64,
     ) -> Result<(), Failure> {
+        self.gather(now).await;
         let fs = self.fs.clone();
         let (served, mut shard, _) = self.parts(now, wall_ms);
         let Some(served) = served.get_mut(&partition) else {
@@ -124,12 +125,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 .await
                 .map(|()| served),
         };
-        match ready {
-            Ok(Served {
-                shares: Some(shares),
-                ..
-            }) => shares.consume(&op, reply, shard.done),
-            Ok(_) => {
+        match ready.map(|served| served.shares.as_mut()) {
+            Ok(Some(shares)) => shares.consume(&op, reply, shard.done),
+            Ok(None) => {
                 let failure = super::super::share::unknown(op.subscription);
                 shard.done.push((reply, Done::Consuming(Err(failure))));
             }
@@ -183,6 +181,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         now: Instant,
         wall_ms: i64,
     ) -> Result<(&mut Served<S, R>, &mut Vec<(R, Done)>), Failure> {
+        self.gather(now).await;
         let fs = self.fs.clone();
         let (served, mut shard, _) = self.parts(now, wall_ms);
         let served = served
@@ -325,7 +324,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         &self,
         partition: PartitionUid,
     ) -> Option<deras_proto::Offset> {
-        self.served.get(&partition).map(Served::start)
+        self.served.get(&partition).map(|served| served.start())
     }
 
     /// The groups of a partition, if it serves any.
@@ -372,6 +371,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         let mut held_back = false;
         let (served, mut shard, notices) = self.parts(now, wall_ms);
         for served in served.values_mut() {
+            if served.wants_commit(now) {
+                // What is not written yet does not leave.
+                continue;
+            }
             let Some(shares) = served
                 .shares
                 .as_mut()

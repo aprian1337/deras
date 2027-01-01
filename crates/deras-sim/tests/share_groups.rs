@@ -43,6 +43,7 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         total.cuts += t.cuts;
         total.crashes += t.crashes;
         total.halts += t.halts;
+        total.waits += t.waits;
         total.squeezes += t.squeezes;
         total.no_room += t.no_room;
         total.rests += t.rests;
@@ -56,6 +57,7 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
         ("cuts", total.cuts),
         ("crashes", total.crashes),
         ("crashes in a write", total.halts),
+        ("waits for a commit", total.waits),
         ("settlements with no room", total.no_room),
         ("times to live that ended", total.expired),
     ] {
@@ -64,24 +66,25 @@ fn every_message_is_settled_once_or_gone_for_a_reason() {
     assert!(total.rests >= 5, "too few rests at the end: {total:?}");
     insta::assert_snapshot!(format!("{total:#?}\ndigest {digest:016x}"), @"
     ShareTally {
-        messages: 31990,
-        handed: 70814,
-        again: 23836,
-        settled: 56499,
-        refused: 6755,
-        acked: 35649,
-        dropped: 4573,
-        letters: 2748,
-        left: 413,
-        cuts: 1909,
-        crashes: 270,
-        halts: 65,
-        squeezes: 107,
-        no_room: 183,
-        rests: 9,
-        expired: 1790,
+        messages: 60485,
+        handed: 133517,
+        again: 45764,
+        settled: 107093,
+        refused: 15014,
+        acked: 68386,
+        dropped: 9275,
+        letters: 4642,
+        left: 582,
+        cuts: 1923,
+        crashes: 326,
+        halts: 61,
+        waits: 5363,
+        squeezes: 104,
+        no_room: 284,
+        rests: 21,
+        expired: 3364,
     }
-    digest e60c11bcbd5532aa
+    digest d0549a70b09849f6
     ");
 }
 

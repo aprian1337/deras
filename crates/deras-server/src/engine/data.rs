@@ -55,6 +55,7 @@ use deras_storage::{
 
 use super::budget::{Budget, Claim, Share};
 use super::cold::ColdReads;
+use super::commits::{self, Commits};
 use super::error::{partition_failure, storage_failure};
 use super::health::{Finding, Notice, STEP_BYTES, ScrubRun, StorageHealth, recovery_notices};
 use super::pool::{Pool, SHARD_POOL_BYTES};
@@ -947,8 +948,7 @@ impl<S: Fs + Clone, R> Served<S, R> {
         let wants_log = self.wants_log(now);
         let journal = async |shares: Option<&mut Box<Shares<S, R>>>| {
             if let Some(shares) = shares.filter(|shares| shares.wants_commit(now)) {
-                // Boxed: up to 32 commits are part of the step's future.
-                Box::pin(shares.commit(now)).await;
+                shares.commit(now).await;
             }
         };
         if !wants_log {
@@ -1018,31 +1018,6 @@ pub(super) fn room_for(used: usize, spent: bool, max_push: usize) -> Option<usiz
     }
 }
 
-/// Has the next step make the reads again that waited on partition `uid`.
-fn retry<S: Fs + Clone, R>(
-    uid: PartitionUid,
-    partitions: &mut BTreeMap<PartitionUid, Served<S, R>>,
-    resumed: &mut Vec<Parked<R>>,
-    parked: &mut usize,
-) {
-    if let Some(served) = partitions.get_mut(&uid) {
-        served.push = !served.subscriptions.is_empty();
-        if let Some(shares) = &mut served.shares {
-            (shares.active, shares.deliver) = (true, true);
-        }
-        *parked -= served.parked.len();
-        resumed.append(&mut served.parked);
-    }
-}
-
-/// Commits each of `due`, up to 32 at a time.
-async fn commit_all<'a, S: Fs + Clone + 'a, R: 'a>(
-    due: impl Iterator<Item = &'a mut Served<S, R>>,
-    now: Instant,
-) {
-    in_lanes(due, async |served| served.commit(now).await).await;
-}
-
 /// Does `work` on each of `items`, up to 32 at a time.
 ///
 /// Each lane takes the next item once it is done with one. The lanes are
@@ -1063,11 +1038,30 @@ async fn in_lanes<T>(items: impl Iterator<Item = T>, work: impl AsyncFn(T)) {
     join(sixteen(), sixteen()).await;
 }
 
+/// What is known of a partition while its commit is under way.
+#[derive(Debug)]
+struct Away {
+    offsets: Arc<Offsets>,
+    damages: usize,
+}
+
 /// The partitions of one shard. `R` is the driver's reply token.
 pub struct Partitions<S: Fs + Clone, R> {
     fs: S,
     config: DataConfig,
-    served: BTreeMap<PartitionUid, Served<S, R>>,
+    served: BTreeMap<PartitionUid, Box<Served<S, R>>>,
+    /// Partitions whose commit is under way, and what readers see of them.
+    commits: Commits<Box<Served<S, R>>, Away, (DataOp, R)>,
+    /// How many came back whose answers are not out yet.
+    landed: usize,
+    /// Work that waited for a partition that is back, in order.
+    held: VecDeque<(DataOp, R)>,
+    /// Operations that waited for a partition that was away.
+    waits: u64,
+    /// Partitions that were away when blocks came that they wait for.
+    missed: Vec<PartitionUid>,
+    /// Watches that ran out while their partition was away.
+    overdue: Vec<(Instant, PartitionUid, u64)>,
     tail: TailCache,
     segments: SegmentCache,
     jobs: VecDeque<(DataOp, R)>,
@@ -1137,7 +1131,7 @@ impl<S: Fs + Clone, R> core::fmt::Debug for Partitions<S, R> {
     }
 }
 
-impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
+impl<S: Fs + Clone + 'static, R: Clone + 'static> Partitions<S, R> {
     /// No partitions yet, on `fs`.
     ///
     /// The data disk is watched at the root of `fs` until
@@ -1155,6 +1149,12 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             fs,
             config,
             served: BTreeMap::new(),
+            commits: Commits::new(commits::MOST),
+            landed: 0,
+            held: VecDeque::new(),
+            waits: 0,
+            missed: Vec::new(),
+            overdue: Vec::new(),
             tail: TailCache::new(config.tail_cache_bytes),
             segments,
             jobs: VecDeque::with_capacity(config.max_jobs.min(1024)),
@@ -1250,7 +1250,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// Counts of what was found on the disk since the shard started.
     #[must_use]
     pub fn health(&self) -> StorageHealth {
-        let ranges = self.served.values().map(|served| served.damages.len());
+        let here = self.served.values().map(|served| served.damages.len());
+        let ranges = here.chain(self.commits.known().map(|away| away.damages));
         StorageHealth {
             damaged_ranges: ranges.sum::<usize>() as u64,
             ..self.health
@@ -1303,30 +1304,33 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// Whether the shard serves `partition`.
     #[must_use]
     pub fn serves(&self, partition: PartitionUid) -> bool {
-        self.served.contains_key(&partition)
+        self.served.contains_key(&partition) || self.commits.away(partition).is_some()
     }
 
     /// The partitions served.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.served.len()
+        self.served.len() + self.commits.len()
     }
 
     /// Whether no partition is served.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.served.is_empty()
+        self.len() == 0
     }
 
     /// The committed offset of `partition`, if it is served.
     #[must_use]
     pub fn committed(&self, partition: PartitionUid) -> Option<Offset> {
-        self.served.get(&partition).map(Served::committed)
+        self.offsets(partition).map(|(_, committed)| committed)
     }
 
     /// The first offset of `partition` and its committed one, if it is served.
     #[must_use]
     pub fn offsets(&self, partition: PartitionUid) -> Option<(Offset, Offset)> {
+        if let Some(away) = self.commits.away(partition) {
+            return Some((away.offsets.start(), away.offsets.end()));
+        }
         let served = self.served.get(&partition)?;
         Some((served.start(), served.committed()))
     }
@@ -1343,7 +1347,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         wall_ms: i64,
         now: Instant,
     ) -> Result<(), deras_storage::PartitionError> {
-        if self.served.contains_key(&open.uid) {
+        if self.serves(open.uid) {
             return Ok(());
         }
         let config = PartitionConfig::new(open.log, self.config.producers);
@@ -1411,7 +1415,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
         served.publish();
         self.keeps |= served.keeper.is_some();
-        self.served.insert(open.uid, served);
+        self.served.insert(open.uid, Box::new(served));
         Ok(())
     }
 
@@ -1445,6 +1449,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         failure: &Failure,
         now: Instant,
     ) -> bool {
+        self.gather(now).await;
         let Some(mut served) = self.served.remove(&partition) else {
             return false;
         };
@@ -1489,6 +1494,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         streams: impl Fn(PartitionUid) -> Option<&'a Arc<StreamView>>,
         now: Instant,
     ) {
+        debug_assert!(!self.commits.under_way(), "gathered before");
         for (uid, served) in &mut self.served {
             if let Some(stream) = streams(*uid) {
                 served.stream = Arc::clone(stream);
@@ -1511,7 +1517,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     ///
     /// The operation and its token, when the queue is full.
     pub fn submit(&mut self, op: DataOp, reply: R) -> Result<(), (DataOp, R)> {
-        if op.refusable() && self.jobs.len() + self.parked >= self.config.max_jobs {
+        if op.refusable()
+            && self.jobs.len() + self.held.len() + self.commits.waiting() + self.parked
+                >= self.config.max_jobs
+        {
             return Err((op, reply));
         }
         self.jobs.push_back((op, reply));
@@ -1522,6 +1531,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     #[must_use]
     pub fn has_work(&self, now: Instant) -> bool {
         !self.jobs.is_empty()
+            || self.landed > 0
             || !self.resumed.is_empty()
             || self.cold.has_turn()
             || (self.held_back && self.unsent.changed())
@@ -1540,11 +1550,17 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// scrubber's next read.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
-        let retain = self.retains().then_some(self.retention.next_at);
-        let is_served = !self.served.is_empty();
+        // One that is away has its turn when it comes back.
+        let retain = (self.retains() && !self.is_away(self.retention_turn()))
+            .then_some(self.retention.next_at);
+        let is_served = !self.served.is_empty() && !self.is_away(self.scrub_turn());
         let scrub = self.scrub.next_at().filter(|_| is_served);
         let idle = self.may_idle().then_some(self.retention.idle_at);
-        let sweep = self.served.values().filter_map(Served::sweep_at).min();
+        let sweep = self
+            .served
+            .values()
+            .filter_map(|served| served.sweep_at())
+            .min();
         [self.next_request_deadline(), retain, scrub, idle, sweep]
             .into_iter()
             .flatten()
@@ -1557,10 +1573,11 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         let watch = self.expiries.peek().map(|Reverse((at, _, _))| *at);
         // A failed partition syncs nothing more (rule 7), so its due sync
         // must not keep the shard busy.
+        // While no more commits may start, one that ends is what to wait for.
         let sync = self
             .served
             .values()
-            .filter(|served| served.failed.is_none())
+            .filter(|served| served.failed.is_none() && !self.commits.is_full())
             .flat_map(|served| {
                 let shares = served.shares.as_ref();
                 [
@@ -1602,16 +1619,40 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.done.drain(..)
     }
 
-    /// Does the queued work: every operation in order, then a commit of
-    /// each partition appended to, then the watches and subscriptions the
-    /// commits made ready, then the watches expired at `now`.
+    /// Does the queued work and waits until what it wrote is committed and
+    /// answered, for drivers with nothing to do beside it.
     pub async fn step(&mut self, now: Instant, wall_ms: i64) {
+        self.turn(now, wall_ms).await;
+        while self.landed > 0 || self.commits.under_way() {
+            if self.landed == 0 {
+                let landed = poll_fn(|cx| self.commits.poll_landed(cx, &mut self.held)).await;
+                self.take_back(landed);
+            }
+            self.turn(now, wall_ms).await;
+        }
+    }
+
+    /// Does the queued work: lets out what came of the commits that ended,
+    /// then every operation in order, then starts a commit of each partition
+    /// appended to. A partition is away while its commit is under way, and
+    /// what comes for it meanwhile waits until it is back;
+    /// [`resumable`](Self::resumable) says when one is.
+    pub async fn turn(&mut self, now: Instant, wall_ms: i64) {
         self.land().await;
+        if core::mem::take(&mut self.landed) > 0 {
+            self.committed_now(now);
+            self.let_out(now, wall_ms).await;
+        }
         for Parked { op, reply, tries } in core::mem::take(&mut self.resumed) {
             self.read(op, reply, tries).await;
         }
-        core::mem::swap(&mut self.jobs, &mut self.batch);
+        core::mem::swap(&mut self.held, &mut self.batch);
+        self.batch.append(&mut self.jobs);
         while let Some((op, reply)) = self.batch.pop_front() {
+            let Some((op, reply)) = self.commits.hold(op.partition(), (op, reply)) else {
+                self.waits += 1;
+                continue;
+            };
             match op {
                 DataOp::Produce(op) => self.produce(op, reply, false, now, wall_ms).await,
                 DataOp::Bury(op) => self.produce(op, reply, true, now, wall_ms).await,
@@ -1686,7 +1727,19 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
         }
         self.advance(now, wall_ms).await;
-        self.commit(now).await;
+        self.expire(now);
+        self.look_after(now, wall_ms).await;
+        self.start_commits(now);
+        // Partitions with nothing to commit are done in this turn.
+        self.let_out(now, wall_ms).await;
+        // Commits and reads started above reach the file system when first
+        // polled.
+        self.land().await;
+    }
+
+    /// Lets out what the partitions that are here have: what was committed
+    /// goes to whoever waits for it.
+    async fn let_out(&mut self, now: Instant, wall_ms: i64) {
         if self.keeps {
             Box::pin(self.keep(now, wall_ms)).await;
         }
@@ -1702,10 +1755,100 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
         }
         self.finish(now, wall_ms).await;
-        // Reads started above reach the file system when first polled.
-        self.land().await;
-        self.expire(now);
-        self.look_after(now, wall_ms).await;
+    }
+
+    /// Has each partition appended to, or due a sync, leave with its commit.
+    ///
+    /// Each partition's log is a file of its own, and a disk syncs many files
+    /// in little more time than one, so the commits run side by side.
+    fn start_commits(&mut self, now: Instant) {
+        self.commits.start(
+            &mut self.served,
+            |served| served.wants_commit(now),
+            |served| Away {
+                offsets: Arc::clone(&served.offsets),
+                damages: served.damages.len(),
+            },
+            |mut served| async move {
+                served.commit(now).await;
+                served
+            },
+        );
+    }
+
+    /// Takes a partition back whose commit ended.
+    fn take_back(&mut self, landed: Option<(PartitionUid, Box<Served<S, R>>)>) {
+        let Some((uid, mut served)) = landed else {
+            return;
+        };
+        self.landed += 1;
+        // Something may have been sent while it was away.
+        served.push |= core::mem::take(&mut served.held_back);
+        if let Some(shares) = &mut served.shares {
+            shares.deliver |= core::mem::take(&mut shares.held_back);
+        }
+        self.served.insert(uid, served);
+        if let Some(at) = self.missed.iter().position(|&missed| missed == uid) {
+            self.missed.swap_remove(at);
+            self.retry(uid);
+        }
+        for (at, _, id) in self.overdue.extract_if(.., |(_, of, _)| *of == uid) {
+            self.expiries.push(Reverse((at, uid, id)));
+        }
+    }
+
+    /// Waits until every partition is back, for a change to all of them.
+    pub async fn gather(&mut self, now: Instant) {
+        while self.commits.under_way() {
+            let landed = poll_fn(|cx| self.commits.poll_landed(cx, &mut self.held)).await;
+            self.take_back(landed);
+        }
+        self.committed_now(now);
+    }
+
+    /// Has the reads made again that waited for blocks of `partition`.
+    fn retry(&mut self, partition: PartitionUid) {
+        if self.commits.away(partition).is_some() {
+            if !self.missed.contains(&partition) {
+                self.missed.push(partition);
+            }
+            return;
+        }
+        if let Some(served) = self.served.get_mut(&partition) {
+            served.push |= !served.subscriptions.is_empty();
+            if let Some(shares) = &mut served.shares {
+                (shares.active, shares.deliver) = (true, true);
+            }
+            self.parked -= served.parked.len();
+            self.resumed.append(&mut served.parked);
+        }
+    }
+
+    fn is_away(&self, partition: Option<PartitionUid>) -> bool {
+        partition.is_some_and(|uid| self.commits.away(uid).is_some())
+    }
+
+    /// The first partition from `from` on, whether it is here or away.
+    fn first_from(&self, from: Bound<PartitionUid>) -> Option<PartitionUid> {
+        let range = (from, Bound::Unbounded);
+        let here = self.served.range(range).next().map(|(&uid, _)| uid);
+        let away = self.commits.first_from(from);
+        here.into_iter().chain(away).min()
+    }
+
+    /// The partition that retention looks at next.
+    fn retention_turn(&self) -> Option<PartitionUid> {
+        let from = self
+            .retention
+            .turn
+            .map_or(Bound::Unbounded, Bound::Included);
+        self.first_from(from)
+            .or_else(|| self.first_from(Bound::Unbounded))
+    }
+
+    /// The partition that the scrubber reads next, unless its pass is over.
+    fn scrub_turn(&self) -> Option<PartitionUid> {
+        self.first_from(self.scrub.turn)
     }
 
     /// Does what no request asked for: retention, and the scrubber.
@@ -1743,11 +1886,14 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
     /// Has the scrubber read a little of the partition whose turn it is.
     async fn scrub(&mut self, now: Instant) {
         let turn = self.scrub.turn;
-        let rest = self.served.range_mut((turn, Bound::Unbounded)).next();
-        let Some((&uid, served)) = rest else {
+        let Some(uid) = self.scrub_turn() else {
             // The pass went past the last partition.
             self.scrub.finished_pass();
             self.health.scrub_passes += u64::from(turn != Bound::Unbounded);
+            return;
+        };
+        // One that is away has its turn when it comes back.
+        let Some(served) = self.served.get_mut(&uid) else {
             return;
         };
         let mut done_with_it = served.failed.is_some();
@@ -1777,17 +1923,22 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         };
     }
 
-    /// Takes what the reads that ended brought, without waiting for others.
+    /// Takes what the commits and reads that ended brought, without waiting
+    /// for others.
     async fn land(&mut self) {
         poll_fn(|cx| {
+            while let Poll::Ready(landed @ Some(_)) = self.commits.poll_landed(cx, &mut self.held) {
+                self.take_back(landed);
+            }
             while let Poll::Ready(Some(uid)) = self.cold.poll_landed(cx, &mut self.segments) {
-                retry(uid, &mut self.served, &mut self.resumed, &mut self.parked);
+                self.retry(uid);
             }
             Poll::Ready(())
         })
         .await;
-        for uid in self.cold.turns() {
-            retry(uid, &mut self.served, &mut self.resumed, &mut self.parked);
+        let turns: Vec<_> = self.cold.turns().collect();
+        for uid in turns {
+            self.retry(uid);
         }
     }
 
@@ -1807,10 +1958,10 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
     }
 
-    /// Whether blocks are being read from the files beside the steps.
+    /// Whether files are read or written beside the steps.
     #[must_use]
     pub fn reads_files(&self) -> bool {
-        self.cold.under_way()
+        self.cold.under_way() || self.commits.under_way()
     }
 
     /// Reads from the files made beside the steps so far.
@@ -1819,50 +1970,66 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         self.cold.started()
     }
 
+    /// Operations that waited so far for a commit of their partition.
+    #[must_use]
+    pub const fn waits(&self) -> u64 {
+        self.waits
+    }
+
     /// Waits for what gives the next step work without an operation: a read
-    /// under way that ends, or pushes that were sent while others wait for
+    /// or commit under way that ends, or pushes that were sent while others wait for
     /// them. Waits forever if there is neither. May be dropped at any time.
     pub async fn resumable(&mut self) {
-        let landed = poll_fn(|cx| {
+        poll_fn(|cx| {
             if self.held_back && self.unsent.poll_changed(cx).is_ready() {
-                return Poll::Ready(None);
+                return Poll::Ready(());
             }
-            if !self.cold.under_way() {
-                return Poll::Pending;
+            if self.commits.under_way()
+                && let Poll::Ready(landed) = self.commits.poll_landed(cx, &mut self.held)
+            {
+                self.take_back(landed);
+                return Poll::Ready(());
             }
-            self.cold.poll_landed(cx, &mut self.segments)
+            if self.cold.under_way()
+                && let Poll::Ready(landed) = self.cold.poll_landed(cx, &mut self.segments)
+            {
+                if let Some(uid) = landed {
+                    self.retry(uid);
+                }
+                return Poll::Ready(());
+            }
+            Poll::Pending
         })
         .await;
-        if let Some(uid) = landed {
-            retry(uid, &mut self.served, &mut self.resumed, &mut self.parked);
-        }
+    }
+
+    /// Has up to `most` commits run at a time from now on.
+    #[cfg(test)]
+    pub(super) fn limit_commits(&mut self, most: usize) {
+        self.commits = Commits::new(most);
+    }
+
+    /// Whether what [`resumable`](Self::resumable) waits for is there.
+    pub(super) async fn try_resume(&mut self) -> bool {
+        let mut resumable = core::pin::pin!(self.resumable());
+        poll_fn(|cx| Poll::Ready(resumable.as_mut().poll(cx).is_ready())).await
     }
 
     /// Runs one step of retention on the partition whose turn it is: looks
     /// for a due segment and removes it if the shard's budget allows.
     async fn retain(&mut self, now: Instant, wall_ms: i64) {
-        let count = self.served.len();
-        // The partition whose turn it is, or the next one after it.
-        let Some((&uid, _)) = self
-            .retention
-            .turn
-            .and_then(|turn| self.served.range(turn..).next())
-            .or_else(|| self.served.iter().next())
-        else {
+        let count = self.len();
+        let Some(uid) = self.retention_turn() else {
             return;
         };
+        let next = self.first_from(Bound::Excluded(uid));
+        // One that is away has its turn when it comes back.
         let Some(served) = self.served.get_mut(&uid) else {
             return;
         };
         let retention = retention_of(served);
-        let next = |served: &BTreeMap<PartitionUid, _>| {
-            served
-                .range((Bound::Excluded(uid), Bound::Unbounded))
-                .next()
-                .map(|(&uid, _): (&PartitionUid, &Served<S, R>)| uid)
-        };
         if served.failed.is_some() || retention.is_unlimited() && !served.seen.due {
-            self.retention.turn = next(&self.served);
+            self.retention.turn = next;
             self.idle(count, now);
             return;
         }
@@ -1887,7 +2054,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             Ok(Retained::Throttled { ready_at }) => self.retention.next_at = ready_at,
             Ok(_) => {
                 served.seen.due = false;
-                self.retention.turn = next(&self.served);
+                self.retention.turn = next;
                 self.idle(count, now);
             }
             Err(error) => {
@@ -1902,7 +2069,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 } else {
                     self.retention.errors += 1;
                 }
-                self.retention.turn = next(&self.served);
+                self.retention.turn = next;
                 self.idle(count, now);
             }
         }
@@ -2209,23 +2376,8 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
         }
     }
 
-    /// Commits every partition appended to, or due a sync, and answers
-    /// what the commit made written.
-    ///
-    /// Each partition's log is a file of its own, and a disk syncs many files
-    /// in little more time than one, so the commits run side by side.
-    async fn commit(&mut self, now: Instant) {
-        let mut due = self
-            .served
-            .values_mut()
-            .filter(|served| served.wants_commit(now));
-        match (due.next(), due.next()) {
-            (Some(only), None) => only.commit(now).await,
-            (Some(first), Some(second)) => {
-                commit_all([first, second].into_iter().chain(due), now).await;
-            }
-            (None, _) => {}
-        }
+    /// Answers what the commits that ended made written.
+    fn committed_now(&mut self, now: Instant) {
         for (&uid, served) in &mut self.served {
             let Some(result) = served.committed.take() else {
                 continue;
@@ -2414,6 +2566,9 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
             }
             self.expiries.pop();
             let Some(served) = self.served.get_mut(&partition) else {
+                if self.commits.away(partition).is_some() {
+                    self.overdue.push((at, partition, id));
+                }
                 continue;
             };
             if let Some(index) = served
@@ -2431,7 +2586,7 @@ impl<S: Fs + Clone, R: Clone> Partitions<S, R> {
                 .served
                 .get(&partition)
                 .is_some_and(|served| served.watches.iter().any(|w| w.id == id && w.until == at));
-            if waiting {
+            if waiting || self.commits.away(partition).is_some() {
                 break;
             }
             self.expiries.pop();

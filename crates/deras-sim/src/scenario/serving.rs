@@ -67,6 +67,8 @@ pub struct ServingTally {
     pub refused: u64,
     /// Reads of blocks that were in no cache, made beside other work.
     pub file_reads: u64,
+    /// Operations that waited for a commit of their partition.
+    pub waits: u64,
 }
 
 /// The result of one run.
@@ -423,14 +425,15 @@ impl State {
         if !self.settled() {
             return Err(self.fail(String::from("requests were still unanswered after the run")));
         }
-        self.count_file_reads();
+        self.count_work();
         self.finish().await
     }
 
-    /// Counts what the node read, before it goes.
-    fn count_file_reads(&mut self) {
+    /// Counts what the node did beside its steps, before it goes.
+    fn count_work(&mut self) {
         for shard in 0..usize::from(SHARDS) {
             self.tally.file_reads += self.node.shard(shard).file_reads();
+            self.tally.waits += self.node.shard(shard).waits();
         }
     }
 
@@ -439,6 +442,16 @@ impl State {
             Role::Producer { in_flight, .. } => in_flight.is_empty(),
             Role::Fetcher { polling, .. } => polling.is_none(),
         })
+    }
+
+    /// Every now and then the disk takes a while to sync, and the node goes
+    /// on with what else there is meanwhile.
+    fn slow_down(&mut self, chaos: bool) {
+        let is_slow = chaos && self.rng.chance(1, 3);
+        let polls = if is_slow { 1 + self.rng.below(8) } else { 0 };
+        let polls = u32::try_from(polls).unwrap_or(0);
+        self.fs.faults().slow_syncs(polls);
+        self.node.leave_files(is_slow);
     }
 
     async fn round(&mut self, chaos: bool) -> Result<(), Violation> {
@@ -473,11 +486,13 @@ impl State {
             self.outs[i] = out;
         }
         let wall = self.wall_ms();
+        self.slow_down(chaos);
         Box::pin(
             self.node
                 .run(&mut self.sessions, &mut self.outs, self.now, wall),
         )
         .await;
+        self.slow_down(false);
         // Answers travel back a piece at a time too, so a cut loses some.
         for i in 0..self.clients.len() {
             let out = core::mem::take(&mut self.outs[i]);
@@ -905,7 +920,7 @@ impl State {
     /// Crashes the node, losing what it did not sync, and starts it again.
     async fn crash(&mut self) -> Result<(), Violation> {
         self.tally.crashes += 1;
-        self.count_file_reads();
+        self.count_work();
         self.fs.crash();
         let seed = self.rng.next_u64();
         self.node = open_node(&self.fs, seed, self.now)

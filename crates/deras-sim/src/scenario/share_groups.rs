@@ -77,6 +77,8 @@ pub struct ShareTally {
     pub crashes: u64,
     /// Crashes in the middle of a write.
     pub halts: u64,
+    /// Operations that waited for a commit of their partition.
+    pub waits: u64,
     /// Times the disk was nearly full for a while.
     pub squeezes: u64,
     /// Settlements refused because the disk was full.
@@ -564,6 +566,39 @@ impl State {
         Ok(true)
     }
 
+    /// Every now and then the disk takes a while to sync, and the node goes
+    /// on with what else there is meanwhile: more is published. Returns
+    /// whether it crashed before all was written.
+    async fn overlap(&mut self) -> Result<bool, Violation> {
+        if !self.rng.chance(1, 3) {
+            return Ok(false);
+        }
+        let polls = u32::try_from(1 + self.rng.below(8)).unwrap_or(1);
+        self.fs.faults().slow_syncs(polls);
+        self.node.leave_files(true);
+        Box::pin(self.step()).await?;
+        for i in 0..self.clients.len() {
+            if let Role::Publisher {
+                partition,
+                batch: None,
+            } = &self.clients[i].role
+            {
+                let partition = *partition;
+                self.publish(i, partition)?;
+                self.send(i, usize::MAX)?;
+            }
+        }
+        Box::pin(self.step()).await?;
+        let crashes = self.rng.chance(1, 100);
+        if crashes {
+            Box::pin(self.crash()).await?;
+        }
+        // The rest of it is written before the clients go on.
+        self.fs.faults().slow_syncs(0);
+        self.node.leave_files(false);
+        Ok(crashes)
+    }
+
     async fn round(&mut self, chaos: bool) -> Result<(), Violation> {
         self.now = self.now.saturating_add(TICK);
         self.squeeze(chaos);
@@ -579,6 +614,9 @@ impl State {
                 waiting
             };
             self.send(i, arrive)?;
+        }
+        if chaos && Box::pin(self.overlap()).await? {
+            return Ok(());
         }
         let halts = chaos && self.rng.chance(1, 150);
         if halts {
@@ -1210,6 +1248,7 @@ impl State {
     /// starts again.
     async fn crash(&mut self) -> Result<(), Violation> {
         self.tally.crashes += 1;
+        self.count_waits();
         let rng = &mut self.rng;
         self.fs.crash_with(BLOCK, || rng.chance(1, 2));
         if self.plant == SharePlant::LostJournals {
@@ -1227,6 +1266,13 @@ impl State {
             self.reconnect(i);
         }
         Ok(())
+    }
+
+    /// Counts what waited in the node, before it goes.
+    fn count_waits(&mut self) {
+        for shard in 0..usize::from(SHARDS) {
+            self.tally.waits += self.node.shard(shard).waits();
+        }
     }
 
     /// The planted flaw: every directory `share` is emptied.
@@ -1249,6 +1295,7 @@ impl State {
 
     /// Reads the logs and the dead letters, and closes the books.
     async fn finish(&mut self) -> Result<(), Violation> {
+        self.count_waits();
         for (partition, _) in self.partitions.clone() {
             for (offset, message, _) in Box::pin(self.read(partition)).await? {
                 self.ledger

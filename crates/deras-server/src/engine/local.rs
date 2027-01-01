@@ -51,7 +51,7 @@ pub enum OpenError {
 }
 
 /// A node whose shards all run on the caller's thread.
-pub struct Local<S: Fs + Clone> {
+pub struct Local<S: Fs + Clone + 'static> {
     meta: Meta<S>,
     shards: Vec<Partitions<S, Reply>>,
     rng: SeededRng,
@@ -60,9 +60,10 @@ pub struct Local<S: Fs + Clone> {
     /// Dead letters on their way, each at its number.
     /// Each with the shard it came from.
     burials: Vec<Option<(usize, Burial)>>,
+    leaves_files: bool,
 }
 
-impl<S: Fs + Clone> core::fmt::Debug for Local<S> {
+impl<S: Fs + Clone + 'static> core::fmt::Debug for Local<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Local")
             .field("meta", &self.meta)
@@ -71,7 +72,7 @@ impl<S: Fs + Clone> core::fmt::Debug for Local<S> {
     }
 }
 
-impl<S: Fs + Clone> Local<S> {
+impl<S: Fs + Clone + 'static> Local<S> {
     /// Opens the node's store in `root` on `fs` and every partition it
     /// lists, on `config.store`'s shards.
     ///
@@ -107,6 +108,7 @@ impl<S: Fs + Clone> Local<S> {
             view,
             pool,
             burials: Vec::new(),
+            leaves_files: false,
         })
     }
 
@@ -127,6 +129,13 @@ impl<S: Fs + Clone> Local<S> {
     #[must_use]
     pub fn shard(&self, shard: usize) -> &Partitions<S, Reply> {
         &self.shards[shard]
+    }
+
+    /// Whether [`run`](Self::run) may return while files are read and written
+    /// beside the steps, and go on with them when it is called again.
+    /// Otherwise it waits for them.
+    pub const fn leave_files(&mut self, leaves: bool) {
+        self.leaves_files = leaves;
     }
 
     /// Runs the work every session queued, and every shard's steps, until
@@ -189,7 +198,7 @@ impl<S: Fs + Clone> Local<S> {
             for (number, shard) in self.shards.iter_mut().enumerate() {
                 if shard.has_work(now) {
                     busy = true;
-                    shard.step(now, wall_ms).await;
+                    shard.turn(now, wall_ms).await;
                 }
                 // A close answers what waited on its partition, outside a step.
                 let done: Vec<_> = shard.take_done().collect();
@@ -223,7 +232,11 @@ impl<S: Fs + Clone> Local<S> {
                 let Some(shard) = self.shards.iter_mut().find(|shard| shard.reads_files()) else {
                     return ran;
                 };
-                shard.resumable().await;
+                if !self.leaves_files {
+                    shard.resumable().await;
+                } else if !shard.try_resume().await {
+                    return ran;
+                }
             }
             ran = true;
         }
@@ -321,14 +334,14 @@ impl<S: Fs + Clone> Local<S> {
 }
 
 /// The shards of a [`Local`] node, as the metadata flow sees them.
-struct LocalShards<'a, S: Fs + Clone> {
+struct LocalShards<'a, S: Fs + Clone + 'static> {
     shards: &'a mut Vec<Partitions<S, Reply>>,
     view: Option<Arc<View>>,
     wall_ms: i64,
     now: Instant,
 }
 
-impl<S: Fs + Clone> Shards for LocalShards<'_, S> {
+impl<S: Fs + Clone + 'static> Shards for LocalShards<'_, S> {
     async fn open(&mut self, shard: ShardId, partition: OpenPartition) -> Result<(), Failure> {
         shard_of(self.shards, shard)
             .open(partition, self.wall_ms, self.now)
@@ -360,7 +373,7 @@ impl<S: Fs + Clone> Shards for LocalShards<'_, S> {
 
 /// The partitions of `shard`. The view and the metadata place partitions
 /// only on the node's shards, which `Local::open` made.
-fn shard_of<S: Fs + Clone>(
+fn shard_of<S: Fs + Clone + 'static>(
     shards: &mut [Partitions<S, Reply>],
     shard: ShardId,
 ) -> &mut Partitions<S, Reply> {

@@ -509,6 +509,32 @@ impl State {
         Ok(None)
     }
 
+    /// Every now and then the disk takes a while to sync, and the node goes
+    /// on with what else there is meanwhile: more is published. Returns
+    /// whether it crashed before all was written.
+    async fn overlap(&mut self) -> Result<bool, Violation> {
+        if !self.rng.chance(1, 3) {
+            return Ok(false);
+        }
+        let polls = u32::try_from(1 + self.rng.below(8)).unwrap_or(1);
+        self.fs.faults().slow_syncs(polls);
+        self.node.leave_files(true);
+        Box::pin(self.step()).await?;
+        if self.batch.is_none() && self.rng.chance(1, 4) {
+            self.publish()?;
+            self.send(OPERATOR, usize::MAX)?;
+        }
+        Box::pin(self.step()).await?;
+        let crashes = self.rng.chance(1, 400);
+        if crashes {
+            Box::pin(self.crash()).await?;
+        }
+        // The rest of it is written before the clients go on.
+        self.fs.faults().slow_syncs(0);
+        self.node.leave_files(false);
+        Ok(crashes)
+    }
+
     async fn round(&mut self, chaos: bool) -> Result<(), Violation> {
         self.now = since(self.now, TICK);
         if chaos && self.batch.is_none() && self.rng.chance(1, 2) {
@@ -522,6 +548,9 @@ impl State {
             let waiting = self.lines[at].to_node.len();
             let arrive = self.some_of(waiting, chaos);
             self.send(at, arrive)?;
+        }
+        if chaos && Box::pin(self.overlap()).await? {
+            return Ok(());
         }
         let halts = chaos && self.rng.chance(1, 150);
         if halts {

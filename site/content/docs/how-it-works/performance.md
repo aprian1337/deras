@@ -28,6 +28,7 @@ The targets follow from the design:
 
 - **One thread per core.** Each core owns its partitions, connections, and memory, so cores do not wait on each other's locks.
 - **Completion-based I/O.** On Linux, disk and network work goes through `io_uring`, with fewer system calls per message. The newest segment of each partition is written past the page cache.
+- **The disk does not stop a core.** While one partition is being written and synced, its core works on the others. What arrives for that partition meanwhile shares its next sync, so a slower disk makes for larger writes, not for more of them.
 - **Write once.** A partition's log is also its replication log, so data is not copied into a second log for consensus.
 - **No allocation on the hot path.** Buffers are sized when a shard starts, and nothing is allocated per message.
 - **Fixed memory.** Caches, requests under way and answers not sent yet each have a limit per core. A slow consumer or a slow disk makes the node take in less, not grow.

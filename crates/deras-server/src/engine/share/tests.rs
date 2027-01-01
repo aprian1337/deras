@@ -1370,6 +1370,64 @@ fn a_full_disk_refuses_settlements_and_forgets_nothing() {
 }
 
 #[test]
+fn a_consumer_held_back_goes_on_if_its_push_is_sent_during_a_commit() {
+    let mut config = DataConfig::small();
+    config.max_push_bytes = 1;
+    let mut world = World::on(config, StreamSettings::default(), vec![shared()]);
+    for value in ["a", "b", "c", "d"] {
+        world.publish(&[value]);
+    }
+    world.consume(1, 10).unwrap();
+    let held: Vec<_> = world
+        .done
+        .extract_if(.., |(reply, _)| *reply == 1)
+        .collect();
+    assert_eq!(held.len(), 1, "the others wait until it is sent");
+
+    world.fs.faults().slow_syncs(1000);
+    let subjects = [world.subject];
+    let batch = crate::engine::sample::batch(P, &subjects, b"e", world.wall(), None).unwrap();
+    world
+        .shard
+        .submit(DataOp::bury(P, batch, Claim::none()), 9)
+        .unwrap();
+    block_on(world.shard.turn(at(world.now), world.wall()));
+    drop(held);
+    block_on(world.shard.turn(at(world.now), world.wall()));
+    assert_eq!(world.shard.take_done().count(), 0, "the partition is away");
+    world.run();
+    assert_eq!(world.offsets(1), [1]);
+}
+
+#[test]
+fn nothing_leaves_while_it_waits_for_its_turn_to_be_written() {
+    let mut world = World::new(vec![shared()]);
+    world.publish(&["a"]);
+    world.consume(1, 10).unwrap();
+    assert_eq!(world.offsets(1), [0]);
+    world.shard.limit_commits(0);
+    let settlement = Settlement {
+        range: Range::one(0),
+        attempt: 1,
+        how: How::Ack,
+    };
+    let settle = SettleOp {
+        partition: P,
+        subscription: SUB,
+        settlements: vec![settlement],
+        capacity: None,
+        answered: true,
+    };
+    world.shard.submit(DataOp::Settle(settle), 9).unwrap();
+    block_on(world.shard.turn(at(world.now), world.wall()));
+    assert_eq!(world.shard.take_done().count(), 0);
+    world.shard.limit_commits(1);
+    block_on(world.shard.step(at(world.now), world.wall()));
+    let done: Vec<_> = world.shard.take_done().collect();
+    assert!(matches!(done[..], [(9, Done::Settled(_))]), "{done:?}");
+}
+
+#[test]
 fn what_was_about_to_leave_when_the_disk_filled_up_leaves_once() {
     let mut config = DataConfig::small();
     config.max_push_bytes = 1;
