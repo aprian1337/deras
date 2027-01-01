@@ -27,7 +27,7 @@ On Kubernetes, the Helm chart asks for whole CPUs with equal requests and limits
 
 ## Requests that reach the wrong core
 
-Every shard of a node accepts connections on the port they share, and each also has a port of its own. A client on the shared port reaches whichever shard the kernel picks, which may not serve the partitions it asks for. Nothing breaks: the shard hands each piece of the request to the shard that serves that partition, once, and answers with what comes back. The answer names the right shard, and `Metadata` lists every shard's port, so the SDK connects straight to that shard from then on and pays the extra hop only once.
+Every shard of a node accepts connections on the port they share, and each also has a port of its own. A client on the shared port reaches whichever shard the kernel picks, which may not serve the partitions it asks for. Nothing breaks: the shard hands each piece of the request to the shard that serves that partition, once, and answers with what comes back. The answer names the right shard, and `Metadata` lists every shard's port, so the SDK connects straight to that shard from then on and pays the extra hop only once. On Linux, the kernel spreads new connections across the shards. On macOS, one shard gets them all, and the SDK reaches the others at their own ports.
 
 A subscription is the exception. Its pushes go on for as long as it lives, so a shard does not forward them: it refuses the subscription with `wrong_shard` and names the shard to connect to.
 
