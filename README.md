@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="Deras" width="320">
-  </picture>
+  <img src="assets/logo.svg" alt="Deras" width="340">
 </p>
 
 <p align="center">
