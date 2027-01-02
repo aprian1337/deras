@@ -314,7 +314,7 @@ fn an_answer_says_what_is_newer_and_what_is_supported() {
     assert_snapshot!(json("0.0.9"), @r#"{"kind":"version_check","schema":1,"version":"0.0.9","latest":"0.0.3","update_available":false,"severity":null,"supported":null,"supported_until":null,"summary":"Queues.","notes":"https://example.com/notes/0.0.3"}"#);
     assert_snapshot!(expired(&list).render(Painter::PLAIN), @"
     warning: the release list should have been replaced by 2027-02-14; newer releases may be missing from it
-      fix: check https://github.com/aprian1337/deras/releases, or name another place with DERAS_UPDATE_URL
+      fix: check https://github.com/deras-io/deras/releases, or name another place with DERAS_UPDATE_URL
     ");
 }
 

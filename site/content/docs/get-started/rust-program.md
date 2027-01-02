@@ -164,7 +164,7 @@ If the program dies between shipping an order and saving its place, that order i
 You do not need a node to test this. `deras-embedded` runs one inside the test, in memory and on a port of its own:
 
 ```sh
-cargo add --dev deras-embedded --git https://github.com/aprian1337/deras
+cargo add --dev deras-embedded --git https://github.com/deras-io/deras
 ```
 
 ```rust title="tests/shop.rs"
@@ -196,4 +196,4 @@ async fn an_order_reads_back_as_it_was_placed() -> Result<(), Box<dyn std::error
 
 ## Where to go next
 
-[Use the Rust SDK](@/docs/guides/rust-sdk.md) covers what these programs left out: producers that fill batches, filters, options, and what to do with each error. The complete programs are in [`examples/shop`](https://github.com/aprian1337/deras/tree/main/examples/shop).
+[Use the Rust SDK](@/docs/guides/rust-sdk.md) covers what these programs left out: producers that fill batches, filters, options, and what to do with each error. The complete programs are in [`examples/shop`](https://github.com/deras-io/deras/tree/main/examples/shop).

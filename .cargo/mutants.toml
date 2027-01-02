@@ -212,6 +212,16 @@ exclude_re = [
   'replace Member::divide with \(\)',
   # An answer that says where a group would go waits for the journal, which has nothing to write.
   'replace match guard op\.dry_run with false in Shares<S, R>::seek',
+  # A reader whose last read ended here was found before.
+  'replace < with <= in Partition::note',
+  # With nothing to drop, a look more or less changes nothing.
+  'replace > with >= in TailCache::insert',
+  # One batch more or less.
+  'replace < with <= in TailCache::make_room',
+  # When the list is cleaned changes how often, not what is in it.
+  'in TailCache::forget_given_back',
+  # A shard that wakes without need finds nothing to do.
+  'replace && with \|\| in Partitions<S, R>::resumable',
   # Only a shard that never rests runs so many rounds.
   'replace \+= with \*= in Local<S>::run',
   # A look too many for something to push.

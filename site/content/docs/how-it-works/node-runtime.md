@@ -20,7 +20,7 @@ Every shard listens on the node's port, so a client may land on one that does no
 
 ## Memory has a ceiling
 
-Everything a shard keeps has a fixed size: the caches of new and old messages, what queues read last, the buffers for requests under way, the room for messages not written yet and for answers not sent yet. The caches take a quarter of the memory the process may use, [unless you set another size](@/docs/reference/configuration.md), and the shards divide it. The rest comes to about 170 MiB per shard when all of it is full. The node logs the total at start. On top come about 4 KiB per partition and a few dozen per connection.
+Everything a shard keeps has a largest size: the caches of new and old messages, what queues read last, the buffers for requests under way, the room for messages not written yet and for answers not sent yet. The caches take at most a quarter of the memory the process may use, [unless you set another size](@/docs/reference/configuration.md), and the shards divide it. The rest comes to about 170 MiB per shard when all of it is full. The node logs the total at start. Most nodes stay far below it, because the cache of new messages [grows only when consumers need it](@/docs/how-it-works/storage.md). On top come about 4 KiB per partition and a few dozen per connection.
 
 What happens at a limit is always the same: the node takes in less. A producer that sends faster than the disk writes finds its connection read more slowly. A reader that does not keep up is sent less. Neither grows the node's memory, and neither is disconnected for it.
 
@@ -34,4 +34,4 @@ On Linux the node reads and writes files and sockets through `io_uring`: it hand
 
 Each shard reports from its own loop that it is making progress. Under systemd the node passes that on to the service watchdog, and only while every shard does. If one is stuck for 30 seconds, systemd stops the node and starts it again, and the log says which shard it was.
 
-[ADR 0012](https://github.com/aprian1337/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) has the reasoning, and [Scaling](@/docs/how-it-works/scaling.md) how the same idea carries on across nodes.
+[ADR 0012](https://github.com/deras-io/deras/blob/main/docs/adr/0012-serving-requests-across-shards.md) has the reasoning, and [Scaling](@/docs/how-it-works/scaling.md) how the same idea carries on across nodes.

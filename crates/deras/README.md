@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # deras
 
-Rust SDK for [Deras](https://github.com/aprian1337/deras), a native Rust message broker where streams
+Rust SDK for [Deras](https://github.com/deras-io/deras), a native Rust message broker where streams
 and queues share one log.
 
 ```rust

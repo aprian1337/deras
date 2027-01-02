@@ -18,8 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = "https://deras.aprian1337.dev"
-RELEASES = "https://github.com/aprian1337/deras/releases/download/"
-BRANCH = "https://raw.githubusercontent.com/aprian1337/deras/packages/"
+RELEASES = "https://github.com/deras-io/deras/releases/download/"
+BRANCH = "https://raw.githubusercontent.com/deras-io/deras/packages/"
 
 port, releases, repositories, key = int(sys.argv[1]), *map(Path, sys.argv[2:])
 here = f"http://127.0.0.1:{port}"

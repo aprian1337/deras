@@ -68,7 +68,7 @@ formula = "deras"
 
 # `cargo binstall` downloads the release archive instead of building from source.
 # The crate is not on crates.io, so binstall reads this from the repository:
-# `cargo binstall --git https://github.com/aprian1337/deras deras-cli`.
+# `cargo binstall --git https://github.com/deras-io/deras deras-cli`.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
 pkg-fmt = "txz"

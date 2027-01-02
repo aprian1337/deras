@@ -4,7 +4,7 @@
 //! Publishes to a node in a container and reads it back.
 //!
 //! It needs Docker and an image, so it runs where `DERAS_TEST_IMAGE` names
-//! one, such as `ghcr.io/aprian1337/deras:latest`:
+//! one, such as `ghcr.io/deras-io/deras:latest`:
 //!
 //! ```sh
 //! DERAS_TEST_IMAGE=deras:dev cargo nextest run -p deras-testcontainers --run-ignored all

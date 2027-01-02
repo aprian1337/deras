@@ -11,7 +11,7 @@ Deras is in early development. Security fixes go to the latest release on the cu
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/aprian1337/deras/security/advisories/new). Do not open a public issue, discussion, or pull request.
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/deras-io/deras/security/advisories/new). Do not open a public issue, discussion, or pull request.
 
 Include what you found, how to reproduce it, the affected version, and the impact you expect. Bugs that can lose or corrupt acknowledged data are handled the same way as security vulnerabilities.
 

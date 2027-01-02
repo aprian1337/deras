@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aprian1337/deras/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/aprian1337/deras/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/aprian1337/deras"><img src="https://api.securityscorecards.dev/projects/github.com/aprian1337/deras/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://github.com/deras-io/deras/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/deras-io/deras/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/deras-io/deras"><img src="https://api.securityscorecards.dev/projects/github.com/deras-io/deras/badge" alt="OpenSSF Scorecard"></a>
   <img src="https://img.shields.io/badge/native-Rust-E8590C?logo=rust&logoColor=white" alt="Native Rust">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0">
   <img src="https://img.shields.io/badge/release-none%20yet-lightgrey" alt="Release: none yet">
@@ -35,7 +35,7 @@ Deras is a message broker built from the ground up in Rust. Every message lands 
 Until 0.0.2 is out, build it with Git and [rustup](https://rustup.rs):
 
 ```sh
-git clone https://github.com/aprian1337/deras.git && cd deras
+git clone https://github.com/deras-io/deras.git && cd deras
 cargo install --locked --path crates/deras-cli
 deras dev                      # a node to try things on, until Ctrl-C
 ```
@@ -194,20 +194,20 @@ The same load on the same machine with 2 CPUs for the server, every message on t
   <img src="site/public/benchmarks/comparison/seconds-light.svg" alt="Lines: messages read, CPU, memory and disk writes of Deras and Kafka in each second of every round." width="820">
 </picture>
 
-| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |
-|---|---|---|---|---|
-| Deras | 851 MB/s | 2.12 million/s † | 0.3 ms | 1.4 ms |
-| Apache Iggy | 715 MB/s | 1.86 million/s † | 4.0 ms | 11 ms |
-| Apache Kafka | 675 MB/s † | 1.40 million/s † | 4.6 ms | 9.7 ms |
-| Redpanda | 653 MB/s † | 1.44 million/s † | 1.0 ms | 5.7 ms |
-| Apache Pulsar | 140 MB/s † | 172 thousand/s † | 14 ms | 45 ms |
-| Apache RocketMQ | 112 MB/s | 326 thousand/s | 1.7 ms | 11 ms |
-| Redis Streams | 100 MB/s | 301 thousand/s | 0.7 ms | 5.4 ms |
-| NATS JetStream | 17 MB/s | 21 thousand/s | 0.6 ms | 20 ms |
+| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s | Measured |
+|---|---|---|---|---|---|
+| Deras | 828 MB/s | 1.83 million/s † | 0.4 ms | 2.3 ms | `c5f60ab`, 2027-01-01 |
+| Apache Iggy | 715 MB/s | 1.86 million/s † | 4.0 ms | 11 ms | `0.10.0`, 2027-01-01 |
+| Apache Kafka | 675 MB/s † | 1.40 million/s † | 4.6 ms | 9.7 ms | `4.4.0`, 2027-01-01 |
+| Redpanda | 653 MB/s † | 1.44 million/s † | 1.0 ms | 5.7 ms | `v26.3.2`, 2027-01-01 |
+| Apache Pulsar | 140 MB/s † | 172 thousand/s † | 14 ms | 45 ms | `4.2.6`, 2027-01-01 |
+| Apache RocketMQ | 112 MB/s | 326 thousand/s | 1.7 ms | 11 ms | `5.5.0`, 2027-01-01 |
+| Redis Streams | 100 MB/s | 301 thousand/s | 0.7 ms | 5.4 ms | `8.12.2`, 2027-01-01 |
+| NATS JetStream | 17 MB/s | 21 thousand/s | 0.6 ms | 20 ms | `2.15.4`, 2027-01-01 |
 
 † The producers and consumers used all of their CPUs, so the server can do more than this.
 
-Where a message may be acknowledged before it is on the disk, Apache Iggy did more than Deras with 1 KiB messages. Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. Measured on 2027-01-01 on a small virtual machine. [Compared with other brokers](https://deras.aprian1337.dev/docs/how-it-works/comparison/) has the versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and what did better than Deras.
+Every system ran as a single node without replicas. Most of them are made to run as a cluster that keeps three copies, and these numbers do not show how they do there. Measured on 2027-01-01 on a small virtual machine. Deras was measured again later than the others, by itself on 2027-01-01 at commit `c5f60ab`, by the same rules. [Compared with other brokers](https://deras.aprian1337.dev/docs/how-it-works/comparison/) has the versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and what did better than Deras.
 
 <!-- comparison end -->
 
@@ -225,21 +225,21 @@ As a work queue, with 64 workers that acknowledge each message by itself:
   <img src="site/public/benchmarks/queues/seconds-light.svg" alt="Lines: messages finished, CPU, memory and disk writes of Deras and Kafka in each second of every round." width="820">
 </picture>
 
-| System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |
-|---|---|---|---|
-| Apache Kafka | 485.3 thousand/s † | 8.4 ms | 61 ms |
-| Deras | 477.6 thousand/s | 0.68 ms | 3.4 ms |
-| Apache Pulsar | 119.5 thousand/s | 13 ms | 23 ms |
-| Redis Streams | 52.1 thousand/s | 1.0 ms | 6.3 ms |
-| RabbitMQ | 23.4 thousand/s | 1.5 ms | 5.4 ms |
-| Apache RocketMQ | 11.5 thousand/s | 25 ms | 107 ms |
-| NATS JetStream | 2.9 thousand/s | fell behind | fell behind |
+| System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s | Measured |
+|---|---|---|---|---|
+| Deras | 467.7 thousand/s | 0.69 ms | 5.2 ms | `c5f60ab`, 2027-01-01 |
+| Apache Kafka | 428.2 thousand/s † | 8.6 ms | 63 ms | `4.4.0`, 2027-01-01 |
+| Apache Pulsar | 119.5 thousand/s | 13 ms | 23 ms | `4.2.6`, 2027-01-01 |
+| Redis Streams | 52.1 thousand/s | 1.0 ms | 6.3 ms | `8.12.2`, 2027-01-01 |
+| RabbitMQ | 23.4 thousand/s | 1.5 ms | 5.4 ms | `4.4.2`, 2027-01-01 |
+| Apache RocketMQ | 11.5 thousand/s | 25 ms | 107 ms | `5.5.0`, 2027-01-01 |
+| NATS JetStream | 2.9 thousand/s | fell behind | fell behind | `2.15.4`, 2027-01-01 |
 
 † The producers and workers used all of their CPUs, so the server can do more than this.
 
 NATS JetStream did not keep up with 5,000 messages a second, and has no latency to speak of.
 
-Measured on 2027-01-01 on the same machine, every message on the disk before it is acknowledged. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
+Measured on 2027-01-01 on the same machine, every message on the disk before it is acknowledged. Deras was measured again later than the others, by itself on 2027-01-01 at commit `c5f60ab`, by the same rules. [Work queues compared](https://deras.aprian1337.dev/docs/how-it-works/queue-comparison/) has the settings, the results without that sync, and what did better than Deras.
 
 <!-- queues end -->
 
@@ -251,13 +251,13 @@ One node with 2 CPUs, every message synced to disk before it is acknowledged:
 
 | Workload | Load it kept up with | Ack p50 | Ack p99 | Produce to consume p99 | Node CPUs | Peak memory |
 |---|---|---|---|---|---|---|
-| W1: 1 KiB messages, maximum throughput | 643 MB/s | 26 ms | 152 ms | 173 ms | 1.2 | 384 MiB |
-| W2: 1 KiB messages, latency at fixed rates | 50 MB/s | 3.3 ms | 16 ms | 16 ms | 1.3 | 236 MiB |
-| W2: 1 KiB messages, latency at fixed rates | 200 MB/s | 8.3 ms | 32 ms | 35 ms | 1.3 | 289 MiB |
-| W2: 1 KiB messages, latency at fixed rates | 500 MB/s | 22 ms | 152 ms | 158 ms | 1.4 | 347 MiB |
-| W3: 100 byte messages, small records | 212 MB/s, 2.1 million/s | 129 ms | 442 ms | 728 ms | 0.6 | 398 MiB |
+| W1: 1 KiB messages, maximum throughput | 570 MB/s | 18 ms | 113 ms | 115 ms | 1.0 | 452 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 50 MB/s | 0.98 ms | 3.7 ms | 3.7 ms | 1.4 | 225 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 200 MB/s | 2.3 ms | 19 ms | 19 ms | 1.5 | 285 MiB |
+| W2: 1 KiB messages, latency at fixed rates | 500 MB/s | 8.2 ms | 139 ms | 139 ms | 1.6 | 350 MiB |
+| W3: 100 byte messages, small records | 207 MB/s, 2.1 million/s | 24 ms | 142 ms | 155 ms | 0.6 | 441 MiB |
 
-Measured on 2026-12-25 at commit `6e8b8f351557`: Intel(R) Xeon(R) Processor @ 2.10GHz, 16 GiB of memory, Linux 6.18.44-fc-v5705, with the load on 2 more CPUs of the same machine. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
+Measured on 2027-01-01 at commit `99384d499992`: Intel(R) Xeon(R) Processor @ 2.10GHz, 16 GiB of memory, Linux 6.18.44-fc-v5796, with the load on 2 more CPUs of the same machine. It is a small virtual machine in a shared cloud, whose file system is mounted without write barriers, so a sync ends at the virtual disk. The numbers show how a node behaves under load, not how fast it can be; runs on dedicated hardware will replace them.
 
 <!-- benchmarks end -->
 
@@ -301,7 +301,7 @@ Each milestone from M2 ships as one release on the 0.0 line: M1 and M2 as 0.0.2,
 
 ## Contributing
 
-A first contribution takes a few minutes to set up: clone the repository, run `cargo xtask ci`, and pick an issue labeled [good first issue](https://github.com/aprian1337/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start. [CONTRIBUTING.md](CONTRIBUTING.md) covers commits and pull requests, and everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+A first contribution takes a few minutes to set up: clone the repository, run `cargo xtask ci`, and pick an issue labeled [good first issue](https://github.com/deras-io/deras/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what done looks like and where to start. [CONTRIBUTING.md](CONTRIBUTING.md) covers commits and pull requests, and everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

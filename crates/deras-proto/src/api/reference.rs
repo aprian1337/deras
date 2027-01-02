@@ -24,7 +24,7 @@ weight = 3
 
 <!-- Generated from crates/deras-proto/src/api by `DERAS_UPDATE_REFERENCE=1 cargo test -p deras-proto protocol_reference`. Do not edit by hand. -->
 
-Clients and nodes talk over TCP in the native protocol. This page is generated from the codecs in `deras-proto`, the only definition of the format, so it always matches the server. [ADR 0007](https://github.com/aprian1337/deras/blob/main/docs/adr/0007-native-protocol-v0.md) explains the choices behind it.
+Clients and nodes talk over TCP in the native protocol. This page is generated from the codecs in `deras-proto`, the only definition of the format, so it always matches the server. [ADR 0007](https://github.com/deras-io/deras/blob/main/docs/adr/0007-native-protocol-v0.md) explains the choices behind it.
 
 ## Connection
 

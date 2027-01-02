@@ -13,6 +13,7 @@
 
 - **Natural look of the subject:** <what people expect to see here, and what we keep of it>
 - **Current:** <one or two ingredients from products of this year, with year and link, and what each does here>
+- **Style:** <the style in one sentence, and who chose it: the user, in their own words, or us, with the reason>
 - **Generic version to stay clear of:** <the same subject without thought or real content>
 - **We do:** <the idea, in one sentence, and whether it is from the library, a reference or our own>
 - **If it borrows a world:** the <thing> is our <screen or data>, and the <thing> is our <action>. Otherwise delete this line.

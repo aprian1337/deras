@@ -225,7 +225,9 @@ pub(crate) fn page(results: &Results, files: &str) -> String {
     out.push_str(
         "\n\nEach record is timed from the moment it was due to be sent, so a pause of the node \
          counts for every record it held up. Every acknowledged record was synced to the disk first. \
-         MB/s counts the values of the records, and nothing is compressed.\n",
+         MB/s counts the values of the records, and nothing is compressed. \
+         Where a load goes as fast as it can, producers do not wait for consumers. Those fall behind, and \
+         the node holds what they have yet to read, up to the limit of its caches.\n",
     );
     figure(&mut out, results);
     for workload in workload::ALL {

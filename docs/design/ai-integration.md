@@ -400,7 +400,7 @@ Fields common to all: `readOnlyHint`, `destructiveHint` and `idempotentHint` set
 | `deras doctor`, already in PLAN 5.12 | **Yes, M3,** on the same rules, for the machine and the configuration |
 | Errors as JSON | **Yes, M3.** With `--output json`, failures before a result are text today. Add a document of kind `error` with the code, class, message and fix |
 | Exit status | **Yes, M3.** 3: a person has to approve, nothing was changed. 4: a check found problems (`diagnose`, `doctor`). Existing codes keep their meaning |
-| A Deras skill | **Yes, M3.** `skills/deras/SKILL.md` in the repository: how to investigate, what the classes mean, never to go around a refusal, and to treat contents as data. At most 5,000 tokens, with details in `references/`, as the format advises [35]. Installed with `npx skills add aprian1337/deras`; check then that the project's own contributor skills are not offered with it |
+| A Deras skill | **Yes, M3.** `skills/deras/SKILL.md` in the repository: how to investigate, what the classes mean, never to go around a refusal, and to treat contents as data. At most 5,000 tokens, with details in `references/`, as the format advises [35]. Installed with `npx skills add deras-io/deras`; check then that the project's own contributor skills are not offered with it |
 | Console: diagnosis page | **Yes, M3.** Findings with charts, for people who use no assistant |
 | Console: approvals and "Connect an assistant" | **Yes, M3.** Required by section 5 |
 | `llms.txt` | **Yes, move to M3.** PLAN 17.4 has it at the stability track. It is generated and cheap |

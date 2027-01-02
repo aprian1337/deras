@@ -47,11 +47,11 @@ pub(super) fn installed(
     container: bool,
 ) -> Installed {
     if container {
-        return Installed::By("docker pull ghcr.io/aprian1337/deras:latest");
+        return Installed::By("docker pull ghcr.io/deras-io/deras:latest");
     }
     let text = exe.to_string_lossy();
     if text.contains("/Cellar/") || text.contains("/homebrew/") || text.contains("/linuxbrew/") {
-        return Installed::By("brew upgrade aprian1337/tap/deras");
+        return Installed::By("brew upgrade deras-io/tap/deras");
     }
     if exe.starts_with("/usr/bin") {
         if exists("/var/lib/dpkg/info/deras.list") {
@@ -72,7 +72,7 @@ pub(super) fn installed(
             }
         }
         _ if text.contains("/.cargo/bin/") => {
-            Installed::By("cargo binstall --git https://github.com/aprian1337/deras deras-cli")
+            Installed::By("cargo binstall --git https://github.com/deras-io/deras deras-cli")
         }
         _ => Installed::Unknown,
     }

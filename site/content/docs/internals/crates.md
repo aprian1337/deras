@@ -24,4 +24,4 @@ The workspace keeps protocol and consensus logic apart from anything that does I
 
 ## State machines without I/O
 
-Every piece of core logic is a state machine that takes an input and the current time and returns outputs. It never reads a clock, opens a socket, or touches a disk. The server feeds it real events; the simulator feeds it simulated ones. Because the same code runs in both, a bug the simulator finds is a bug in the shipped code, not in a model of it. [ADR 0002](https://github.com/aprian1337/deras/blob/main/docs/adr/0002-sans-io-state-machines.md) records the decision.
+Every piece of core logic is a state machine that takes an input and the current time and returns outputs. It never reads a clock, opens a socket, or touches a disk. The server feeds it real events; the simulator feeds it simulated ones. Because the same code runs in both, a bug the simulator finds is a bug in the shipped code, not in a model of it. [ADR 0002](https://github.com/deras-io/deras/blob/main/docs/adr/0002-sans-io-state-machines.md) records the decision.

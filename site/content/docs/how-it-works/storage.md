@@ -34,7 +34,9 @@ A sync to the disk takes from tens of microseconds to milliseconds, and it costs
 
 The active segment is written with direct I/O, past the operating system's page cache. The node keeps its own cache of the newest messages, so readers that keep up are served from memory. Readers that are further behind read from the files, beside the writes and never in front of them.
 
-The cache takes a quarter of the memory the process may use, unless [`storage.cache_bytes`](@/docs/reference/configuration.md) says otherwise. Its size decides how far behind a reader may be before the disk has to help: with 4 GiB and 500 MB of messages a second, about six seconds. The memory a node takes does not depend on how much it stores.
+The cache takes as much memory as its readers need. Each shard keeps its newest 64 MiB. Beyond that, a message stays until the slowest reader of its partition has read it, and then its memory is free again. So a node whose consumers keep up needs little memory, however many messages pass through it. When a consumer falls behind, memory grows with what it has yet to read, and shrinks again as it catches up.
+
+It never takes more than a quarter of the memory the process may use, unless [`storage.cache_bytes`](@/docs/reference/configuration.md) says otherwise. That ceiling decides how far behind a reader may be before the disk has to help: with 4 GiB and 500 MB of messages a second, about six seconds.
 
 When a batch counts as written is a setting of the stream:
 
@@ -70,4 +72,4 @@ A full disk is not a failure. Below a reserve, 5% by default, writes are refused
 
 ## How this is tested
 
-The log runs in a [simulator](@/docs/internals/simulation.md) that tears writes, flips bits and loses syncs, with new seeds every night, and as real processes that are killed, and whose power is cut, in the middle of writing. After each, every acknowledged message is there or inside a range the node reported as damaged. The format is specified in [ADR 0006](https://github.com/aprian1337/deras/blob/main/docs/adr/0006-on-disk-format-v1.md), and recovery in [ADR 0010](https://github.com/aprian1337/deras/blob/main/docs/adr/0010-crash-recovery-and-storage-faults.md) and [ADR 0017](https://github.com/aprian1337/deras/blob/main/docs/adr/0017-damage-past-the-recovery-point.md). The second also names the one case that can lose acknowledged messages on a single node without a word: a disk that confirms the very last write before a crash and loses it.
+The log runs in a [simulator](@/docs/internals/simulation.md) that tears writes, flips bits and loses syncs, with new seeds every night, and as real processes that are killed, and whose power is cut, in the middle of writing. After each, every acknowledged message is there or inside a range the node reported as damaged. The format is specified in [ADR 0006](https://github.com/deras-io/deras/blob/main/docs/adr/0006-on-disk-format-v1.md), and recovery in [ADR 0010](https://github.com/deras-io/deras/blob/main/docs/adr/0010-crash-recovery-and-storage-faults.md) and [ADR 0017](https://github.com/deras-io/deras/blob/main/docs/adr/0017-damage-past-the-recovery-point.md). The second also names the one case that can lose acknowledged messages on a single node without a word: a disk that confirms the very last write before a crash and loses it.

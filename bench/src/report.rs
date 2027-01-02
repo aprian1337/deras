@@ -213,18 +213,26 @@ pub fn middle(spread: Option<Spread>, number: impl Fn(f64) -> String) -> String 
 const SINGLE: &str = "Every system ran as a single node without replicas. Most of them are made to run as a \
     cluster that keeps three copies, and these numbers do not show how they do there.";
 
+pub const DERAS_MEMORY: &str = "**Deras** writes past the page cache and holds the newest messages itself: what its \
+    consumers [have yet to read](@/docs/how-it-works/storage.md), and 64 MiB for each shard in any case. So its memory \
+    climbs while consumers fall behind, as they do when producers send all they can, and is flat while they keep up. \
+    It is at most a quarter of what the server gets (`storage.cache_bytes`).";
+
 const LIMITED: &str =
     "† The producers and consumers used all of their CPUs, so the server can do more than this.";
 
-fn table(out: &mut String, rows: &[Row]) {
-    out.push_str("| System | 1 KiB messages | 100 byte messages |\n| --- | --- | --- |\n");
+fn table(out: &mut String, results: &Results, rows: &[Row]) {
+    out.push_str(
+        "| System | 1 KiB messages | 100 byte messages | Measured |\n| --- | --- | --- | --- |\n",
+    );
     for row in rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} |",
+            "| {} | {} | {} | {} |",
             row.id.name(),
             shown(row.large, "MB/s") + mark(row.limited[0]),
             rate(row.small) + mark(row.limited[1]),
+            results.measured(row.id),
         );
     }
     if rows.iter().any(|row| row.limited.contains(&true)) {
@@ -310,8 +318,9 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          weight = 14\n\
          +++\n\n\
          <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->\n\n\
-         The same load on the same machine, one system at a time, measured on {} with Deras at commit `{}`.",
-        about.day, about.commit,
+         The same load on the same machine, one system at a time, measured on {}.{}",
+        about.day,
+        results.said_later(),
     );
     if let Some(note) = &results.note {
         let _ = write!(out, " {note}");
@@ -336,7 +345,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         mode: Mode::Synced,
     };
     show(&mut out, speeds(scene, "Throughput with 1 KiB messages"));
-    table(&mut out, &synced);
+    table(&mut out, results, &synced);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "10,000");
     cost(&mut out, &synced);
@@ -353,7 +362,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         ..scene
     };
     show(&mut out, speeds(scene, "Throughput with 1 KiB messages"));
-    table(&mut out, &relaxed);
+    table(&mut out, results, &relaxed);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "10,000");
     cost(&mut out, &relaxed);
@@ -654,8 +663,10 @@ fn setups(out: &mut String) {
         };
         let _ = writeln!(out, "| {} | {image} | {} |", id.name(), id.client());
     }
-    out.push_str(
+    let _ = write!(
+        out,
         "\nBeyond that:\n\n\
+         - {DERAS_MEMORY}\n\
          - **Redpanda** gets 4 GiB of memory, takes all of it when it starts, and shares it out by itself. So \
          its memory in the tables is what it was given, not what it needed.\n\
          - **Iggy** starts a thread for each CPU it finds and would not go by the CPUs it was given, so it is told \
@@ -718,7 +729,7 @@ fn fairness(out: &mut String, results: &Results) {
         "- **Clients differ.** Each has its own way to batch, and the one for RocketMQ was written for this. \
          Another client can give another result.\n\
          - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system \
-         is set up worse than it could be, [say so](https://github.com/aprian1337/deras/issues).\n\n\
+         is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).\n\n\
          ## Run it yourself\n\n\
          ```sh\n\
          cargo xtask compare run --data-root /path/on/the/disk/to/measure\n\
@@ -775,19 +786,20 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
     );
     out.push_str(pictures);
     out.push_str(
-        "\n| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s |\n\
-         |---|---|---|---|---|\n",
+        "\n| System | 1 KiB messages | 100 byte messages | Ack p50 at 10,000/s | Ack p99 at 10,000/s | Measured |\n\
+         |---|---|---|---|---|---|\n",
     );
     let rows = rows(results, Mode::Synced);
     for row in &rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} |",
             row.id.name(),
             middle(row.large, |mb| format!("{} MB/s", short(mb))) + mark(row.limited[0]),
             middle(row.small, |rate| format!("{}/s", thousands(rate))) + mark(row.limited[1]),
             middle(row.ack_p50, |ms| format!("{} ms", short(ms))),
             middle(row.ack_p99, |ms| format!("{} ms", short(ms))),
+            results.measured(row.id),
         );
     }
     let limited = rows.iter().any(|row| row.limited.contains(&true));
@@ -814,10 +826,11 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
     };
     let _ = write!(
         out,
-        "\n{note}{faster}{SINGLE} Measured on {} on a small virtual machine. [Compared with other brokers]({LINK}) has the \
+        "\n{note}{faster}{SINGLE} Measured on {} on a small virtual machine.{} [Compared with other brokers]({LINK}) has the \
          versions and settings, the results without a sync before the ack, RabbitMQ Streams, Redis Pub/Sub, and \
          what did better than Deras.\n\n{END}{after}",
-        results.about.day
+        results.about.day,
+        results.said_later(),
     );
     Ok(out)
 }

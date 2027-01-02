@@ -15,7 +15,7 @@ import GitHubMark from '../components/landing/GitHubMark.astro';
 import { SEED } from '../scripts/logsim/flat.ts';
 import { bankPath, riverAt, riverPath } from '../scripts/current.ts';
 
-const repository = 'https://github.com/aprian1337/deras';
+const repository = 'https://github.com/deras-io/deras';
 const site = Astro.site;
 const canonical = site ? new URL('/', site).href : undefined;
 const title = 'Deras: one log for streams and queues';
@@ -171,7 +171,7 @@ const contribute = [
           <div class="cmd">
             <p class="cmd__title" id="cmd-title">Replay a simulated node under faults, with Git and <a href="https://rustup.rs">rustup</a></p>
             <div class="cmd__box">
-              <pre aria-labelledby="cmd-title"><code data-copy-source>git clone https://github.com/aprian1337/deras.git
+              <pre aria-labelledby="cmd-title"><code data-copy-source>git clone https://github.com/deras-io/deras.git
 cd deras && cargo xtask sim --seed 7</code></pre>
               <button type="button" class="copy" data-copy hidden>Copy</button>
             </div>

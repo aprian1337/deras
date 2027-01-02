@@ -32,6 +32,7 @@ These have no exceptions.
 
 - The first screen shows the product doing its job, with plausible data, not a sentence about it.
 - Every color, font, effect and animation has a reason you can say in a few words. "Modern", "clean" and "premium" are not reasons.
+- A logo, favicon or app icon needs an idea you can finish as "It is a ___, because ___" with a fact about this product. A character, object or animation borrowed from the page is not a logo. Use the `make-brand` skill, or set the name in type and call it a placeholder.
 - Find the typeface yourself, after the style is settled: set the real headline and numbers in at least four candidates over the real page, and look.
 - Space, size and contrast build the hierarchy before boxes, badges and icons do.
 - One thing carries the richness. The controls around it stay quiet.

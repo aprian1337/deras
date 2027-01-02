@@ -31,18 +31,18 @@ The targets follow from the design:
 - **The disk does not stop a core.** While one partition is being written and synced, its core works on the others. What arrives for that partition meanwhile shares its next sync, so a slower disk makes for larger writes, not for more of them.
 - **Write once.** A partition's log is also its replication log, so data is not copied into a second log for consensus.
 - **No allocation on the hot path.** Buffers are sized when a shard starts, and nothing is allocated per message.
-- **Fixed memory.** Caches, requests under way and answers not sent yet each have a limit per core. A slow consumer or a slow disk makes the node take in less, not grow.
+- **Bounded memory.** Caches, requests under way and answers not sent yet each have a limit per core. The node holds what consumers have yet to read, so it grows while they are behind, up to that limit and no further.
 
 ## What small commits cost
 
-Most of the time a message waits for is the disk's. A message sent alone is written and synced alone, so at low rates the disk decides the latency, and at high rates many messages share each sync. Between the two, many partitions with small batches each make a disk do the most work for the fewest bytes. That is where a node is furthest from its targets today, as the lowest rate of the second workload shows. [Fewer disk operations for small commits](https://github.com/aprian1337/deras/issues/197) is planned for the performance pass in M5.
+Most of the time a message waits for is the disk's. A message sent alone is written and synced alone, so at low rates the disk decides the latency, and at high rates many messages share each sync. Between the two, many partitions with small batches each make a disk do the most work for the fewest bytes. That is where a node is furthest from its targets today, as the lowest rate of the second workload shows. [Fewer disk operations for small commits](https://github.com/deras-io/deras/issues/197) is planned for the performance pass in M5.
 
 ## Measure it yourself
 
 `deras-bench` runs a node and a load on one machine, and gives each half of the CPUs:
 
 ```sh
-git clone https://github.com/aprian1337/deras.git && cd deras
+git clone https://github.com/deras-io/deras.git && cd deras
 cargo xtask bench run --data-root /path/on/the/disk/to/measure
 ```
 
@@ -53,4 +53,4 @@ cargo xtask bench run --data-root /path/on/the/disk/to/measure
 
 On every change, CI also counts the instructions of the hot paths and compares them with the day before, so a slow creep shows before any benchmark does.
 
-The first report that compares Deras with other brokers, over eleven workloads on fixed hardware, comes with M5. Its rules are in [PLAN.md](https://github.com/aprian1337/deras/blob/main/PLAN.md), section 9.
+The first report that compares Deras with other brokers, over eleven workloads on fixed hardware, comes with M5. Its rules are in [PLAN.md](https://github.com/deras-io/deras/blob/main/PLAN.md), section 9.

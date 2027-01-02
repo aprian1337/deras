@@ -12,8 +12,8 @@ use crate::figures::{Scene, picture, show};
 use crate::load::GENTLE_BYTES;
 use crate::plan::{GENTLY, Id, Mode, PARTITIONS, PRODUCERS, QUEUES, SETTLE, WORK, WORKERS};
 use crate::report::{
-    BUSY, Spread, costs, cpus, list, machine, mark, memory, middle, second_by_second, serve, shown,
-    trials,
+    BUSY, DERAS_MEMORY, Spread, costs, cpus, list, machine, mark, memory, middle, second_by_second,
+    serve, shown, trials,
 };
 use crate::results::{Results, Run};
 use crate::systems::PREFETCH;
@@ -109,15 +109,15 @@ fn ms(number: f64) -> String {
     }
 }
 
-fn table(out: &mut String, rows: &[Row]) {
+fn table(out: &mut String, results: &Results, rows: &[Row]) {
     out.push_str(
-        "| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory |\n\
-         | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        "| System | Finished by the workers | Ack p50 | Ack p99 | At a worker p50 | At a worker p99 | CPUs | Memory | Measured |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
     );
     for row in rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} | {} MiB |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} MiB | {} |",
             row.id.name(),
             shown(row.speed, "thousand/s") + mark(row.limited),
             middle(row.ack_p50, ms),
@@ -126,6 +126,7 @@ fn table(out: &mut String, rows: &[Row]) {
             middle(row.read_p99, ms),
             middle(row.cpus, |cpus| format!("{cpus:.2}")),
             middle(row.memory, |mib| format!("{mib:.0}")),
+            results.measured(row.id),
         );
     }
     out.push_str(&notes(rows));
@@ -231,8 +232,9 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          weight = 15\n\
          +++\n\n\
          <!-- Written by `cargo xtask compare publish`. Run it again instead of editing. -->\n\n\
-         {WORKERS} workers take messages of 1 KiB from one queue and acknowledge each by itself. The same load on the same machine, one system at a time, measured on {} with Deras at commit `{}`.",
-        about.day, about.commit,
+         {WORKERS} workers take messages of 1 KiB from one queue and acknowledge each by itself. The same load on the same machine, one system at a time, measured on {}.{}",
+        about.day,
+        results.said_later(),
     );
     if let Some(note) = &results.note {
         let _ = write!(out, " {note}");
@@ -259,7 +261,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         &mut out,
         speeds(scene, "Messages the workers finish in a second"),
     );
-    table(&mut out, &synced);
+    table(&mut out, results, &synced);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "5,000");
     trials(&mut out, scene);
@@ -276,7 +278,7 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
         &mut out,
         speeds(scene, "Messages the workers finish in a second"),
     );
-    table(&mut out, &relaxed);
+    table(&mut out, results, &relaxed);
     second_by_second(&mut out, scene)?;
     costs(&mut out, scene, "5,000");
     trials(&mut out, scene);
@@ -302,10 +304,11 @@ fn page(results: &Results, files: &Path) -> Result<String, String> {
          - **Nothing about clusters.** {SINGLE} That comparison comes with replication, in M4.\n\
          - **Clients differ,** and with {WORKERS} workers on two CPUs they weigh much. Kafka's share consumer in \
          librdkafka is a preview, and the client for RocketMQ was written for this.\n\
+         - {DERAS_MEMORY}\n\
          - **Nothing about failures.** Every worker finishes what it takes. What Deras does with messages that \
          are handed back is in its [own results](@/docs/how-it-works/benchmarks.md).\n\
          - **The makers of Deras ran this.** Every setting is above, and one command runs it again. If a system \
-         is set up worse than it could be, [say so](https://github.com/aprian1337/deras/issues).\n\n\
+         is set up worse than it could be, [say so](https://github.com/deras-io/deras/issues).\n\n\
          ## Run it yourself\n\n\
          ```sh\n\
          cargo xtask compare run --queues --data-root /path/on/the/disk/to/measure\n\
@@ -431,27 +434,29 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
     let _ = write!(
         out,
         "As a work queue, with {WORKERS} workers that acknowledge each message by itself:\n\n{pictures}\n\
-         | System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s |\n\
-         |---|---|---|---|\n",
+         | System | Messages finished | At a worker p50 at 5,000/s | At a worker p99 at 5,000/s | Measured |\n\
+         |---|---|---|---|---|\n",
     );
     let rows = rows(results, Mode::Synced);
     for row in &rows {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} |",
             row.id.name(),
             middle(row.speed, |speed| format!("{speed:.1} thousand/s")) + mark(row.limited),
             middle(row.read_p50, ms),
             middle(row.read_p99, ms),
+            results.measured(row.id),
         );
     }
     out.push_str(&notes(&rows));
     let _ = write!(
         out,
-        "\nMeasured on {} on the same machine, every message on the disk before it is acknowledged. \
+        "\nMeasured on {} on the same machine, every message on the disk before it is acknowledged.{} \
          [Work queues compared]({LINK}) has the settings, the results without that sync, and what did better \
          than Deras.\n\n{END}{after}",
-        results.about.day
+        results.about.day,
+        results.said_later(),
     );
     Ok(out)
 }
@@ -459,7 +464,7 @@ fn readme(readme: &str, results: &Results, pictures: &str) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::results::{Percentiles, Which};
+    use crate::results::{Later, Percentiles, Which};
     use crate::series::{Second, csv};
 
     fn run(system: Id, workload: &str, rate: f64) -> Run {
@@ -558,6 +563,24 @@ mod tests {
         assert_eq!(every.matches("class=\"line own\"").count(), 5);
         // What came after the load ended is not shown.
         assert!(!every.contains("30 s"));
+    }
+
+    #[test]
+    fn a_later_deras_is_told_apart() {
+        let mut results = results();
+        assert_eq!(results.said_later(), "");
+        results.later = Some(Later {
+            day: "2027-01-02".to_owned(),
+            commit: "abc1234".to_owned(),
+        });
+        let readme = readme(&format!("{BEGIN}{END}"), &results, "").unwrap();
+        assert!(
+            readme.contains("by itself on 2027-01-02 at commit `abc1234`"),
+            "{readme}"
+        );
+        assert!(readme.contains("| `abc1234`, 1970-01-01 |"), "{readme}");
+        let others = results.measured(Id::Kafka);
+        assert!(readme.contains(&format!("| {others} |")), "{readme}");
     }
 
     #[test]

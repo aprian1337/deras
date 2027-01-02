@@ -59,15 +59,15 @@ They read one file, [`releases.json`](https://deras.aprian1337.dev/releases.json
 - **A list that is held back is noticed.** It is signed again every week and runs out after 30 days. Past that, the program warns that newer releases may be missing.
 - **The installer is checked too.** `deras upgrade` runs the install script of the new release only if its checksum is the one in the list, and the script checks the archive.
 
-[ADR 0015](https://github.com/aprian1337/deras/blob/main/docs/adr/0015-release-list-and-self-update.md) has the format and the reasons.
+[ADR 0015](https://github.com/deras-io/deras/blob/main/docs/adr/0015-release-list-and-self-update.md) has the format and the reasons.
 
 ## Check a download
 
 Check an archive before you run it. Both commands below fail if the file was changed after it was built, or if it was built anywhere other than the release workflow on that tag. With the [GitHub CLI](https://cli.github.com/):
 
 ```sh
-gh attestation verify deras-cli-x86_64-unknown-linux-gnu.tar.xz --repo aprian1337/deras \
-  --signer-workflow aprian1337/deras/.github/workflows/release-binaries.yml \
+gh attestation verify deras-cli-x86_64-unknown-linux-gnu.tar.xz --repo deras-io/deras \
+  --signer-workflow deras-io/deras/.github/workflows/release-binaries.yml \
   --source-ref refs/tags/v0.0.2
 ```
 
@@ -76,15 +76,15 @@ With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 ```sh
 cosign verify-blob deras-cli-x86_64-unknown-linux-gnu.tar.xz \
   --bundle deras-cli-x86_64-unknown-linux-gnu.tar.xz.sigstore.json \
-  --certificate-identity https://github.com/aprian1337/deras/.github/workflows/release-binaries.yml@refs/tags/v0.0.2 \
+  --certificate-identity https://github.com/deras-io/deras/.github/workflows/release-binaries.yml@refs/tags/v0.0.2 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 The container image is signed the same way, for the index and for each platform, and every platform carries its SBOM as a signed attestation:
 
 ```sh
-cosign verify ghcr.io/aprian1337/deras:0.0.2 \
-  --certificate-identity https://github.com/aprian1337/deras/.github/workflows/release-binaries.yml@refs/tags/v0.0.2 \
+cosign verify ghcr.io/deras-io/deras:0.0.2 \
+  --certificate-identity https://github.com/deras-io/deras/.github/workflows/release-binaries.yml@refs/tags/v0.0.2 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -104,11 +104,11 @@ The apt and dnf repositories are signed with an OpenPGP key, and apt and dnf che
 
 Publishing needs a few things set up once in the repository settings:
 
-- A GitHub App with write access to contents, installed on this repository and on `aprian1337/homebrew-tap`, with its ID in the `RELEASE_APP_ID` variable and its private key in the `RELEASE_APP_PRIVATE_KEY` secret. The Homebrew step uses it to push the formula; it is the only credential that reaches another repository, and each token it issues lasts an hour. With it, CI also runs on the release pull request.
-- The `aprian1337/homebrew-tap` repository, which Homebrew users tap as `aprian1337/tap`. It needs at least one commit, such as a README, because the Homebrew job checks it out.
+- A GitHub App with write access to contents, installed on this repository and on `deras-io/homebrew-tap`, with its ID in the `RELEASE_APP_ID` variable and its private key in the `RELEASE_APP_PRIVATE_KEY` secret. The Homebrew step uses it to push the formula; it is the only credential that reaches another repository, and each token it issues lasts an hour. With it, CI also runs on the release pull request.
+- The `deras-io/homebrew-tap` repository, which Homebrew users tap as `deras-io/tap`. It needs at least one commit, such as a README, because the Homebrew job checks it out.
 - The `release-binaries` environment, limited to `v*` tags, which the publish and Homebrew jobs run in.
 - The keys that sign the release list. Run `cargo run -p deras-release -- key` twice. Put the two public keys in `crates/deras-cli/release-keys.txt`, before the first release is built. Put both private keys, with a space between them, in the secret `RELEASE_MANIFEST_KEYS` of a new environment `release-manifest`, limited to `main` and `v*` tags, and keep a copy offline. Without them releases work, but `deras version --check` and `deras upgrade` do not.
 - The key that signs the packages. Run `packaging/signing-key.sh Deras deras.asc private.asc`. Commit `deras.asc` as `site/public/deras.asc`, which publishes it. Put the contents of `private.asc` in the secret `PACKAGE_SIGNING_KEY` of a new environment `packages`, limited to `main` and `v*` tags, delete the file, and keep a copy of the whole key offline: `private.asc` holds only the subkey, which signs for two years. Before it runs out, add another with `gpg --quick-add-key FINGERPRINT rsa4096 sign 2y`, export both files again, and replace them. Without the key, releases work and there are no repositories.
-- The container package `deras` on ghcr.io, which is private when the first release makes it. Make it public in the package's settings, then remove `publish = false` from `crates/deras-testcontainers/Cargo.toml`, so that the crate that runs it in tests is published too.
+- The container package `deras` on ghcr.io, which is private when the first release makes it. Make it public in the package's settings, for which the organization has to allow public packages, then remove `publish = false` from `crates/deras-testcontainers/Cargo.toml`, so that the crate that runs it in tests is published too.
 - The repository has to be public for the list and the package repositories to be readable, since the site redirects to branches of it.
-- The crates.io trusted publishers for `deras` and `deras-proto`, bound to `release-plz.yml` and the `release` environment.
+- The crates.io trusted publishers for `deras` and `deras-proto`, bound to the repository `deras-io/deras`, `release-plz.yml` and the `release` environment.

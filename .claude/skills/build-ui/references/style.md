@@ -1,15 +1,42 @@
 # Choosing a style yourself
 
-Color, type, material, shape, picture and motion are your decision, made by looking. Nothing in these skills is a style to follow. Every world, palette, font, layout, product and example in them is extra reference only: search and decide first, then use them to compare, or not at all. They stand next to everything else on the internet: any site, app, poster, game, film, magazine or shop.
+Color, type, material, shape, picture and motion are your decision, made by looking, unless the user chose a style. Then that style is fixed and your job is the best version of it. Nothing in these skills is a style to follow. Every world, palette, font, layout, product and example in them is extra reference only: search and decide first, then use them to compare, or not at all. They stand next to everything else on the internet: any site, app, poster, game, film, magazine or shop.
 
 No style is forbidden and none is required. Gradients, glass over a gradient, flat color, 3D, photos, drawings, pure type, brutalist, soft, dark, loud, quiet: each is right for some product. A gradient that suits the product beats a "safe" flat color, and the other way round.
+
+## Offer styles
+
+Ask the user before you design. Some want it flat, some want glass, some have a picture in their head, and some want you to decide. All four are good answers.
+
+**Make the options for this app.** Think about who uses it, where, and what they look at longest, and do a quick search if you can. Then write three styles that would each really work for it. There is no fixed menu: "flat, glass, 3D" for every app is a template too. The three differ in how the surface is made (flat shapes, glass over color, photos, drawn or rendered objects, pure type, paper and ink), not only in color.
+
+**Write what they will see, in their language.** Each option has a short plain name and one sentence about this app in that style. People know the word "flat", but not what you would do with it. No option is there to lose. Everything goes in the language the user writes in, and as casual or formal as they are: the question, the names, "recommended", the reason and "you choose". If they mix languages, follow the main one. The example below is in English only because this file is.
+
+**Recommend one** and put it first, with a reason that comes from the app and not from fashion. Also say honestly what another one does better.
+
+**An option may combine styles,** the recommended one too, when each part has its own job: "flat screens for the daily work, one rendered object on the first screen" or "photo behind, glass only for the player". Name what leads and where the other one appears. Two is usually enough. Do not combine because you cannot decide: if both want the same surface, pick one. The user may combine as well ("1 with the numbers of 3"). If the parts fight, say so and offer the nearest mix that works.
+
+**Always leave two ways out:** "you choose", and describing it themselves in their own words, with a link or a screenshot. If the question tool has its own free text field, that is the second one, so do not spend an option on it. Say in the question that they can use it.
+
+Example, for an app that tells fishermen when the tide turns:
+
+> Which style do you want? Pick one, or describe your own in your own words. A link or screenshot works too.
+>
+> 1. **Flat and bold (my recommendation).** Two strong colors, sea and sand, with the next tide in huge numbers. Easiest to read in full sun on a wet phone.
+> 2. **Glass over water.** The real color of the sea at that hour fills the screen and the times float on clear panels. The most beautiful of the three, harder to read outdoors.
+> 3. **Printed tide table.** Ink on paper with thin curves, like the booklet they already know. Shows the whole week best.
+> 4. **You choose.** I go with 1, unless I find something better on the way.
+
+**Then keep to it.** Their choice outranks the habits listed in no-slop, the questions of the check script, and your own taste. If they chose flat and `check-page` reports `flat`, write "the user chose a flat style" as the reason in `ui-check.json`. Readable text and a working main task stay yours to protect: when the style gets in the way, as glass often does with contrast, solve it inside the style and say what you changed. Write the style and their own words in `DESIGN.md`.
+
+If nobody can answer, take your recommendation and say so.
 
 ## Make a style study
 
 Do this when the content and the layout of the first screen are known, and before you build the rest. Until then the color, type and material rows in `DESIGN.md` may stay open; fill them from the result. If the user already chose a preview, its style is decided: skip the study and improve that one.
 
 1. **Collect widely, from the internet first.** Look at six or more things that feel right for this product, from at least three kinds of place, and not only its own trade. For each, note one thing: this palette, that lettering, this light, that rhythm.
-2. **Dress the real first screen in three styles.** Same content and layout idea, real headline, one HTML file each in `.ui/styles/`. They must differ in at least four of these: color and how it is applied (flat, gradient, picture, light), typeface, material (paper, glass, glossy, matte, ink), shape, picture, density. If you like gradients for it, one has a gradient. If all three share a mood, replace one. Finish the first so far that you would show it, then change what carries the style for the others: a rough sketch loses for being rough.
+2. **Dress the real first screen in three styles.** Same content and layout idea, real headline, one HTML file each in `.ui/styles/`. If the user chose a style, make three versions of it that differ in palette, type, picture and density. If not, they must differ in at least four of these: color and how it is applied (flat, gradient, picture, light), typeface, material (paper, glass, glossy, matte, ink), shape, picture, density. If you like gradients for it, one has a gradient. If all three share a mood, replace one. Finish the first so far that you would show it, then change what carries the style for the others: a rough sketch loses for being rough.
 3. **See them together:** `node <build-ui>/scripts/preview-options.mjs .ui/styles/a.html .ui/styles/b.html .ui/styles/c.html`
 4. **Judge what is in the picture**, not what you meant. Score each from 1 to 5 and write one sentence of evidence per score:
    - **Suits it:** would the people who use this product feel it is for them, and is the mood right for the moment they are in?

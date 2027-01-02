@@ -47,7 +47,7 @@ Cloudflare Workers Builds builds and deploys the site; no Cloudflare token is st
 
 | Setting | Value |
 |---|---|
-| Git repository | `aprian1337/deras` |
+| Git repository | `deras-io/deras` |
 | Production branch | `main` |
 | Root directory | `site`, for production and previews |
 | Build command | `./build.sh`, for production and previews |

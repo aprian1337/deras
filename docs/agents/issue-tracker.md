@@ -16,7 +16,7 @@ Issues for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
-This repository is `aprian1337/deras`. In environments where `gh issue` and `gh pr` are unavailable and only `gh api` works (some cloud agent sessions), use the REST equivalents: `gh api repos/aprian1337/deras/issues` (create with `-X POST -f title=... -f body=...`, list with `?state=open&labels=...&per_page=100&page=N`), `.../issues/<n>` (read, or `-X PATCH -f state=closed` to close), `.../issues/<n>/comments`, and `.../issues/<n>/labels`.
+This repository is `deras-io/deras`. In environments where `gh issue` and `gh pr` are unavailable and only `gh api` works (some cloud agent sessions), use the REST equivalents: `gh api repos/deras-io/deras/issues` (create with `-X POST -f title=... -f body=...`, list with `?state=open&labels=...&per_page=100&page=N`), `.../issues/<n>` (read, or `-X PATCH -f state=closed` to close), `.../issues/<n>/comments`, and `.../issues/<n>/labels`.
 
 Use GitHub milestones `M0` to `M9` and `1.0` to match `PLAN.md` section 11, and put each issue in the milestone it belongs to.
 

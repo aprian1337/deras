@@ -25,7 +25,7 @@ concurrency:
 jobs:
   repositories:
     name: Write the repositories
-    if: github.repository == 'aprian1337/deras'
+    if: github.repository == 'deras-io/deras'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
